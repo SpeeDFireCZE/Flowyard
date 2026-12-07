@@ -47,7 +47,7 @@ jobs:
       # dependency has an aarch64 wheel on PyPI, so nothing compiles; the editor is built with npm on arm64
       # (frontend/vendor/ holds the native build tools for x64 only).
       - name: Emulate ARM (QEMU)
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
 
       - name: Build for several platforms (Buildx)
         uses: docker/setup-buildx-action@v3
