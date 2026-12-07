@@ -1,0 +1,52 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- Choose the database (flowyard/dbchoice_page.py; plan 27): shown by run.py while no database is chosen. SQLite or
+    PostgreSQL, Test and Save; without JavaScript, both buttons in one form. The password is never written back. -#}
+{%- extends "base.html" %}
+{% block title %}{{ _("Choose the database") }}{% endblock %}
+{%- block scripts %}{% if starting %}<meta http-equiv="refresh" content="3;url=/setup">{% endif %}{% endblock %}
+{% block content %}
+<section class="card choose-database">
+  <h1>{{ _("Choose the database") }}</h1>
+  {%- if starting %}
+  <p class="notice" role="status" data-choice-starting>{{ said }}</p>
+  {%- else %}
+  <p>{{ _("Flowyard keeps its workflows, runs and accounts in a database. Choose where; it is asked only once.") }}</p>
+  {%- if works %}
+  <p class="notice" role="status" data-choice-said>{{ said }}</p>
+  {%- elif said or advice %}
+  {#- why not, and what to do: as the problems of any refused form #}
+  <div class="problems" role="alert" data-choice-problem>
+    <div>{% if said %}<p>{{ said }}</p>{% endif %}{% if advice %}<p>{{ advice }}</p>{% endif %}</div>
+  </div>
+  {%- endif %}
+  <form method="post" action="/choose-database" class="choose-database-form">
+    <input type="hidden" name="token" value="{{ token }}">
+    <fieldset class="choose-database-kinds">
+      <legend class="sr-only">{{ _("Choose the database") }}</legend>
+      <label class="check-line"><input type="radio" name="kind" value="sqlite"{% if typed.kind != "postgresql" %} checked{% endif %} data-choice-kind="sqlite">
+        <span><strong>SQLite</strong> · {{ _("One file in Flowyard's data folder. Nothing to install.") }}</span></label>
+      <label class="check-line"><input type="radio" name="kind" value="postgresql"{% if typed.kind == "postgresql" %} checked{% endif %} data-choice-kind="postgresql">
+        <span><strong>PostgreSQL</strong> · {{ _("The database must exist and the user must be allowed to create tables in it.") }}</span></label>
+    </fieldset>
+    <fieldset class="credential-environment choose-database-postgres">
+      <legend>PostgreSQL</legend>
+      <div class="field"><label for="choice-host">{{ _("Host") }}</label>
+        <input id="choice-host" name="host" value="{{ typed.host or '' }}" autocomplete="off" maxlength="255"></div>
+      <div class="field"><label for="choice-port">{{ _("Port") }}</label>
+        <input id="choice-port" name="port" value="{{ typed.port or '5432' }}" inputmode="numeric" maxlength="5"></div>
+      <div class="field"><label for="choice-database">{{ _("Database") }}</label>
+        <input id="choice-database" name="database" value="{{ typed.database or '' }}" autocomplete="off" maxlength="63"></div>
+      <div class="field"><label for="choice-user">{{ _("User") }}</label>
+        <input id="choice-user" name="user" value="{{ typed.user or '' }}" autocomplete="off" maxlength="63"></div>
+      <div class="field"><label for="choice-password">{{ _("Password") }}</label>
+        <input id="choice-password" name="password" type="password" autocomplete="off" maxlength="1000"{% if again %} autofocus aria-describedby="choice-password-again"{% endif %}>
+        {%- if again %}<p class="hint" id="choice-password-again" data-choice-again>{{ _("Type the password again, then Save.") }}</p>{% endif %}</div>
+    </fieldset>
+    <div class="form-actions">
+      <button type="submit" name="action" value="test" class="btn" data-choice-test>{{ _("Test") }}</button>
+      <button type="submit" name="action" value="save" class="btn primary" data-choice-save>{{ _("Save") }}</button>
+    </div>
+  </form>
+  {%- endif %}
+</section>
+{% endblock %}

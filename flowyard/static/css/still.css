@@ -1,0 +1,13 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Less motion (plan 54; the owner, 7. 12.: an account turns motion on or off in My account). No media of its own: the
+   page links it for who asked the system for less motion, or for every page of an account that turned motion off, and
+   not at all for one that turned it on (templates/_look.html). No transition at all (0.01 ms would make every change of
+   every element one, as transition-property is "all": a script reading a height or a colour right after changing it
+   would read the old one). Animations end at once, keeping their delay (a toast still goes after its time). */
+*, *::before, *::after {
+  transition-duration: 0s !important;
+  transition-delay: 0s !important;
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  scroll-behavior: auto !important;
+}

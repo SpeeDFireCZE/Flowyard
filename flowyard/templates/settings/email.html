@@ -1,0 +1,63 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- Settings → Email (web/settings/email.py; the owner, 3. 12.): the instance's own mail server, for invitations, a
+    forgotten password and notifications. Never the password: a stored one shows as stored, an empty field keeps it.
+    A refused form comes back with what was typed (`form`, never the password) and its problems. -#}
+{%- from "_macros.html" import badge, check_cards, dialog, dialog_button, field, select_field %}
+{%- from "_list_parts.html" import cancel %}
+{%- set typed = form if form.card == "email" else {} %}
+{%- set problems_all = problems %}
+{%- set problems = problems if (typed or not form) else [] %}
+<div class="settings-grid">  {#- side by side where the page is wide (the review of the GUI, 4. 12.) #}
+<section class="card form-card" id="mail-server">
+  <div class="card-head">
+    <div class="card-title"><h2>{{ _("Mail server") }}</h2>{{ badge(_("On") if mail else _("Off"), "ok" if mail else "muted") }}</div>
+    {%- if mail %}{{ dialog_button("mail-off", _("Turn off…"), "btn") }}{% endif %}
+  </div>
+  <p class="card-text">{{ _("Flowyard sends its own email through it: invitations, a forgotten password and notifications. The step Send email uses a credential of its project instead.") }}</p>
+  {%- if not public_url_set %}
+  <p class="notice">{{ _("Invitations and forgotten passwords stay off until FLOWYARD_PUBLIC_URL is set: their links need the address people use.") }}</p>
+  {%- endif %}
+  <form method="post" action="/settings/email" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- field("host", _("Server"), value=typed.host if typed else (mail.host if mail else ""), problems=problems,
+              hint=_("Its name or IP address, such as smtp.example.com."), autocomplete="off", spellcheck="false") }}
+    {{- select_field("security", _("Security"), [("starttls", _("STARTTLS, usually port 587")),
+                     ("tls", _("TLS from the start, usually port 465")), ("none", _("None: not encrypted"))],
+                     value=typed.security if typed else (mail.security if mail else "starttls"), problems=problems) }}
+    {{- field("port", _("Port"), value=typed.port if typed else (mail.port or "" if mail else ""), problems=problems,
+              hint=_("Empty: the service's own."), inputmode="numeric", autocomplete="off") }}
+    {{- field("user", _("User"), value=typed.user if typed else (mail.user if mail else ""), problems=problems,
+              hint=_("Empty: the server takes mail without signing in."), autocomplete="off", spellcheck="false") }}
+    {{- field("password", _("Password"), type="password", problems=problems, autocomplete="new-password",
+              hint=_("Stored. Leave it empty to keep it.") if mail and mail.password_set else _("Not stored yet.")) }}
+    {%- if mail and mail.password_set %}
+    {{- check_cards("forget_password", _("Forget"), [("1", _("Forget the stored password"), "")], [], problems=problems, label_hidden=true) }}
+    {%- endif %}
+    {{- field("sender", _("Sender address"), value=typed.sender if typed else (mail.sender if mail else ""), problems=problems,
+              hint=_("Such as flowyard@example.com or \"Flowyard\" <flowyard@example.com>."), autocomplete="off", spellcheck="false") }}
+    <div class="form-actions"><button type="submit" class="btn primary">{{ _("Save mail server") }}</button></div>
+  </form>
+</section>
+{%- set problems = problems_all if form.card == "test" else [] %}
+<section class="card form-card" id="mail-test">
+  <div class="card-head"><h2>{{ _("Send a test email") }}</h2></div>
+  {%- if mail %}
+  <form method="post" action="/settings/email/test" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- field("to", _("To#of an email"), value=form.to if form.card == "test" else test_to, problems=problems,
+              type="email", autocomplete="off", hint=_("It says whether the server takes mail from Flowyard.")) }}
+    <div class="form-actions"><button type="submit" class="btn">{{ _("Send a test email") }}</button></div>
+  </form>
+  {%- else %}
+  <p class="card-text">{{ _("Set the mail server first.") }}</p>
+  {%- endif %}
+</section>
+</div>
+{%- if mail %}
+{% call dialog("mail-off", _("Turn the mail server off?"), text=_("Flowyard forgets the server and its password, and sends no email of its own until one is set again.")) %}
+  <form method="post" action="/settings/email/off" class="dialog-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn danger">{{ _("Turn off") }}</button></div>
+  </form>
+{% endcall %}
+{%- endif %}

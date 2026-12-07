@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The steps a workflow is made of (design of the editor, E3): REGISTRY by type, and describe() for
+the editor (GET /api/v1/node-types), its texts in the reader's language."""
+from __future__ import annotations
+
+from typing import Any
+
+from .. import i18n
+from .base import GROUPS, KINDS, NodeType
+from . import data, files, flow, respond, steps
+from . import code, compare, forms, packages, variables
+from .services import ai, akamai, approval, chat, chattrigger, email, form_wait, ftp, graphql, mailtrigger, notify, smb, sql, ssh
+
+STEPS = steps.STEPS + flow.STEPS + respond.STEPS + data.STEPS + files.STEPS + email.STEPS + ftp.STEPS + ssh.STEPS + smb.STEPS + graphql.STEPS + sql.STEPS + mailtrigger.STEPS + chat.STEPS + forms.STEPS + notify.STEPS + ai.STEPS + compare.STEPS + approval.STEPS + chattrigger.STEPS + variables.STEPS + akamai.STEPS + code.STEPS + packages.STEPS + form_wait.STEPS
+
+__all__ = ["GROUPS", "KINDS", "REGISTRY", "NodeType", "describe"]
+
+REGISTRY: dict[str, type[NodeType]] = {step.type: step for step in STEPS}
+BUILT_IN = frozenset(REGISTRY)  # the steps Flowyard has itself; custom steps join REGISTRY (plan 59)
+
+
+def _param(param: dict[str, Any]) -> dict[str, Any]:
+    """A parameter for the editor: texts translated; choices as [{"value", "label"}]."""
+    shown = {key: value for key, value in param.items() if key not in ("choice_labels", "label_values")}
+    shown.update(label=i18n.translate_with(param["label"], None, **param.get("label_values", {})),
+                 required=bool(param.get("required")))
+    if "hint" in param:
+        shown["hint"] = i18n.translate(param["hint"])
+    if "choices" in param:
+        labels = param.get("choice_labels", {})
+        shown["choices"] = [{"value": value, "label": i18n.translate(labels[value]) if value in labels else value}
+                            for value in param["choices"]]
+    return shown
+
+
+def describe() -> list[dict[str, Any]]:
+    """Every step as the editor shows it, in the order of their groups: the built-in ones, then the custom steps
+    installed (plan 59)."""
+    order = {group: number for number, group in enumerate(GROUPS)}
+    return [describe_one(step) for step in sorted(REGISTRY.values(), key=lambda step: order[step.group])]
+
+
+def describe_one(step: Any) -> dict[str, Any]:
+    """One step as the editor shows it (a draft's preview too, plan 60: a type not registered)."""
+    custom = step.type not in BUILT_IN
+    return {"type": step.type, "label": i18n.translate(step.label), "description": i18n.translate(step.description),
+            "group": step.group, "inputs": list(step.inputs), "outputs": list(step.outputs),
+            "counted_outputs": step.counted_outputs,  # how many numbered outputs it uses (plan 53: Switch)
+            "input_labels": {name: i18n.translate(label) for name, label in step.input_labels.items()},
+            "output_labels": {name: i18n.translate(label) for name, label in step.output_labels.items()},
+            "settings_tab": step.settings_tab,
+            # the whole input at once: it fails as one, so On error of an item does not apply (review M3)
+            "batch": step.run_batch is not None,
+            "by_item_when": step.by_item_when,  # but item by item when this choice is made (plan 20)
+            "credentials": [{"name": slot["name"], "label": i18n.translate(slot["label"]), "types": list(slot["types"]),
+                             **({"shown_when": slot["shown_when"]} if slot.get("shown_when") else {})}
+                            for slot in step.credential_slots],  # what it takes (plan 21), when (4. 12.)
+            "params": [_param(param) for param in step.params],
+            # a custom step (plan 59): the built-in step whose icon it takes, and which file it is
+            "icon": getattr(step, "data", {}).get("icon") if custom else None,
+            "custom": {"id": step.data["id"], "version": step.data["version"]} if custom else None}

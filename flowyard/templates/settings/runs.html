@@ -1,0 +1,26 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- Settings → Runs (web/settings/runs.py; design of runs, B9): the limits of runs, how long and how
+    many are kept, the internal hosts HTTP Request may call, and the room the files take. A refused
+    form shows what was typed with the problem at its field. -#}
+{%- from "_macros.html" import field, textarea_field %}
+{%- set values = form if form else run_settings.current %}
+<section class="card form-card">
+  <div class="card-head"><h2>{{ _("Runs") }}</h2></div>
+  <form method="post" action="/settings/runs" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {%- for name, label in [("data_store_kb", _("Data kept of a step's input or output (KB)")),
+                            ("max_minutes", _("Longest run (minutes)")), ("file_max_mb", _("Largest file (MB)")),
+                            ("files_max_mb", _("Files of one run together (MB)")), ("keep_days", _("Keep runs (days)")),
+                            ("keep_per_workflow", _("Keep at most this many runs of a workflow")),
+                            ("versions_kept", _("Keep the last versions of a workflow (0: all)"))] %}
+    {%- set low, high = run_settings.ranges[name] %}
+    {{- field(name, label, type="number", value=values[name], problems=problems, min=low, max=high,
+              hint=_("From {low} to {high}.", low=low, high=high)) }}
+    {%- endfor %}
+    {{- textarea_field("http_allowed_hosts", _("Internal hosts HTTP Request may call"),
+                       value=form.http_allowed_hosts if form else run_settings.hosts, problems=problems, rows=4,
+                       hint=_("One a line: a name (svc.internal), an address (10.0.0.5), a network (10.0.0.0/16), each with a port if you like (:8080). Anything else must be public.")) }}
+    <p class="hint">{{ _("The files of runs take {size}; back the folder files/ of the data up with the database.", size=run_settings.used) }}</p>
+    <div class="form-actions"><button type="submit" class="btn primary">{{ _("Save") }}</button></div>
+  </form>
+</section>

@@ -1,0 +1,72 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- A form of a Form start step (web/form_pages.py; plan 29): its title, description and fields, Send. A refused
+    send comes back with what was typed (`typed`, files left out) and each problem under its field. The public look,
+    signed in or not; form.js only shows its pages one at a time and hides the fields whose condition is not met
+    (the page works without it). -#}
+{%- extends "base.html" %}
+{% block title %}{{ form.title or _("Form") }}{% endblock %}
+{% block content %}
+{%- from "_macros.html" import check_cards, field, select_field, textarea_field %}
+{%- macro typed_of(name) -%}{%- set value = typed.get(name) -%}{{ value[-1] if value is not string and value is iterable else (value or "") }}{%- endmacro %}
+<section class="card form-page">
+  {%- if form.title %}<h1>{{ form.title }}</h1>{% else %}<h1 class="sr-only">{{ _("Form") }}</h1>{% endif %}
+  {%- if form.description %}<p class="card-text form-description">{{ form.description }}</p>{% endif %}
+  {% include "_problems.html" %}
+  <form method="post" action="{{ action }}" class="form" enctype="multipart/form-data" data-form{% if first_problem_page is not none %} data-first-problem-page="{{ first_problem_page }}"{% endif %}>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {#- Pages (plan 44): a field of the kind page starts the next; without JavaScript all of them show, form.js shows
+        one at a time with Back and Next. A field with a condition carries it for form.js; the server applies it. #}
+    {%- for part in pages %}
+    <fieldset class="form-part" data-form-page="{{ loop.index0 }}">
+      {%- if part.title %}<legend class="form-part-title">{{ part.title }}</legend>{% endif %}
+      {%- for one in part.fields %}
+      {%- set label = one.label ~ (" *" if one.required and one.kind != "checkbox" else "") %}
+      {%- set hint = one.hint or none %}
+      <div class="form-field"{% if one.show_if %} data-show-field="{{ one.show_if.field }}" data-show-is="{{ one.show_if.is }}"{% endif %}>
+      {%- if one.kind == "long_text" %}
+      {{- textarea_field(one.name, label, value=typed_of(one.name), hint=hint, problems=problems, key="form-" ~ one.name,
+                         rows=5, required=one.required) }}
+      {%- elif one.kind == "choice" %}
+      {{- select_field(one.name, label, [("", "—")] + one.pairs, value=typed_of(one.name),
+                       hint=hint, problems=problems, key="form-" ~ one.name, required=one.required) }}
+      {%- elif one.kind == "checkbox" %}
+      {{- check_cards(one.name, one.label, [("on", one.label ~ (" *" if one.required else ""), hint)],
+                      ["on"] if typed_of(one.name) else [], problems=problems, label_hidden=true, key="form-" ~ one.name) }}
+      {%- else %}
+      {{- field(one.name, label, type={"email": "email", "number": "text", "date": "date", "file": "file"}.get(one.kind, "text"),
+                value="" if one.kind == "file" else typed_of(one.name), hint=hint, problems=problems, key="form-" ~ one.name,
+                required=one.required and one.kind != "file", inputmode="decimal" if one.kind == "number" else none,
+                autocomplete="email" if one.kind == "email" else none) }}
+      {%- endif %}
+      </div>
+      {%- endfor %}
+      {%- if pages | length > 1 %}
+      <div class="form-pager" hidden data-form-pager>
+        {%- if not loop.first %}<button type="button" class="btn" data-form-back>{{ _("Back") }}</button>{% endif %}
+        {%- if not loop.last %}<button type="button" class="btn primary" data-form-next>{{ _("Next") }}</button>{% endif %}
+        <span class="muted form-pager-count">{{ _("Page {page} of {pages}", page=loop.index, pages=pages | length) }}</span>
+      </div>
+      {%- endif %}
+    </fieldset>
+    {%- endfor %}
+    {#- That a person sends it (plan 44): the browser's check (form.js works it out) or Turnstile's widget #}
+    {%- if captcha.kind == "check" %}
+    <div class="form-check" data-pow data-pow-bits="{{ captcha.bits }}"
+         data-pow-working="{{ _('Checking that a person sends it…') }}" data-pow-done="{{ _('Checked: you can send it.') }}"
+         data-pow-wait="{{ _('Finishing the check, then it sends…') }}">
+      <input type="hidden" name="pow_challenge" value="{{ captcha.challenge }}">
+      <input type="hidden" name="pow_signature" value="{{ captcha.signature }}">
+      <input type="hidden" name="pow_nonce" value="">
+      <p class="hint" role="status" data-pow-status>{{ _("Before you send it, your browser does a short check that a person sends it; it needs JavaScript.") }}</p>
+    </div>
+    {%- elif captcha.kind == "turnstile" %}
+    <div class="cf-turnstile" data-sitekey="{{ captcha.site_key }}"></div>
+    {%- endif %}
+    <div class="form-actions"><button type="submit" class="btn primary">{{ form.send_label or _("Send") }}</button></div>
+  </form>
+</section>
+<script src="{{ asset('/static/js/form.js') }}" defer></script>
+{%- if captcha.kind == "turnstile" %}
+<script src="{{ captcha.script }}" async defer></script>
+{%- endif %}
+{% endblock %}

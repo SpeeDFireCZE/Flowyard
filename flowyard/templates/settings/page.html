@@ -1,0 +1,21 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- The settings of the instance: one tab per section (web/settings/page.py SECTIONS; each tab
+    is the address /settings?section=<key>), and the cards of the current one
+    (settings/<section>.html), each with its own save. A refused form comes back with its problems
+    at the top and at their fields, and its dialog drawn open (`open_form`). -#}
+{%- extends "base.html" %}
+{% block title %}{{ _("Settings") }}{% endblock %}
+{% block content %}
+{%- from "_macros.html" import tabs %}
+<div class="page-head"><div><h1>{{ _("Settings") }}</h1><p class="subtitle">{{ _("They apply to the whole instance.") }}</p></div></div>
+{{ tabs([("interface", _("Interface")), ("users", _("Users")), ("groups", _("Groups")), ("sign-in", _("Sign-in#a tab")), ("email", _("Email#a tab")), ("notifications", _("Notifications")),
+        ("api", _("API")), ("secret-stores", _("Secret stores")), ("runs", _("Runs")), ("tasks", _("Tasks and backups")),
+        ("database", _("Database")), ("log", _("Log")), ("updates", _("Updates")),
+        ("trash", _("Trash"))], tab,
+        action="/settings") }}
+{% include "_problems.html" %}
+{% include "settings/" ~ tab ~ ".html" %}
+{% endblock %}
+{% block scripts %}{% if tab == "log" %}<script src="{{ asset('/static/js/log.js') }}" defer></script>{% endif %}
+{%- if tab == "secret-stores" %}<script src="{{ asset('/static/js/secret-stores.js') }}" defer></script>{% endif %}
+{%- if tab == "tasks" %}<script src="{{ asset('/static/js/tasks.js') }}" defer></script>{% endif %}{% endblock %}

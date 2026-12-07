@@ -1,0 +1,110 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- Settings → API (web/settings/api.py; the shape adapted from Jellyscope's Settings → API, same
+    author): a key made just before (shown once), the cards Keys, Keys of their own and How to
+    use the API (the usage of the keys is Settings → Log → API log), and the dialogs of the keys: Create service key, and Rights and Revoke of
+    the one key the address names (`chosen`). A key's row has a menu (Usage, Rights, Disable or
+    Enable, Revoke) with only what the reader may do; its items link to the address with the key's
+    dialogs, and app.js builds the menus from the rows' actions (row_menu_light). -#}
+{%- from "_macros.html" import badge, check_cards, dialog, dialog_button, field, menu_icon, radio_cards,
+                              row_menu_light %}
+{%- from "_list_parts.html" import cancel %}
+{%- from "_api_keys.html" import key_rights, new_key_card, revoke_dialog %}
+{%- from "_icons.html" import icon %}
+{%- set modes, areas = [], [] %}
+{%- for value, title, description in mode_choices %}{% set _ignored = modes.append((value, _(title), _(description))) %}{% endfor %}
+{%- for value, title, description in scope_choices %}{% set _ignored = areas.append((value, _(title), _(description))) %}{% endfor %}
+{%- set states = {"active": (_("Active"), "ok"), "disabled": (_("Disabled"), "warn"), "not_allowed": (_("Not allowed"), "danger")} %}
+{{ new_key_card(new_key) }}
+<section class="card table-card" id="keys">
+  <div class="card-head">
+    <div class="card-title"><h2>{{ _("Keys") }}</h2><span class="card-note">{{ _n("{count} key", keys|length) }}</span></div>
+    {{ dialog_button("new-key", _("Create service key"), "btn primary", "plus") }}
+  </div>
+  <p class="card-text">{{ _("A service key belongs to the instance and reads what you choose, never the personal projects. Everybody else makes keys of their own in My account; such a key reads what its owner may.") }}</p>
+  {%- if keys %}
+  <table class="table table-stack">
+    <thead>
+      <tr><th scope="col">{{ _("Name") }}</th><th scope="col">{{ _("Kind and rights") }}</th><th scope="col">{{ _("Key") }}</th><th scope="col">{{ _("State") }}</th><th scope="col">{{ _("Created") }}</th><th scope="col">{{ _("Last used") }}</th><th scope="col"><span class="sr-only">{{ _("Actions") }}</span></th></tr>
+    </thead>
+    <tbody>
+      {%- for view in keys %}
+      {%- set row = view.row %}
+      <tr class="key-row" id="key-{{ row.id }}">
+        <td class="cell-main"><span class="cell-strong">{{ row.name }}</span></td>
+        <td data-label="{{ _('Kind and rights') }}">{{ view.kind_text }}</td>
+        <td data-label="{{ _('Key') }}"><code class="key-preview">{{ row.preview }}…</code></td>
+        <td data-label="{{ _('State') }}">{{ badge(states[view.state][0], states[view.state][1]) }}</td>
+        <td data-label="{{ _('Created') }}" class="nowrap">{{ view.created }}</td>
+        <td data-label="{{ _('Last used') }}" class="nowrap">{{ view.last_used }}</td>
+        <td class="cell-actions">
+          {{- row_menu_light("key-" ~ row.id, _("Actions for {name}", name=row.name), view.menu) }}
+          {%- if view.may_change %}
+          <form id="key-{{ row.id }}-{{ 'enable' if row.disabled else 'disable' }}" method="post" action="/settings/api/keys/{{ row.id }}/{{ 'enable' if row.disabled else 'disable' }}" hidden>
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          </form>
+          {%- endif %}
+        </td>
+      </tr>
+      {%- endfor %}
+    </tbody>
+  </table>
+  {{ menu_icon() }}
+  {%- else %}
+  <p class="card-text muted">{{ _("There is no key yet. Without one the API answers only signed-in people.") }}</p>
+  {%- endif %}
+</section>
+
+<div class="settings-grid">  {#- side by side where the page is wide (the review of the GUI, 4. 12.) #}
+<section class="card form-card" id="own-keys">
+  <div class="card-head"><h2>{{ _("Keys of their own") }}</h2></div>
+  <p class="card-text">{{ _("Admins may always create keys of their own in My account. The others may when one of their groups allows it (Groups), or when their account has an exception (Users). Accounts from a directory can't have them yet.") }}</p>
+  <form method="post" action="/settings/api/limit" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- field("own_key_limit", _("Most active keys per account"), type="number", value=form.get("own_key_limit", own_key_limit),
+              problems=problems, min=limit_range[0], max=limit_range[1], required=true, inputmode="numeric",
+              hint=_("0 means no limit. Disabled keys don't count, and keys made before a lower limit keep working.")) }}
+    <div class="form-actions"><button type="submit" class="btn primary">{{ _("Save limit") }}</button></div>
+  </form>
+</section>
+
+<section class="card" id="how-to">
+  <div class="card-head"><h2>{{ _("How to use the API") }}</h2></div>
+  <p class="card-text">{{ _("Send the key in the Authorization header of each request. Keys only read; every change needs a signed-in session.") }}</p>
+  <pre class="code-sample"><code>curl -H "Authorization: Bearer fy_…" {{ api_origin }}/api/v1/workflows</code></pre>
+  <p class="card-text">{{ _("Every address and what it answers, for a key or a signed-in session:") }} <a href="/api/v1/openapi.json">/api/v1/openapi.json</a></p>
+</section>
+</div>
+
+
+
+{%- if chosen %}
+{%- set view = chosen %}
+{%- set row = view.row %}
+{%- if row.kind == "service" %}
+{%- set editing = open_form == "key-" ~ row.id ~ "-rights" %}
+{% call dialog("key-" ~ row.id ~ "-rights", _("Rights of “{name}”", name=slot), name=row.name, size="wide",
+               open=editing, text=_("They hold from the key's next request."), return_to="key-" ~ row.id,
+               closedby="closerequest") %}
+  <form method="post" action="/settings/api/keys/{{ row.id }}/rights" class="dialog-form key-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- key_rights(modes, areas, form if editing else view, "-" ~ row.id, selectable, problems) }}
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn primary">{{ _("Save rights") }}</button></div>
+  </form>
+{% endcall %}
+{%- endif %}
+{{ revoke_dialog("key-" ~ row.id ~ "-revoke", row.name, "/settings/api/keys/" ~ row.id ~ "/revoke", csrf_token,
+                 return_to="key-" ~ row.id) }}
+{%- endif %}
+
+{% call dialog("new-key", _("Create service key"), size="wide", open=open_form == "new-key", closedby="closerequest",
+               text=_("The whole key is shown once, right after it is made.")) %}
+  <form method="post" action="/settings/api/keys" class="dialog-form key-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- field("key_name", _("Name#of an API key"), value=form.key_name, problems=problems, required=true,
+              maxlength=max_key_name, autocomplete="off", placeholder=_("For example: Grafana"),
+              hint=_("What it is for, so that you know it later.")) }}
+    {{- key_rights(modes, areas, form, "", selectable, problems) }}
+    <p class="dialog-note">{{ _("Keys only read: no key changes anything. Service keys never see personal projects.") }}</p>
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn primary">{{ _("Create key") }}</button></div>
+  </form>
+{% endcall %}

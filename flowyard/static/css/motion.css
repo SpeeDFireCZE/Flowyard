@@ -1,0 +1,45 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Light motion (plan 54; the owner, 5. 12. night: light transitions, an opening of the editor): the editor's canvas
+   comes in, a step's window and the panel of steps slide in, menus open with a small pop. The pages change at once,
+   prepared ahead (web/speculation.py): their cross-fade blinked (the owner, 6. 12.). Short (at most 0.32 s), and
+   only for who has not asked for less motion: no media here, the page links this sheet with the media of the
+   account's choice (templates/_look.html; the owner, 7. 12.: as the system asks, on, or off). Linked last. */
+
+/* Choose a file answers the pointer (the owner, 7. 12.): a tint that comes in, a short squeeze on a press */
+input[type="file"]::file-selector-button {
+  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+}
+input[type="file"]:active::file-selector-button { transform: scale(0.94); }
+/* the folded side panel unfolds under the mouse (the owner, 7. 12.) */
+.sidebar-folded .sidebar { transition: width 0.22s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.sidebar-peek .sidebar :is(.side-link > span:not(.swatch), .menu-heading, .brand > span, .account-text, .version) {
+  animation: words-in 0.22s ease-out 0.06s backwards;
+}
+@keyframes words-in { from { opacity: 0; transform: translateX(-6px); } }
+/* the editor opens: its canvas comes in; a step's window and the panel of steps slide in */
+/* the canvas and the bars over a step or an edge only fade: the canvas measures its steps and places its bars from
+   their sizes, which a scale would change while it runs */
+.editor-page .editor-canvas { animation: 0.32s ease-out both fade-in; }
+.editor-page .settings-window { animation: 0.2s ease-out both window-in; }
+.editor-page .store { animation: 0.2s ease-out both store-in; }
+.editor-page .step-toolbar, .editor-page .edge-toolbar { animation: 0.12s ease-out both fade-in; }
+
+/* a page opened by a link: the side panel and its head stand at once, the blocks under the head rise in one after
+   another (the owner, 6. 12.: the data coming in, not the page changing); not after a save (base.html: no "enter")
+   and, prepared ahead, only once shown (app.js: "waiting" until then); "backwards", not "both": a block that kept
+   its animation's end would stay a layer of its own, and a menu opening from it would fall under the next block */
+html.enter main.main > :not(.page-head):not(dialog):not([data-toast]) { animation: 0.28s ease-out backwards content-in; }
+html.enter main.main > :nth-child(3) { animation-delay: 40ms; }
+html.enter main.main > :nth-child(4) { animation-delay: 80ms; }
+html.enter main.main > :nth-child(5) { animation-delay: 120ms; }
+html.enter main.main > :nth-child(n+6) { animation-delay: 160ms; }
+html.enter.waiting main.main > :not(.page-head):not(dialog):not([data-toast]) { animation-play-state: paused; }
+
+/* menus open with a small pop */
+.more-menu:not([hidden]), .run-menu-list, .save-menu-list { animation: 0.14s ease-out both pop-in; }
+
+@keyframes fade-in { from { opacity: 0; } }
+@keyframes content-in { from { opacity: 0; transform: translateY(8px); } }
+@keyframes window-in { from { opacity: 0; transform: translateY(14px); } }
+@keyframes store-in { from { opacity: 0; transform: translateX(16px); } }
+@keyframes pop-in { from { opacity: 0; transform: translateY(-4px) scale(0.98); } }

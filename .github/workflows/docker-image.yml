@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The image on Docker Hub, for linux/amd64 and linux/arm64 (as Jellyscope's).
+#
+# Called by the release workflow once the release exists (release.yml, job docker): a release made with the
+# workflow's own token starts no other workflow, so `release: published` would never come. By hand: Actions ->
+# Build and Push Release -> Run workflow, with the version to build (empty = main, tagged latest only).
+#
+# Needs the repository's secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN (an access token of Docker Hub).
+name: Build and Push Release
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: "The release tag to build, e.g. 1.0.0"
+        type: string
+        required: true
+      latest:
+        description: "Tag it as latest too"
+        type: boolean
+        default: true
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The release tag to build, e.g. 1.0.0 (empty = main, tagged latest only)"
+        type: string
+        required: false
+      latest:
+        description: "Tag it as latest too (off for an older version)"
+        type: boolean
+        default: true
+
+# Only reads the code: the image goes to Docker Hub with its own login, not with the GitHub token.
+permissions:
+  contents: read
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.version || github.ref }}
+
+      # arm64 (a Raspberry Pi 4 or 5 on a 64-bit system, Apple Silicon) is built under emulation. Every compiled
+      # dependency has an aarch64 wheel on PyPI, so nothing compiles; the editor is built with npm on arm64
+      # (frontend/vendor/ holds the native build tools for x64 only).
+      - name: Emulate ARM (QEMU)
+        uses: docker/setup-qemu-action@v3
+
+      - name: Build for several platforms (Buildx)
+        uses: docker/setup-buildx-action@v3
+
+      - name: Sign in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: The image's tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ secrets.DOCKERHUB_USERNAME }}/flowyard
+          tags: |
+            type=semver,pattern={{version}},value=${{ inputs.version }},enable=${{ inputs.version != '' }}
+            type=raw,value=latest,enable=${{ inputs.latest }}
+
+      - name: Build and push to Docker Hub
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}

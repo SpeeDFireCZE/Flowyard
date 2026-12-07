@@ -1,0 +1,68 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- The editor of a workflow (web/editor.py; design of the editor, E2): the whole page, without the
+    side panel, for the Vue app built into static/editor/. The app draws the toolbar, the canvas,
+    the store of steps and the settings window into #editor; its data come from the API, its texts
+    from /editor-texts.json. Without a build, or without JavaScript, the page says so and leads
+    back to the workflow. A run's address (web/runs.py; plan 16) is this page on the tab Runs; its
+    breakdown (`run`) is there for a browser without JavaScript, or when the editor is not built. -#}
+{%- from "_icons.html" import icon %}
+{%- from "_look.html" import look_attributes, look_sheets with context %}
+{#- After Run or Cancel on the breakdown of a run (?saved=<code>): its message (the app says it in its status). -#}
+{%- macro saved_line() %}{% set saved = saved_message(request) %}{% if saved %}<p class="notice" role="status">{{ _(saved) }}</p>{% endif %}{% endmacro %}
+<!DOCTYPE html>
+<html lang="{{ current_language() }}" data-theme="{{ theme }}"{{ look_attributes(viewer) }}>
+<head>
+  <meta charset="utf-8">
+  {#- The keyboard of a phone makes the page smaller instead of panning it, so the bar stays in view. #}
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+  <title>{% if run %}{{ run.title }} · {{ workflow.name }}{% else %}{{ workflow.name }} · {{ _("Editor") }}{% endif %} · Flowyard</title>
+  <link rel="icon" href="{{ asset('/static/favicon.svg') }}" type="image/svg+xml">
+  {%- if embed %}
+  {#- Framed in the workflow's Runs window (plan 28c): a link that leaves the runs opens over the whole window. #}
+  <base target="_top">
+  {%- endif %}
+  <link rel="stylesheet" href="{{ asset('/static/css/fonts.css') }}">
+  <link rel="stylesheet" href="{{ asset('/static/css/tokens.css') }}">
+  <link rel="stylesheet" href="{{ asset('/static/css/app.css') }}">
+  <link rel="stylesheet" href="{{ asset('/static/css/overview.css') }}">
+  <link rel="stylesheet" href="{{ asset('/static/css/elements.css') }}">
+  <link rel="stylesheet" href="{{ asset('/static/css/dialogs.css') }}">
+  <link rel="stylesheet" href="{{ asset('/static/css/glass.css') }}">
+  {{- look_sheets(viewer) }}
+  <noscript><link rel="stylesheet" href="{{ asset('/static/css/noscript.css') }}"></noscript>
+  {%- if built %}
+  {%- for sheet in built.css %}
+  <link rel="stylesheet" href="/static/editor/{{ sheet }}">
+  {%- endfor %}
+  <script type="module" src="/static/editor/{{ built.js }}"></script>
+  {%- endif %}
+</head>
+<body class="editor-page">
+  <main id="content" class="editor-main">
+    {%- if built %}
+    <div id="editor" data-workflow="{{ workflow.id }}" data-read-only="{{ 'true' if read_only else 'false' }}"
+         data-name="{{ workflow.name }}" data-project="{{ project_label }}"
+         data-project-href="{{ '/projects/' ~ workflow.project_id if project_visible else '' }}"
+         data-back="/workflows/{{ workflow.id }}" data-texts="/editor-texts.json"
+         data-may-run="{{ 'true' if may_run else 'false' }}"{% if embed %} data-embed="true"{% endif %}
+         data-origin="{{ request.app.state.settings.public_origin or '' }}"></div>
+    <noscript>
+      <div class="editor-missing card"><p class="card-text">{{ _("The editor needs JavaScript.") }}</p>
+        <p><a class="btn" href="/workflows/{{ workflow.id }}">{{ icon("chevron-left", 16) }}{{ _("Back to the workflow") }}</a></p></div>
+    </noscript>
+    {%- if run %}
+    <noscript class="run-noscript"><div class="run-noscript-body">{{ saved_line() }}{% include "_run_body.html" %}</div></noscript>
+    {%- endif %}
+    {%- else %}
+    <div class="editor-missing card">
+      <h1>{{ workflow.name }}</h1>
+      <p class="card-text">{{ _("The editor is not built on this server. Whoever runs it builds it with:") }}</p>
+      <pre class="log-view">bash frontend/install.sh
+npm --prefix frontend run build</pre>
+      <p><a class="btn" href="/workflows/{{ workflow.id }}">{{ icon("chevron-left", 16) }}{{ _("Back to the workflow") }}</a></p>
+    </div>
+    {%- if run %}<div class="run-noscript-body">{{ saved_line() }}{% include "_run_body.html" %}</div>{% endif %}
+    {%- endif %}
+  </main>
+</body>
+</html>

@@ -1,0 +1,22 @@
+{
+  "name": "flowyard-editor",
+  "private": true,
+  "version": "1.0.0",
+  "description": "The workflow editor of Flowyard (built into flowyard/static/editor, not committed).",
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "engines": {"node": ">=24"},
+  "scripts": {
+    "build": "vite build",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@xyflow/vue": "2.0.3",
+    "vue": "3.5.46"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "6.0.11",
+    "vite": "8.4.0",
+    "vitest": "5.1.2"
+  }
+}

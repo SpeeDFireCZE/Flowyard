@@ -1,0 +1,15 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- Shown by flowyard/outage.py when Flowyard cannot start: the explanation in the reader's
+    language, then the English original. The texts come translated from outage.py. -#}
+{%- extends "base.html" %}
+{% block title %}{{ sections[0].title }}{% endblock %}
+{% block content %}
+{% for section in sections %}
+<section class="card outage{% if not loop.first %} outage-source{% endif %}" lang="{{ section.language }}">
+  <h1>{{ section.title }}</h1>
+  <p class="outage-reason">{{ section.sentence }}</p>
+  {% if section.advice %}<p>{{ section.advice }}</p>{% endif %}
+  <p class="muted">{{ section.after }}</p>
+</section>
+{% endfor %}
+{% endblock %}

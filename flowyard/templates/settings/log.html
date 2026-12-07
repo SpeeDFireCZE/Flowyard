@@ -1,0 +1,151 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- Settings → Log (web/settings/log.py; the shape adapted from Jellyscope's Settings → Log, same
+    author): the end of a log file with the file, the number of lines and the level to show (a GET
+    form, sent by its button), the masked download, the older logs the rotation put aside, the
+    rotation, and where else the output goes. The newest line is at the bottom; log.js scrolls
+    the box there. -#}
+{%- from "_macros.html" import field, select_field, check_cards %}
+<nav class="chips" aria-label="{{ _('Which log') }}">
+  <a class="chip" href="/settings?section=log"{% if log_kind == "app" %} aria-current="page"{% endif %}>{{ _("Application log") }}</a>
+  <a class="chip" href="/settings?section=log&amp;log_kind=api"{% if log_kind == "api" %} aria-current="page"{% endif %}>{{ _("API log") }}</a>
+</nav>
+{%- if log_kind == "api" %}
+{% include "settings/_api_log.html" %}
+{%- else %}
+<section class="card" id="log">
+  <div class="card-head">
+    <div class="card-title"><h2>{{ _("Application log") }}</h2>{% if log.name %}<span class="card-note">{{ log.size }}</span>{% endif %}</div>
+    {%- if log.name %}
+    <a class="btn" href="/settings/log/download?file={{ log.name | urlencode }}" download>{{ _("Download the whole log") }}</a>
+    {%- endif %}
+  </div>
+  <p class="card-text log-path">{{ log.path }}</p>
+  {%- if not log.files %}
+  <p class="card-text">{{ _("The log folder is still empty. The file appears when Flowyard starts.") }}</p>
+  {%- else %}
+  <form class="log-controls" method="get" action="/settings#log">
+    <input type="hidden" name="section" value="log">
+    <div class="field">
+      <label for="log-file">{{ _("File") }}</label>
+      <select id="log-file" name="log_file">
+        {%- for file in log.files %}
+        <option value="{{ file.name }}"{% if file.name == log.name %} selected{% endif %}>{{ file.name }} ({{ file.size }})</option>
+        {%- endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="log-lines">{{ _("Lines") }}</label>
+      <select id="log-lines" name="log_lines">
+        {%- for count in log.line_choices %}
+        <option value="{{ count }}"{% if count == log.limit %} selected{% endif %}>{{ count }}</option>
+        {%- endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="log-level">{{ _("Level") }}</label>
+      <select id="log-level" name="log_level">
+        <option value=""{% if not log.level %} selected{% endif %}>{{ _("all#levels") }}</option>
+        {%- for level in log.levels %}
+        <option value="{{ level }}"{% if level == log.level %} selected{% endif %}>{{ level }}</option>
+        {%- endfor %}
+      </select>
+    </div>
+    <div class="form-actions"><button type="submit" class="btn">{{ _("Show") }}</button></div>
+  </form>
+  {%- if log.lines %}
+  <div class="log-view" id="log-view" tabindex="0" role="log" aria-label="{{ _('The last lines of {name}', name=log.name) }}">
+    {%- for line in log.lines %}
+    <div class="log-line{% if line.level %} {{ line.level | lower }}{% endif %}">{{ line.text }}</div>
+    {%- endfor %}
+  </div>
+  {%- elif log.level %}
+  <p class="card-text">{{ _("Nothing at this level in the last lines.") }}</p>
+  {%- else %}
+  <p class="card-text">{{ _("The file is still empty.") }}</p>
+  {%- endif %}
+  <p class="hint">{{ _("Showing the end of the file. Passwords and keys are replaced with asterisks, even when an error message put them in the log.") }}</p>
+  {%- endif %}
+</section>
+
+{%- if log.backups %}
+<section class="card table-card" id="older-logs">
+  <div class="card-head"><div class="card-title"><h2>{{ _("Older logs") }}</h2></div></div>
+  <p class="card-text">{{ _("Put aside when the log reached its size. The oldest goes with the next rotation.") }}</p>
+  <table class="table table-stack">
+    <thead><tr><th scope="col">{{ _("File") }}</th><th scope="col">{{ _("Size") }}</th><th scope="col">{{ _("Saved") }}</th><th scope="col"><span class="sr-only">{{ _("Download") }}</span></th></tr></thead>
+    <tbody>
+      {%- for file in log.backups %}
+      <tr>
+        <td data-label="{{ _('File') }}">{{ file.name }}</td>
+        <td data-label="{{ _('Size') }}">{{ file.size }}</td>
+        <td data-label="{{ _('Saved') }}">{{ file.saved }}</td>
+        <td><a class="btn" href="/settings/log/download?file={{ file.name | urlencode }}" download aria-label="{{ _('Download {name}', name=file.name) }}">{{ _("Download") }}</a></td>
+      </tr>
+      {%- endfor %}
+    </tbody>
+  </table>
+</section>
+{%- endif %}
+
+<div class="settings-grid">  {#- side by side where the page is wide (the review of the GUI, 4. 12.) #}
+<section class="card" id="rotation">
+  <div class="card-head"><div class="card-title"><h2>{{ _("Rotation") }}</h2></div></div>
+  <p class="card-text">{{ _("When the log reaches its size, it is put aside and a new one starts.") }}</p>
+  <form method="post" action="/settings/log/rotation" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- field("max_mb", _("Rotate at (MB)"), type="number", value=form.get("max_mb", rotation.max_mb), problems=problems,
+              min=rotation.max_mb_range[0], max=rotation.max_mb_range[1], required=true, inputmode="numeric",
+              hint=_("From 1 to 100 MB.")) }}
+    {{- field("backups", _("Older logs to keep"), type="number", value=form.get("backups", rotation.backups),
+              problems=problems, min=rotation.backups_range[0], max=rotation.backups_range[1], required=true,
+              inputmode="numeric", hint=_("From 0 to 50. Older ones are deleted when the log rotates.")) }}
+    <div class="form-actions"><button type="submit" class="btn">{{ _("Save rotation") }}</button></div>
+  </form>
+</section>
+
+<section class="card" id="shipping" data-log-shipping>
+  {%- set chosen = shipping.chosen %}
+  {%- set typed = form.get("shipping") or {"on": "1" if chosen.on else "", "url": chosen.url, "kind": chosen.kind,
+                                           "index": chosen.index, "auth": chosen.auth, "user": chosen.user,
+                                           "level": chosen.level} %}
+  <div class="card-head"><div class="card-title"><h2>{{ _("Send the log on") }}</h2></div></div>
+  <p class="card-text">{{ _("Each line of the log also goes to OpenSearch, Elasticsearch or Logstash, masked as here.") }}</p>
+  {%- if chosen.on %}
+  <p class="card-text muted" data-shipping-status>
+    {%- if shipping.status.last_error %}{{ _("The last batch failed: {problem}", problem=shipping.status.last_error) }}
+    {%- elif shipping.status.last_sent %}{{ _("Last sent {time}.", time=shipping.status.last_sent) }}
+    {%- else %}{{ _("Nothing sent yet.") }}{% endif %}
+    {%- if shipping.status.dropped %} {{ _n("{count} line left out", shipping.status.dropped) }}{% endif %}</p>
+  {%- endif %}
+  <form method="post" action="/settings/log/shipping" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- check_cards("on", _("Send"), [("1", _("Send the log on"), None)], ["1"] if typed.on == "1" else [],
+                    problems=problems, key="shipping-on", label_hidden=true) }}
+    {{- field("url", _("Address"), value=typed.url, problems=problems, key="shipping-url", placeholder="https://opensearch.example:9200",
+              hint=_("OpenSearch or Elasticsearch: the cluster's address (Flowyard adds /_bulk). Logstash: the http input's address.")) }}
+    {{- select_field("kind", _("Form"), [("bulk", _(shipping.kinds.bulk)), ("json", _(shipping.kinds.json))], value=typed.kind,
+                     problems=problems, key="shipping-kind") }}
+    {{- field("index", _("Index"), value=typed.index, problems=problems, key="shipping-index",
+              hint=_("_bulk only. Small letters, digits, dots, - and _.")) }}
+    {{- select_field("auth", _("Signing in"), [("none", _(shipping.auths.none)), ("basic", _(shipping.auths.basic)),
+                                             ("apikey", _(shipping.auths.apikey))], value=typed.auth,
+                     problems=problems, key="shipping-auth") }}
+    {{- field("user", _("User"), value=typed.user, problems=problems, key="shipping-user", autocomplete="off") }}
+    {{- field("secret", _("Password or API key"), type="password", value="", problems=problems, key="shipping-secret",
+              autocomplete="new-password",
+              hint=_("Kept encrypted. Empty: the one kept stays.") if shipping.secret_kept else _("Kept encrypted.")) }}
+    {{- select_field("level", _("Lowest level"), [("INFO", "INFO"), ("WARNING", "WARNING"), ("ERROR", "ERROR")],
+                     value=typed.level, problems=problems, key="shipping-level") }}
+    <div class="form-actions"><button type="submit" class="btn">{{ _("Save") }}</button></div>
+  </form>
+</section>
+
+<section class="card" id="elsewhere">
+  <div class="card-head"><div class="card-title"><h2>{{ _("Where else to look") }}</h2></div></div>
+  <p class="card-text">{{ _("What Flowyard prints on the console, the start of the server included, goes where the service manager sends it:") }}</p>
+  <pre class="code-sample"><code>journalctl -u flowyard -n 200 --no-pager
+docker compose logs --tail 200 flowyard</code></pre>
+  <p class="card-text">{{ _("The requests made with API keys have their own log:") }} <a href="/settings?section=log&amp;log_kind=api">{{ _("API log") }}</a></p>
+</section>
+</div>
+{%- endif %}

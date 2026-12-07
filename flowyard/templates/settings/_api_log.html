@@ -1,0 +1,94 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- Settings → Log → API log (web/settings/log.py _api_log; shaped after Jellyscope's API log, same
+    author): every request made with a key, the newest first, filtered by the user, the key and the
+    address (a GET form sent by its button), 25 a page, its download as text, and how long it is
+    kept. `api` is the context. -#}
+{%- from "_macros.html" import badge, field %}
+{%- from "_icons.html" import icon %}
+<section class="card table-card" id="api-log">
+  <div class="card-head">
+    <div class="card-title"><h2>{{ _("API log") }}</h2><span class="card-note">{{ _n("Kept for {count} day", api.retention_days) }}</span></div>
+    {%- if api.rows %}
+    <a class="btn" href="{{ api.download }}" download>{{ _("Download") }}</a>
+    {%- endif %}
+  </div>
+  <p class="card-text">{{ _("Every request with a key that exists is written here, refused ones too: when, which key, whose, what was asked, the answer and where from. The query string and anything that looks like a key are left out.") }}</p>
+  <form class="log-controls" method="get" action="/settings#api-log">
+    <input type="hidden" name="section" value="log">
+    <input type="hidden" name="log_kind" value="api">
+    <div class="field">
+      <label for="log-user">{{ _("User") }}</label>
+      <select id="log-user" name="log_user">
+        <option value=""{% if api.filters.owner is none %} selected{% endif %}>{{ _("everyone") }}</option>
+        <option value="{{ api.service }}"{% if api.filters.owner == api.service %} selected{% endif %}>{{ _("service keys") }}</option>
+        {%- for owner_id, owner_name in api.owners %}
+        <option value="{{ owner_id }}"{% if api.filters.owner == owner_id %} selected{% endif %}>{{ owner_name }}</option>
+        {%- endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="log-key">{{ _("Key") }}</label>
+      <select id="log-key" name="log_key">
+        <option value=""{% if api.filters.key_id is none %} selected{% endif %}>{{ _("All keys") }}</option>
+        {%- for key in api.api_keys %}
+        <option value="{{ key.id }}"{% if api.filters.key_id == key.id %} selected{% endif %}>{{ key.name }}</option>
+        {%- endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="log-ip">{{ _("IP address") }}</label>
+      <input type="text" id="log-ip" name="log_ip" maxlength="64" inputmode="decimal" placeholder="192.168." autocomplete="off" spellcheck="false"{% if api.filters.ip_prefix %} value="{{ api.filters.ip_prefix }}"{% endif %}>
+    </div>
+    <div class="form-actions"><button type="submit" class="btn">{{ _("Show") }}</button></div>
+  </form>
+  {%- if api.rows %}
+  <table class="table table-stack log-table">
+    <thead>
+      <tr><th scope="col">{{ _("Time (UTC)") }}</th><th scope="col">{{ _("Key") }}</th><th scope="col">{{ _("Owner") }}</th><th scope="col">{{ _("Request") }}</th><th scope="col" class="num">{{ _("Answer") }}</th><th scope="col">{{ _("Client") }}</th><th scope="col" class="num">{{ _("Duration") }}</th></tr>
+    </thead>
+    <tbody>
+      {%- for entry in api.rows %}
+      {%- set item = entry.item %}
+      <tr class="log-row">
+        <td class="cell-main nowrap">{{ entry.at }}</td>
+        <td data-label="{{ _('Key') }}">{{ item.key_name }}{% if item.key_id is none %} <span class="muted">{{ _("(revoked)") }}</span>{% endif %}</td>
+        <td data-label="{{ _('Owner') }}"{% if not item.owner_name %} class="cell-empty"{% endif %}>{{ item.owner_name or "—" }}</td>
+        <td data-label="{{ _('Request') }}" class="cell-request"><code class="request">{{ item.method }} {{ item.path }}</code></td>
+        <td data-label="{{ _('Answer') }}" class="num">{{ badge(item.status, entry.status_kind) }}</td>
+        <td data-label="{{ _('Client') }}"{% if not item.client_ip %} class="cell-empty"{% endif %}>{{ item.client_ip or "—" }}</td>
+        <td data-label="{{ _('Duration') }}" class="num nowrap">{{ _("{ms} ms", ms=item.duration_ms) }}</td>
+      </tr>
+      {%- endfor %}
+    </tbody>
+  </table>
+  {%- if api.found.pages > 1 %}
+  <nav class="pager" aria-label="{{ _('Pages') }}">
+    {%- if api.previous %}
+    <a class="btn" rel="prev" href="{{ api.previous }}">{{ icon("chevron-left", 16) }}{{ _("Previous") }}</a>
+    {%- endif %}
+    <span class="pager-status">{{ _("Page {page} of {pages}", page=api.found.page, pages=api.found.pages) }}</span>
+    {%- if api.next %}
+    <a class="btn" rel="next" href="{{ api.next }}">{{ _("Next") }}{{ icon("chevron-right", 16) }}</a>
+    {%- endif %}
+  </nav>
+  {%- endif %}
+  {%- else %}
+  {%- set f = api.filters %}
+  <p class="card-text muted">
+    {%- if f.key_id is not none and f.owner is none and not f.ip_prefix %}{{ _("This key has made no request yet.") }}
+    {%- elif f.key_id is not none or f.owner is not none or f.ip_prefix %}{{ _("Nothing matches the filter.") }}
+    {%- else %}{{ _("No request with a key yet.") }}{% endif %}</p>
+  {%- endif %}
+</section>
+
+<section class="card" id="api-retention">
+  <div class="card-head"><div class="card-title"><h2>{{ _("How long the API log is kept") }}</h2></div></div>
+  <form method="post" action="/settings/log/api/retention" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- field("log_retention_days", _("Keep the log for (days)"), type="number",
+              value=form.get("log_retention_days", api.retention_days), problems=problems, min=api.retention_range[0],
+              max=api.retention_range[1], required=true, inputmode="numeric",
+              hint=_("From 1 to 3650 days. Older requests are deleted at most once an hour.")) }}
+    <div class="form-actions"><button type="submit" class="btn">{{ _("Save retention") }}</button></div>
+  </form>
+</section>

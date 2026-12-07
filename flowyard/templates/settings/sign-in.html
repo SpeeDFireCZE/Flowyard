@@ -1,0 +1,226 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- Settings → Sign-in (web/settings/sign_in.py): the cards Local sign-in, LDAP and SSO. Each way has a
+    button that turns it on, or one that opens a dialog saying how many sessions end before it turns
+    it off (S16). The LDAP card holds its settings, Test connection and its result; the SSO card the
+    providers with Edit, Turn off/on and Delete, and New provider. No secret is ever in the page: a
+    stored one shows as "stored", an empty field keeps it. A refused form comes back with what was
+    typed (`form`, never a secret) and its problems. -#}
+{%- from "_macros.html" import badge, check_cards, dialog, dialog_button, field, select_field, textarea_field %}
+{%- from "_list_parts.html" import cancel %}
+{%- set s = sign_in %}
+{%- macro on_off(on) -%}{{ badge(_("On") if on else _("Off"), "ok" if on else "muted") }}{%- endmacro %}
+{%- macro switch_form(action, on, anchor) -%}
+<form method="post" action="{{ action }}" class="inline-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="enabled" value="{{ '0' if on else '1' }}">
+  <button type="submit" class="btn {{ 'danger' if on else 'primary' }}">{{ _("Turn off") if on else _("Turn on") }}</button>
+</form>
+{%- endmacro %}
+
+<div class="settings-grid">  {#- side by side where the page is wide (the review of the GUI, 4. 12.) #}
+<section class="card" id="local-sign-in">
+  <div class="card-head">
+    <div class="card-title"><h2>{{ _("Local sign-in") }}</h2>{{ on_off(s.local_enabled) }}</div>
+    {%- if s.local_enabled %}
+    {{ dialog_button("local-off", _("Turn off…"), "btn") }}
+    {%- else %}
+    {{ switch_form("/settings/sign-in/local", false, "local-sign-in") }}
+    {%- endif %}
+  </div>
+  <p class="card-text">{{ _("People sign in with the email and password of an account made here.") }}
+    {{ _("While it is off, the admins still sign in with their password at /login?local=1, and manage.py enable-local-login turns it back on.") }}</p>
+</section>
+
+{%- set ldap = s.ldap %}
+{%- set typed = form if form.card == "ldap" else {} %}
+{#- The LDAP fields show the problems of the LDAP form alone; a provider's are in its dialog. #}
+{%- set problems_all = problems %}
+{%- set problems = problems if (typed or form.card == "ldap-test" or not form) else [] %}
+<section class="card card-wide" id="ldap">
+  <div class="card-head">
+    <div class="card-title"><h2>{{ _("LDAP") }}</h2>{{ on_off(ldap.enabled) }}</div>
+    {%- if ldap.enabled %}
+    {{ dialog_button("ldap-off", _("Turn off…"), "btn") }}
+    {%- else %}
+    {{ switch_form("/settings/sign-in/ldap/enabled", false, "ldap") }}
+    {%- endif %}
+  </div>
+  {%- if s.demo %}
+  <p class="notice">{{ _("Demo directory: FLOWYARD_LDAP_DEMO_FILE is set, so sign-in through LDAP asks the people of that file, not a server. Never use it for real.") }}</p>
+  {%- endif %}
+  <p class="card-text">{{ _("People of a directory sign in with their username or email and the directory's password; an account is made for each at the first sign-in.") }}</p>
+  <form method="post" action="/settings/sign-in/ldap" class="form sign-in-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- field("server_url", _("Server"), value=typed.server_url if typed else ldap.server_url, problems=problems,
+              hint=_("ldap://host or ldaps://host, a port after a colon."), autocomplete="off", spellcheck="false") }}
+    {{- select_field("security", _("Security"), [("starttls", "StartTLS"), ("ldaps", "LDAPS"), ("none", _("None (the password travels unprotected)"))],
+                     value=typed.security if typed else ldap.security, problems=problems) }}
+    {{- check_cards("verify_certificate", _("Certificate"), [("1", _("Check the server's certificate"), _("Turn it off only for a test server with a certificate of its own."))],
+                    ["1"] if (typed.verify_certificate if typed else ldap.verify_certificate) else [], problems=problems, label_hidden=true) }}
+    {{- field("bind_dn", _("Bind DN"), value=typed.bind_dn if typed else ldap.bind_dn, problems=problems,
+              hint=_("The service account that searches the directory."), autocomplete="off", spellcheck="false") }}
+    {{- field("bind_password", _("Bind password"), type="password", problems=problems, autocomplete="new-password",
+              hint=_("Stored. Leave it empty to keep it.") if ldap.bind_password_set else _("Not stored yet.")) }}
+    {%- if ldap.bind_password_set %}
+    {{- check_cards("forget_bind_password", _("Forget"), [("1", _("Forget the stored bind password"), "")], [], problems=problems, label_hidden=true) }}
+    {%- endif %}
+    {{- field("base_dn", _("Base DN"), value=typed.base_dn if typed else ldap.base_dn, problems=problems, spellcheck="false") }}
+    {{- field("user_filter", _("User filter"), value=typed.user_filter if typed else ldap.user_filter, problems=problems,
+              hint=_("{username} stands for what is typed at sign-in."), spellcheck="false") }}
+    {{- field("email_attribute", _("Email attribute"), value=typed.email_attribute if typed else ldap.email_attribute, problems=problems, spellcheck="false") }}
+    {{- field("name_attribute", _("Name attribute"), value=typed.name_attribute if typed else ldap.name_attribute, problems=problems, spellcheck="false") }}
+    {{- field("group_base_dn", _("Group base DN"), value=typed.group_base_dn if typed else ldap.group_base_dn, problems=problems,
+              hint=_("Empty: the base DN."), spellcheck="false") }}
+    {{- field("group_filter", _("Group filter"), value=typed.group_filter if typed else ldap.group_filter, problems=problems,
+              hint=_("{dn} stands for the person's entry, {username} for its uid."), spellcheck="false") }}
+    {{- field("required_group", _("Required group"), value=typed.required_group if typed else ldap.required_group, problems=problems,
+              hint=_("Optional: the DN of a group whose members alone may sign in."), spellcheck="false") }}
+    {{- textarea_field("mappings", _("Mappings"), value=typed.mappings if typed else s.ldap_mappings, problems=problems, rows=4,
+                       hint=_("A line each: a group's DN → a group of Flowyard, or → admin. At every sign-in the person's memberships in the groups named here follow the directory.")) }}
+    <div class="form-actions"><button type="submit" class="btn primary">{{ _("Save LDAP") }}</button></div>
+  </form>
+  <form method="post" action="/settings/sign-in/ldap/test" class="form sign-in-test">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- field("username", _("Test connection"), value=s.test.username if s.test else "", problems=problems,
+              hint=_("Finds this name with the saved settings and lists its groups; no password, nothing saved."),
+              autocomplete="off", spellcheck="false") }}
+    <div class="form-actions"><button type="submit" class="btn">{{ _("Test connection") }}</button></div>
+  </form>
+  {%- if s.test %}
+  {%- set report = s.test.report %}
+  <div class="test-report" role="status">
+    {%- if report.found %}
+    <p class="card-text"><strong>{{ report.name or report.email or report.dn }}</strong> · {{ report.email or "—" }}</p>
+    <p class="card-text code">{{ report.dn }}</p>
+    {%- if report.groups %}
+    <ul class="test-groups">{% for group in report.groups %}<li class="code">{{ group }}</li>{% endfor %}</ul>
+    {%- else %}
+    <p class="card-text">{{ _("No groups.") }}</p>
+    {%- endif %}
+    {%- else %}
+    <p class="card-text">{{ _(report.problem) }}</p>
+    {%- endif %}
+  </div>
+  {%- endif %}
+</section>
+
+<section class="card" id="sso">
+  <div class="card-head">
+    <div class="card-title"><h2>{{ _("SSO (OpenID Connect)") }}</h2><span class="card-note">{{ _n("{count} provider", s.providers|length) }}</span></div>
+    {{ dialog_button("new-provider", _("New provider"), "btn primary", "plus") }}
+  </div>
+  {%- if not s.public_origin %}
+  <p class="notice">{{ _("SSO needs the address people use: set FLOWYARD_PUBLIC_URL. The providers send people back to it.") }}</p>
+  {%- endif %}
+  <p class="card-text">{{ _("People sign in at an identity provider, such as Keycloak, Authentik or Entra ID. An account is made for a person of an allowed domain or a required group, or one an admin made beforehand is linked.") }}</p>
+  {%- for provider in s.providers %}
+  <div class="provider-row" id="provider-{{ provider.id }}">
+    <div class="provider-text"><span class="provider-name">{{ provider.name }}</span> {{ on_off(provider.enabled) }}
+      <span class="cell-sub">{{ provider.issuer }}</span>
+      {%- if not provider.allowed_domains %}
+      {#- The sign-in page leads a name without an account to a provider only by its domain (plan 15, review I4). #}
+      <span class="cell-sub provider-note">{{ _("Without allowed domains, sign-in leads only the accounts that already exist to this provider (made beforehand in Users, or signed in once).") }}</span>
+      {%- endif %}</div>
+    <div class="provider-actions">
+      {{ dialog_button("provider-" ~ provider.id ~ "-edit", _("Edit…"), "btn small") }}
+      {%- if provider.enabled %}
+      {{ dialog_button("provider-" ~ provider.id ~ "-off", _("Turn off…"), "btn small") }}
+      {%- else %}
+      <form method="post" action="/settings/sign-in/providers/{{ provider.id }}/enabled" class="inline-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="enabled" value="1">
+        <button type="submit" class="btn small">{{ _("Turn on") }}</button>
+      </form>
+      {%- endif %}
+      {{ dialog_button("provider-" ~ provider.id ~ "-delete", _("Delete…"), "btn small") }}
+    </div>
+  </div>
+  {%- endfor %}
+</section>
+</div>
+
+{%- macro provider_fields(values, suffix, secret_set) -%}
+{{- field("name", _("Name#of a provider"), value=values.name, problems=problems, key="name" ~ suffix, required=true,
+          hint=_("The sign-in page shows it when several providers take one domain: Sign in with …"), autocomplete="off") }}
+{{- field("issuer", _("Issuer"), value=values.issuer, problems=problems, key="issuer" ~ suffix, required=true, spellcheck="false",
+          hint=_("The provider's address; its discovery is <issuer>/.well-known/openid-configuration.")) }}
+{#- An internal address (the owner, 3. 12.): ticked, its field shows (elements.css, without JavaScript too). #}
+{{- check_cards("use_internal", _("Internal address"), [("1", _("Reach the provider through an internal address"),
+                _("For a provider in the same network, such as Keycloak behind Traefik in one Kubernetes: Flowyard's own calls go there, http allowed; people's browsers still go to the issuer."))],
+                ["1"] if (values.internal_url or values.use_internal == "1") else [], problems=problems, label_hidden=true, key="use_internal" ~ suffix) }}
+{{- field("internal_url", _("Internal address"), value=values.internal_url, problems=problems, key="internal_url" ~ suffix, spellcheck="false",
+          autocomplete="off", hint=_("Such as http://keycloak.auth.svc:8080: the server and its port. Over http the client secret and the tokens travel unencrypted, and whoever can change what travels on that way can sign in here as anybody: use http only inside a network you trust.")) }}
+{{- field("client_id", _("Client ID"), value=values.client_id, problems=problems, key="client_id" ~ suffix, required=true, spellcheck="false") }}
+{{- field("client_secret", _("Client secret"), type="password", problems=problems, key="client_secret" ~ suffix, autocomplete="new-password",
+          hint=_("Stored. Leave it empty to keep it.") if secret_set else _("Not stored yet.")) }}
+{{- field("scopes", _("Scopes"), value=values.scopes, problems=problems, key="scopes" ~ suffix, spellcheck="false") }}
+{{- field("groups_claim", _("Groups claim"), value=values.groups_claim, problems=problems, key="groups_claim" ~ suffix, spellcheck="false") }}
+{{- textarea_field("allowed_domains", _("Allowed domains"), value=values.allowed_domains_text, problems=problems, key="allowed_domains" ~ suffix, rows=2,
+                   hint=_("A line each. A person whose verified email is of one of them gets an account, and the sign-in page sends people of these domains who have no account here to this provider.")) }}
+{{- textarea_field("required_groups", _("Required groups"), value=values.required_groups_text, problems=problems, key="required_groups" ~ suffix, rows=2,
+                   hint=_("A line each: values of the groups claim; with domains too, both must hold.")) }}
+{{- textarea_field("mappings", _("Mappings"), value=values.mappings_text, problems=problems, key="mappings" ~ suffix, rows=3,
+                   hint=_("A line each: a value of the groups claim → a group of Flowyard, or → admin.")) }}
+{{- check_cards("trust_email_without_verified", _("Email"), [("1", _("Trust the email without email_verified"),
+                _("Only for a provider that never sends email_verified, such as Entra ID: then anybody who can set that email there signs in here as that account."))],
+                ["1"] if values.trust_email_without_verified else [], problems=problems, label_hidden=true, key="trust_email_without_verified" ~ suffix) }}
+{%- endmacro %}
+
+{%- if s.local_enabled %}
+{% call dialog("local-off", _("Turn local sign-in off?"),
+               text=_n("{count} session ends: those of local accounts that are not admins.", s.local_sessions) ~ " " ~ _("The admins still sign in at /login?local=1.")) %}
+  <form method="post" action="/settings/sign-in/local" class="dialog-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="enabled" value="0">
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn danger">{{ _("Turn off") }}</button></div>
+  </form>
+{% endcall %}
+{%- endif %}
+{%- if ldap.enabled %}
+{% call dialog("ldap-off", _("Turn LDAP off?"), text=_n("{count} session of an account from the directory ends.", s.ldap_sessions) ~ " " ~ _("The accounts stay.")) %}
+  <form method="post" action="/settings/sign-in/ldap/enabled" class="dialog-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="enabled" value="0">
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn danger">{{ _("Turn off") }}</button></div>
+  </form>
+{% endcall %}
+{%- endif %}
+{%- set problems = problems_all %}
+{%- for provider in s.providers %}
+{%- set key = "provider-" ~ provider.id %}
+{%- set editing = open_form == key ~ "-edit" %}
+{%- set values = form if editing else provider %}
+{% call dialog(key ~ "-edit", _("Edit the provider “{name}”", name=slot), name=provider.name, size="wide", open=editing, closedby="closerequest") %}
+  {%- if provider.callback %}
+  {{ field("callback-" ~ provider.id, _("Callback address"), value=provider.callback, readonly=true,
+           hint=_("Give it to the provider as the redirect URI.")) }}
+  {%- endif %}
+  <form method="post" action="/settings/sign-in/providers/{{ provider.id }}" class="dialog-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- provider_fields(values, "-" ~ provider.id, provider.client_secret_set) }}
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn primary">{{ _("Save provider") }}</button></div>
+  </form>
+{% endcall %}
+{%- if provider.enabled %}
+{% call dialog(key ~ "-off", _("Turn “{name}” off?", name=slot), name=provider.name,
+               text=_n("{count} session of its accounts ends.", provider.sessions) ~ " " ~ _("The accounts stay.")) %}
+  <form method="post" action="/settings/sign-in/providers/{{ provider.id }}/enabled" class="dialog-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="enabled" value="0">
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn danger">{{ _("Turn off") }}</button></div>
+  </form>
+{% endcall %}
+{%- endif %}
+{% call dialog(key ~ "-delete", _("Delete the provider “{name}”?", name=slot), name=provider.name,
+               text=_n("{count} session of its accounts ends.", provider.sessions) ~ " " ~ _("The accounts stay; a provider with the same issuer finds them again.")) %}
+  <form method="post" action="/settings/sign-in/providers/{{ provider.id }}/delete" class="dialog-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn danger">{{ _("Delete provider") }}</button></div>
+  </form>
+{% endcall %}
+{%- endfor %}
+{%- set creating = open_form == "new-provider" %}
+{% call dialog("new-provider", _("New provider"), size="wide", open=creating, closedby="closerequest",
+               text=_("It starts turned off: turn it on once the provider knows the callback address shown after saving.")) %}
+  <form method="post" action="/settings/sign-in/providers" class="dialog-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- provider_fields(form if creating else {"scopes": "openid email profile", "groups_claim": "groups"}, "-new", false) }}
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn primary">{{ _("Create provider") }}</button></div>
+  </form>
+{% endcall %}

@@ -1,0 +1,32 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{%- extends "base.html" %}
+{% block title %}{{ _("Create the first account") }}{% endblock %}
+{% block content %}
+{%- from "_macros.html" import field, select_field %}
+<section class="card">
+  <h1>{{ _("Create the first account") }}</h1>
+  <p class="muted">{{ _("This instance has no account yet. The first account becomes its admin.") }}</p>
+  <div class="notice setup-database" data-setup-database>
+    <p>{{ _("Database: {database}. If this is not the database you chose, stop here and check the server.", database=database) }}</p>
+    {%- if may_choose_again %}
+    <form method="post" action="/setup/database" data-choose-again>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="btn small">{{ _("Choose another database") }}</button>
+    </form>
+    {%- endif %}
+  </div>
+  {% include "_problems.html" %}
+  <form method="post" action="/setup" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- select_field("language", _("Language"), ui_languages.items(), current_language(), problems=problems,
+                     hint=_("Everyone sees Flowyard in this language until they choose their own. You can change it later in the settings.")) }}
+    {{- field("name", _("Name"), value=values.name, problems=problems, required=true, maxlength=max_name_length,
+              autocomplete="name") }}
+    {{- field("email", _("Email"), type="email", value=values.email, problems=problems, required=true, maxlength=320,
+              autocomplete="username", spellcheck="false", autocapitalize="none") }}
+    {{- field("password", _("Password"), type="password", problems=problems, required=true,
+              minlength=min_password_length, autocomplete="new-password") }}
+    <div class="form-actions"><button type="submit" class="btn primary">{{ _("Create account") }}</button></div>
+  </form>
+</section>
+{% endblock %}

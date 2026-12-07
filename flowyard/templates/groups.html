@@ -1,0 +1,81 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- The page Groups (web/groups_page.py; plan 28d): the groups one is in, each with its number of members; a group
+    admin's Members… opens a window to add people and remove those they may. -#}
+{%- extends "base.html" %}
+{%- from "_macros.html" import dialog, dialog_button, select_field %}
+{%- from "_list_parts.html" import cancel %}
+{% block title %}{{ _("Groups") }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{{ _("Groups") }}</h1>
+    <p class="subtitle">{{ _("The groups you are in. A group admin adds people; an admin of the instance makes and changes groups in Settings.") }}</p>
+  </div>
+</div>
+{% include "_problems.html" %}
+{%- if cards %}
+<ul class="project-list" aria-label="{{ _('Groups') }}">
+  {%- for card in cards %}
+  {%- set group = card.group %}
+  <li class="project-row">
+    <div class="project-main">
+      <span class="project-name">{{ group.name }}</span>
+      {%- if group.description %}<p class="project-description">{{ group.description }}</p>{% endif %}
+    </div>
+    <span class="project-count">{{ _n("{count} member", group.member_count) }}</span>
+    {%- if group.i_manage %}
+    <span class="badge"><span class="badge-dot" aria-hidden="true"></span>{{ _("You manage it") }}</span>
+    <a class="btn small" data-group-members="{{ group.id }}" href="/groups?group={{ group.id }}#group-{{ group.id }}-members">{{ _("Members…") }}</a>
+    {%- endif %}
+    {%- if group.may_leave %}
+    <span data-group-leave="{{ group.id }}">{{ dialog_button("leave-group-" ~ group.id, _("Leave…"), "btn small") }}</span>
+    {%- endif %}
+  </li>
+  {%- endfor %}
+</ul>
+{%- else %}
+<p class="projects-none">{{ _("You are in no group yet.") }}</p>
+{%- endif %}
+{#- Leave a group (the owner, 3. 12.): asked first, as its roles in projects go with it. #}
+{%- for card in cards if card.group.may_leave %}
+{%- set group = card.group %}
+{% call dialog("leave-group-" ~ group.id, _("Leave “{name}”?", name=group.name),
+               text=_("The roles the group gives you in projects are no longer yours. A group admin or an admin can add you again.")) %}
+  <form method="post" action="/groups/{{ group.id }}/leave" class="dialog-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn danger">{{ _("Leave the group") }}</button></div>
+  </form>
+{% endcall %}
+{%- endfor %}
+{%- for card in cards if card.members is defined %}
+{%- set group = card.group %}
+{% call dialog("group-" ~ group.id ~ "-members", _("Members of “{name}”", name=group.name), size="wide",
+               open=true) %}  {#- ?group=<id> asks for it #}
+  {%- if card.members %}
+  <ul class="member-list" aria-label="{{ _('Members') }}">
+    {%- for row in card.members %}
+    <li class="member-row">
+      <span class="member-text"><span class="member-name">{{ row.member.name }}</span><span class="cell-sub">{{ row.member.email }}{% if row.member.group_admin %} · {{ _("Group admin") }}{% endif %}</span></span>
+      {%- if row.removable %}
+      <form method="post" action="/groups/{{ group.id }}/members/{{ row.member.id }}/remove">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="btn small" aria-label="{{ _('Remove {name} from the group', name=row.member.name) }}">{{ _("Remove") }}</button>
+      </form>
+      {%- endif %}
+    </li>
+    {%- endfor %}
+  </ul>
+  {%- endif %}
+  {%- if card.candidates %}
+  <form method="post" action="/groups/{{ group.id }}/members" class="member-add">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- select_field("user_id", _("Add a user"), card.candidates, problems=problems, key="user_id-" ~ group.id) }}
+    <button type="submit" class="btn">{{ _("Add member") }}</button>
+  </form>
+  {%- else %}
+  <p class="dialog-note">{{ _("Everybody is in this group already.") }}</p>
+  {%- endif %}
+  <div class="dialog-foot">{{ cancel(_("Close")) }}</div>
+{% endcall %}
+{%- endfor %}
+{% endblock %}

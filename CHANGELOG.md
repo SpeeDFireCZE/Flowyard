@@ -1,0 +1,48 @@
+# Changelog
+
+Notable changes, newest first.
+
+Versions: a new feature raises the minor version, an improvement of an existing one the patch version, also when it is big.
+
+## Unreleased
+
+## 1.0.0
+
+The first release of Flowyard: workflow automation you host yourself, with everything included and nothing behind a
+paid plan. Build workflows on a canvas, run them on a schedule, a webhook, a form or an email, and keep UAT apart from
+production.
+
+### ✨ Features
+
+- Build workflows in a visual editor with packages, copy and paste and Undo
+- Leave a workflow unsaved and find your changes as you left them
+- Name each saved version and note what changed, offered from the changes
+- Export a workflow as a file and import it under a name of your choice
+- Run them by hand, on a schedule, a webhook, a web form or an email
+- Keep UAT and production apart, each with its own version and switch
+- Watch runs step by step, retry an item, pin data, run to one step
+- Use 58 steps: HTTP, data, files, databases, FTP, SSH, SMB, email and AI
+- Send notifications by email, Telegram, Discord and ntfy
+- Make your own steps in a guided maker, or have an AI write them
+- Keep credentials encrypted, or in Infisical, HashiCorp Vault, AWS or Azure
+- Share projects and workflows with roles for people and groups
+- Sign in locally, through LDAP or OpenID Connect single sign-on
+- Use the API with read-only keys limited to chosen projects
+- See insights: runs, failures and the time each workflow saves
+- Choose SQLite or PostgreSQL, and move between them with the data
+- Back up the database on a schedule and restore it in Settings
+- Update and restart Flowyard from Settings → Updates
+- Pick a dark or light Aurora look on any screen size
+- Turn animations on or off and calm the background in My account
+- Run it from the image on Docker Hub, for amd64 and arm64
+
+### 📚 Documentation
+
+- Describe installing, every setting and failed starts in the `README`
+- Describe contributing and releases in `CONTRIBUTING.md`
+
+### 🌍 Translations
+
+- Add the interface in English and Czech
+
+**Full Changelog**: https://github.com/SpeeDFireCZE/Flowyard/commits/1.0.0

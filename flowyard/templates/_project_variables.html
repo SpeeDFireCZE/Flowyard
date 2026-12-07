@@ -1,0 +1,77 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- The dialog Variables of a project's page (project.html; plan 36, flowyard/variables.py): every member reads the
+    variables with their values, comment and origin; who may change one (an editor or owner of the project, or the
+    person who made it) gets its form under Edit, with Delete; an editor and up gets New variable. A refused form
+    comes back open with what was typed and its problems (typed_variable.form: "new" or the variable's id). Each
+    form carries the list's address (next), as the page's other forms. -#}
+{%- from "_macros.html" import dialog, field, select_field, textarea_field %}
+{%- from "_list_parts.html" import cancel %}
+{%- macro shown(kind, value) -%}{% if value is none %}–{% elif kind == "text" %}{{ value }}{% else %}{{ value|tojson }}{% endif %}{%- endmacro %}
+{%- macro typed_text(kind, value) -%}{% if value is none %}{% elif kind == "text" %}{{ value }}{% else %}{{ value|tojson }}{% endif %}{%- endmacro %}
+{%- macro variable_form(action, key, values, mine) -%}
+<form method="post" action="{{ action }}" class="form variable-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="next" value="{{ here }}" data-list-next>
+  {%- set seen = problems if mine else None %}
+  {{- field("variable_name", _("Name"), value=values.name, problems=seen, key="variable_name-" ~ key,
+            hint=_("Letters, digits and _, as the steps name it.")) }}
+  {{- select_field("variable_type", _("Type"), variable_types, value=values.type, problems=seen,
+                   key="variable_type-" ~ key) }}
+  {#- a text of more lines keeps its lines (review of plans 34-36, I6) #}
+  {{- textarea_field("variable_production", _("Value in production"), value=values.production, problems=seen,
+                     key="variable_production-" ~ key, rows=2) }}
+  <label class="check-line"><input type="checkbox" name="variable_uat_same" value="1"{% if values.uat_same %} checked{% endif %}> <span>{{ _("UAT uses the same value") }}</span></label>
+  {{- textarea_field("variable_uat", _("Value in UAT"), value=values.uat, problems=seen, key="variable_uat-" ~ key,
+                     rows=2, hint=_("Used only when UAT has its own value.")) }}
+  {{- textarea_field("variable_comment", _("Comment"), value=values.comment, problems=seen, key="variable_comment-" ~ key,
+                     hint=_("Where it comes from and what it is for; at most 500 characters.")) }}
+  <div class="form-actions"><button type="submit" class="btn primary">{{ _("Save variable") }}</button></div>
+</form>
+{%- endmacro %}
+{% call dialog("variables", _("Variables"), size="wide", open=open_form == "variables", closedby="closerequest",
+               text=_("Values the workflows of this project read and write with the steps Read variables and Write variable. Passwords and tokens belong in credentials.")) %}
+  {%- set typed = typed_variable %}
+  {%- if variables %}
+  <ul class="variable-list">
+    {%- for one in variables %}
+    <li class="variable-row" data-variable="{{ one.id }}">
+      <div class="variable-head"><code>{{ one.name }}</code> <span class="hint">{{ dict(variable_types)[one.type] }}</span></div>
+      <dl class="facts">
+        <div><dt>{{ _("Production") }}</dt><dd>{{ shown(one.type, one.production) }}</dd></div>
+        <div><dt>{{ _("UAT") }}</dt><dd>{% if one.uat_same %}{{ _("The same") }}{% else %}{{ shown(one.type, one.uat) }}{% endif %}</dd></div>
+        {%- if one.comment %}<div><dt>{{ _("Comment") }}</dt><dd>{{ one.comment }}</dd></div>{% endif %}
+        <div><dt>{{ _("Made by") }}</dt><dd>{{ one.created_by_workflow_name or one.created_by_name or "–" }}</dd></div>
+      </dl>
+      {%- if one.may_change %}
+      {%- set mine = typed.form == one.id|string %}
+      <details class="variable-edit"{% if mine %} open{% endif %}>
+        <summary>{{ _("Edit") }}</summary>
+        {{ variable_form("/projects/" ~ project.id ~ "/variables/" ~ one.id, one.id,
+                         typed if mine else {"name": one.name, "type": one.type,
+                                             "production": typed_text(one.type, one.production),
+                                             "uat_same": one.uat_same, "uat": typed_text(one.type, one.uat),
+                                             "comment": one.comment}, mine) }}
+        <form method="post" action="/projects/{{ project.id }}/variables/{{ one.id }}/delete" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="next" value="{{ here }}" data-list-next>
+          <button type="submit" class="btn danger small">{{ _("Delete variable") }}</button>
+        </form>
+      </details>
+      {%- endif %}
+    </li>
+    {%- endfor %}
+  </ul>
+  {%- else %}
+  <p class="hint">{{ _("No variables yet.") }}</p>
+  {%- endif %}
+  {%- if may_edit %}
+  {%- set mine = typed.form == "new" %}
+  <details class="variable-new"{% if mine %} open{% endif %}>
+    <summary>{{ _("New variable") }}</summary>
+    {{ variable_form("/projects/" ~ project.id ~ "/variables", "new",
+                     typed if mine else {"name": "", "type": "text", "production": "", "uat_same": true, "uat": "",
+                                         "comment": ""}, mine) }}
+  </details>
+  {%- endif %}
+  <div class="dialog-foot">{{ cancel(_("Close")) }}</div>
+{% endcall %}

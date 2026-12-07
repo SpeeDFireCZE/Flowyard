@@ -1,0 +1,110 @@
+{
+  "about": "A turned-off connection carries nothing: the step behind it is skipped.",
+  "definition": {
+    "engine_version": 1,
+    "nodes": [
+      {
+        "id": "m",
+        "name": "Start",
+        "type": "manualTrigger",
+        "type_version": 1,
+        "position": [
+          0,
+          0
+        ],
+        "params": {},
+        "credentials": {},
+        "settings": {}
+      },
+      {
+        "id": "a",
+        "name": "A",
+        "type": "set",
+        "type_version": 1,
+        "position": [
+          200,
+          0
+        ],
+        "params": {
+          "fields": [
+            {
+              "name": "x",
+              "value": "1"
+            }
+          ]
+        },
+        "credentials": {},
+        "settings": {}
+      },
+      {
+        "id": "b",
+        "name": "B",
+        "type": "set",
+        "type_version": 1,
+        "position": [
+          200,
+          200
+        ],
+        "params": {
+          "fields": [
+            {
+              "name": "x",
+              "value": "2"
+            }
+          ]
+        },
+        "credentials": {},
+        "settings": {}
+      }
+    ],
+    "edges": [
+      {
+        "from": "m",
+        "output": "main",
+        "to": "a",
+        "input": "main"
+      },
+      {
+        "from": "m",
+        "output": "main",
+        "to": "b",
+        "input": "main",
+        "disabled": true
+      }
+    ],
+    "settings": {}
+  },
+  "start": "m",
+  "first_items": [
+    {
+      "json": {}
+    }
+  ],
+  "status": "success",
+  "steps": {
+    "Start": {
+      "status": "success",
+      "outputs": {
+        "main": [
+          {}
+        ]
+      }
+    },
+    "A": {
+      "status": "success",
+      "outputs": {
+        "main": [
+          {
+            "x": "1"
+          }
+        ]
+      }
+    },
+    "B": {
+      "status": "skipped",
+      "outputs": {
+        "main": []
+      }
+    }
+  }
+}

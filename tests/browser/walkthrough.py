@@ -1,0 +1,6036 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Walk through Flowyard in headless Chromium: setup, sign-in and languages, then every page in
+both themes at 1440 and 520 px, the phone menu, the toast, the place kept after a save and the
+pages without JavaScript. Then the overview and the projects: an owner creates a team project
+and two workflows, filters them (the search in place and without JavaScript, the project, the
+tag), moves, duplicates and deletes through the rows' menus and dialogs, opens one, and the
+overview, the projects, a project and a workflow are checked with each of their dialogs in both
+themes at both widths.
+
+Then users, groups, the members of a project and API keys: the owner adds people and a group,
+gives the group the editor's role and a person the viewer's in the team project (Members), makes
+a service key that reads only the workflows and a key of her own (each shown once: not after a
+reload, nor through its address again, nor on the way back), uses both from a script (httpx, as
+curl would) and finds the requests in the usage log, sets a person's password and deletes another
+who alone owns a team project, which she takes over. Settings (Users, Groups, API), My account
+and Members with their dialogs are checked in both themes at both widths, and without JavaScript
+through the dialogs' addresses. The viewer signs in in a browser of their own and finds no
+action to change anything; disabled, their session ends; enabled again without JavaScript.
+
+After the first steps every page is checked in Czech (the longer language): the theme, no
+horizontal overflow (nothing sticking out of the content or of an open dialog either), the fonts
+loaded, a focus ring on every element Tab reaches, no CSP violation and no console error.
+Screenshots are NN-<page>-<theme>-<width>.png, the theme being the one the page shows (the
+sign-in page is always dark). Run through tests/browser/run_live.sh (it starts and stops the
+server)."""
+import json
+import os
+import re
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import httpx
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(1, str(Path(__file__).resolve().parents[2]))  # flowyard, to write a found release (a_new_release)
+from cdp import Browser  # noqa: E402
+
+base, out = sys.argv[1], Path(sys.argv[2])
+out.mkdir(parents=True, exist_ok=True)
+results = []
+EMAIL, PASSWORD = "owner@example.com", "owner-password-1"
+WIDE, PHONE, HEIGHT = 1440, 520, 900
+# On a phone: the menu button (a checkbox and its label) has opened the panel below the top row.
+MENU_OPEN = "getComputedStyle(document.querySelector('.sidebar-body')).display !== 'none'"
+
+# The theme, the overflow and the fonts of the page (after the fonts are loaded or failed).
+PAGE_STATE = """(async function () {
+  await document.fonts.ready;
+  const ui = [...document.fonts].filter(f => f.family.replace(/"/g, '') === 'Outfit');
+  return {theme: document.documentElement.dataset.theme, lang: document.documentElement.lang,
+          overflow: document.documentElement.scrollWidth - innerWidth,
+          failed: [...document.fonts].filter(f => f.status === 'error').map(f => f.family),
+          ui: ui.length > 0 && ui.every(f => f.status === 'loaded')};
+})()"""
+
+# What sticks out sideways, of the open dialog (the page behind it is inert) or else of <main>:
+# the box out of the window, an element out of the box, or text wider than its own box (unless
+# the box clips it on purpose, as an ellipsis does). Screen-reader-only texts are left out.
+STICKING_OUT = """(function () {
+  const box = document.querySelector('dialog[open]') || document.querySelector('main');
+  if (!box) return [];
+  const name = e => e.tagName.toLowerCase() + (e.id ? '#' + e.id : '')
+    + (typeof e.className === 'string' && e.className.trim() ? '.' + e.className.trim().split(/\\s+/).join('.') : '');
+  const r = box.getBoundingClientRect(), out = [];
+  if (r.left < -0.5 || r.right > innerWidth + 0.5) out.push(name(box) + ' outside the window');
+  // Inside a box with a scrollbar of its own (the log), or the editor's canvas, which pans and clips
+  // its steps, wide content is meant: the box itself is checked.
+  const scrolled = e => {
+    for (let p = e.parentElement; p && p !== box; p = p.parentElement)
+      if (['auto', 'scroll'].includes(getComputedStyle(p).overflowX) || p.classList.contains('vue-flow')) return true;
+    return false;
+  };
+  // The canvas library's texts for screen readers, hidden like .sr-only.
+  const unseen = e => e.closest('.sr-only') || e.matches('[id^="vue-flow__aria"], [id^="vue-flow__node-desc"], [id^="vue-flow__edge-desc"]');
+  for (const e of box.querySelectorAll('*')) {
+    const b = e.getBoundingClientRect();
+    if (unseen(e) || b.width === 0 || b.height === 0 || scrolled(e)) continue;
+    if (b.left < r.left - 0.5 || b.right > r.right + 0.5) {
+      out.push(name(e) + ' outside ' + name(box));
+      continue;
+    }
+    const s = getComputedStyle(e), own = [...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim());
+    if (own && s.display !== 'inline' && s.overflowX === 'visible' && e.scrollWidth > e.clientWidth + 1)
+      out.push(name(e) + ' text wider than its box');
+  }
+  return out.slice(0, 6);
+})()"""
+
+# The element Tab reached and whether it shows a ring: a radio button's ring is drawn round its
+# card, the phone menu checkbox's round its label (app.css).
+FOCUS_RING = """(function (walk) {
+  const e = document.activeElement;
+  if (!e || e === document.body || e === document.documentElement) return {end: true};
+  if (e.__walk === walk) return {end: true};
+  e.__walk = walk;
+  let shown = e;
+  if (e.matches('.radio-card input')) shown = e.closest('.radio-card');
+  else if (e.matches('.nav-toggle')) shown = e.nextElementSibling;
+  const s = getComputedStyle(shown), r = shown.getBoundingClientRect();
+  const name = e.tagName.toLowerCase() + (e.className ? '.' + String(e.className).split(' ')[0] : '')
+    + (e.name ? '[' + e.name + (e.type === 'password' ? '' : '=' + e.value) + ']' : '') + ' "' + (e.textContent || '').trim().slice(0, 30) + '"';
+  return {end: false, name: name,
+          ring: s.outlineStyle !== 'none' && parseFloat(s.outlineWidth) >= 2 && r.width > 0 && r.height > 0};
+})"""
+
+# Where the toast is and whether it is seen: in the window, opaque, and the topmost thing at its
+# own centre (nothing covers it); whether it floats, stands clear above the heading, and what its
+# live region (the element after it) says to a screen reader.
+TOAST_STATE = """(function () {
+  const t = document.querySelector('[data-toast]');
+  if (!t) return null;
+  const r = t.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+  const h = document.querySelector('main h1'), region = t.nextElementSibling;
+  return {text: t.textContent.trim(), floating: getComputedStyle(t).position === 'fixed',
+          close: !t.querySelector('[data-toast-close]').hidden,
+          announced: region && region.hasAttribute('data-toast-announce') ? region.textContent : null,
+          above_heading: !!h && r.bottom <= h.getBoundingClientRect().top,
+          seen: r.width > 0 && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight
+                && getComputedStyle(t).opacity === '1' && !!hit && t.contains(hit)};
+})()"""
+# The toast is there and app.js has filled its live region.
+TOAST_ANNOUNCED = ("document.querySelector('[data-toast]') "
+                   "&& document.querySelector('[data-toast-announce]').textContent !== ''")
+THEME_SWITCH = ".sidebar-foot form[action='/account/theme'] button"
+# The toast has come in (app.js: a short animation from transparent).
+TOAST_STILL = "document.querySelector('[data-toast]').getAnimations().length === 0"
+
+
+def check(condition, label, detail=""):
+    results.append((f"{len(results) + 1} {label}", bool(condition), "" if condition else detail))
+
+
+def fill(b, selector, value):
+    b.js(f"document.querySelector({json.dumps(selector)}).value = {json.dumps(value)}")
+
+
+def text(b):
+    return b.js("document.body.innerText")
+
+
+def press(b, selector):
+    """Click an element after scrolling it into the window (the mouse only reaches what is seen)."""
+    if not b.js(f"!!document.querySelector({json.dumps(selector)})"):
+        raise RuntimeError(f"nothing to press: {selector}")
+    b.js(f"document.querySelector({json.dumps(selector)}).scrollIntoView({{block: 'center'}})")
+    b.click(selector)
+
+
+def save_to(b, target, title=None):
+    """Save from the editor's one Save button: it drops down to UAT and production (plan 17, Task 1); a save asks for
+    the version's name and notes (the owner, 7. 12.), here as offered unless `title`."""
+    press(b, "[data-save-menu]")
+    loaded(b, f"!!document.querySelector('[data-save={target}]')")
+    press(b, f"[data-save={target}]")
+    loaded(b, "!!document.querySelector('[data-save-dialog][open]')")
+    if title is not None:
+        b.js(f"(() => {{ const e = document.querySelector('[data-save-title]'); e.value = {json.dumps(title)};"
+             " e.dispatchEvent(new Event('input')); })()")
+    press(b, "[data-save-confirm]")
+
+
+def open_step(b, selector):
+    """Open a step's window in the editor: a click shows the bar over the step, Edit opens it (plan 19). A click
+    while the canvas still moves into view (a busy machine) can miss: then it clicks again, three times at most."""
+    for _attempt in range(3):
+        b.click(selector)
+        if until(b, "!!document.querySelector('[data-step-edit]')", timeout=3):
+            break
+    loaded(b, "!!document.querySelector('[data-step-edit]')")
+    press(b, "[data-step-edit]")
+
+
+def loaded(b, condition="true"):
+    b.wait_for(f"document.readyState === 'complete' && ({condition})")
+
+
+def expected(entry):
+    """A wrong password answers 401, the refused forms of My account and a service key without an
+    area 422; Chromium logs them as network errors."""
+    return ("401" in entry and entry.endswith("/login")) or \
+        ("422" in entry and entry.endswith(("/account/password", "/account/language", "/settings/api/keys"))) or \
+        ("409" in entry and entry.endswith("/save")) or \
+        ("422" in entry and entry.endswith("/api/v1/credentials")) or \
+        ("422" in entry and entry.endswith("/runs") and "/api/v1/workflows/" in entry) or \
+        ("410" in entry and "/password/set?token=" in entry) or \
+        (("422" in entry or "401" in entry) and "/form/" in entry) or \
+        ("422" in entry and entry.endswith("/settings/database/test"))
+    # 422 of /form/…: a refused send shown with its problems; 401 of /form/…: a form's sign-in (plan 29)
+    # 422 of /settings/database/test: a target refused in words (plan 48)
+    # 410 of /password/set: a link that no longer works, said on its page (3. 12.)
+    # 422 of /api/v1/workflows/…/runs: Run refused on the workflow's page, said in its window (plan 28b)
+    # 409: the editor's save that met a newer version (E6); 422 of /api/v1/credentials: a name left empty in the
+    # editor's window of a new credential (plan 25)
+
+
+class Errors:
+    """CSP violations, JS exceptions and console errors since the last look, for each browser (the
+    owner's and the viewer's). A violation is also a console error ([security]), so it is seen
+    without scripts too, when the CSP watcher cannot run."""
+
+    def __init__(self):
+        self.seen = {}  # id of the browser: (console errors, exceptions) looked at already
+        self.all = []
+
+    def fresh(self, b):
+        console, exceptions = self.seen.get(id(b), (0, 0))
+        found = [f"CSP {v}" for v in b.csp_violations()]  # this document's, while scripts run
+        found += [e for e in b.console_errors[console:] if not expected(e)]
+        found += [f"exception {e}" for e in b.exceptions[exceptions:]]
+        self.seen[id(b)] = (len(b.console_errors), len(b.exceptions))
+        self.all += found
+        return found
+
+
+errors = Errors()
+shots = iter(range(7, 1000))  # 01-06 are the first walk-through's
+walks = iter(range(1, 10000))
+
+
+def shoot(b, name):
+    """The whole page: the window is made as tall as the page for the shot, so the side panel
+    (100vh, sticky) reaches the bottom as it does while scrolling."""
+    width, height = b.js("innerWidth"), b.js("document.documentElement.scrollHeight")
+    if height > HEIGHT:
+        b.viewport(width, height)
+    b.screenshot(str(out / f"{next(shots):02d}-{name}.png"))
+    if height > HEIGHT:
+        b.viewport(width, HEIGHT)
+
+
+def focus_gaps(b, presses=40):
+    """Tab through the page from where the focus is: the elements without a visible ring."""
+    walk, gaps = next(walks), []
+    for _ in range(presses):
+        b.tab()
+        state = b.js(f"({FOCUS_RING})({walk})")
+        if state["end"]:
+            break
+        if not state["ring"]:
+            gaps.append(state["name"])
+    return gaps
+
+
+def look(b, label, name, theme, width):
+    """Check the page in the window and take its screenshot NN-<name>-<theme>-<width>.png."""
+    state = b.js(PAGE_STATE)
+    shoot(b, f"{name}-{theme}-{width}")
+    problems = [] if state["theme"] == theme else [f"theme {state['theme']}"]
+    problems += [] if state["lang"] == "cs" else [f"language {state['lang']}"]
+    problems += [f"{state['overflow']} px wider than the window"] if state["overflow"] > 0 else []
+    problems += [f"sticks out: {what}" for what in b.js(STICKING_OUT)]
+    problems += [f"font failed: {f}" for f in state["failed"]] + ([] if state["ui"] else ["Outfit not loaded"])
+    problems += [f"no focus ring: {g}" for g in focus_gaps(b)]
+    problems += errors.fresh(b)
+    check(not problems, f"{label} ({theme}, {width} px)", "; ".join(problems))
+
+
+def sign_in(b, email=EMAIL, password=PASSWORD, page="location.pathname === '/'"):
+    """One step, or two while a provider of single sign-on is on (the name first; plan 15)."""
+    fill(b, "input[name=email]", email)
+    if not b.js("!!document.querySelector('input[name=password]')"):
+        press(b, "form[action='/login'] button")
+        loaded(b, "!!document.querySelector('input[name=password]')")
+    fill(b, "input[name=password]", password)
+    press(b, "form[action='/login'] button")
+    loaded(b, page)
+
+
+def open_menu(b):
+    if not b.js(MENU_OPEN):
+        press(b, ".menu-button")
+    b.wait_for(MENU_OPEN)
+
+
+def sign_out(b, width):
+    if width == PHONE:
+        open_menu(b)
+    press(b, "form[action='/logout'] button")
+    loaded(b, "location.pathname === '/login'")
+
+
+def choose_the_database(b):
+    """Plan 27: with no database chosen (run_live.sh without a database URL) every address asks for it; a PostgreSQL
+    on a port nobody listens on is refused with what to do (the password never written back), SQLite is saved, and
+    the setup of the first account follows. With FLOWYARD_DATABASE_URL set nothing is asked."""
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + "/workflows/1")
+    loaded(b)
+    if not b.js("!!document.querySelector('[data-choice-save]')"):
+        check(bool(os.environ.get("FLOWYARD_DATABASE_URL")),
+              "a database set by FLOWYARD_DATABASE_URL is never asked for (plan 27)", text(b)[:200])
+        return
+    waiting = b.js("(async () => (await (await fetch('/healthz')).json()).status)()")
+    shown = [b.js("!!document.querySelector('.choose-database-postgres').offsetParent")]  # hidden with SQLite (3. 12.)
+    press(b, "[data-choice-kind=postgresql]")
+    shown.append(b.js("!!document.querySelector('.choose-database-postgres').offsetParent"))
+    check(shown == [False, True], "PostgreSQL's fields show only once PostgreSQL is chosen (the owner, 3. 12.)",
+          json.dumps(shown))
+    fill(b, "#choice-host", "127.0.0.1")
+    fill(b, "#choice-port", "1")
+    fill(b, "#choice-database", "flowyard")
+    fill(b, "#choice-user", "flowyard")
+    fill(b, "#choice-password", "typed-pw-1")
+    press(b, "[data-choice-test]")
+    loaded(b, "!!document.querySelector('[data-choice-problem]')")
+    refused = b.js("""[document.querySelector('[data-choice-problem]').textContent.trim().length > 0,
+      document.querySelector('#choice-password').value, document.querySelector('#choice-host').value,
+      document.querySelector('[data-choice-kind=postgresql]').checked,
+      !document.documentElement.outerHTML.includes('typed-pw-1')]""")
+    _both_themes_and_a_phone(b, "choose-the-database")
+    b.phone(390, 844)
+    phone = b.js("""(() => { const save = document.querySelector('[data-choice-save]').getBoundingClientRect();
+      return [document.documentElement.scrollWidth <= innerWidth, save.right <= innerWidth]; })()""")
+    b.desktop(WIDE, HEIGHT)
+    check(waiting == "choose_database" and refused == [True, "", "127.0.0.1", True, True] and phone == [True, True],
+          "every address asks for the database first; a PostgreSQL that does not answer is refused with what to do, "
+          "the password never written back, the page whole on a phone (plan 27)", json.dumps([waiting, refused, phone]))
+    press(b, "[data-choice-kind=sqlite]")
+    press(b, "[data-choice-save]")
+    loaded(b, "!!document.querySelector('[data-choice-starting]') || location.pathname === '/setup'")
+    started = until(b, "location.pathname === '/setup' && !!document.querySelector(\"form[action='/setup']\")", timeout=40)
+    check(started, "Save chooses SQLite, Flowyard starts and opens the setup of the first account (plan 27)",
+          b.js("location.pathname"))
+
+
+def foundation(b):
+    """Setup, sign-in and the languages (the first walk-through), in a browser that asks for Czech:
+    English is the default until somebody chooses Czech, whatever the browser asks for."""
+    b.command("Network.setExtraHTTPHeaders", headers={"Accept-Language": "cs-CZ,cs;q=0.9"})
+    b.goto(base + "/")
+    b.wait_for("location.pathname === '/setup'")
+    check(b.js("document.querySelector('h1').textContent") == "Create the first account"
+          and b.js("document.querySelector('select[name=language]').value") == "en",
+          "setup page in English with English preselected, though the browser asks for Czech")
+    b.screenshot(str(out / "01-setup.png"))
+    fill(b, "input[name=name]", "Olivia Owner")
+    fill(b, "input[name=email]", "Owner@Example.com")
+    fill(b, "input[name=password]", PASSWORD)
+    b.click("form[action='/setup'] button")
+    loaded(b, "location.pathname === '/'")
+    check(b.js("document.querySelector('h1').textContent.trim()") == "Overview"
+          and "There is no workflow yet." in text(b), "signed in right after setup, on the empty overview")
+    b.screenshot(str(out / "02-overview-en.png"))
+
+    b.goto(base + "/account")
+    press(b, "input[name=language][value=cs]")
+    press(b, "form[action='/account/language'] button")
+    loaded(b, "document.querySelector('[data-toast]') && document.documentElement.lang === 'cs'")
+    check(b.js("document.documentElement.lang") == "cs" and "Můj účet" in text(b), "own language Czech")
+    b.screenshot(str(out / "03-account-cs.png"))
+    press(b, "input[name=language][value='']")
+    b.js("window.walkedBefore = true")
+    press(b, "form[action='/account/language'] button")
+    loaded(b, "!window.walkedBefore && document.querySelector('[data-toast]')")
+    check(b.js("document.documentElement.lang") == "en" and "Same as the instance (English)" in text(b),
+          "back to the instance default (English), though the browser asks for Czech", b.js("document.documentElement.lang"))
+
+    b.goto(base + "/settings")
+    press(b, "input[name=default_language][value=cs]")
+    press(b, "form[action='/settings/interface'] button")
+    loaded(b, "document.querySelector('[data-toast]')")
+    check(b.js("document.documentElement.lang") == "cs" and "Výchozí jazyk" in text(b), "instance default Czech")
+    b.screenshot(str(out / "04-settings-cs.png"))
+
+    b.click("form[action='/logout'] button")
+    loaded(b, "location.pathname === '/login'")
+    check(b.js("document.querySelector('h1').textContent") == "Přihlásit se", "sign-in page in Czech")
+    fill(b, "input[name=email]", EMAIL)
+    fill(b, "input[name=password]", "wrong-password")
+    b.click("form[action='/login'] button")
+    loaded(b, "document.querySelector('.problems')")
+    check("Nesprávný e-mail nebo heslo." in text(b), "wrong password message in Czech")
+    b.screenshot(str(out / "05-login-error-cs.png"))
+    sign_in(b)
+    check(b.js("document.querySelector('h1').textContent.trim()") == "Přehled"
+          and "Zatím tu není žádné workflow." in text(b), "signed in again, the overview in Czech")
+    b.screenshot(str(out / "06-overview-cs.png"))
+    errors.fresh(b)  # the first walk-through has its own checks at the end
+
+
+def every_page(b, theme, width):
+    """The overview, My account, Settings, on a phone the open menu, then sign-in after signing out."""
+    b.viewport(width, HEIGHT)
+    for path, name, label in (("/", "overview", "the overview"), ("/account", "account", "My account"),
+                              ("/settings", "settings", "Settings")):
+        b.goto(base + path)
+        look(b, label, name, theme, width)
+        if name == "settings" and width == PHONE:
+            go = b.js("(function () { const e = document.querySelector('.tabs-select button[type=submit]');"
+                      " const r = e && e.getBoundingClientRect(); return !!r && r.width > 0 && r.height > 0; })()")
+            check(go, f"the section select has its Go button with JavaScript too ({theme}, {width} px)")
+    if width == PHONE:
+        b.goto(base + "/")
+        open_menu(b)
+        foot = b.js("[...document.querySelectorAll('.sidebar-foot button, .account-button')]"
+                    ".every(e => { const r = e.getBoundingClientRect(); return r.height > 0 && r.bottom <= innerHeight; })")
+        check(foot, f"the menu button opens the menu with its foot ({theme}, {width} px)")
+        look(b, "the open menu", "menu", theme, width)
+    sign_out(b, width)
+    look(b, f"sign-in page after signing out of the {theme} theme", "login", "dark", width)  # always dark
+    sign_in(b)
+
+
+def switch_to_light(b):
+    """The switch at the foot of the side panel changes the theme and comes back to the page."""
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + "/")
+    label = b.js(f"document.querySelector({json.dumps(THEME_SWITCH)}).textContent.trim()")
+    press(b, THEME_SWITCH)
+    loaded(b, "document.documentElement.dataset.theme === 'light'")
+    check(b.js("location.pathname") == "/" and label == "Přepnout na světlý vzhled",
+          "the panel's switch turns the theme light on the same page", label)
+    errors.fresh(b)
+
+
+def switch_after_a_refused_form(b):
+    """A refused form (a wrong current password) draws My account at the form's POST address; the
+    panel's switch there comes back to My account, not to an error page. Then light again."""
+    b.goto(base + "/account")
+    fill(b, "input[name=current_password]", "not-the-password")
+    fill(b, "input[name=new_password]", "brand-new-password-1")
+    press(b, "form[action='/account/password'] button")
+    loaded(b, "location.pathname === '/account/password' && document.querySelector('.problems')")
+    press(b, THEME_SWITCH)
+    loaded(b, "document.documentElement.dataset.theme === 'dark'")
+    heading = b.js("document.querySelector('h1').textContent.trim()")
+    check(b.js("location.pathname") == "/account" and heading == "Můj účet",
+          "after a refused form the panel's switch comes back to My account", heading)
+    press(b, THEME_SWITCH)
+    loaded(b, "document.documentElement.dataset.theme === 'light'")
+    errors.fresh(b)
+
+
+def focus_of(b, element_id):
+    """Whether the focus comes to the element `element_id` within 3 s."""
+    try:
+        b.wait_for(f"document.activeElement && document.activeElement.id === {json.dumps(element_id)}", timeout=3)
+        return True
+    except TimeoutError:
+        return False
+
+
+def links_move_the_focus(b):
+    """The skip link hands the focus to the content, and the summary's link of a refused choice of
+    cards (a language Flowyard does not have, as a tampered form sends it) to the group of cards."""
+    b.goto(base + "/account")
+    b.js("document.querySelector('.skip-link').click()")
+    check(focus_of(b, "content"), "the skip link hands the focus to the content",
+          b.js("document.activeElement.id || document.activeElement.tagName"))
+    b.js("document.querySelector('input[name=language][value=cs]').value = 'xx'")
+    press(b, "input[name=language][value=xx]")
+    press(b, "form[action='/account/language'] button")
+    loaded(b, "location.pathname === '/account/language' && document.querySelector('.problems a')")
+    press(b, ".problems a[href='#field-language']")
+    check(focus_of(b, "field-language"), "the summary's link moves the focus to the group of cards",
+          b.js("document.activeElement.id || document.activeElement.tagName"))
+    errors.fresh(b)
+
+
+def the_toast_leaves_the_focus_free(b):
+    """WCAG 2.4.11 (left from the look review): a success toast goes when the focus lands on a
+    control under it, instead of covering it for up to 6 s."""
+    b.viewport(WIDE, 420)  # short, so a control of the page can be scrolled under the toast
+    try:
+        b.goto(base + "/account")
+        press(b, "form[action='/account/language'] button")
+        loaded(b, TOAST_ANNOUNCED)
+        b.wait_for(TOAST_STILL)
+        # A control below the toast that it would cover once scrolled up (also across: the toast
+        # is centred over the content), measured again after the scroll.
+        under = b.js("""(() => {
+          const box = () => document.querySelector('[data-toast]').getBoundingClientRect();
+          const toast = box();
+          const control = [...document.querySelectorAll('main input, main select, main button')]
+            .find(e => { const r = e.getBoundingClientRect();
+                         return e.offsetParent && r.top > toast.bottom && r.left < toast.right && r.right > toast.left; });
+          window.scrollBy(0, control.getBoundingClientRect().top - toast.top - 4);
+          const place = control.getBoundingClientRect(), now = box();
+          control.focus({preventScroll: true});
+          return place.top < now.bottom && place.bottom > now.top && place.left < now.right && place.right > now.left;
+        })()""")
+        gone = until(b, "!document.querySelector('[data-toast]') || "
+                        "document.querySelector('[data-toast]').classList.contains('is-leaving')", timeout=2)
+    finally:
+        b.viewport(WIDE, HEIGHT)
+    check(under and gone, "a success toast goes when the focus lands on a control under it (WCAG 2.4.11)",
+          json.dumps([under, gone]))
+    errors.fresh(b)
+
+
+def toast_with_js(b, theme):
+    """After saving the language the toast floats under the top row, nothing covers it, and its
+    live region says it. The address forgets ?saved=, so a reload shows no toast; the cross
+    closes it and hands the focus to the content."""
+    b.goto(base + "/account")
+    press(b, "form[action='/account/language'] button")
+    loaded(b, TOAST_ANNOUNCED)
+    b.wait_for(TOAST_STILL)
+    toast = b.js(TOAST_STATE)
+    shoot(b, f"toast-{theme}-{PHONE}")
+    check(toast and toast["seen"] and toast["floating"] and toast["close"] and toast["text"] == "Jazyk uložen."
+          and toast["announced"] == "Jazyk uložen.",
+          f"the toast after saving the language is seen and announced ({theme}, {PHONE} px)", json.dumps(toast))
+    check(b.js("location.pathname + location.search") == "/account", "the address forgets ?saved= after the toast",
+          b.js("location.href"))
+    press(b, "[data-toast-close]")
+    b.wait_for("!document.querySelector('[data-toast]') && !document.querySelector('[data-toast-announce]')")
+    check(b.js("document.activeElement.id") == "content", "closing the toast hands the focus to the content",
+          b.js("document.activeElement.tagName"))
+    b.js("window.walkedBefore = true")
+    b.command("Page.reload")
+    loaded(b, "!window.walkedBefore")
+    check(b.js(TOAST_STATE) is None, "a reload does not show the toast again")
+    errors.fresh(b)
+
+
+# The position of the first frame a page draws (a frame runs its requestAnimationFrame callbacks
+# before it is painted): when it is already the kept one, the page did not jump.
+FIRST_FRAME = "requestAnimationFrame(function () { window.__firstFrameY = scrollY; });"
+# The theme card's save on My account (the panel's quick switch is a form to the same address).
+THEME_CARD_SAVE = "main form[action='/account/theme'] button"
+PASSWORD_CARD_SAVE = "main form[action='/account/password'] button"
+
+
+def scrolled_to(b, selector):
+    """Scroll so the element is in the middle of the window; the position reached."""
+    b.js(f"document.querySelector({json.dumps(selector)}).scrollIntoView({{block: 'center'}})")
+    return b.js("scrollY")
+
+
+def keeps_the_place_after_saving(b, theme):
+    """Saving the theme card lower down My account answers with the page where it was, already in
+    its first frame, and the toast floats at the top of the window. A link (the account button,
+    then the menu's Settings) starts its page at the top, also My account within the time the kept
+    place holds."""
+    b.viewport(PHONE, HEIGHT)
+    probe = b.command("Page.addScriptToEvaluateOnNewDocument", source=FIRST_FRAME)["identifier"]
+    b.goto(base + "/account")
+    before = scrolled_to(b, THEME_CARD_SAVE)
+    press(b, THEME_CARD_SAVE)
+    loaded(b, TOAST_ANNOUNCED)
+    b.wait_for(TOAST_STILL)
+    after, first = b.js("scrollY"), b.js("window.__firstFrameY")
+    toast = b.js(TOAST_STATE)
+    check(before > 300 and abs(after - before) <= 2 and first is not None and abs(first - before) <= 2,
+          f"saving the theme card keeps the place on My account, without a jump ({theme}, {PHONE} px)",
+          f"before {before}, after {after}, first frame {first}")
+    check(toast and toast["seen"] and toast["floating"] and toast["text"] == "Vzhled uložen.",
+          f"the toast is seen at the top of the window after saving lower down ({theme}, {PHONE} px)",
+          json.dumps(toast))
+    down = scrolled_to(b, PASSWORD_CARD_SAVE)
+    b.js("window.walkedBefore = true; document.querySelector('.account-button').click()")
+    loaded(b, "!window.walkedBefore && location.pathname === '/account'")
+    check(down > 300 and b.js("scrollY") == 0, "a link to My account starts at the top, a moment after a save there",
+          f"from {down} to {b.js('scrollY')}")
+    down = scrolled_to(b, PASSWORD_CARD_SAVE)
+    b.js("document.querySelector(\"a.side-link[href='/settings']\").click()")
+    loaded(b, "location.pathname === '/settings'")
+    check(down > 300 and b.js("scrollY") == 0, "a link to another page starts at the top",
+          f"from {down} to {b.js('scrollY')}")
+    b.command("Page.removeScriptToEvaluateOnNewDocument", identifier=probe)
+    errors.fresh(b)
+
+
+def without_javascript(b):
+    """On a phone without JavaScript: the menu opens, the panel's switch changes the theme back to
+    dark, the toast stands in the page, and the section select has its Go button."""
+    b.viewport(PHONE, HEIGHT)
+    b.scripts(False)
+    b.goto(base + "/account")
+    open_menu(b)
+    look(b, "no JS: the menu button opens the menu", "menu-nojs", "light", PHONE)
+    press(b, THEME_SWITCH)
+    loaded(b, "document.documentElement.dataset.theme === 'dark'")
+    check(b.js("location.pathname") == "/account", "no JS: the panel's switch turns the theme dark on the same page")
+    press(b, "form[action='/account/language'] button")
+    loaded(b, "location.search.includes('saved=language')")
+    b.wait_for(TOAST_STILL)
+    toast = b.js(TOAST_STATE)
+    check(toast and toast["seen"] and not toast["floating"] and not toast["close"] and toast["text"] == "Jazyk uložen."
+          and toast["above_heading"],
+          "no JS: the toast after saving the language stands in the page above the heading", json.dumps(toast))
+    fades = b.js("getComputedStyle(document.querySelector('[data-toast]')).animationName")
+    check(fades == "none", "no JS: the toast does not fade (noscript.css over app.css's fade for a page without app.js)",
+          fades)
+    look(b, "no JS: My account with the toast", "toast-nojs", "dark", PHONE)
+    b.goto(base + "/settings")
+    press(b, ".tabs-select button[type=submit]")
+    loaded(b, "location.search === '?section=interface'")
+    check("Výchozí jazyk" in text(b), "no JS: the section select's Go button opens the section")
+    look(b, "no JS: Settings", "settings-nojs", "dark", PHONE)
+    b.scripts(True)
+
+
+# --- the overview, the projects and the dialogs ------------------------------------------------
+
+TEAM, TEAM_TEXT = "Fakturace", "Faktury a účtenky celé firmy."
+TEAM_COLOR = "#2e8b57"  # picked in the dialog instead of the colour it offers
+# The colour field of the dialog New project: the picker's value and the preview beside it (the
+# tile's class and colours, which /project-colors.css?c= brought, and the code it shows).
+COLOR_PREVIEW = """(function () {
+  const picker = document.getElementById('field-project_color'), preview = document.querySelector('[data-color-preview]');
+  const tile = preview.querySelector('.tile'), style = getComputedStyle(tile);
+  return {value: picker.value, hidden: preview.hidden, tile: tile.className, code: preview.querySelector('.color-code').textContent,
+          fg: style.getPropertyValue('--pc-fg').trim(), bg: style.backgroundColor};
+})()"""
+RECEIPTS, REPORT = "Účtenky z e-mailu do účetnictví", "Report do chatu"
+COPY = REPORT + " (kopie)"
+# The workflows of the list as shown: name, project (only the overview has it) and tags.
+ROWS = ("[...document.querySelectorAll('.workflow-row')].map(r => ({name: r.querySelector('.workflow-name')"
+        ".textContent.trim(), project: (r.querySelector('.project-chip') || {textContent: ''}).textContent.trim(),"
+        " tags: [...r.querySelectorAll('.tag')].map(t => t.textContent.trim())}))")
+# The side panel's projects: name and number of workflows.
+PANEL = ("[...document.querySelectorAll('.project-link')].map(a => [a.querySelector('.side-text').textContent,"
+         " a.querySelector('.side-count').textContent])")
+LIST_SETTLED = "!document.querySelector('[data-list]').classList.contains('is-loading')"
+
+
+def names(b):
+    return [row["name"] for row in b.js(ROWS)]
+
+
+def by_name(b):
+    return {row["name"]: row for row in b.js(ROWS)}
+
+
+def toast_text(b):
+    return b.js("(function () { const t = document.querySelector('[data-toast] .toast-text');"
+                " return t ? t.textContent.trim() : null; })()")
+
+
+def submitted(b, selector, condition="true"):
+    """Press the submit button `selector` and wait for the page that answers (and `condition`)."""
+    b.js("window.walkedBefore = true")
+    press(b, selector)
+    loaded(b, f"!window.walkedBefore && ({condition})")
+
+
+def modal(b, dialog_id):
+    """Wait until the dialog `dialog_id` is open as a modal (showModal) and has come in."""
+    dialog = f"document.getElementById({json.dumps(dialog_id)})"
+    b.wait_for(f"{dialog}.matches(':modal') && {dialog}.getAnimations().length === 0")
+
+
+def came_back_open(b, dialog_id):
+    """Whether the page came back with the dialog `dialog_id` open as a modal (the check after it
+    says so when it did not)."""
+    dialog = f"document.getElementById({json.dumps(dialog_id)})"
+    return until(b, f"{dialog}.matches(':modal') && {dialog}.getAnimations().length === 0")
+
+
+def click_outside(b):
+    """A click on the backdrop in the window's top left corner, outside the dialog."""
+    b.mouse("mouseMoved", 6, 6)
+    b.mouse("mousePressed", 6, 6, buttons=1)
+    b.mouse("mouseReleased", 6, 6, buttons=0)
+    b.js("new Promise(r => setTimeout(r, 150))")  # a dialog that closes has its close event by then
+
+
+def until(b, condition, timeout=5):
+    """Whether `condition` comes true within `timeout` s; the check after it says what went wrong."""
+    try:
+        b.wait_for(condition, timeout=timeout)
+        return True
+    except TimeoutError:
+        return False
+
+
+def escape(b, dialog_id):
+    """Press Escape; whether the dialog `dialog_id` closes."""
+    b.key("Escape", "Escape", 27)
+    return until(b, f"!document.getElementById({json.dumps(dialog_id)}).open")
+
+
+def in_row(b, name, selector):
+    """A selector for the element `selector` in the row of the workflow `name` (marked for the walk)."""
+    found = b.js(f"""(function () {{
+      document.querySelectorAll('[data-walk]').forEach(e => e.removeAttribute('data-walk'));
+      const row = [...document.querySelectorAll('.workflow-row')]
+        .find(r => r.querySelector('.workflow-name').textContent.trim() === {json.dumps(name)});
+      const e = row && row.querySelector({json.dumps(selector)});
+      if (e) e.setAttribute('data-walk', '');
+      return !!e;
+    }})()""")
+    if not found:
+        raise LookupError(f"no {selector} in the row of {name}")
+    return "[data-walk]"
+
+
+def row_menu(b, name, item, shot=None):
+    """Open the menu ⋯ of the row of `name` (and shoot it as `shot`), then press its item `item`
+    (a selector)."""
+    press(b, in_row(b, name, "[data-menu-button]"))
+    b.wait_for("document.querySelector(\"[data-menu-button][aria-expanded='true']\")")
+    if shot:
+        shoot(b, shot)
+    press(b, in_row(b, name, item))
+
+
+def choose(b, select_id, value):
+    """Choose `value` in the select `select_id` (the select says it changed, as when one picks)."""
+    b.js(f"(function () {{ const s = document.getElementById({json.dumps(select_id)}); s.value = {json.dumps(value)};"
+         " s.dispatchEvent(new Event('change', {bubbles: true})); })()")
+
+
+def chosen_text(b, select_id):
+    return b.js(f"(function () {{ const s = document.getElementById({json.dumps(select_id)});"
+                " return s.options[s.selectedIndex].text; })()")
+
+
+def new_team_project(b):
+    """The panel's "New project" opens the dialog of /projects through the address, offering a
+    colour of its own with its tile beside the picker; another colour picked changes the tile. The
+    project opens with its toast, that colour and its description, and the panel lists it, still
+    empty."""
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + "/")
+    press(b, ".menu a.side-link[href='/projects#new']")
+    loaded(b, "location.pathname === '/projects'")
+    modal(b, "new")
+    check(focus_of(b, "field-project_name"), "the panel's New project opens its dialog with the focus in the name",
+          b.js("document.activeElement.id || document.activeElement.tagName"))
+    fill(b, "#field-project_name", TEAM)
+    b.wait_for("!document.querySelector('[data-color-preview]').hidden")
+    offered = b.js(COLOR_PREVIEW)
+    check(len(offered["value"]) == 7 and offered["tile"] == "tile pc-" + offered["value"][1:]
+          and offered["code"] == offered["value"] and offered["fg"].startswith("#"),
+          "New project offers a colour of its own, its tile and code beside the picker", json.dumps(offered))
+    b.js(f"(function () {{ const p = document.getElementById('field-project_color'); p.value = {json.dumps(TEAM_COLOR)};"
+         " p.dispatchEvent(new Event('input', {bubbles: true})); })()")
+    b.wait_for(f"document.querySelector('[data-color-preview] .tile').classList.contains('pc-{TEAM_COLOR[1:]}')")
+    picked = b.js(COLOR_PREVIEW)
+    check(picked["code"] == TEAM_COLOR and picked["fg"].startswith("#") and picked["bg"] != offered["bg"],
+          "a colour picked changes the tile beside the picker", json.dumps(picked))
+    fill(b, "#field-project_description", TEAM_TEXT)
+    submitted(b, "dialog#new button.primary", "/^[/]projects[/][0-9]+$/.test(location.pathname)")
+    page = b.js("({heading: document.querySelector('h1').textContent.trim(), subtitle: document.querySelector("
+                f"'.subtitle').textContent, colour: (function () {{ const t = document.querySelector('.page-head .tile.pc-"
+                f"{TEAM_COLOR[1:]}'); return t ? getComputedStyle(t).getPropertyValue('--pc-fg').trim() : ''; }})()}})")
+    check(page["heading"] == TEAM and TEAM_TEXT in page["subtitle"] and page["colour"] == picked["fg"]
+          and toast_text(b) == "Projekt vytvořen." and [TEAM, "0"] in b.js(PANEL),
+          "the team project opens with its toast, colour and description, and the panel lists it",
+          json.dumps([page, toast_text(b), b.js(PANEL)], ensure_ascii=False))
+    errors.fresh(b)
+    return int(b.js("location.pathname").rsplit("/", 1)[1])
+
+
+def new_workflows(b, team):
+    """"New workflow" on the project's page has the project chosen, on the overview the personal
+    one; each comes back to its list with the toast."""
+    press(b, ".page-actions [data-dialog=new]")
+    modal(b, "new")
+    chosen = b.js("document.getElementById('field-project_id').value")
+    fill(b, "#field-name", RECEIPTS)
+    submitted(b, "dialog#new button.primary")
+    check(chosen == str(team) and b.js("location.pathname") == f"/projects/{team}" and names(b) == [RECEIPTS]
+          and toast_text(b) == "Workflow vytvořeno.",
+          "New workflow on the project's page: the project chosen, back to its list with the toast",
+          json.dumps([chosen, b.js("location.href"), names(b), toast_text(b)], ensure_ascii=False))
+    b.goto(base + "/")
+    press(b, ".page-actions [data-dialog=new]")
+    modal(b, "new")
+    chosen = chosen_text(b, "field-project_id")
+    fill(b, "#field-name", REPORT)
+    click_outside(b)
+    kept = b.js("document.getElementById('new').open && document.getElementById('field-name').value")
+    check(kept == REPORT, "a click outside New workflow keeps it open with what was typed", json.dumps(kept))
+    submitted(b, "dialog#new button.primary")
+    projects = {name: row["project"] for name, row in by_name(b).items()}
+    check(chosen == "Osobní" and b.js("location.pathname") == "/" and projects == {RECEIPTS: TEAM, REPORT: "Osobní"}
+          and toast_text(b) == "Workflow vytvořeno.",
+          "New workflow on the overview: the personal project chosen; both in the list with their projects",
+          json.dumps([chosen, projects, toast_text(b)], ensure_ascii=False))
+    errors.fresh(b)
+
+
+def tag_on_its_page(b, name, tags):
+    """The row's name opens its workflow, whose card Details saves the tags (text with commas)."""
+    b.goto(base + "/")
+    press(b, in_row(b, name, ".workflow-name"))
+    loaded(b, "location.pathname.startsWith('/workflows/')")
+    heading = b.js("document.querySelector('h1').textContent.trim()")
+    fill(b, "#field-tags", tags)
+    submitted(b, "form.form[action^='/workflows/'] button.primary")
+    saved = b.js("document.getElementById('field-tags').value")
+    check(heading == name and toast_text(b) == "Workflow uloženo." and set(saved.split(", ")) == set(tags.split(", ")),
+          f"the tags of “{name}” saved on its page", json.dumps([heading, toast_text(b), saved], ensure_ascii=False))
+    errors.fresh(b)
+    return int(b.js("location.pathname").rsplit("/", 1)[1])
+
+
+def window_ending_at_the_search(b, width):
+    """A window just tall enough that, scrolled to the end of the page, the search stands 40 px
+    under its top: a shorter list would end the page above that, so a jump would show. The
+    position scrolled to."""
+    b.viewport(width, 300)
+    end, top = b.js("[document.documentElement.scrollHeight,"
+                    " document.getElementById('filter-q').getBoundingClientRect().top + scrollY]")
+    b.viewport(width, int(end - top + 40))
+    b.js("window.scrollTo(0, document.documentElement.scrollHeight)")
+    return b.js("scrollY")
+
+
+def search_in_place(b, width):
+    """With JavaScript the search filters the list in place (R7: neither case nor accents count,
+    so the word without them finds the receipts), the page stays where it is scrolled to, the
+    focus stays in the field, and the live region says the count."""
+    b.viewport(width, HEIGHT)
+    b.goto(base + "/")
+    before = window_ending_at_the_search(b, width)
+    b.js("window.walkedBefore = true")
+    b.click("#filter-q")
+    for letter in "uctenky":
+        b.type_text(letter)
+    until(b, f"location.search === '?q=uctenky' && {LIST_SETTLED}")
+    until(b, "document.querySelector('[data-list-status]').textContent !== ''", timeout=2)
+    after, shown = b.js("scrollY"), names(b)
+    check(shown == [RECEIPTS] and b.js("window.walkedBefore === true"),
+          f"the search “uctenky” finds “{RECEIPTS}” in place, without a new page ({width} px)",
+          json.dumps(shown, ensure_ascii=False))
+    check(b.js("document.activeElement.id") == "filter-q" and b.js("document.activeElement.value") == "uctenky",
+          f"the focus stays in the search while the list changes ({width} px)",
+          b.js("document.activeElement.id || document.activeElement.tagName"))
+    check(before > 0 and after == before, f"the page stays where it was scrolled to ({width} px)",
+          f"scrolled to {before}, then at {after}")
+    status = b.js("document.querySelector('[data-list-status]').textContent")
+    check(status == "1 workflow", f"the live region says the count ({width} px)", status)
+    b.viewport(width, HEIGHT)
+    errors.fresh(b)
+
+
+def search_without_javascript(b, theme):
+    """Without JavaScript the button Filter sends the search, and the answer is the filtered page."""
+    b.viewport(WIDE, HEIGHT)
+    b.scripts(False)
+    b.goto(base + "/")
+    button = b.js("(function () { const r = document.querySelector('.filter-button').getBoundingClientRect();"
+                  " return r.width > 0 && r.height > 0; })()")
+    if button:
+        fill(b, "#filter-q", "uctenky")
+        press(b, ".filter-button")
+        loaded(b, "new URLSearchParams(location.search).get('q') === 'uctenky'")
+    count = b.js("document.querySelector('[data-list-count]').textContent.trim()")
+    check(button and names(b) == [RECEIPTS] and count == "1 workflow",
+          f"no JS: the button Filter sends the search “uctenky”, which finds “{RECEIPTS}”",
+          json.dumps([button, names(b), count], ensure_ascii=False))
+    look(b, "no JS: the overview filtered by the search", "overview-filtered-nojs", theme, WIDE)
+    b.scripts(True)
+
+
+TAG_OPTIONS = "[...document.getElementById('filter-tag').options].map(o => o.value)"
+
+
+def filter_by_project_and_tag(b, team):
+    """The project and the tag filter the list in place; the tag select offers the tags of the
+    project chosen. After a change of the project a tag the project has stays, one it does not
+    have is dropped (All tags, gone from the address). Nothing matching: the empty state's "Clear
+    filter" shows the whole list again."""
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + "/")
+    b.js("window.walkedBefore = true")
+    personal = b.js("[...document.getElementById('filter-project').options].find(o => o.text === 'Osobní').value")
+    choose(b, "filter-project", str(team))
+    until(b, f"location.search === '?project={team}' && {LIST_SETTLED}")
+    by_project, team_tags = names(b), b.js(TAG_OPTIONS)
+    choose(b, "filter-project", "")
+    until(b, f"location.search === '' && {LIST_SETTLED}")
+    choose(b, "filter-tag", "report")
+    until(b, f"location.search === '?tag=report' && {LIST_SETTLED}")
+    by_tag = names(b)
+    check(by_project == [RECEIPTS] and team_tags == ["", "e-mail", "faktury"] and by_tag == [REPORT]
+          and b.js("window.walkedBefore === true"),
+          "the project and the tag filter the list in place, the tag select offers the project's tags",
+          json.dumps([by_project, team_tags, by_tag], ensure_ascii=False))
+    choose(b, "filter-project", personal)
+    until(b, f"location.search === '?project={personal}&tag=report' && {LIST_SETTLED}")
+    kept = [names(b), b.js("document.getElementById('filter-tag').value")]
+    choose(b, "filter-project", str(team))
+    until(b, f"location.search === '?project={team}' && {LIST_SETTLED}")
+    dropped = [names(b), b.js("document.getElementById('filter-tag').value"), b.js(TAG_OPTIONS)]
+    check(kept == [[REPORT], "report"] and dropped == [[RECEIPTS], "", ["", "e-mail", "faktury"]],
+          "after a change of the project the tag stays if the project has it, else All tags and out of the address",
+          json.dumps([kept, dropped, b.js("location.search")], ensure_ascii=False))
+    b.click("#filter-q")
+    for letter in "zzz":
+        b.type_text(letter)
+    until(b, f"location.search === '?q=zzz&project={team}' && {LIST_SETTLED}")
+    empty = b.js("(document.querySelector('.empty-title') || {textContent: ''}).textContent")
+    if b.js("!!document.querySelector('.empty-action')"):
+        b.js("window.walkedBefore = true")
+        press(b, ".empty-action")
+        loaded(b, "!window.walkedBefore")
+    check(empty == "Nic neodpovídá filtru." and b.js("location.pathname + location.search") == "/"
+          and sorted(names(b)) == sorted([RECEIPTS, REPORT]),
+          "nothing matches the search in the project, and Clear filter shows the whole list",
+          json.dumps([empty, b.js("location.href"), names(b)], ensure_ascii=False))
+    errors.fresh(b)
+
+
+def long_project_name_in_the_filter(b):
+    """A project's name of 100 characters (the longest allowed) does not widen the project filter
+    so much that the tag and the order go to a second row at 1440 px, nor the page at 520 px. The
+    project comes and goes through the API, so the steps after this one find what they found
+    before."""
+    b.viewport(WIDE, HEIGHT)
+    name = ("Dlouhý název projektu " * 5)[:100]
+    created = b.js("fetch('/api/v1/projects', {method: 'POST', headers: {'X-Flowyard': '1',"
+                   f" 'Content-Type': 'application/json'}}, body: JSON.stringify({{name: {json.dumps(name)}}})}})"
+                   ".then(r => r.json()).then(j => j.id)")
+    b.goto(base + "/")
+    shape = b.js("""(function () {
+      const middle = id => { const r = document.getElementById(id).getBoundingClientRect();
+                             return Math.round(r.top + r.height / 2); };
+      return {width: Math.round(document.getElementById('filter-project').getBoundingClientRect().width),
+              rows: new Set(['filter-q', 'filter-project', 'filter-tag', 'filter-sort'].map(middle)).size,
+              long: [...document.getElementById('filter-project').options].some(o => o.text.length === 100)};
+    })()""")
+    b.viewport(PHONE, HEIGHT)
+    phone = b.js("[document.documentElement.scrollWidth, innerWidth,"
+                 " Math.round(document.getElementById('filter-project').getBoundingClientRect().right)]")
+    b.viewport(WIDE, HEIGHT)
+    gone = b.js(f"fetch('/api/v1/projects/{created}', {{method: 'DELETE', headers: {{'X-Flowyard': '1'}}}})"
+                ".then(r => r.status)")
+    check(shape["long"] and shape["width"] <= 260 and shape["rows"] == 1 and gone == 204,
+          "a project's name of 100 characters keeps the filters in one row (1440 px)", json.dumps([shape, gone]))
+    check(phone[0] <= phone[1] and phone[2] <= phone[1],
+          "a project's name of 100 characters does not widen the page (520 px)", json.dumps(phone))
+
+
+def move_in_the_dialog(b, team):
+    """The row's menu: Move to project… names the workflow in its dialog with its project chosen;
+    the move comes back to the list with the toast, and the row and the panel say where it went."""
+    b.goto(base + "/")
+    row_menu(b, REPORT, "[data-dialog=move-workflow]")
+    modal(b, "move-workflow")
+    title = b.js("document.getElementById('move-workflow-title').textContent.trim()")
+    chosen = chosen_text(b, "field-move-project")
+    check(title == f"Přesunout „{REPORT}“ do projektu" and chosen == "Osobní",
+          "Move to project… names the workflow, its project chosen", json.dumps([title, chosen], ensure_ascii=False))
+    b.js(f"document.getElementById('field-move-project').value = '{team}'")
+    submitted(b, "dialog#move-workflow button.primary")
+    rows = by_name(b)
+    check(b.js("location.pathname") == "/" and toast_text(b) == "Workflow přesunuto."
+          and rows.get(REPORT, {}).get("project") == TEAM and [TEAM, "2"] in b.js(PANEL),
+          "the move comes back to the list with the toast; the row and the panel show the new project",
+          json.dumps([toast_text(b), rows, b.js(PANEL)], ensure_ascii=False))
+    errors.fresh(b)
+
+
+def duplicate_from_the_menu(b):
+    """The row's menu: Duplicate makes "… (kopie)" in the same project with the same tags."""
+    b.js("window.walkedBefore = true")
+    row_menu(b, REPORT, "button[form^='duplicate-']")
+    loaded(b, "!window.walkedBefore")
+    rows = by_name(b)
+    copy, source = rows.get(COPY, {}), rows.get(REPORT, {})
+    check(toast_text(b) == "Workflow zduplikováno." and b.js("location.pathname") == "/"
+          and copy.get("project") == TEAM and copy.get("tags") == source.get("tags") and len(rows) == 3,
+          "Duplicate makes a copy in the same project with the same tags, back in the list with the toast",
+          json.dumps([toast_text(b), rows], ensure_ascii=False))
+    errors.fresh(b)
+
+
+def delete_in_the_dialog(b):
+    """The row's menu: Delete… asks with the name and the focus on Cancel; Escape closes it without
+    deleting (a reload still lists the copy); the danger button deletes it."""
+    row_menu(b, COPY, "[data-dialog=delete-workflow]")
+    modal(b, "delete-workflow")
+    title = b.js("document.getElementById('delete-workflow-title').textContent.trim()")
+    on_cancel = b.js("document.activeElement.matches('dialog#delete-workflow [data-dialog-close]')")
+    check(title == f"Smazat workflow „{COPY}“?" and on_cancel, "Delete… asks with the name, the focus on Cancel",
+          json.dumps([title, on_cancel], ensure_ascii=False))
+    closed = escape(b, "delete-workflow")
+    b.js("new Promise(r => setTimeout(r, 100))")  # the close event, then the focus goes back
+    back = b.js("document.activeElement.matches('[data-menu-button]')")
+    still = COPY in names(b)
+    b.js("window.walkedBefore = true")
+    b.command("Page.reload")
+    loaded(b, "!window.walkedBefore")
+    check(closed and still and COPY in names(b) and back,
+          "Escape closes the delete dialog without deleting (also after a reload), the focus back on ⋯",
+          json.dumps([closed, still, names(b), back], ensure_ascii=False))
+    row_menu(b, COPY, "[data-dialog=delete-workflow]")
+    modal(b, "delete-workflow")
+    click_outside(b)
+    closed = b.js("!document.getElementById('delete-workflow').open")
+    check(closed and COPY in names(b), "a click outside closes the delete dialog (a confirmation) without deleting",
+          json.dumps([closed, names(b)], ensure_ascii=False))
+    row_menu(b, COPY, "[data-dialog=delete-workflow]")
+    modal(b, "delete-workflow")
+    submitted(b, "dialog#delete-workflow button.danger")
+    check(b.js("location.pathname") == "/" and toast_text(b) == "Workflow přesunuto do koše."
+          and sorted(names(b)) == sorted([RECEIPTS, REPORT]),
+          "the danger button deletes it, back in the list with the toast",
+          json.dumps([b.js("location.href"), toast_text(b), names(b)], ensure_ascii=False))
+    errors.fresh(b)
+
+
+def open_the_detail(b):
+    """The whole row opens the workflow's page (the owner, 28. 11.; plan 17, Task 5), its project's
+    chip still the project: its name, project, versions, cards and tags."""
+    b.goto(base + "/")
+    press(b, in_row(b, RECEIPTS, "a.project-chip"))
+    loaded(b, "location.pathname.startsWith('/projects/')")
+    chip = b.js("location.pathname")
+    b.goto(base + "/")
+    # An open menu of a row stays above the next rows' menus and chips (review of plan 17, I-2).
+    b.js("document.querySelectorAll('[data-walk]').forEach(e => e.removeAttribute('data-walk'));"
+         " document.querySelector('.workflow-row:not(:last-child) [data-menu-button]').setAttribute('data-walk', '')")
+    press(b, "[data-walk]")
+    b.wait_for("document.querySelector(\"[data-menu-button][aria-expanded='true']\")")
+    covered = b.js("""[...document.querySelectorAll('.more-menu:not([hidden]) .menu-item')].filter(item => {
+      const r = item.getBoundingClientRect(), hit = document.elementFromPoint(r.right - 6, r.top + r.height / 2);
+      return !hit || hit.closest('.more-menu') !== item.closest('.more-menu'); }).map(item => item.textContent.trim())""")
+    b.key("Escape", "Escape", 27)
+    check(covered == [], "an open menu of a row of the overview is above the next rows (review of plan 17, I-2)",
+          json.dumps(covered, ensure_ascii=False))
+    row = b.js(f"""(() => {{ const r = [...document.querySelectorAll('.workflow-row')].find(r =>
+      r.querySelector('.workflow-name').textContent.trim() === {json.dumps(RECEIPTS)}).getBoundingClientRect();
+      return [r.right - 220, r.top + r.height / 2, getComputedStyle(document.elementFromPoint(r.right - 220,
+      r.top + r.height / 2)).cursor]; }})()""")
+    b.click_at(row[0], row[1])
+    loaded(b, "location.pathname.startsWith('/workflows/')")
+    check(chip.startswith("/projects/") and row[2] == "pointer",
+          "a click anywhere in a row of the overview opens its workflow (the hand over all of it), its project's"
+          " chip opens the project (plan 17, Task 5)", json.dumps([chip, row]))
+    page = b.js("""({heading: document.querySelector('h1').textContent.trim(),
+      project: document.querySelector('.workflow-where .project-chip').textContent.trim(),
+      pills: [...document.querySelectorAll('.workflow-where .env-pill')].map(e => e.textContent.trim()),
+      cards: [...document.querySelectorAll('.card h2')].map(e => e.textContent.trim()),
+      tags: document.getElementById('field-tags').value})""")
+    check(page["heading"] == RECEIPTS and page["project"] == TEAM and page["pills"] == ["UAT v1 · vypnuto", "Produkce: nenasazeno"]
+          and page["cards"] == ["Údaje", "Verze", "Editor"] and set(page["tags"].split(", ")) == {"faktury", "e-mail"},
+          "a row's name opens the workflow's page with its project, versions, cards and tags",
+          json.dumps(page, ensure_ascii=False))
+    # The owner, 28. 11.: the hand over a tick box and its words, the arrow beside them (not the other way).
+    cursors = b.js("""[...document.querySelectorAll('.check-line')].map(line => {
+      const box = line.querySelector('input'), words = line.querySelector('span');
+      return [box.disabled, getComputedStyle(box).cursor, getComputedStyle(words).cursor,
+              Math.round(line.getBoundingClientRect().right - words.getBoundingClientRect().right)]; })""")
+    check(cursors and all(cursor == ("default" if off else "pointer") and words == cursor and beyond <= 1
+                          for off, cursor, words, beyond in cursors),
+          "a tick box and its words show the hand (a disabled one the arrow), and the row ends with its words",
+          json.dumps(cursors))
+    errors.fresh(b)
+
+
+def look_dialog(b, opener, dialog_id, label, name, theme, width):
+    """Open the dialog with `opener` (a selector) or as it is, check it and close it with Escape.
+    A click on its heading puts the dialog itself in focus, so the focus walk starts at its first
+    control, the cross."""
+    if opener:
+        press(b, opener)
+    modal(b, dialog_id)
+    b.click(f"#{dialog_id}-title")
+    look(b, label, name, theme, width)
+    escape(b, dialog_id)
+
+
+def looks_of_the_overview(b, theme, width, team, workflow):
+    """The overview, the projects, a team project and a workflow's page, each with its dialogs."""
+    b.viewport(width, HEIGHT)
+    b.goto(base + "/")
+    look(b, "the overview with workflows", "overview-list", theme, width)
+    # the review of the GUI, 4. 12.: on a phone the search shows and the rest folds behind Filters; wide, all show
+    folds = b.js("""(() => {
+      const shown = (s) => !!document.querySelector(s).offsetParent;
+      const before = {toggle: shown('label.filters-more'), tag: shown('#filter-tag'), search: shown('#filter-q')};
+      document.querySelector('label.filters-more').click();
+      const after = shown('#filter-tag');
+      document.querySelector('#filters-more').checked = false;
+      return {before, after};
+    })()""")
+    check(folds["before"]["search"] and (folds["before"]["toggle"] and not folds["before"]["tag"] and folds["after"]
+                                         if width == PHONE else not folds["before"]["toggle"] and folds["before"]["tag"]),
+          "the overview's filters: on a phone the search and Filters, which opens the rest; wide, all of them",
+          json.dumps([width, folds]))
+    look_dialog(b, ".page-actions [data-dialog=new]", "new", "the dialog New workflow", "dialog-new-workflow",
+                theme, width)
+    row_menu(b, RECEIPTS, "[data-dialog=move-workflow]", shot=f"row-menu-{theme}-{width}")
+    look_dialog(b, None, "move-workflow", "a row's dialog Move to project", "dialog-move-row", theme, width)
+    row_menu(b, RECEIPTS, "[data-dialog=delete-workflow]")
+    look_dialog(b, None, "delete-workflow", "a row's dialog Delete workflow", "dialog-delete-row", theme, width)
+    b.goto(base + "/projects")
+    look(b, "the projects", "projects", theme, width)
+    look_dialog(b, ".page-actions [data-dialog=new]", "new", "the dialog New project", "dialog-new-project",
+                theme, width)
+    b.goto(base + f"/projects/{team}")
+    look(b, "a team project", "project", theme, width)
+    look_dialog(b, ".page-actions [data-dialog=edit]", "edit", "the dialog Edit project", "dialog-edit-project",
+                theme, width)
+    look_dialog(b, ".page-actions [data-dialog=delete]", "delete", "the dialog Delete project (not empty)",
+                "dialog-delete-project", theme, width)
+    look_dialog(b, ".page-actions [data-dialog=secret-key]", "secret-key", "the dialog Vault key (the review of the GUI)",
+                "dialog-secret-key", theme, width)
+    b.goto(base + f"/workflows/{workflow}")
+    look(b, "a workflow's page", "workflow", theme, width)
+    look_dialog(b, ".page-actions [data-dialog=move]", "move", "the dialog Move to project", "dialog-move",
+                theme, width)
+    look_dialog(b, ".page-actions [data-dialog=delete]", "delete", "the dialog Delete workflow", "dialog-delete",
+                theme, width)
+
+
+def overview_and_projects(b):
+    """An owner creates a team project and two workflows, filters them (search, project, tag),
+    moves, duplicates and deletes through the menus and dialogs, and opens one; then the pages
+    and dialogs in both themes at both widths."""
+    team = new_team_project(b)
+    new_workflows(b, team)
+    receipts = tag_on_its_page(b, RECEIPTS, "faktury, e-mail")
+    tag_on_its_page(b, REPORT, "report, chat")
+    for width in (WIDE, PHONE):
+        search_in_place(b, width)
+    search_without_javascript(b, "dark")
+    filter_by_project_and_tag(b, team)
+    long_project_name_in_the_filter(b)
+    move_in_the_dialog(b, team)
+    duplicate_from_the_menu(b)
+    delete_in_the_dialog(b)
+    open_the_detail(b)
+    for theme in ("dark", "light"):
+        if theme == "light":
+            b.viewport(WIDE, HEIGHT)
+            press(b, THEME_SWITCH)
+            loaded(b, "document.documentElement.dataset.theme === 'light'")
+        for width in (WIDE, PHONE):
+            looks_of_the_overview(b, theme, width, team, receipts)
+    return team, receipts
+
+
+# --- users, groups, the members of a project and API keys --------------------------------------
+
+EDITOR = ("Eva Editorová", "eva@example.com", "eva-password-1")  # a member through the group
+VIEWER = ("Vít Čtenář", "vit@example.com", "vit-password-1")  # a viewer of the team project
+LEAVER = ("Dana Odchodová", "dana@example.com", "dana-password-1")  # deleted, her project taken over
+VIEWER_PASSWORD = "vit-new-password-2"  # the one the owner sets in the dialog New password
+GROUP, GROUP_TEXT = "Účetní", "Kdo zpracovává faktury."
+SECOND_TEAM, SERVICE_KEY, OWN_KEY = "Marketing", "Grafana", "Zálohovací skript"
+OWNER_NAME = "Olivia Owner"
+# The accounts of Settings → Users by email: id, name, role and state as shown.
+USERS = ("Object.fromEntries([...document.querySelectorAll('tr.user-row')].map(r => [r.querySelector('.cell-sub')"
+         ".textContent.trim(), {id: +r.id.split('-')[1], name: r.querySelector('.user-name').textContent.trim(),"
+         " role: r.cells[1].textContent.trim(), state: r.cells[3].textContent.trim()}]))")
+# The members in the dialog Members of a project: name, kind and role (the chosen one or the badge).
+MEMBERS = ("[...document.querySelectorAll('#members .member-row')].map(r => { const s = r.querySelector('select'),"
+           " badge = r.querySelector('.badge'); return [r.querySelector('.member-name').textContent.trim(),"
+           " r.querySelector('.member-kind').textContent.trim(),"
+           " s ? s.options[s.selectedIndex].text : badge ? badge.textContent.trim() : null]; })")
+# The rows of a table of keys by name: the cells between the name and the menu.
+KEYS = ("Object.fromEntries([...document.querySelectorAll('tr.key-row')].map(r => [r.querySelector('.cell-strong')"
+        ".textContent.trim(), [...r.cells].slice(1, -1).map(c => c.textContent.trim())]))")
+# The usage log: key, owner, request and answer of each row, the newest first.
+LOG = ("[...document.querySelectorAll('tr.log-row')].map(r => [...r.cells].slice(1, 5)"
+       ".map(c => c.textContent.replace(/\\s+/g, ' ').trim()))")
+# The key shown once on the page, the handle the address came with (app.js takes it out of the
+# address at once), and whether the whole key is anywhere in the page.
+SHOWN_KEY = ("(function () { const f = document.getElementById('new-key-value');"
+             " return {key: f ? f.value : null, handle: new URL(performance.getEntriesByType('navigation')[0].name)"
+             ".searchParams.get('key'), address: location.pathname + location.search}; })()")
+# The card of the new key whole in the window.
+CARD_SEEN = ("(function () { const c = document.getElementById('new-key-card'); if (!c) return false;"
+             " const r = c.getBoundingClientRect(); return r.top >= -1 && r.bottom <= innerHeight + 1; })()")
+CARD_PLACE = ("(function () { const c = document.getElementById('new-key-card'); const r = c && c.getBoundingClientRect();"
+              " return {scrolled: scrollY, card: r && [Math.round(r.top), Math.round(r.bottom)], window: innerHeight}; })()")
+# The focus on the heading of the new key's card (app.js), which a screen reader reads with the warning.
+TITLE_FOCUSED = "document.activeElement && document.activeElement.id === 'new-key-card-title'"
+GONE_NOTE = "Nový klíč už nejde znovu ukázat. Jestli sis ho neuložil, odvolej ho a založ nový."
+# The menu items of a row (menu-<key>) as shown.
+MENU_ITEMS = "[...document.querySelectorAll('#menu-{key} .menu-item')].map(e => e.textContent.trim())"
+
+
+def in_page(b, secret):
+    return b.js(f"document.documentElement.outerHTML.includes({json.dumps(secret)})")
+
+
+def table_menu(b, key, item=None, shot=None):
+    """Open the menu ⋯ of the table row whose menu is menu-`key` (and shoot it as `shot`), then
+    press its item `item` (a selector inside the menu)."""
+    press(b, f"[aria-controls='menu-{key}']")
+    b.wait_for(f"document.querySelector(\"[aria-controls='menu-{key}'][aria-expanded='true']\")")
+    if shot:
+        shoot(b, shot)
+    if item:
+        press(b, f"#menu-{key} {item}")
+
+
+def add_users(b):
+    """Add user opens its dialog with the focus in the name; each account comes back to the list
+    with the toast, a member and active."""
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + "/settings?section=users")
+    focus, toasts = [], []
+    for name, email, password in (EDITOR, VIEWER, LEAVER):
+        press(b, ".card-head [data-dialog=add-user]")
+        modal(b, "add-user")
+        focus.append(b.js("document.activeElement.id"))
+        fill(b, "#field-name", name)
+        fill(b, "#field-email", email)
+        fill(b, "#field-password", password)
+        press(b, "dialog#add-user input[name=role][value=member]")
+        submitted(b, "dialog#add-user button.primary")
+        toasts.append(toast_text(b))
+    users = b.js(USERS)
+    shown = [[users.get(email, {}).get(what) for what in ("name", "role", "state")] for _, email, _ in
+             (EDITOR, VIEWER, LEAVER)]
+    check(focus == ["field-name"] * 3 and toasts == ["Uživatel přidán."] * 3
+          and shown == [[EDITOR[0], "Člen", "Aktivní"], [VIEWER[0], "Člen", "Aktivní"], [LEAVER[0], "Člen", "Aktivní"]]
+          and b.js("location.search") == "?section=users",
+          "Add user: the focus in the name; each account in the list with the toast, a member and active",
+          json.dumps([focus, toasts, shown], ensure_ascii=False))
+    errors.fresh(b)
+    return {email: users[email]["id"] for _, email, _ in (EDITOR, VIEWER, LEAVER)}
+
+
+def new_group_with_a_member(b, people):
+    """Without groups the empty state's New group opens its dialog; the group's card shows its
+    description and the badge for keys of their own, and its dialog Members adds a person."""
+    b.goto(base + "/settings?section=groups")
+    empty = b.js("(document.querySelector('.empty-title') || {textContent: ''}).textContent")
+    press(b, ".empty-action[data-dialog=new-group]")
+    modal(b, "new-group")
+    fill(b, "#field-name", GROUP)
+    fill(b, "#field-description", GROUP_TEXT)
+    press(b, "dialog#new-group input[name=may_have_api_keys]")
+    submitted(b, "dialog#new-group button.primary")
+    card = b.js("(function () { const c = document.querySelector('.group-card'); return c && {id: +c.id.split('-')[1],"
+                " name: c.querySelector('h3').textContent.trim(), text: (c.querySelector('.group-description')"
+                " || {textContent: ''}).textContent.trim(), count: c.querySelector('.group-meta span').textContent.trim(),"
+                " keys: !!c.querySelector('.group-meta .badge')}; })()")
+    check(empty == "Zatím tu není žádná skupina." and toast_text(b) == "Skupina založena." and card
+          and [card["name"], card["text"], card["count"], card["keys"]] == [GROUP, GROUP_TEXT, "0 členů", True],
+          "New group from the empty state: the card with its description and the badge for keys of their own",
+          json.dumps([empty, toast_text(b), card], ensure_ascii=False))
+    group = card["id"] if card else 0
+    press(b, f"a[href='/settings?section=groups&group={group}#group-{group}-members']")  # its own address
+    modal(b, f"group-{group}-members")
+    choose(b, f"field-user_id-{group}", str(people[EDITOR[1]]))
+    submitted(b, f"dialog#group-{group}-members .member-add button")
+    shown = [came_back_open(b, f"group-{group}-members"), toast_in_dialog(b, f"group-{group}-members"),
+             b.js(f"[...document.querySelectorAll('#group-{group}-members .member-name')].map(e => e.textContent)"),
+             b.js(f"document.querySelector('#group-{group} .group-meta span').textContent.trim()")]
+    escape(b, f"group-{group}-members")
+    check(shown == [True, "Člen přidán do skupiny.", [EDITOR[0]], "1 člen"],
+          "the group's Members adds a person and comes back open, the toast in it, the count on the card",
+          json.dumps(shown, ensure_ascii=False))
+    errors.fresh(b)
+    return group
+
+
+def toast_in_dialog(b, dialog_id):
+    """The toast's words when it stands in the open dialog `dialog_id`, seen (nothing covers it)
+    and announced from there; else what is wrong."""
+    b.wait_for(TOAST_ANNOUNCED)
+    b.wait_for(TOAST_STILL)
+    # It stays: the focus the browser gives the dialog the address names is no reason to take it
+    # away (review of plan 11, C1: it lies in the dialog's box, so it went within 0.3 s).
+    time.sleep(1.2)
+    toast = b.js(TOAST_STATE)
+    inside = b.js(f"!!document.querySelector('#{dialog_id} [data-toast]:not(.is-leaving) + [data-toast-announce]')")
+    if toast and toast["seen"] and toast["close"] and inside and toast["announced"] == toast["text"]:
+        return toast["text"]
+    return json.dumps([toast, inside], ensure_ascii=False)
+
+
+def members_of_the_project(b, team, group, people):
+    """The number of members in the project's head opens Members; the group joins as an editor and
+    the viewer as a viewer (the default role), each time back in the open dialog with the toast in
+    it (seen and announced, not dimmed behind the backdrop); its cross keeps the focus in the
+    dialog."""
+    b.goto(base + f"/projects/{team}")
+    b.click("#filter-q")  # the list filtered in place: the link to the choice keeps the filter
+    b.type_text("x")
+    until(b, f"location.search === '?q=x' && {LIST_SETTLED}")
+    link = b.js("document.querySelector('#members a[data-choices]').getAttribute('href')")
+    check(link == f"/projects/{team}?q=x&members=1#members",
+          "the link to the choice of New member keeps the list as filtered in place", link)
+    b.goto(base + f"/projects/{team}")
+    press(b, ".subtitle [data-dialog=members]")
+    modal(b, "members")
+    submitted(b, "#members a[data-choices]")  # the choice of every account and group: on its own address
+    modal(b, "members")
+    choose(b, "field-member", f"group-{group}")
+    choose(b, "field-new-role", "editor")
+    submitted(b, "dialog#members .member-add button[type=submit]")
+    toast = [came_back_open(b, "members"), toast_in_dialog(b, "members")]
+    if not toast[0]:
+        press(b, ".subtitle [data-dialog=members]")
+        modal(b, "members")
+    choose(b, "field-member", f"user-{people[VIEWER[1]]}")
+    default = b.js("document.getElementById('field-new-role').value")
+    submitted(b, "dialog#members .member-add button[type=submit]")
+    toast += [came_back_open(b, "members"), toast_in_dialog(b, "members")]
+    shown = [toast, default, b.js(MEMBERS), b.js("location.hash"),
+             b.js("document.querySelector('.subtitle [data-dialog=members]').textContent.trim()")]
+    check(shown == [[True, "Člen přidán do projektu.", True, "Člen přidán do projektu."], "viewer",
+                    [[OWNER_NAME, "Osoba (ty)", "Vlastník"], [VIEWER[0], "Osoba", "Čtenář"], [GROUP, "Skupina", "Editor"]],
+                    "#members", "3 členové"],
+          "Members adds the group as an editor and the viewer as a viewer, back in the open dialog with the toast in it",
+          json.dumps(shown, ensure_ascii=False))
+    closed = [False]
+    if b.js("!!document.querySelector('#members:modal [data-toast-close]')"):
+        press(b, "#members [data-toast-close]")
+        closed = [until(b, "!document.querySelector('[data-toast]')"), b.js("document.getElementById('members').open"),
+                  b.js("!!document.activeElement.closest('#members') && document.activeElement.tagName !== 'DIALOG'")]
+    check(closed == [True, True, True], "the cross of the toast in the dialog closes it and keeps the focus in the dialog",
+          json.dumps(closed))
+    escape(b, "members")
+    errors.fresh(b)
+
+
+def key_once(b, shown, label):
+    """After the key was shown (`shown`: SHOWN_KEY then): a reload shows it no more (app.js took the
+    handle out of the address), and the address with the handle again only says that it cannot be
+    shown again."""
+    b.js("window.walkedBefore = true")
+    b.command("Page.reload")
+    loaded(b, "!window.walkedBefore")
+    reloaded = [b.js("!!document.getElementById('new-key-value')"), in_page(b, shown["key"] or "-")]
+    path = shown["address"].split("?")[0]
+    b.goto(base + f"{path}?{'section=api&' if path == '/settings' else ''}key={shown['handle']}")
+    again = [b.js("!!document.getElementById('new-key-value')"), in_page(b, shown["key"] or "-"),
+             b.js("(document.querySelector('.notice[role=status]') || {textContent: ''}).textContent.trim()")]
+    check(shown["handle"] and reloaded == [False, False] and again == [False, False, GONE_NOTE],
+          label, json.dumps([shown["handle"], reloaded, again], ensure_ascii=False))
+
+
+def service_key(b, theme):
+    """Create service key: "Only selected" shows the areas (CSS :has()); without one the dialog
+    comes back with the problem at the areas; with Workflows the key is shown once (with Copy),
+    never in the address, and the list names its rights. Back from another page it is gone."""
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + "/settings?section=api")
+    press(b, ".card-head [data-dialog=new-key]")
+    modal(b, "new-key")
+    areas = "getComputedStyle(document.querySelector('dialog#new-key .key-scopes')).display !== 'none'"
+    hidden = not b.js(areas)
+    fill(b, "#field-key_name", SERVICE_KEY)
+    press(b, "dialog#new-key input[name=mode][value=selected]")
+    shown = b.js(areas)
+    submitted(b, "dialog#new-key button.primary", "document.querySelector('.problems')")
+    modal(b, "new-key")
+    refused = [b.js("document.getElementById('field-key_name').value"),
+               b.js("(document.querySelector('#field-scopes ~ .field-error, #field-scopes-error') || {textContent: ''})"
+                    ".textContent.trim()"),
+               b.js("!!document.querySelector(\".problems a[href='#field-scopes']\")"), b.js(areas)]
+    check(hidden and shown and refused == [SERVICE_KEY, "Vyber aspoň jednu oblast.", True, True],
+          "Only selected shows the areas; without one the dialog comes back with the name and the problem at them",
+          json.dumps([hidden, shown, refused], ensure_ascii=False))
+    press(b, "dialog#new-key input[name=scopes][value='workflows:read']")
+    submitted(b, "dialog#new-key button.primary", "document.getElementById('new-key-value')")
+    found = b.js(SHOWN_KEY)
+    token, row = found["key"] or "", b.js(KEYS).get(SERVICE_KEY, [])
+    check(token.startswith("fy_") and len(token) == 46 and found["address"] == "/settings?section=api"
+          and b.js(CARD_SEEN) and b.js(TITLE_FOCUSED)
+          and b.js("document.getElementById('new-key-card-title').textContent") == f"Nový klíč „{SERVICE_KEY}“"
+          and row[:3] == ["Servisní: workflow", token[:9] + "…", "Aktivní"] and row[4] == "nikdy",
+          "the service key is shown once in the window with its name and the focus on its heading, the address"
+          " keeps no handle, the list names its rights",
+          json.dumps([found, row, b.js(CARD_PLACE), b.js("document.activeElement.id")], ensure_ascii=False))
+    look(b, "a service key shown once", "api-new-key", theme, WIDE)
+    b.command("Browser.grantPermissions", permissions=["clipboardReadWrite", "clipboardSanitizedWrite"], origin=base)
+    b.command("Emulation.setFocusEmulationEnabled", enabled=True)
+    press(b, "[data-copy=new-key-value]")
+    copied = [until(b, "document.querySelector('[data-copy-status]').textContent !== ''", timeout=3),
+              b.js("document.querySelector('[data-copy-status]').textContent"),
+              b.js("navigator.clipboard.readText()") == token]
+    check(copied == [True, "Zkopírováno", True], "Copy puts the key on the clipboard and says so", json.dumps(copied[:2]))
+    b.js("document.querySelector(\"a.side-link[href='/']\").click()")
+    loaded(b, "location.pathname === '/'")
+    b.js("history.back()")
+    loaded(b, "location.pathname === '/settings'")
+    back = [b.js("!!document.getElementById('new-key-value')"), in_page(b, token)]
+    check(back == [False, False], "back from another page the key is gone from the page", json.dumps(back))
+    key_once(b, found, "a reload of Settings, API shows the service key no more, its handle again only says so")
+    errors.fresh(b)
+    return token
+
+
+def own_key(b, theme):
+    """On a phone My account's New key makes a key of one's own, shown once and then listed."""
+    b.viewport(PHONE, HEIGHT)
+    b.goto(base + "/account")
+    press(b, "#api-keys [data-dialog=new-key]")
+    modal(b, "new-key")
+    focus = b.js("document.activeElement.id")
+    fill(b, "#field-key_name", OWN_KEY)
+    fill(b, "#field-key_password", PASSWORD)  # a key of one's own asks for the password (audit of 5. 12.)
+    submitted(b, "dialog#new-key button.primary", "document.getElementById('new-key-value')")
+    found = b.js(SHOWN_KEY)
+    token, row = found["key"] or "", b.js(KEYS).get(OWN_KEY, [])
+    check(focus == "field-key_name" and token.startswith("fy_") and found["address"] == "/account" and b.js(CARD_SEEN)
+          and b.js(TITLE_FOCUSED) and row[:3] == ["všechno, co smíš", token[:9] + "…", "Aktivní"] and row[4] == "nikdy",
+          "My account's New key shows the key of one's own once in the window, the focus on its heading, and"
+          " lists it (520 px)",
+          json.dumps([focus, found, row, b.js(CARD_PLACE), b.js("document.activeElement.id")], ensure_ascii=False))
+    look(b, "a key of one's own shown once", "account-new-key", theme, PHONE)
+    key_once(b, found, "a reload of My account shows the key no more, its handle again only says so")
+    b.viewport(WIDE, HEIGHT)
+    errors.fresh(b)
+    return token
+
+
+def requests_with_keys(service, own):
+    """Requests as a script makes them (httpx, curl's way): the service key reads the workflows of
+    the team project and nothing beyond its area; one's own key reads too; no key and a wrong one
+    get the same 401 asking for Bearer; a write with a key is refused."""
+    def call(method, path, key=None, **extra):
+        headers = {"Authorization": f"Bearer {key}"} if key else {}
+        return httpx.request(method, base + path, headers=headers, timeout=10, **extra)
+
+    def names_of(answer):
+        return sorted(item["name"] for item in answer.json().get("items", []))
+
+    listed = call("GET", "/api/v1/workflows", service)
+    beyond = call("GET", "/api/v1/projects", service)
+    mine = call("GET", "/api/v1/workflows", own)
+    nobody, wrong = call("GET", "/api/v1/workflows"), call("GET", "/api/v1/workflows", "fy_" + "x" * 43)
+    write = call("POST", "/api/v1/projects", service, json={"name": "Z klíče"})
+    check(listed.status_code == 200 and names_of(listed) == sorted([RECEIPTS, REPORT]),
+          "a request with the service key reads the workflows of the team project",
+          json.dumps([listed.status_code, listed.text[:200]], ensure_ascii=False))
+    check(beyond.status_code == 403 and beyond.json().get("missing_scope") == "projects:read",
+          "the service key reads only its area: the projects answer 403", json.dumps([beyond.status_code, beyond.text]))
+    check(mine.status_code == 200 and names_of(mine) == sorted([RECEIPTS, REPORT]),
+          "a request with the key of one's own reads what its owner may", json.dumps([mine.status_code, mine.text[:200]]))
+    check(nobody.status_code == wrong.status_code == 401 and nobody.text == wrong.text
+          and nobody.headers.get("www-authenticate", "").startswith("Bearer")
+          and wrong.headers.get("www-authenticate", "").startswith("Bearer"),
+          "no key and a wrong key get the same 401 that asks for Bearer",
+          json.dumps([nobody.status_code, wrong.status_code, dict(wrong.headers).get("www-authenticate")]))
+    check(write.status_code == 403 and write.json() == {"error": "session_required"},
+          "a write with a key is refused: keys only read", json.dumps([write.status_code, write.text]))
+
+
+def usage_log(b):
+    """Settings → Log → API log: every request with a key that exists, the newest first, with its
+    key, owner, request and answer; a key's menu item Usage (Settings → API) shows only its own;
+    the list of keys says when they were last used; the user and address filters."""
+    b.viewport(WIDE, HEIGHT)
+    want = [[SERVICE_KEY, "—", "POST /api/v1/projects", "403"], [OWN_KEY, OWNER_NAME, "GET /api/v1/workflows", "200"],
+            [SERVICE_KEY, "—", "GET /api/v1/projects", "403"], [SERVICE_KEY, "—", "GET /api/v1/workflows", "200"]]
+    rows = []
+    for _ in range(20):  # the log is written after the answer has gone out
+        b.goto(base + "/settings?section=log&log_kind=api#api-log")
+        rows = b.js(LOG)
+        if len(rows) >= len(want):
+            break
+        b.js("new Promise(r => setTimeout(r, 250))")
+    b.goto(base + "/settings?section=api")
+    keys = b.js(KEYS)
+    check(rows == want and keys.get(SERVICE_KEY, ["", "", "", "", ""])[4] != "nikdy"
+          and keys.get(OWN_KEY, ["", "", "", "", ""])[4] != "nikdy",
+          "the API log lists each request with a key, the newest first; the list says when the keys were last used",
+          json.dumps([rows, keys], ensure_ascii=False))
+    key_id = b.js(f"[...document.querySelectorAll('tr.key-row')].find(r => r.querySelector('.cell-strong')"
+                  f".textContent.trim() === {json.dumps(OWN_KEY)}).id.split('-')[1]")
+    table_menu(b, f"key-{key_id}", "a.menu-item[href*='log_key']")
+    loaded(b, f"location.search.includes('log_key={key_id}')")
+    filtered = [b.js(LOG), b.js("document.getElementById('log-key').selectedOptions[0].text"), b.js("location.hash"),
+                b.js("document.getElementById('api-log').getBoundingClientRect().top < innerHeight"),
+                b.js("document.querySelector('.chip[aria-current=page]').getAttribute('href')")]
+    check(filtered == [[want[1]], OWN_KEY, "#api-log", True, "/settings?section=log&log_kind=api"],
+          "the key's menu item Usage opens the API log with only its requests, the filter set to it",
+          json.dumps(filtered, ensure_ascii=False))
+    b.goto(base + "/settings?section=log&log_kind=api")
+    fill(b, "#log-user", "service")
+    press(b, ".log-controls button[type=submit]")
+    loaded(b, "location.search.includes('log_user=service')")
+    service = b.js(LOG)
+    check(service == [want[0], want[2], want[3]], "the API log shows only the service keys' requests when asked",
+          json.dumps(service, ensure_ascii=False))
+    errors.fresh(b)
+
+
+def user_item(person, action):
+    """The item of a row's menu in Settings → Users that opens the account's dialog `action`: a link
+    to the page with that account's dialogs (I1)."""
+    return f"a[href$='#user-{person}-{action}']"
+
+
+# The menu button of the row the focus is on, and whether that row is in the window.
+ROW_BUTTON = ("(function () { const e = document.activeElement, r = e && e.closest('tr');"
+              " const box = r && r.getBoundingClientRect(); return {button: !!e && e.matches('[data-menu-button]'),"
+              " row: r ? r.id : null, seen: !!box && box.top >= 0 && box.bottom <= innerHeight}; })()")
+
+
+def new_password(b, people):
+    """The row's menu: Set a new password… goes to the page with the account's dialogs and opens
+    its dialog with the focus in the field; Escape gives the focus to the row's menu button with
+    the row in the window, and the item opens the dialog again on the same page. The password is
+    set with the toast that the account's sessions ended."""
+    person = people[VIEWER[1]]
+    b.goto(base + "/settings?section=users")
+    table_menu(b, f"user-{person}", user_item(person, "password"))
+    modal(b, f"user-{person}-password")
+    focus, address = b.js("document.activeElement.id"), b.js("location.search")
+    title = b.js(f"document.getElementById('user-{person}-password-title').textContent")
+    escape(b, f"user-{person}-password")
+    until(b, "document.activeElement && document.activeElement.matches('[data-menu-button]')", timeout=3)
+    back = b.js(ROW_BUTTON)
+    table_menu(b, f"user-{person}", user_item(person, "password"))
+    modal(b, f"user-{person}-password")
+    again = b.js("document.activeElement.id")
+    fill(b, f"#field-password-{person}", VIEWER_PASSWORD)
+    submitted(b, f"dialog#user-{person}-password button.primary")
+    check(focus == again == f"field-password-{person}" and address == f"?section=users&user={person}"
+          and back == {"button": True, "row": f"user-{person}", "seen": True}
+          and title == f"Nové heslo pro „{VIEWER[0]}“"
+          and toast_text(b) == "Heslo nastaveno. Uživatel byl všude odhlášen.",
+          "the row's Set a new password…: the page with the account's dialogs, the dialog with the focus in the"
+          " field; Escape back to the row's menu button; the toast after the save",
+          json.dumps([focus, address, back, again, title, toast_text(b)], ensure_ascii=False))
+    errors.fresh(b)
+
+
+def project_of_the_leaver(b, people):
+    """A second team project owned only by the person who will be deleted (set up through the API:
+    the owner makes it, adds her as an owner and leaves it)."""
+    leaver = people[LEAVER[1]]
+    return b.js(f"""(async function () {{
+      const send = (method, path, body) => fetch(path, {{method: method, headers: {{'X-Flowyard': '1',
+        'Content-Type': 'application/json'}}, body: body && JSON.stringify(body)}});
+      const project = await (await send('POST', '/api/v1/projects', {{name: {json.dumps(SECOND_TEAM)}}})).json();
+      const members = (await (await send('GET', `/api/v1/projects/${{project.id}}/members`)).json()).items;
+      await send('POST', `/api/v1/projects/${{project.id}}/members`, {{user_id: {leaver}, role: 'owner'}});
+      await send('DELETE', `/api/v1/projects/${{project.id}}/members/${{members[0].id}}`);
+      return project.id;
+    }})()""")
+
+
+def look_menu_dialog(b, key, dialog_id, label, name, theme, width):
+    """A dialog that a row's menu (menu-`key`) opens through its address, checked as look_dialog does."""
+    table_menu(b, key)
+    look_dialog(b, f"#menu-{key} a[href$='#{dialog_id}']", dialog_id, label, name, theme, width)
+
+
+def looks_of_the_users(b, theme, width, people, group, team):
+    """Settings (Users, Groups, API), My account and the project's Members, each with its dialogs."""
+    viewer, leaver = people[VIEWER[1]], people[LEAVER[1]]
+    b.viewport(width, HEIGHT)
+    b.goto(base + "/settings?section=users")
+    look(b, "Settings, Users", "users", theme, width)
+    table_menu(b, f"user-{viewer}", shot=f"users-menu-{theme}-{width}")
+    b.key("Escape", "Escape", 27)
+    look_dialog(b, ".card-head [data-dialog=add-user]", "add-user", "the dialog Add user", "dialog-add-user",
+                theme, width)
+    look_menu_dialog(b, f"user-{viewer}", f"user-{viewer}-password", "the dialog New password",
+                     "dialog-user-password", theme, width)
+    look_menu_dialog(b, f"user-{viewer}", f"user-{viewer}-disable", "the dialog Disable user", "dialog-user-disable",
+                     theme, width)
+    look_menu_dialog(b, f"user-{leaver}", f"user-{leaver}-delete", "the dialog Delete user (with a take-over)",
+                     "dialog-user-delete", theme, width)
+    b.goto(base + "/settings?section=groups")
+    look(b, "Settings, Groups", "groups", theme, width)
+    b.goto(base + f"/settings?section=groups&group={group}#group-{group}-members")
+    look_dialog(b, None, f"group-{group}-members", "the group's dialog Members", "dialog-group-members", theme, width)
+    b.goto(base + "/settings?section=api")
+    look(b, "Settings, API with the usage log", "api", theme, width)
+    look_dialog(b, ".card-head [data-dialog=new-key]", "new-key", "the dialog Create service key",
+                "dialog-service-key", theme, width)
+    b.goto(base + "/account")
+    look(b, "My account with keys of one's own", "account-keys", theme, width)
+    look_dialog(b, "#api-keys [data-dialog=new-key]", "new-key", "the dialog New key", "dialog-own-key", theme, width)
+    b.goto(base + f"/projects/{team}")
+    look_dialog(b, ".subtitle [data-dialog=members]", "members", "the project's dialog Members (an owner)",
+                "dialog-members", theme, width)
+
+
+def anchors_without_javascript(b, theme, width, people, group, team):
+    """Without JavaScript each dialog is an address: the card it names stands in the page, in the
+    window, and is the only one shown."""
+    viewer, leaver = people[VIEWER[1]], people[LEAVER[1]]
+    b.viewport(width, HEIGHT)
+    b.scripts(False)
+    for address, dialog_id, label, name in (
+            (f"/settings?section=users&user={viewer}#user-{viewer}-password", f"user-{viewer}-password", "New password",
+             "nojs-user-password"),
+            (f"/settings?section=users&user={leaver}#user-{leaver}-delete", f"user-{leaver}-delete",
+             "Delete user (with a take-over)",
+             "nojs-user-delete"),
+            (f"/settings?section=groups&group={group}#group-{group}-members", f"group-{group}-members",
+             "the group's Members",
+             "nojs-group-members"),
+            ("/settings?section=api#new-key", "new-key", "Create service key", "nojs-service-key"),
+            ("/account#new-key", "new-key", "New key", "nojs-own-key"),
+            (f"/projects/{team}#members", "members", "the project's Members", "nojs-members")):
+        b.goto(base + address)
+        state = b.js(f"""(function () {{
+          const shown = [...document.querySelectorAll('dialog')].filter(d => getComputedStyle(d).display !== 'none');
+          const r = document.getElementById({json.dumps(dialog_id)}).getBoundingClientRect();
+          return {{shown: shown.map(d => d.id), seen: r.height > 0 && r.top >= 0 && r.top < innerHeight}};
+        }})()""")
+        check(state == {"shown": [dialog_id], "seen": True},
+              f"no JS: the address #{dialog_id} shows the card {label} in the window ({width} px)", json.dumps(state))
+        look(b, f"no JS: the card {label}", name, theme, width)
+    b.scripts(True)
+
+
+def delete_with_take_over(b, people, second):
+    """Delete… of a person who alone owns a team project names it in the question; after the
+    delete nobody owns it (design of admins, P2: the owner of the instance manages it without
+    becoming its owner), and the toast says so."""
+    leaver = people[LEAVER[1]]
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + "/settings?section=users")
+    table_menu(b, f"user-{leaver}", user_item(leaver, "delete"))
+    modal(b, f"user-{leaver}-delete")
+    note = b.js(f"(document.querySelector('#user-{leaver}-delete .dialog-takeover') || {{textContent: ''}})"
+                ".textContent.trim()")
+    submitted(b, f"dialog#user-{leaver}-delete button.danger")
+    toast, gone = toast_text(b), LEAVER[1] not in b.js(USERS)
+    b.goto(base + f"/projects/{second}#members")
+    modal(b, "members")
+    members = b.js(MEMBERS)
+    check(note == f"Jeho týmové projekty, které nikdo jiný nevlastní, zůstanou bez vlastníka: {SECOND_TEAM}. "
+                  "Přidej ho v Oprávněních každého z nich."
+          and toast == "Uživatel smazán. Jeho týmové projekty, které nikdo jiný nevlastnil, teď nemají vlastníka; "
+                       "přidej ho v Oprávněních projektu."
+          and gone and members == [],
+          "Delete… names the project left without an owner; after it nobody owns the project, and the toast says so",
+          json.dumps([note, toast, gone, members], ensure_ascii=False))
+    escape(b, "members")
+    errors.fresh(b)
+
+
+def viewer_signs_in(v, people):
+    """The viewer's own browser: the first password no longer works, the one the owner set does."""
+    v.command("Network.setExtraHTTPHeaders", headers={"Accept-Language": "cs-CZ,cs;q=0.9"})
+    v.goto(base + "/login")
+    sign_in(v, VIEWER[1], VIEWER[2], "document.querySelector('.problems')")
+    refused = "Nesprávný e-mail nebo heslo." in text(v)
+    sign_in(v, VIEWER[1], VIEWER_PASSWORD)
+    role = v.js("document.querySelector('.account-role').textContent.trim()")
+    settings = v.js("!!document.querySelector(\"a.side-link[href='/settings']\")")
+    check(refused and role == "Člen" and not settings,
+          "the viewer signs in with the password the owner set (not the first one); no Settings in the panel",
+          json.dumps([refused, role, settings], ensure_ascii=False))
+    errors.fresh(v)
+
+
+def viewer_sees_no_changes(v, team, workflow):
+    """A viewer of the team project: the rows' menus only open, the project's page has no actions,
+    its Members only names the roles, and the workflow's page only shows it."""
+    v.viewport(WIDE, HEIGHT)
+    v.goto(base + "/")
+    rows = sorted(names(v))
+    menus = v.js("[...document.querySelectorAll('.workflow-row .more-menu')].map(m => [...m.querySelectorAll("
+                 "'.menu-item')].map(e => e.textContent.trim()))")
+    check(rows == sorted([RECEIPTS, REPORT]) and menus == [["Otevřít"], ["Otevřít"]],
+          "the viewer's overview lists the team project's workflows, their menus only open",
+          json.dumps([rows, menus], ensure_ascii=False))
+    v.goto(base + f"/projects/{team}")
+    page = v.js("({actions: document.querySelectorAll(" + OTHER_ACTIONS + ").length,"
+                " permissions: document.querySelectorAll('.page-actions [data-dialog=members]').length,"
+                " dialogs: [...document.querySelectorAll('dialog')].map(d => d.id)})")
+    press(v, ".subtitle [data-dialog=members]")
+    modal(v, "members")
+    members = v.js(MEMBERS)
+    forms = v.js("document.querySelectorAll(\"#members form:not([method=dialog])\").length")
+    escape(v, "members")
+    press(v, ".page-actions [data-dialog=variables]")  # every member reads the variables (plan 36), without a form
+    modal(v, "variables")
+    forms += v.js("document.querySelectorAll(\"#variables form:not([method=dialog])\").length")
+    escape(v, "variables")
+    check(page == {"actions": 1, "permissions": 1, "dialogs": ["members", "variables"]} and forms == 0
+          and members == [[OWNER_NAME, "Osoba", "Vlastník"], [VIEWER[0], "Osoba (ty)", "Čtenář"],
+                          [GROUP, "Skupina", "Editor"]],
+          "the viewer's project page has Permissions and Variables, which name the roles and the values without a form",
+          json.dumps([page, members, forms], ensure_ascii=False))
+    v.goto(base + f"/workflows/{workflow}")
+    v.wait_for("!!document.querySelector('.editor-preview')")  # mounted once the editor's texts are there
+    shown = v.js("({actions: document.querySelectorAll(" + OTHER_ACTIONS + ").length,"
+                 " fields: document.querySelectorAll('main input:not([type=hidden]):not(#export input), main textarea,"
+                 " main select:not(.runs-filters select)').length,"  # the runs' filter and Export's choice change nothing
+                 " forms: document.querySelectorAll(\"main form[method=post]\").length,"
+                 " preview: !!document.querySelector('.editor-preview'),"
+                 " open: !!document.querySelector(\"a[href$='/editor']\")})")
+    check(shown == {"actions": 0, "fields": 0, "forms": 0, "preview": True, "open": True},
+          "the viewer's workflow page shows it and its flow without an action but Permissions and Open editor, a field or a form",
+          json.dumps(shown, ensure_ascii=False))
+    v.goto(base + f"/workflows/{workflow}/editor")
+    v.wait_for("!!document.querySelector('.editor-canvas .vue-flow__pane')")
+    v.click(".editor-canvas .vue-flow__pane")
+    editor = v.js("({saves: document.querySelectorAll('[data-save], [data-save-menu], [data-undo], [data-redo], [data-tidy]').length,"
+                  " add: document.querySelectorAll('[data-add-step]').length,"
+                  " badge: (document.querySelector('.editor-tools .badge') || {}).textContent || '',"
+                  " store: !!document.querySelector('.store')})")
+    check(editor == {"saves": 0, "add": 0, "badge": "Jen ke čtení", "store": False},
+          "the viewer's editor is read only: no Save, Undo, Redo or Tidy up, no Add, Steps do not open (review of plan 09, M12)",
+          json.dumps(editor, ensure_ascii=False))
+    connected = _in_the_database(lambda db: _a_flow_with_a_connection(db, team, disabled=True))
+    try:
+        v.goto(base + f"/workflows/{connected}/editor")
+        v.wait_for(f"{EDGES} === 1")
+        v.click_at(*v.js(EDGE_MIDDLE))
+        time.sleep(0.4)  # what a click would show has shown by now
+        seen = v.js(f"({{off: {EDGE_OFF}, toolbar: {TOOLBAR}}})")
+        time.sleep(0.8)  # the editor's check of what misses (600 ms after it opens, plan 57) answers before it goes
+    finally:
+        _in_the_database(lambda db: _gone_for_good(db, connected))
+    check(seen == {"off": True, "toolbar": False},
+          "the viewer's editor draws a turned-off connection dashed and shows no toolbar (design of the editor, E7)",
+          json.dumps(seen))
+    errors.fresh(v)
+
+
+def looks_of_the_viewer(v, theme, width, team, workflow):
+    v.viewport(width, HEIGHT)
+    v.goto(base + "/")
+    look(v, "the viewer's overview", "viewer-overview", theme, width)
+    v.goto(base + f"/projects/{team}")
+    look(v, "the viewer's project page", "viewer-project", theme, width)
+    look_dialog(v, ".subtitle [data-dialog=members]", "members", "the viewer's dialog Members", "viewer-members",
+                theme, width)
+    v.goto(base + f"/workflows/{workflow}")
+    look(v, "the viewer's workflow page", "viewer-workflow", theme, width)
+
+
+def disable_the_viewer(b, v, people):
+    """Disable… of the viewer: the toast and the state Disabled; the viewer's next page is the
+    sign-in page (the sessions ended), and signing in is refused."""
+    viewer = people[VIEWER[1]]
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + "/settings?section=users")
+    table_menu(b, f"user-{viewer}", user_item(viewer, "disable"))
+    modal(b, f"user-{viewer}-disable")
+    submitted(b, f"dialog#user-{viewer}-disable button.danger")
+    toast, state = toast_text(b), b.js(USERS).get(VIEWER[1], {}).get("state")
+    menu = b.js(MENU_ITEMS.replace("{key}", f"user-{viewer}"))
+    v.goto(base + "/")
+    ended, refused = v.js("location.pathname"), False
+    if ended == "/login":
+        sign_in(v, VIEWER[1], VIEWER_PASSWORD, "document.querySelector('.problems') || location.pathname === '/'")
+        refused = "Nesprávný e-mail nebo heslo." in text(v)
+    check(toast == "Uživatel zakázán." and state == "Zakázaný" and "Povolit" in menu and ended == "/login" and refused,
+          "Disable…: the toast, the state and Enable in the menu; the viewer's session ended and sign-in is refused",
+          json.dumps([toast, state, menu, ended, refused], ensure_ascii=False))
+    errors.fresh(b)
+    errors.fresh(v)
+
+
+# Each name and email of Settings → Users on one line (a column of actions too wide squeezes them).
+ONE_LINE = ("[...document.querySelectorAll('tr.user-row .user-name, tr.user-row .cell-sub')].filter(e => {"
+            " const r = document.createRange(); r.selectNodeContents(e); return r.getClientRects().length > 1; })"
+            ".map(e => e.textContent)")
+
+
+def users_without_javascript(b, theme, people):
+    """Without JavaScript the rows' actions stand in the rows as buttons: at 1440 px in a column
+    that leaves the names and emails on one line, on a phone under each row; Enable enables the
+    account again, with the toast in the page."""
+    viewer = people[VIEWER[1]]
+    b.scripts(False)
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + "/settings?section=users")
+    look(b, "no JS: Settings, Users with the rows' actions", "users-nojs", theme, WIDE)
+    squeezed = b.js(ONE_LINE)
+    check(squeezed == [], "no JS: the rows' actions leave each name and email on one line (1440 px)",
+          json.dumps(squeezed, ensure_ascii=False))
+    b.viewport(PHONE, HEIGHT)
+    look(b, "no JS: Settings, Users with the rows' actions", "users-nojs", theme, PHONE)
+    button = f"#user-{viewer} .row-actions button[form=user-{viewer}-enable]"
+    found = b.js(f"!!document.querySelector({json.dumps(button)})")
+    if found:
+        submitted(b, button, "location.search.includes('saved=user_enabled')")
+    shown = [found, toast_text(b), b.js(USERS).get(VIEWER[1], {}).get("state")]
+    check(shown == [True, "Uživatel povolen.", "Aktivní"],
+          "no JS: the row's button Enable enables the account, the toast in the page", json.dumps(shown, ensure_ascii=False))
+    b.scripts(True)
+
+
+def users_groups_and_keys(b, team, workflow):
+    """The owner adds people and a group, gives the group and a viewer roles in the team project,
+    makes a service key and a key of her own, uses them from a script and reads the usage log,
+    sets a password; the pages and dialogs in both themes at both widths, without JavaScript
+    through the addresses; a delete with a take-over; then the viewer in a browser of their own,
+    disabled at the end and enabled again without JavaScript."""
+    people = add_users(b)
+    group = new_group_with_a_member(b, people)
+    members_of_the_project(b, team, group, people)
+    service = service_key(b, "light")
+    own = own_key(b, "light")
+    requests_with_keys(service, own)
+    usage_log(b)
+    new_password(b, people)
+    second = project_of_the_leaver(b, people)
+    for theme in ("light", "dark"):
+        if theme == "dark":
+            b.viewport(WIDE, HEIGHT)
+            press(b, THEME_SWITCH)
+            loaded(b, "document.documentElement.dataset.theme === 'dark'")
+        for width in (WIDE, PHONE):
+            looks_of_the_users(b, theme, width, people, group, team)
+    for width in (WIDE, PHONE):
+        anchors_without_javascript(b, "dark", width, people, group, team)
+    delete_with_take_over(b, people, second)
+    v = Browser(1280, 860)
+    browsers.append(v)
+    viewer_signs_in(v, people)
+    viewer_sees_no_changes(v, team, workflow)
+    for theme in ("dark", "light"):
+        if theme == "light":
+            v.viewport(WIDE, HEIGHT)
+            press(v, THEME_SWITCH)
+            loaded(v, "document.documentElement.dataset.theme === 'light'")
+        for width in (WIDE, PHONE):
+            looks_of_the_viewer(v, theme, width, team, workflow)
+    disable_the_viewer(b, v, people)
+    users_without_javascript(b, "dark", people)
+
+
+
+LOG_SECRET = "Walkthrough-Secret-7"
+LOG_LINES = "[...document.querySelectorAll('.log-line')].map(line => line.textContent)"
+LOG_AT_BOTTOM = "(() => { const v = document.getElementById('log-view'); return v.scrollTop + v.clientHeight >= v.scrollHeight - 2; })()"
+
+
+def secret_in_the_log():
+    """A line with a password, as a library's error message could write it (the walk-through runs
+    next to the server, in its data folder)."""
+    path = Path(os.environ["FLOWYARD_DATA_DIR"]) / "logs" / "flowyard.log"
+    with path.open("a", encoding="utf-8") as log_file:
+        log_file.write(f"2026-11-27 12:00:00,000 ERROR   flowyard.walkthrough: the directory refused password={LOG_SECRET}\n")
+
+
+def the_log(b, theme):
+    """Settings → Log: the end of the file with the secret hidden, the box at its newest line, the
+    masked download, the level and the number of lines from the form, the rotation saved in place."""
+    b.viewport(WIDE, HEIGHT)
+    secret_in_the_log()
+    b.goto(base + "/settings?section=log")
+    lines = b.js(LOG_LINES)
+    check(len(lines) > 1 and any("password=***" in line for line in lines) and not any(LOG_SECRET in line for line in lines)
+          and b.js(LOG_AT_BOTTOM), "Settings → Log shows the end of the log with the password hidden, the box at its newest line",
+          json.dumps(lines[-3:], ensure_ascii=False))
+    download = b.js("fetch(document.querySelector('a[href^=\"/settings/log/download\"]').href).then(r => r.text()"
+                    f".then(t => [r.headers.get('content-disposition'), t.includes({json.dumps(LOG_SECRET)}), t.includes('password=***')]))")
+    check(download == ['attachment; filename="flowyard.log"', False, True], "the download of the log is the whole file, masked",
+          json.dumps(download))
+    fill(b, "#log-lines", "100")
+    fill(b, "#log-level", "ERROR")
+    press(b, ".log-controls button[type=submit]")
+    loaded(b, "location.search.includes('log_level=ERROR')")
+    shown = [b.js("document.getElementById('log-lines').value"), b.js("document.getElementById('log-level').value"),
+             b.js("[...document.querySelectorAll('.log-line')].every(line => line.classList.contains('error'))")]
+    check(shown == ["100", "ERROR", True], "the level and the number of lines come from the form and stay chosen",
+          json.dumps(shown))
+    b.js("document.getElementById('rotation').scrollIntoView({block: 'center'})")
+    fill(b, "#field-max_mb", "12")
+    fill(b, "#field-backups", "4")
+    press(b, "#rotation button[type=submit]")
+    loaded(b, "!!document.querySelector('[data-toast]')")
+    b.js("new Promise(r => setTimeout(r, 300))")
+    saved = [b.js("document.getElementById('field-max_mb').value"), b.js("document.getElementById('field-backups').value"),
+             b.js("(() => { const r = document.getElementById('rotation').getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight; })()")]
+    check(saved == ["12", "4", True], "the rotation is saved and the page stays at its card", json.dumps(saved))
+    for width in (WIDE, PHONE):
+        b.viewport(width, HEIGHT)
+        b.goto(base + "/settings?section=log")
+        if width == PHONE:
+            whole = [b.js("[...document.querySelectorAll('.log-line')].every(l => getComputedStyle(l).whiteSpace === 'pre')"),
+                     b.js("(() => { const v = document.getElementById('log-view'); return v.scrollWidth > v.clientWidth; })()")]
+            check(whole == [True, True], "on a phone the log's lines stay whole and its box scrolls sideways",
+                  json.dumps(whole))
+        look(b, "Settings → Log", "log", theme, width)
+        b.goto(base + "/settings?section=log&log_kind=api")
+        look(b, "Settings → Log → API log", "api-log", theme, width)
+
+
+def a_new_release():
+    """The last check found 9.9.0 (the walk-through never asks GitHub): written into the server's database."""
+    from flowyard import instance_settings, updates
+    from flowyard.config import load_settings
+    from flowyard.db import Database
+
+    database = Database(load_settings().database_url)
+    notes = "### ✨ Features\n- Add **any colour** for a project\n\n### 🐛 Fixes\n- Keep the place after a save (#42)"
+    try:
+        with database.session() as db:
+            instance_settings.set(db, updates.LATEST_KEY, "9.9.0")
+            instance_settings.set(db, updates.LATEST_URL_KEY, "https://github.com/SpeeDFireCZE/flowyard/releases/tag/v9.9.0")
+            instance_settings.set(db, updates.RELEASES_KEY, json.dumps({"releases": [
+                {"version": "9.9.0", "url": "https://github.com/SpeeDFireCZE/flowyard/releases/tag/v9.9.0",
+                 "published_at": "2026-11-27T08:00:00Z", "body": notes}], "more": ""}))
+            db.commit()
+    finally:
+        database.dispose()
+
+
+def the_updates(b, theme):
+    """A newer release: the button at the foot of the side panel opens its notes, with "Update and
+    restart" or the reason it cannot run here (this checkout follows no branch); Settings → Updates."""
+    a_new_release()
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + "/")
+    button = b.js("document.querySelector('.sidebar-foot .version-new')?.textContent.trim() || ''")
+    if not button:
+        check(False, "a newer release puts a button in the side panel", "no .version-new at the foot of the panel")
+        return
+    press(b, ".sidebar-foot .version-new")
+    b.wait_for("document.getElementById('update-dialog').open")
+    window = [b.js("document.querySelector('#update-dialog .notes h4')?.textContent || ''"),
+              b.js("!!document.querySelector('#update-dialog .notes strong')"),
+              b.js("(!!document.querySelector('#update-dialog form[action=\"/settings/update\"]'))"
+                   " !== (!!document.querySelector('#update-dialog .notice'))")]
+    check("9.9.0" in button and window == ["✨ Features", True, True],
+          "a newer release puts a button in the side panel; its window has the notes and either the update or the reason",
+          json.dumps([button, window], ensure_ascii=False))
+    escape(b, "update-dialog")
+    for width in (WIDE, PHONE):
+        b.viewport(width, HEIGHT)
+        b.goto(base + "/")
+        if width == PHONE:
+            open_menu(b)  # on a phone the button is in the menu
+        look_dialog(b, ".sidebar-foot .version-new", "update-dialog", "the window of a new release", "new-release",
+                    theme, width)
+        b.goto(base + "/settings?section=updates")
+        look(b, "Settings → Updates", "updates", theme, width)
+    b.viewport(WIDE, HEIGHT)
+
+
+
+def tick_whole_project(b):
+    """The New credential form's checkbox For the whole project (plan 24: not ticked by default)."""
+    b.js("(function () { const box = document.querySelector('#new [data-whole-project]');"
+         " if (!box.checked) { box.checked = true; box.dispatchEvent(new Event('change')); } })()")
+
+
+def _secret_box():
+    """The server's box of credentials' values (its key from the same settings as the server's)."""
+    from flowyard.config import load_settings
+    from flowyard.secret_box import SecretBox
+
+    return SecretBox([load_settings().encryption_key])
+
+
+def _in_the_database(work):
+    """Run `work(db)` on the server's database (the walk-through runs beside the server)."""
+    from flowyard.config import load_settings
+    from flowyard.db import Database
+
+    database = Database(load_settings().database_url)
+    try:
+        with database.session() as db:
+            found = work(db)
+            db.commit()
+            return found
+    finally:
+        database.dispose()
+
+
+def _an_ownerless_project(db):
+    """Olivia founds "Nobody's", with one workflow, and leaves it: no owner but her as an owner of
+    the instance (design of admins, P2) - in All workflows, not in Mine."""
+    from sqlalchemy import delete, select
+
+    from flowyard import projects, workflows
+    from flowyard.models import ProjectMember, User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    project = projects.create_team(db, owner, name="Nobody's", color="#c2a2ff", description="")
+    flow = workflows.create(db, owner, name="Orphan flow", project_id=project.id)
+    workflows.create(db, owner, name="Orphan sibling", project_id=project.id)  # what a key on one workflow must not read
+    db.execute(delete(ProjectMember).where(ProjectMember.project_id == project.id))
+    return project.id, flow.id
+
+
+def _a_key_on_one_workflow(db, workflow_id):
+    from sqlalchemy import select
+
+    from flowyard import api_keys
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    return api_keys.create_service(db, owner, name="One flow", scopes=["*"], workflow_ids=[workflow_id])[1]
+
+
+def _to_the_trash(db, workflow_id):
+    from sqlalchemy import select
+
+    from flowyard import workflows
+    from flowyard.models import User
+
+    workflows.delete(db, db.scalar(select(User).where(User.email == EMAIL)), workflow_id)
+
+
+ROW_NAMES = "[...document.querySelectorAll('li.workflow-row a.workflow-name')].map(a => a.textContent.trim())"
+# The actions of a page's head but Permissions, which everybody who sees the page reads (W4).
+# Runs and Insights in a workflow's head are no action of the reader's: they open pages (plan 17).
+OTHER_ACTIONS = json.dumps(".page-actions button:not([data-dialog=members]):not([data-dialog=permissions])"
+                           ":not([data-dialog=runs-window]):not([data-dialog=export]), "  # Runs (plan 28b), Export
+                           # (plan 58): a reader's too
+                           ".page-actions a:not([href='#members']):not([href='#permissions']):not([href*='runs=1'])"
+                           ":not([href^='/insights'])")
+
+
+def _enter_in_the_filter(b):
+    """Review M3: Enter in the selection's filter filters and makes no key; a reader of the screen
+    hears how many rows are left."""
+    b.goto(base + "/settings?section=api")
+    keys_before = b.js("document.querySelectorAll('tr.key-row').length")
+    press(b, "[data-dialog='new-key']")
+    modal(b, "new-key")
+    b.js("document.querySelector('#new-key input[name=key_name]').value = 'Enter key'")
+    b.js("(function () { const r = document.querySelector('#new-key input[name=mode][value=selected]');"
+         " r.checked = true; r.dispatchEvent(new Event('change', {bubbles: true})); })()")
+    b.js("document.querySelector('#new-key input[name=scopes][value=\"workflows:read\"]').checked = true")
+    b.js("window.flowyardStayed = true")  # gone if the form was sent (a new page)
+    b.js("document.querySelector('#new-key .selection-filter').focus()")
+    focused = b.js("document.activeElement.classList.contains('selection-filter')")
+    b.type_text("orphan")
+    b.command("Input.dispatchKeyEvent", type="keyDown", key="Enter", code="Enter", windowsVirtualKeyCode=13,
+              nativeVirtualKeyCode=13, text="\r")  # with its text: a real Enter, which would send a form
+    b.command("Input.dispatchKeyEvent", type="keyUp", key="Enter", code="Enter", windowsVirtualKeyCode=13,
+              nativeVirtualKeyCode=13)
+    until(b, "!window.flowyardStayed || (document.querySelector('#new-key [role=status]') || {}).textContent !== ''")
+    shown = b.js("[...document.querySelectorAll('#new-key .selection-list li')].filter(e => !e.hidden)"
+                 ".map(e => e.dataset.filterText || '').length")
+    said = b.js("(document.querySelector('#new-key [role=status]') || {}).textContent || ''")
+    still = b.js("window.flowyardStayed === true && document.getElementById('new-key').open")
+    escape(b, "new-key")
+    b.goto(base + "/settings?section=api")
+    check(focused and still and shown >= 1 and str(shown) in said
+          and b.js("document.querySelectorAll('tr.key-row').length") == keys_before,
+          "Enter in the selection's filter only filters, and the count is said",
+          json.dumps([focused, still, shown, said], ensure_ascii=False))
+
+
+def admins_keys_and_trash(b):
+    """Design of admins (P2-P4), of the key selection (K1-K5) and of the trash (T1-T7) in the
+    browser: Mine leaves out a project nobody owns, whose page says so; a key limited to one
+    workflow reads only it; the key dialogs offer the selection; a workflow goes to the trash and
+    comes back from it."""
+    project_id, flow_id = _in_the_database(_an_ownerless_project)
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + "/")
+    everything = b.js(ROW_NAMES)
+    choose(b, "filter-mine", "1")
+    until(b, f"location.search === '?mine=1' && {LIST_SETTLED}")
+    mine = b.js(ROW_NAMES)
+    check("Orphan flow" in everything and "Orphan flow" not in mine and b.js("document.getElementById('filter-mine').value") == "1",
+          "Mine leaves out the workflows of a project the owner of the instance does not own",
+          json.dumps([everything, mine], ensure_ascii=False))
+    b.goto(base + f"/projects/{project_id}")
+    check(bool(b.js("!!document.querySelector('.project-ownerless')")),
+          "a project without an owner says so on its page", "")
+    token = _in_the_database(lambda db: _a_key_on_one_workflow(db, flow_id))
+    read = httpx.get(base + "/api/v1/workflows", headers={"Authorization": f"Bearer {token}"}, timeout=10)
+    check(sorted(item["name"] for item in read.json().get("items", [])) == ["Orphan flow"],
+          "a key limited to one workflow reads only that one", read.text[:300])
+    for width in (WIDE, PHONE):
+        b.viewport(width, HEIGHT)
+        b.goto(base + "/settings?section=api")
+        b.js("document.querySelector('#new-key input[name=mode][value=selected]').checked = true")
+        look_dialog(b, "[data-dialog='new-key']", "new-key", "a service key's dialog with the selection", "key-selection",
+                    b.js("document.documentElement.dataset.theme"), width)
+    b.viewport(WIDE, HEIGHT)
+    _enter_in_the_filter(b)
+    _in_the_database(lambda db: _to_the_trash(db, flow_id))
+    b.goto(base + "/settings?section=trash")
+    listed = b.js("[...document.querySelectorAll('tr.trash-row .cell-strong')].map(e => e.textContent.trim())")
+    press(b, f"#trash-workflow-{flow_id} form button[type=submit]")
+    loaded(b, "!!document.querySelector('[data-toast]')")
+    after = b.js("[...document.querySelectorAll('tr.trash-row .cell-strong')].map(e => e.textContent.trim())")
+    check("Orphan flow" in listed and "Orphan flow" not in after and len(after) == len(listed) - 1,
+          "a deleted workflow is in the trash (with what the walk-through deleted before) and comes back from it",
+          json.dumps([listed, after], ensure_ascii=False))
+    for width in (WIDE, PHONE):
+        b.viewport(width, HEIGHT)
+        _in_the_database(lambda db: _to_the_trash(db, flow_id))
+        b.goto(base + "/settings?section=trash")
+        look(b, "Settings → Trash", "trash", b.js("document.documentElement.dataset.theme"), width)
+        b.js(f"document.querySelector('#trash-workflow-{flow_id} form').submit()")
+        loaded(b, "!!document.querySelector('[data-toast]')")
+    b.viewport(WIDE, HEIGHT)
+    errors.fresh(b)
+
+def _a_workflow_for_wanda(db):
+    """Olivia founds "Shared" with two workflows; Wanda, a member with no role in it, signs in with
+    a password (design of roles and workflow permissions, W3, W4)."""
+    from sqlalchemy import select
+
+    from flowyard import accounts, projects, workflows
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    wanda = User(email="wanda@example.com", name="Wanda", instance_role="member",
+                 password_hash=accounts.hash_password(PASSWORD))
+    db.add(wanda)
+    db.flush()
+    projects.ensure_personal_project(db, wanda)
+    project = projects.create_team(db, owner, name="Shared", color="#f0b46a", description="")
+    one = workflows.create(db, owner, name="Shared one", project_id=project.id)
+    workflows.create(db, owner, name="Shared two", project_id=project.id)
+    return project.id, one.id, wanda.id
+
+
+def _signed_in_as_wanda() -> httpx.Client:
+    client = httpx.Client(base_url=base, follow_redirects=False, timeout=10)
+    token = re.search(r'name="csrf_token" value="([^"]+)"', client.get("/login").text).group(1)
+    client.post("/login", data={"email": "wanda@example.com", "password": PASSWORD, "csrf_token": token},
+                headers={"Origin": base})
+    return client
+
+
+def permissions_on_workflows(b):
+    """Design of roles and workflow permissions (W3-W5) in the browser: the owner gives one
+    workflow of a project to Wanda in its Permissions, the page comes back with the dialog open and
+    her in it; Wanda then sees that workflow alone, its project as a name; the pills say off."""
+    project_id, flow_id, wanda_id = _in_the_database(_a_workflow_for_wanda)
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + f"/workflows/{flow_id}")
+    press(b, ".page-actions [data-dialog='permissions']")
+    modal(b, "permissions")
+    submitted(b, "#permissions a[data-choices]")
+    modal(b, "permissions")
+    choose(b, "field-member", f"user-{wanda_id}")
+    choose(b, "field-new-role", "runner")
+    press(b, "#permissions form.member-add button[type=submit]")
+    loaded(b, "!!document.querySelector('[data-toast]')")
+    listed = b.js("[...document.querySelectorAll('#permissions-workflow .member-name')].map(e => e.textContent.trim())")
+    check(listed == ["Wanda"] and b.js("document.getElementById('permissions').open"),
+          "a workflow given to a person in Permissions comes back with the dialog open and her in it",
+          json.dumps(listed, ensure_ascii=False))
+    check("· " in (b.js("(document.querySelector('.workflow-where .env-pill') || {}).textContent || ''") or "")
+          and bool(b.js("!!document.querySelector('.workflow-where .env-pill.env-off')")),
+          "the pill of a UAT that is off says so", "")
+    theme = b.js("document.documentElement.dataset.theme")
+    for width in (WIDE, PHONE):
+        b.viewport(width, HEIGHT)
+        b.goto(base + f"/workflows/{flow_id}")
+        look_dialog(b, ".page-actions [data-dialog='permissions']", "permissions",
+                    "the dialog Permissions of a workflow", "workflow-permissions", theme, width)
+        b.goto(base + f"/projects/{project_id}")
+        look(b, "a project's page with Permissions", "project-permissions", theme, width)
+    b.viewport(WIDE, HEIGHT)
+    wanda = _signed_in_as_wanda()
+    try:
+        overview = wanda.get("/").text
+        names = re.findall(r'class="workflow-name" href="/workflows/\d+">([^<]+)<', overview)
+        project_page = wanda.get(f"/projects/{project_id}").status_code
+        flow_page = wanda.get(f"/workflows/{flow_id}").text
+    finally:
+        wanda.close()
+    check(names == ["Shared one"] and project_page == 404 and f'href="/projects/{project_id}"' not in overview
+          and f'href="/projects/{project_id}"' not in flow_page and "Shared" in flow_page,
+          "somebody given one workflow sees it alone, its project as a name",
+          json.dumps([names, project_page], ensure_ascii=False))
+    errors.fresh(b)
+
+
+def _a_flow_for_the_editor(db):
+    from sqlalchemy import select
+
+    from flowyard import workflows
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    return workflows.create(db, owner, name="Editor flow").id
+
+
+def _saved_meanwhile(db, flow_id, base):
+    """Another save of the workflow while the editor is open (design of the editor, E6)."""
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    theirs = {"engine_version": 1, "settings": {}, "edges": [], "nodes": [
+        {"id": "their-step", "name": "Their request", "type": "httpRequest", "type_version": 1, "position": [0, 300],
+         "params": {"method": "GET", "url": "https://theirs.example"}, "credentials": {}, "settings": {}}]}
+    return workflow_versions.save(db, owner, flow_id, target="uat", base_version=base, definition=theirs).number
+
+
+STEPS = "document.querySelectorAll('.editor-canvas .vue-flow__node').length"
+# In brackets: "x || ''.includes(...)" would be any text at all (it hid two waits of the editor's steps).
+STATUS = "((document.querySelector('.editor-status') || {}).textContent || '')"
+
+
+def in_view_click(b, selector):
+    """A click on an element of the step's settings window, brought into view first: the window of
+    HTTP Request is taller than the screen, and a click where a field is out of view lands outside."""
+    b.js(f"document.querySelector({json.dumps(selector)}).scrollIntoView({{block: 'center'}})")
+    b.click(selector)
+
+
+def window_text(b):
+    """A click on the text of the step's settings window, brought into view first: the window scrolls
+    to a field further down, and a click on the text's old place would land outside the window."""
+    b.js("document.querySelector('.settings-window .settings-data .settings-note').scrollIntoView({block: 'center'})")
+    b.click(".settings-window .settings-data .settings-note")
+
+
+def the_editor(b):
+    """Design of the editor (E1-E6) in the browser: the workflow's page shows the flow and opens the
+    editor; a click on the empty canvas opens Steps, a click on a step adds it at that point and
+    opens its settings, a step dragged from Steps lands where it is let go; steps connect; Backspace
+    in a field edits it and keeps the step, and on the window's text does nothing; a number the
+    browser cannot read says so; Save to UAT stores version 2; a save that meets a newer version
+    shows your changes since your version and theirs, the bar its versions, and Merge puts only your
+    changes beside it, marked, with the panel kept; Delete outside a field removes the selected step;
+    leaving after a save does not ask, leaving with a change or a field typed into asks."""
+    theme = b.js("document.documentElement.dataset.theme")
+    flow = _in_the_database(_a_flow_for_the_editor)
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + f"/workflows/{flow}")
+    loaded(b, "!!document.querySelector('.editor-preview')")
+    press(b, f"a[href='/workflows/{flow}/editor']")
+    # the editor's page, not the preview of the workflow's page (the same canvas)
+    loaded(b, "location.pathname.endsWith('/editor') && !!document.querySelector('.editor-canvas .vue-flow__pane')")
+    left, top, width, height = b.js(PANE)
+    spot = (left + width * 0.25, top + height * 0.3)  # away from the middle (review of plan 10, I3)
+    b.click_at(*spot)
+    loaded(b, "!!document.querySelector('.store')")
+    look(b, "the editor with Steps open", "editor-steps", theme, WIDE)
+    # the owner, 4. 12.: the × stays at hand at the bottom of the list, and another click on the empty canvas
+    # closes Steps (a third opens it again)
+    reach = b.js("""(() => {
+      const store = document.querySelector('.store'); store.scrollTop = store.scrollHeight;
+      const box = store.getBoundingClientRect(), close = store.querySelector('.store-head button').getBoundingClientRect();
+      return {scrolled: store.scrollTop > 0, closeShown: close.top >= box.top && close.bottom <= box.bottom};
+    })()""")
+    b.click_at(*spot)
+    loaded(b, "!document.querySelector('.store')")
+    b.click_at(*spot)
+    loaded(b, "!!document.querySelector('.store')")
+    check(all(reach.values()), "Steps keeps its × in sight at the bottom of the list, and another click on the empty"
+          " canvas closes it", json.dumps(reach))
+    pane = b.centre(".editor-canvas .vue-flow__pane")
+    press(b, "[data-step-type=manualTrigger]")
+    loaded(b, f"{STEPS} === 1 && !!document.querySelector('.settings-window')")
+    first = b.js("(function () { const r = document.querySelector('.editor-canvas .vue-flow__node').getBoundingClientRect();"
+                 " return [r.left + r.width / 2, r.top + r.height / 2]; })()")
+    check(abs(first[0] - spot[0]) < 30 and abs(first[1] - spot[1]) < 30,
+          "a click on a step of Steps adds it where the canvas was clicked, and opens its settings",
+          json.dumps([first, spot]))
+    b.key("Escape", "Escape", 27)
+    press(b, "[data-add-step]")
+    loaded(b, "!!document.querySelector('.store')")
+    # in view first: the list grew (plan 36's starts) and HTTP Request may be below the window's edge
+    b.js("document.querySelector('[data-step-type=httpRequest]').scrollIntoView({block: 'center'})")
+    dropped = b.drag_and_drop(b.centre("[data-step-type=httpRequest]"), (pane[0] + 260, pane[1] + 120))
+    loaded(b, f"{STEPS} === 2")
+    landed = b.js("(function () { const n = [...document.querySelectorAll('.editor-canvas .vue-flow__node')].pop()"
+                  ".getBoundingClientRect(); return [n.left + n.width / 2, n.top + n.height / 2]; })()")
+    check(dropped and abs(landed[0] - pane[0] - 260) < 30 and abs(landed[1] - pane[1] - 120) < 30,
+          "a step dragged from Steps lands where it is let go", json.dumps([dropped, landed]))
+    look(b, "the settings window of a step", "editor-settings", theme, WIDE)
+    in_view_click(b, "#param-url")
+    b.type_text("https://example.com/orders!")
+    b.key("Backspace", "Backspace", 8)
+    kept = b.js(STEPS)
+    window_text(b)  # the focus leaves the field for the window
+    b.key("Delete", "Delete", 46)
+    b.key("Backspace", "Backspace", 8)
+    on_the_window = b.js(STEPS)
+    in_view_click(b, "#param-timeout_seconds")
+    b.key("End", "End", 35)
+    b.type_text("e")
+    window_text(b)
+    loaded(b, "!!document.querySelector('[data-param=timeout_seconds] .settings-problem')")
+    number = b.js("document.querySelector('[data-param=timeout_seconds] .settings-problem').textContent")
+    in_view_click(b, "#param-timeout_seconds")
+    b.key("End", "End", 35)
+    b.key("Backspace", "Backspace", 8)
+    window_text(b)
+    b.key("Escape", "Escape", 27)
+    loaded(b, "!document.querySelector('.settings-window')")
+    b.drag(b.centre(".editor-canvas .vue-flow__node:nth-of-type(1) .step-out-dot"),
+           b.centre(".editor-canvas .vue-flow__node:nth-of-type(2) .step-in"))
+    loaded(b, "document.querySelectorAll('.editor-canvas .vue-flow__edge').length === 1")
+    # A connection let go on the empty canvas opens Steps there, and the step chosen comes connected to it
+    # (the owner, 30. 11.: it came unconnected); one undo takes the step and its connection.
+    out = b.centre(".editor-canvas .vue-flow__node:nth-of-type(2) .step-out-dot")
+    b.drag(out, (out[0] + 150, out[1] + 130))
+    loaded(b, "!!document.querySelector('.store')")
+    press(b, "[data-step-type=httpRequest]")
+    loaded(b, f"{STEPS} === 3 && !!document.querySelector('.settings-window')")
+    # the connection is drawn a moment after the step (it failed once with [1, 1] on a slow run, 3. 12.)
+    until(b, "document.querySelectorAll('.editor-canvas .vue-flow__edge').length === 2", timeout=3)
+    joined = [b.js("document.querySelectorAll('.editor-canvas .vue-flow__edge').length")]
+    b.key("Escape", "Escape", 27)
+    loaded(b, "!document.querySelector('.settings-window')")
+    b.key("z", "KeyZ", 90, modifiers=2)
+    loaded(b, f"{STEPS} === 2")
+    joined.append(b.js("document.querySelectorAll('.editor-canvas .vue-flow__edge').length"))
+    check(joined == [2, 1], "a connection let go on the canvas: the step chosen in Steps comes connected, one undo takes both",
+          json.dumps(joined))
+    check(kept == 2, "Backspace in a field of the settings edits the field and keeps the step", str(kept))
+    check(on_the_window == 2, "Delete and Backspace on the settings window's text keep the step (review of plan 09, I1)",
+          str(on_the_window))
+    check(number == "Tohle není číslo.", "a number the browser cannot read says so (review of plan 09, M4)", number)
+    menu = []
+    press(b, "[data-save-menu]")
+    loaded(b, "!!document.querySelector('.save-menu-list')")
+    menu.append(b.js("[[...document.querySelectorAll('.save-menu-list [data-save]')].map(x => x.dataset.save).join(),"
+                     " document.activeElement?.dataset.save || '']"))
+    moved = []  # the arrows and End move along it (review of plan 17, minor 3)
+    for key, code in (("ArrowDown", 40), ("ArrowDown", 40), ("End", 35)):
+        b.key(key, key, code)
+        moved.append(b.js("document.activeElement?.dataset.save || ''"))
+    b.key("Escape", "Escape", 27)
+    loaded(b, "!document.querySelector('.save-menu-list')")
+    menu.append(b.js("[document.activeElement?.hasAttribute('data-save-menu'), document.querySelectorAll('.editor-canvas .vue-flow__node').length]"))
+    press(b, "[data-save-menu]")
+    loaded(b, "!!document.querySelector('.save-menu-list')")
+    b.click(".editor-status")
+    menu.append(b.js("!document.querySelector('.save-menu-list')"))
+    check(moved == ["production", "uat", "production"], "the arrows and End move along the Save menu (minor 3)",
+          json.dumps(moved))
+    check(menu[0] == ["uat,production", "uat"] and menu[1] == [True, 2] and menu[2] is True,
+          "one Save drops down to UAT and production; Escape closes it back to Save and keeps the steps,"
+          " a click outside closes it (plan 17, Task 1)", json.dumps(menu))
+    corners = b.js("""(() => {
+      const box = (s) => { const r = document.querySelector(s).getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; };
+      const pane = box('.editor-body');
+      const top = ['[data-undo]', '[data-redo]', '[data-zoom-in]', '[data-zoom-out]'].map(box);
+      const bottom = ['[data-tidy]', '[data-fit]'].map(box);
+      const bar = document.querySelector('.editor-tools');
+      return {stacked: top.every((b, i) => i === 0 || (b[0] === top[0][0] && b[1] > top[i - 1][3])),
+              topRight: pane[2] - top[0][2] < 24 && top[0][1] - pane[1] < 24,
+              sideBySide: bottom[1][1] === bottom[0][1] && bottom[1][0] > bottom[0][2],
+              bottomLeft: bottom[0][0] - pane[0] < 24 && pane[3] - bottom[0][3] < 24,
+              barFree: !bar.querySelector('[data-undo], [data-redo], [data-zoom-in], [data-zoom-out], [data-tidy], [data-fit], [data-save]')};
+    })()""")
+    check(all(corners.values()), "Undo, Redo, Zoom in and out stacked at the canvas's top right, Tidy up and Fit to view side"
+          " by side at its bottom left, none of them in the bar (plan 17, Task 2)", json.dumps(corners))
+    save_to(b, "uat")
+    loaded(b, f"{STATUS}.includes('2')")
+    back = until(b, "document.activeElement?.hasAttribute('data-save-menu')", timeout=3)
+    check(back, "after a save from the menu the focus is back on Save (review of plan 17, minor 3)")
+    pills = b.js("[...document.querySelectorAll('.editor-bar .env-pill')].map(p => p.textContent.trim())")
+    check(pills[0].startswith("UAT v2"), "Save to UAT stores version 2 and the bar says so",
+          json.dumps([pills, b.js(STATUS)], ensure_ascii=False))
+    for width in (WIDE, PHONE):
+        b.viewport(width, HEIGHT)
+        look(b, "the editor with two connected steps", "editor", theme, width)
+    b.viewport(WIDE, HEIGHT)
+    # A click on a step shows the bar over it, not its window; the hand points; Escape hides the bar (plan 19).
+    b.click(".editor-canvas .vue-flow__node:nth-of-type(2)")
+    loaded(b, "!!document.querySelector('[data-step-edit]')")
+    bar = b.js("[!!document.querySelector('.settings-window'),"
+               " getComputedStyle(document.querySelector('.editor-canvas .vue-flow__node')).cursor]")
+    b.key("Escape", "Escape", 27)
+    gone = until(b, "!document.querySelector('[data-step-edit]')", timeout=3)
+    check(bar == [False, "pointer"] and gone, "a click on a step shows the bar over it instead of its window, the hand "
+          "points over a step, and Escape hides the bar (plan 19)", json.dumps([bar, gone]))
+    # On a phone the bar stays inside the canvas, its buttons whole (the reviewer of plan 19 asked).
+    b.viewport(PHONE, HEIGHT)
+    time.sleep(0.5)  # the canvas takes the phone's width first
+    press(b, "[data-fit]")  # both steps in the phone's view
+    time.sleep(0.5)
+    b.click(".editor-canvas .vue-flow__node:nth-of-type(2)")
+    loaded(b, "!!document.querySelector('[data-step-edit]')")
+    placed = ("(() => { const bar = document.querySelector('.step-toolbar').getBoundingClientRect();"
+              " const canvas = document.querySelector('.editor-canvas').getBoundingClientRect();"
+              " return [bar.top >= canvas.top - 1, bar.left >= canvas.left - 1, bar.right <= canvas.right + 1]; })()")
+    until(b, f"{placed}.every(Boolean)", timeout=3)  # the bar moves in once it is drawn
+    inside = b.js(placed)
+    look(b, "the bar over a clicked step", "editor-step-bar", theme, PHONE)
+    b.key("Escape", "Escape", 27)
+    until(b, "!document.querySelector('[data-step-edit]')", timeout=3)
+    b.viewport(WIDE, HEIGHT)
+    check(inside == [True, True, True], "on a phone the bar over a step stays inside the canvas (plan 19)", json.dumps(inside))
+    # a change, then a save that meets a newer version: Changes, then Merge, then a save
+    open_step(b, ".editor-canvas .vue-flow__node:nth-of-type(2)")
+    loaded(b, "!!document.querySelector('#param-url')")
+    in_view_click(b, "#param-url")
+    b.type_text("/v2")
+    b.key("Escape", "Escape", 27)
+    _in_the_database(lambda db: _saved_meanwhile(db, flow, 2))
+    save_to(b, "uat")
+    loaded(b, "!!document.querySelector('.changes') && [...document.querySelectorAll('.editor-bar .env-pill')]"
+              ".some(p => p.textContent.includes('v3'))")
+    look(b, "Changes after a save that met a newer version", "editor-changes", theme, WIDE)
+    panel = b.js("({title: document.querySelector('.changes .store-hint').textContent.trim(),"
+                 " sections: [...document.querySelectorAll('.changes .changes-title')].map(e => e.textContent.trim()),"
+                 " details: [...document.querySelectorAll('.changes .changes-detail')].map(e => e.textContent.trim())})")
+    check(re.search(r"verzi 3 \(.*\d{1,2}:\d{2}", panel["title"]) is not None
+          and panel["sections"] == ["Tvoje změny od verze 2", "Ve verzi 3"]
+          and any(detail.startswith("URL: https://example.com/orders →") for detail in panel["details"]),
+          "Changes after a conflict: when the other save was, your changes since your version and theirs, settings"
+          " by their labels; the bar shows version 3 (review of plan 09, I4, M2, M3, M5)",
+          json.dumps(panel, ensure_ascii=False))
+    press(b, "[data-merge]")
+    loaded(b, "!document.querySelector('[data-merge]')")
+    names = b.js("[...document.querySelectorAll('.editor-canvas .step-name')].map(e => e.textContent.trim())")
+    marks = b.js("[...document.querySelectorAll('.editor-canvas .step-badge')].map(e => e.textContent.trim())")
+    kept_panel = b.js("!!document.querySelector('.changes')")
+    check(sorted(names) == ["HTTP Request", "Their request"] and marks == ["Tvoje změna"] and kept_panel,
+          "Merge puts only your changes beside the newer version, marked, and keeps Changes open"
+          " (the walk-through reads Czech; review of plan 09, I4, M3)", json.dumps([names, marks, kept_panel],
+                                                                                    ensure_ascii=False))
+    b.click(".changes [aria-label='Zavřít']")
+    save_to(b, "uat")
+    loaded(b, f"{STATUS}.includes('4')")
+    asked = len(b.dialogs)
+    b.goto(base + f"/workflows/{flow}")
+    check(len(b.dialogs) == asked, "leaving the editor right after a save does not ask (review of plan 09, M12)",
+          json.dumps(b.dialogs))
+    # Delete outside a field removes the selected step
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 2")
+    open_step(b, ".editor-canvas .vue-flow__node:nth-of-type(1)")
+    loaded(b, "!!document.querySelector('.settings-window')")
+    b.key("Escape", "Escape", 27)
+    loaded(b, "!document.querySelector('.settings-window')")
+    b.key("Delete", "Delete", 46)
+    loaded(b, f"{STEPS} === 1")
+    check(b.js(STEPS) == 1, "Delete on the canvas removes the selected step (review of plan 09, M12)", str(b.js(STEPS)))
+    # leaving with a change asks nothing: it is kept as a draft and comes back (the owner, 7. 12.); Discard drops it
+    DRAFT_BACK = "!!document.querySelector('[data-draft-discard]')"
+    asked = len(b.dialogs)
+    b.goto(base + f"/workflows/{flow}")
+    check(len(b.dialogs) == asked, "leaving the editor with a change asks nothing: it is kept as a draft (7. 12.)",
+          json.dumps(b.dialogs))
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 1 && {DRAFT_BACK}")
+    check(b.js(STEPS) == 1 and b.js(DRAFT_BACK), "the change comes back when the editor opens again (draft, 7. 12.)",
+          str(b.js(STEPS)))
+    b.click("[data-draft-discard]")
+    loaded(b, f"{STEPS} === 2 && !{DRAFT_BACK}")
+    check(b.js(STEPS) == 2, "Discard them shows what is saved (draft, 7. 12.)", str(b.js(STEPS)))
+    # ... and so does a field typed into but not left yet (review of plan 09, I2: its change is made as one leaves)
+    open_step(b, ".editor-canvas .vue-flow__node:nth-of-type(1)")
+    loaded(b, "!!document.querySelector('#param-url')")
+    in_view_click(b, "#param-url")
+    b.type_text("/typed")
+    loaded(b, "document.querySelector('#param-url').value.endsWith('/typed')")  # typed before leaving (a busy machine)
+    asked = len(b.dialogs)
+    b.goto(base + f"/workflows/{flow}")
+    check(len(b.dialogs) == asked, "leaving with a field typed into but not left asks nothing either", json.dumps(b.dialogs))
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, DRAFT_BACK)
+    open_step(b, ".editor-canvas .vue-flow__node:nth-of-type(1)")
+    loaded(b, "!!document.querySelector('#param-url')")
+    check(b.js("document.querySelector('#param-url').value.endsWith('/typed')"),
+          "a field typed into but not left comes back in the draft (review of plan 09, I2; 7. 12.)",
+          str(b.js("document.querySelector('#param-url').value")))
+    b.key("Escape", "Escape", 27)
+    loaded(b, "!document.querySelector('.settings-window')")
+    b.click("[data-draft-discard]")
+    loaded(b, f"{STEPS} === 2 && !{DRAFT_BACK}")
+    the_canvas_moves(b, flow)
+    errors.fresh(b)
+
+
+VIEW = "document.querySelector('.editor-canvas .vue-flow__viewport').style.transform"
+PANE = ("(r => [r.left, r.top, r.width, r.height])"
+        "(document.querySelector('.editor-canvas .vue-flow__pane').getBoundingClientRect())")
+IN_VIEW = ("(p => [...document.querySelectorAll('.editor-canvas .vue-flow__node')].every(n => { const r = n.getBoundingClientRect();"
+           " return r.left >= p.left && r.right <= p.right && r.top >= p.top && r.bottom <= p.bottom; }))"
+           "(document.querySelector('.editor-canvas .vue-flow__pane').getBoundingClientRect())")
+
+
+def _scale(view: str) -> float:
+    return float(re.search(r"scale\(([\d.]+)\)", view).group(1))
+
+
+def the_preview_stays_still(b, flow):
+    """The workflow's page: over the preview the wheel scrolls the page and the preview stays as it
+    is, and Space is the page's (review of plan 10, I1: the library's defaults took both)."""
+    b.viewport(WIDE, 520)  # a page that scrolls
+    try:
+        b.goto(base + f"/workflows/{flow}")
+        loaded(b, "!!document.querySelector('.editor-preview .vue-flow__viewport')")
+        b.js("document.querySelector('.editor-preview').scrollIntoView({block: 'end'})")
+        preview = ".editor-preview .vue-flow__viewport"
+        # the preview fits the flow into view once it is drawn: measure after it has (a slow machine, plan 50's PG run)
+        settled = None
+        for _ in range(20):
+            now = b.js(f"document.querySelector('{preview}').style.transform")
+            if now == settled:
+                break
+            settled = now
+            time.sleep(0.25)
+        before = b.js(f"[scrollY, document.querySelector('{preview}').style.transform]")
+        middle = b.centre(".editor-preview")
+        b.wheel(*middle, -200)
+        time.sleep(0.4)
+        after = b.js(f"[scrollY, document.querySelector('{preview}').style.transform]")
+        space = b.js("(() => { const e = new KeyboardEvent('keydown', {key: ' ', code: 'Space', bubbles: true,"
+                     " cancelable: true}); document.body.dispatchEvent(e); return e.defaultPrevented; })()")
+    finally:
+        b.viewport(WIDE, HEIGHT)
+    check(after[0] < before[0] and after[1] == before[1] and not space,
+          "over the workflow's preview the wheel scrolls the page and Space stays the page's (review of plan 10, I1)",
+          json.dumps([before, after, space]))
+
+
+def _settled(b, expression, *, quiet=0.4, timeout=5.0):
+    """The value of `expression` once it stays the same for `quiet` seconds."""
+    seen, since, ends = b.js(expression), time.monotonic(), time.monotonic() + timeout
+    while time.monotonic() < ends:
+        time.sleep(0.1)
+        now = b.js(expression)
+        if now != seen:
+            seen, since = now, time.monotonic()
+        elif time.monotonic() - since >= quiet:
+            break
+    return seen
+
+
+def the_canvas_moves(b, flow):
+    """The editor opens with every step in view; the empty canvas pans by a drag of the mouse or of
+    one finger and zooms by the wheel or a pinch, and a drag opens no Steps (found on a phone,
+    27. 11.: VueFlowProvider turned the library's pan and zoom off, and fit-view-on-init is fit-view
+    in @xyflow/vue 2)."""
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 2")
+    check(b.js(IN_VIEW), "the editor opens with every step in view", b.js(VIEW))
+    left, top, width, height = b.js(PANE)
+    corner = (left + 30, top + height - 80)  # beside the fitted steps, above Tidy up and Fit to view (plan 17)
+    before = _settled(b, VIEW)  # the first fit done (on a slower start it came after the first read)
+    b.mouse("mouseMoved", *corner)
+    b.mouse("mousePressed", *corner, buttons=2, button="right")
+    # a hand that holds it: the cursor of what is under the pointer, the pane's ::before where the library puts it
+    grabbing = b.js("(() => { const e = document.elementFromPoint(%f, %f);"
+                    " return e.classList.contains('vue-flow__pane') ? getComputedStyle(e, '::before').cursor"
+                    " : getComputedStyle(e).cursor; })()" % corner)
+    b.mouse("mouseReleased", *corner, buttons=0, button="right")
+    b.right_drag(corner, (corner[0] + 150, corner[1] - 100))
+    loaded(b, f"{VIEW} !== {json.dumps(before)}")
+    dragged = b.js(VIEW)
+    menu_kept = b.js("!document.querySelector('.store')")
+    b.wheel(*corner, -300)
+    loaded(b, f"{VIEW} !== {json.dumps(dragged)}")
+    wheeled = b.js(VIEW)
+    check(menu_kept and grabbing == "grabbing" and _scale(dragged) == _scale(before) and _scale(wheeled) > _scale(dragged),
+          "a drag of the right button on the empty canvas pans it (Steps stay closed), the wheel zooms (the owner, "
+          "7. 12.)", json.dumps([before, dragged, wheeled]))
+    # the owner, 7. 12.: held in the map, the view's middle stays under the pointer inside it, and at its edge the box
+    # stops in the map (a margin past the flow) instead of leaping off
+    m = b.js("(() => { const r = document.querySelector('[data-minimap]').getBoundingClientRect();"
+             " return [r.left, r.top, r.width, r.height]; })()")
+    box_js = ("(() => { const s = document.querySelector('[data-minimap] svg'); const r = s.getBoundingClientRect();"
+              " const [bx, by, bw, bh] = s.getAttribute('viewBox').split(' ').map(Number);"
+              " const n = s.querySelector('path').getAttribute('d').split('z')[1].match(/-?[0-9.e]+/g).map(Number);"
+              " return [r.left + (n[0] - bx) / bw * r.width, r.top + (n[1] - by) / bh * r.height,"
+              " r.left + (n[0] + n[2] - bx) / bw * r.width, r.top + (n[1] + n[3] - by) / bh * r.height,"
+              " r.left, r.top, r.right, r.bottom]; })()")
+    start = (m[0] + m[2] / 2, m[1] + m[3] / 2)
+    held_at = (m[0] + m[2] * 0.62, m[1] + m[3] * 0.6)  # inside the map
+    corner = (m[0] + m[2] - 4, m[1] + 4)  # at its edge: far from the flow
+    b.mouse("mouseMoved", *start)
+    b.mouse("mousePressed", *start, buttons=1)
+    for i in range(1, 9):
+        b.mouse("mouseMoved", start[0] + (held_at[0] - start[0]) * i / 8, start[1] + (held_at[1] - start[1]) * i / 8,
+                buttons=1)
+        time.sleep(0.03)
+    view_box = b.js(box_js)
+    for i in range(1, 9):
+        b.mouse("mouseMoved", held_at[0] + (corner[0] - held_at[0]) * i / 8, held_at[1] + (corner[1] - held_at[1]) * i / 8,
+                buttons=1)
+        time.sleep(0.03)
+    edge_box = b.js(box_js)
+    b.mouse("mouseReleased", *corner, buttons=0)
+    middle = ((view_box[0] + view_box[2]) / 2, (view_box[1] + view_box[3]) / 2)
+    under = abs(middle[0] - held_at[0]) < 3 and abs(middle[1] - held_at[1]) < 3
+    inside = all(one[0] >= one[4] - 1 and one[2] <= one[6] + 1 and one[1] >= one[5] - 1 and one[3] <= one[7] + 1
+                 for one in (view_box, edge_box))
+    check(under and inside, "held in the map, the view's middle stays under the pointer inside it, and at its edge "
+          "its box stays in the map (the owner, 7. 12.)", json.dumps([held_at, view_box, edge_box]))
+    press(b, "[data-fit]") if b.js("!!document.querySelector('[data-fit]')") else None
+    _settled(b, VIEW)
+    # the left button draws a box on the empty canvas: the steps in it are chosen (to pack or copy them)
+    boxes = b.js("[...document.querySelectorAll('.editor-canvas .vue-flow__node-step')].map((n) => {"
+                 " const r = n.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; })")
+    from_x = min(box[0] for box in boxes) - 20
+    from_y = min(box[1] for box in boxes) - 20
+    to_x = max(box[2] for box in boxes) + 20
+    to_y = max(box[3] for box in boxes) + 20
+    placed = "[...document.querySelectorAll('.editor-canvas .vue-flow__node-step')].map((n) => n.style.transform)"
+    viewed = b.js(placed)  # where the steps are on the canvas (the view may follow a box drawn to its edge)
+    b.drag((from_x, from_y), (to_x, to_y))
+    chosen = until(b, "document.querySelectorAll('.editor-canvas .vue-flow__node-step.selected').length === 2", timeout=5)
+    check(chosen and b.js(placed) == viewed, "a drag of the left button on the empty canvas chooses the steps in its "
+          "box and moves none of them (the owner, 7. 12.)", json.dumps([chosen, viewed, b.js(placed)]))
+    b.click_at(from_x, to_y + 60)  # nothing chosen again
+    b.key("Escape", "Escape", 27)
+    step = ".editor-canvas .vue-flow__node:nth-of-type(1)"
+    start = b.centre(step)
+    b.drag(start, (start[0] + 30, start[1] + 30))
+    loaded(b, f"(r => Math.abs(r.left + r.width / 2 - {start[0] + 30}) < 4)(document.querySelector('{step}').getBoundingClientRect())")
+    moved = b.js(f"document.querySelector('{step}').style.transform")
+    for _ in range(4):
+        b.key("ArrowDown", "ArrowDown", 40)
+    time.sleep(0.3)
+    check(b.js(f"document.querySelector('{step}').style.transform") == moved,
+          "the arrow keys do not move a step behind the editor's back (review of plan 10, I2)",
+          json.dumps([moved, b.js(f"document.querySelector('{step}').style.transform")]))
+    b.phone(412, 860)
+    try:
+        b.goto(base + f"/workflows/{flow}/editor")
+        loaded(b, f"{STEPS} === 2")
+        in_view = b.js(IN_VIEW)
+        left, top, width, height = b.js(PANE)
+        corner = (left + 30, top + height - 80)
+        before = b.js(VIEW)
+        b.touch([corner], [(corner[0] + 120, corner[1] - 150)])
+        loaded(b, f"{VIEW} !== {json.dumps(before)}")
+        swiped = b.js(VIEW)
+        store = b.js("!!document.querySelector('.store')")
+        tall = b.js("[getComputedStyle(document.body).minHeight, document.body.getBoundingClientRect().height, innerHeight]")
+        # A tap on the empty canvas opens Steps with no field in focus and fields of 16 px: a phone
+        # zooms the page in at a smaller field, and the canvas kept that zoom (the owner, 28. 11.).
+        b.touch([corner], [corner], steps=1)
+        loaded(b, "!!document.querySelector('.store')")
+        tapped = b.js("[document.activeElement?.tagName || '', getComputedStyle(document.querySelector('.store-search')).fontSize,"
+                      " visualViewport.scale]")
+        b.key("Escape", "Escape", 27)
+        loaded(b, "!document.querySelector('.store')")
+        # + zooms the canvas; two fingers zoom the page and leave the canvas as it is (the owner, 28. 11.;
+        # plan 17, Task 3)
+        plus = b.centre("[data-zoom-in]")
+        b.touch([plus], [plus], steps=1)
+        loaded(b, f"{VIEW} !== {json.dumps(swiped)}")
+        zoomed = b.js(VIEW)
+        middle = (left + width / 2, top + height - 120)
+        b.touch([(middle[0] - 20, middle[1]), (middle[0] + 20, middle[1])],
+                [(middle[0] - 120, middle[1]), (middle[0] + 120, middle[1])])
+        loaded(b, "visualViewport.scale > 1.2")
+        pinched = [b.js(VIEW), b.js("visualViewport.scale")]
+    finally:
+        b.desktop(WIDE, HEIGHT)
+    check(tapped[0] not in ("INPUT", "TEXTAREA", "SELECT") and tapped[1] == "16px" and tapped[2] == 1,
+          "on a phone a tap on the canvas opens Steps with no field in focus, its fields 16 px, the page not zoomed",
+          json.dumps(tapped))
+    check(in_view and not store and _scale(swiped) == _scale(before) and _scale(zoomed) > _scale(swiped)
+          and pinched[0] == zoomed and pinched[1] > 1.2,
+          "on a phone the editor opens with its steps in view, one finger pans the canvas, + zooms it, and two"
+          " fingers zoom the page, not the canvas (plan 17, Task 3)",
+          json.dumps([in_view, before, swiped, zoomed, pinched, store]))
+    check(tall[0] == "0px" and tall[1] == tall[2], "on a phone the editor's page is as tall as the screen, no taller"
+          " (review of plan 10, M2)", json.dumps(tall))
+    the_preview_stays_still(b, flow)
+
+
+def _a_flow_with_a_connection(db, project_id=None, disabled=False):
+    """Two steps and a connection between them, saved to UAT (design of the editor, E7)."""
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions, workflows
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    flow = workflows.create(db, owner, name="Connected flow", project_id=project_id)
+    connection = {"from": "go", "output": "main", "to": "set", "input": "main", **({"disabled": True} if disabled else {})}
+    definition = {"engine_version": 1, "settings": {}, "edges": [connection], "nodes": [
+        {"id": "go", "name": "Start", "type": "manualTrigger", "type_version": 1, "position": [0, 0], "params": {},
+         "credentials": {}, "settings": {}},
+        {"id": "set", "name": "Set fields", "type": "set", "type_version": 1, "position": [360, 0],
+         "params": {"fields": [{"name": "a", "value": "1"}]}, "credentials": {}, "settings": {}}]}
+    workflow_versions.save(db, owner, flow.id, target="uat", base_version=1, definition=definition)
+    return flow.id
+
+
+def _gone_for_good(db, flow_id):
+    from sqlalchemy import select
+
+    from flowyard import trash, workflows
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    workflows.delete(db, owner, flow_id)
+    trash.purge(db, owner, "workflow", flow_id)
+
+
+EDGES = "document.querySelectorAll('.editor-canvas .vue-flow__edge').length"
+EDGE_MIDDLE = ("(r => [r.left + r.width / 2, r.top + r.height / 2])"
+               "(document.querySelector('.editor-canvas .vue-flow__edge-path').getBoundingClientRect())")
+EDGE_OFF = "!!document.querySelector('.editor-canvas .vue-flow__edge.step-edge-off')"
+TOOLBAR = "!!document.querySelector('.edge-toolbar')"
+
+
+# --- runs (design of runs, B3, B7, B12) -----------------------------------------------------------------
+
+PICTURE = b"\x89PNG\r\n\x1a\n" + bytes(range(256))
+
+
+class _PictureServer(BaseHTTPRequestHandler):
+    """The web the walk-through's HTTP Request calls: one picture."""
+
+    def do_GET(self):  # noqa: N802 - the name http.server calls
+        if self.path.startswith("/slow"):  # a step that takes a while: a run to cancel (review of plan 16, I2)
+            import time
+
+            time.sleep(6)
+        self.send_response(200)
+        self.send_header("Content-Type", "image/png")
+        self.send_header("Content-Length", str(len(PICTURE)))
+        self.end_headers()
+        self.wfile.write(PICTURE)
+
+    def log_message(self, *_args):
+        return
+
+
+def _flows_for_runs(db, port):
+    """Three workflows saved to UAT: a branch (IF), a step whose expression fails, and HTTP Request
+    fetching a picture from the walk-through's own server (allowed as an internal host)."""
+    from sqlalchemy import select
+
+    from flowyard import instance_settings, workflow_versions, workflows
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+
+    def step(node_id, kind, name, params=None, x=0, y=0):
+        return {"id": node_id, "name": name, "type": kind, "type_version": 1, "position": [x, y],
+                "params": params or {}, "credentials": {}, "settings": {}}
+
+    def edge(source, target, output="main"):
+        return {"from": source, "output": output, "to": target, "input": "main"}
+
+    def saved(name, nodes, edges):
+        made = workflows.create(db, owner, name=name)
+        workflow_versions.save(db, owner, made.id, target="uat", base_version=1,
+                               definition={"engine_version": 1, "settings": {}, "nodes": nodes, "edges": edges})
+        return made.id
+
+    pair = lambda name, value: {"fields": [{"name": name, "value": value}]}  # noqa: E731
+
+    def hooked(workflow_id):  # its UAT on, so its webhook answers (design of runs, B4)
+        workflows.switch(db, owner, workflow_id, uat=True)
+        return workflow_id
+
+    instance_settings.set(db, "runs.http_allowed_hosts", "127.0.0.1")
+    # A workflow that a step Run a workflow calls (plan 20): it tags what it is sent.
+    tagger = saved("Tagger", [step("c", "calledByWorkflow", "Called", {"callers": "project"}),
+                              step("t", "set", "Tag", pair("tagged", "yes"), 240)], [edge("c", "t")])
+    flows = {
+        "branch": saved("Branching flow", [
+            step("m", "manualTrigger", "Start"), step("s", "set", "Number", pair("n", "{{ 5 }}"), 240),
+            step("i", "if", "Big enough", {"conditions": [{"left": "{{ json.n }}", "operator": "greater", "right": "3"}]},
+                 480), step("b", "set", "Big", pair("size", "big"), 720, -80),
+            step("l", "set", "Small", pair("size", "small"), 720, 80)],
+            [edge("m", "s"), edge("s", "i"), edge("i", "b", "true"), edge("i", "l", "false")]),
+        "failing": saved("Failing flow", [step("m", "manualTrigger", "Start"),
+                                          step("d", "set", "Divide", pair("x", "{{ 1 / 0 }}"), 240)], [edge("m", "d")]),
+        "picture": saved("Picture flow", [step("m", "manualTrigger", "Start"),
+                                          step("h", "httpRequest", "Fetch picture",
+                                               {"method": "GET", "url": f"http://127.0.0.1:{port}/picture.png"}, 240)],
+                         [edge("m", "h")]),
+        "slow": saved("Slow flow", [step("m", "manualTrigger", "Start"),
+                                    step("h", "httpRequest", "Wait a while",
+                                         {"method": "GET", "url": f"http://127.0.0.1:{port}/slow"}, 240),
+                                    step("s", "set", "After", pair("done", "yes"), 480)], [edge("m", "h"), edge("h", "s")]),
+        "hooked": hooked(saved("Hooked flow", [step("w", "webhookTrigger", "Hook", {"path": "walk/hook", "method": "POST"}),
+                                               step("s", "set", "Note", pair("noted", "{{ json.body.n }}"), 240)],
+                               [edge("w", "s")])),
+        # A webhook that answers through Switch, Merge and Respond to webhook (plan 18, Task 7).
+        "answering": hooked(saved("Answering flow", [
+            step("w", "webhookTrigger", "Hook", {"path": "walk/answer", "method": "POST", "respond": "respond_step"}),
+            step("s", "switch", "Kind", {"value": "{{ json.body.kind }}", "case1": "a"}, 240),
+            step("a", "set", "Is A", pair("seen", "a"), 480, -80), step("o", "set", "Other", pair("seen", "other"), 480, 80),
+            step("j", "merge", "Join", {"mode": "append"}, 720),
+            step("r", "respondToWebhook", "Answer", {"code": 201, "body": "all_items"}, 960)],
+            [edge("w", "s"), edge("s", "a", "1"), edge("s", "o", "other"),
+             {"from": "a", "output": "main", "to": "j", "input": "a"}, {"from": "o", "output": "main", "to": "j", "input": "b"},
+             edge("j", "r")])),
+        # A webhook that shapes its call's list with the steps of data (plan 19, Task 10).
+        "shaping": hooked(saved("Shaping flow", [
+            step("w", "webhookTrigger", "Hook", {"path": "walk/shape", "method": "POST", "respond": "respond_step"}),
+            step("o", "splitOut", "Lines", {"field": "body.lines", "keep_other": False}, 240),
+            step("s", "sort", "By price", {"field1": "p", "direction1": "desc"}, 480),
+            step("l", "limit", "Top two", {"count": 2}, 720),
+            step("a", "aggregate", "Together", {"mode": "items", "name": "rows"}, 960),
+            step("r", "respondToWebhook", "Answer", {"code": 200, "body": "first_item"}, 1200)],
+            [edge("w", "o"), edge("o", "s"), edge("s", "l"), edge("l", "a"), edge("a", "r")])),
+        # A webhook whose lines go in batches of 2 to Tagger and back, then answer (plan 20, Task 8).
+        "looping": hooked(saved("Looping flow", [
+            step("w", "webhookTrigger", "Hook", {"path": "walk/loop", "method": "POST", "respond": "respond_step"}),
+            step("o", "splitOut", "Lines", {"field": "body.lines", "keep_other": False}, 280),
+            step("l", "loop", "In twos", {"batch_size": 2}, 560),
+            step("r", "runWorkflow", "Tag them", {"workflow": tagger, "send": "all", "wait": True}, 880),
+            step("a", "aggregate", "Together", {"mode": "items", "name": "rows"}, 880, 200),
+            step("p", "respondToWebhook", "Answer", {"code": 200, "body": "first_item"}, 1160, 200)],
+            [edge("w", "o"), edge("o", "l"), edge("l", "r", "batch"),
+             {"from": "r", "output": "main", "to": "l", "input": "back"}, edge("l", "a", "done"), edge("a", "p")])),
+        # A webhook whose next step fails, and a step On error of its own (plan 17, Action on failure).
+        "guarded": saved("Guarded flow", [step("w", "webhookTrigger", "Hook", {"path": "walk/guarded", "method": "POST"}),
+                                          step("d", "set", "Divide", pair("x", "{{ 1 / 0 }}"), 240),
+                                          step("o", "errorTrigger", "Oops", None, 0, 200),
+                                          step("t", "set", "Tell", pair("failed", "{{ json.execution.error_step }}"), 240, 200)],
+                         [edge("w", "d"), edge("o", "t")]),
+    }
+    # The viewer reads the failing flow (granted; review of plan 16, M18: a reader in the browser).
+    from flowyard import workflow_members
+
+    viewer = db.scalar(select(User).where(User.email == VIEWER[1]))
+    workflow_members.add(db, owner, flows["failing"], user_id=viewer.id, role="viewer")
+    return flows
+
+
+def _production_on(db, workflow_id):
+    from sqlalchemy import select
+
+    from flowyard import workflows
+    from flowyard.models import User
+
+    workflows.switch(db, db.scalar(select(User).where(User.email == EMAIL)), workflow_id, production=True)
+
+
+def _action_run(db, workflow_id):
+    """The run of an Action on failure of the workflow: [its start step, the failed run's trigger and state]."""
+    from sqlalchemy import select
+
+    from flowyard.models import Execution
+
+    run = db.scalar(select(Execution).where(Execution.workflow_id == workflow_id, Execution.trigger_type == "errorTrigger",
+                                            Execution.error_of_execution_id.is_not(None)))
+    failed = db.get(Execution, run.error_of_execution_id) if run else None
+    return [run.start_node_id, failed.trigger_type, failed.status] if run else None
+
+
+RUN_LINK = "#run-result[open] [data-run-result-link]:not([hidden])"
+
+
+def _run_in_the_window(b, selector):
+    """Press Run on the workflow's page: it answers in a window (plan 28b); the address of the run it started."""
+    press(b, selector)
+    loaded(b, f"!!document.querySelector('{RUN_LINK}')")
+    return b.js(f"document.querySelector('{RUN_LINK}').getAttribute('href')")
+
+
+def _run_from_the_page(b, flow):
+    """The workflow's page: Run (its UAT version) in its window, then Open the run: the page of the run."""
+    b.goto(base + f"/workflows/{flow}")
+    b.goto(base + _run_in_the_window(b, f"form[action='/workflows/{flow}/runs'] button[type=submit]"))
+
+
+def runs_of_a_workflow(b):
+    """Design of runs in the browser: Run in the editor marks the steps as they ran, the IF's branch
+    that carried the item and the one that did not, and the step's window shows what came in and went
+    out; the page of a run that failed opens on the failed step with its error; HTTP Request's
+    picture is a file to download with a preview; without JavaScript the run's page lists the steps."""
+    theme = b.js("document.documentElement.dataset.theme")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _PictureServer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        flows = _in_the_database(lambda db: _flows_for_runs(db, server.server_address[1]))
+        b.viewport(WIDE, HEIGHT)
+        b.goto(base + f"/workflows/{flows['branch']}/editor")
+        loaded(b, f"{STEPS} === 5")
+        press(b, "[data-run-button]")
+        # the end of the run (a queued run marks every step as not reached yet)
+        until(b, f"{STATUS}.includes('hotový') || {STATUS}.includes('selhal')", timeout=20)
+        marks = b.js("Object.fromEntries([...document.querySelectorAll('.editor-canvas [data-step]')]"
+                     ".map(e => [e.dataset.step, e.dataset.runStatus]))")
+        edges = b.js("[document.querySelectorAll('.editor-canvas .vue-flow__edge.step-edge-ran').length,"
+                     " document.querySelectorAll('.editor-canvas .vue-flow__edge.step-edge-idle').length]")
+        check(marks == {"m": "success", "s": "success", "i": "success", "b": "success", "l": "skipped"} and edges == [3, 1]
+              and "hotový" in b.js(STATUS),
+              "Run in the editor marks every step as it ran and the IF's branch that carried the item",
+              json.dumps([marks, edges, b.js(STATUS)], ensure_ascii=False))
+        look(b, "the editor after a run", "editor-run", theme, WIDE)
+        open_step(b, ".editor-canvas [data-step=b]")
+        # both views, the input and the output (a busy machine drew the second one later: 30. 11., PostgreSQL)
+        until(b, "document.querySelectorAll('.settings-window .items-view').length === 2"
+                 " && document.querySelectorAll('.settings-window .items-view')[1].textContent.includes('big')", timeout=15)
+        data = b.js("[...document.querySelectorAll('.settings-window .items-view')].map(v => v.textContent)")
+        check(len(data) == 2 and "Položky: 1" in data[0] and "big" in data[1] and "5" in data[1],
+              "the step's window shows what came into it and went out in the run", json.dumps(data, ensure_ascii=False))
+        look(b, "the step's window with the data of the run", "editor-run-data", theme, WIDE)
+        # Pinned data (plan 30, Task 4): the output pinned in the page, marked on the canvas, unpinned again.
+        press(b, ".settings-window [data-pin]")
+        pinned = until(b, "!!document.querySelector('.settings-window [data-pinned]')"
+                          " && !!document.querySelector('.editor-canvas .step-mark-pinned[data-step=b]')", timeout=10)
+        look(b, "a pinned step", "editor-pinned", theme, WIDE)
+        b.key("Escape", "Escape", 27)
+        press(b, ".editor-canvas [data-unmark=b]")  # one click on the canvas's label (review of plan 30, M7)
+        unpinned = until(b, "!document.querySelector('.editor-canvas .step-mark-pinned')", timeout=5)
+        check(pinned and unpinned, "a step's output pins in the editor, marked on the canvas, and one click on the "
+                                   "label unpins it (plan 30)", json.dumps([pinned, unpinned]))
+        # A field of the input into a parameter (plan 18, Task 10): Insert puts {{ json.n }} where the focus was
+        # last; the data of an earlier step gives steps["Number"][0].n; Undo takes both back.
+        rows = "document.querySelectorAll('.settings-window [data-param=conditions] .settings-row input')"
+        open_step(b, ".editor-canvas [data-step=i]")
+        until(b, "!!document.querySelector('.settings-window [data-step-data=i] [data-items-view]')", timeout=10)
+        press(b, ".settings-window [data-step-data=i] [data-items-view=schema]")
+        until(b, "!!document.querySelector('.settings-window [data-insert=n]')", timeout=5)
+        before_insert = b.js(f"[...{rows}].map(e => e.value)")
+        b.js(f"(() => {{ const e = {rows}[1]; e.focus(); e.select(); }})()")
+        press(b, ".settings-window [data-insert=n]")
+        b.js("(() => { const s = document.querySelector('[data-step-source]'); s.value = 's';"
+             " s.dispatchEvent(new Event('change', {bubbles: true})); })()")
+        until(b, "!!document.querySelector('.settings-window [data-insert=n]') && "
+                 "document.querySelector('[data-step-source]').value === 's'", timeout=5)
+        b.js(f"(() => {{ const e = {rows}[0]; e.focus(); e.select(); }})()")
+        press(b, ".settings-window [data-insert=n]")
+        inserted = b.js(f"[...{rows}].map(e => e.value)")
+        press(b, ".settings-window [data-step-data=i] [data-items-view=table]")
+        b.key("Escape", "Escape", 27)
+        loaded(b, "!document.querySelector('.settings-window')")
+        for _ in range(2):
+            b.key("z", "KeyZ", 90, modifiers=2)
+        open_step(b, ".editor-canvas [data-step=i]")
+        until(b, "!!document.querySelector('.settings-window [data-param=conditions]')", timeout=10)
+        undone = b.js(f"[...{rows}].map(e => e.value)")
+        b.key("Escape", "Escape", 27)
+        loaded(b, "!document.querySelector('.settings-window')")
+        check(inserted == ['{{ steps["Number"][0].n }}', "{{ json.n }}"] and undone == before_insert,
+              "Insert puts a field of the input, or of an earlier step, into a parameter as an expression, and Undo "
+              "takes it back (plan 18)", json.dumps([before_insert, inserted, undone], ensure_ascii=False))
+        # Run to a step (plan 19, Task 3): the bar's Run to this step takes Start's data from the last run (↺),
+        # runs Number, and stops there; the IF after it is not reached.
+        b.click(".editor-canvas [data-step=s]")
+        loaded(b, "!!document.querySelector('[data-step-run-to]')")
+        press(b, "[data-step-run-to]")
+        until(b, "!!document.querySelector('.editor-canvas [data-step=m] .step-run-reused') && "
+                 "document.querySelector('.editor-canvas [data-step=s]').dataset.runStatus === 'success'", timeout=15)
+        to_step = b.js("[...document.querySelectorAll('.editor-canvas [data-step]')].map(e => [e.dataset.step, e.dataset.runStatus,"
+                       " !!e.querySelector('.step-run-reused')])")
+        check(to_step == [["m", "success", True], ["s", "success", False], ["i", "unreached", False],
+                          ["b", "unreached", False], ["l", "unreached", False]],
+              "Run to this step takes the start's data from the last run, runs the step and stops there (plan 19)",
+              json.dumps(to_step))
+        for width in (WIDE, PHONE):
+            b.viewport(width, HEIGHT)
+            look(b, "Run to this step: data from the last run (↺)", "editor-run-to", theme, width)
+        b.viewport(WIDE, HEIGHT)
+        # A run's address is the editor on the tab Runs (plan 16): its list, its canvas with the items on
+        # the connections in words, and a click on a step opens its window with that run's data.
+        b.goto(base + f"/workflows/{flows['failing']}")
+        failed_at = _run_in_the_window(b, f"form[action='/workflows/{flows['failing']}/runs'] button[type=submit]")
+        until(b, "document.querySelector('[data-run-result-text]').textContent.includes('selhal')", timeout=20)
+        window_said = b.js("document.querySelector('[data-run-result-text]').textContent")
+        look(b, "the window of a run that failed", "workflow-run-failed-window", theme, WIDE)
+        check("selhal v kroku Divide" in window_said, "Run on the workflow's page says in its window at which step the run"
+              " failed and why (plan 28b)", window_said)
+        b.goto(base + failed_at)
+        until(b, "!!document.querySelector('.run-pane .run-canvas [data-run-status=error]')", timeout=20)
+        tab = b.js("(document.querySelector('[data-tab][aria-current=page]') || {}).dataset?.tab")
+        line = b.js("document.querySelector('[data-run-line]').textContent")
+        listed = b.js("document.querySelectorAll('.runs-list [data-run-pick]').length")
+        check(tab == "runs" and "nešlo vyhodnotit" in line and listed >= 1,
+              "a run's address opens the editor on the tab Runs with the run's line and the list of runs",
+              json.dumps([tab, line, listed], ensure_ascii=False))
+        # Runs and Insights in the head of the workflow's page (the owner, 28. 11.; plan 17, Task 4).
+        the_run = b.js("location.pathname")
+        b.goto(base + f"/workflows/{flows['failing']}")
+        heads = [b.js("[...document.querySelectorAll('.page-actions > a.btn, .page-actions > button.btn, .page-actions > form button')]"
+                      ".map(e => e.textContent.trim())"),
+                 b.js("!!document.querySelector('.runs-card') && document.querySelector('.runs-card').offsetParent !== null")]
+        press(b, ".page-actions [data-dialog=runs-window]")  # the editor's tab Runs framed in a window (plans 28b, 28c)
+        modal(b, "runs-window")
+        frame = "document.querySelector('#runs-window .runs-frame').contentDocument"
+        until(b, f"!!({frame}) && !!({frame}).querySelector('.runs-list [data-run-pick]')", timeout=20)
+        heads.append(b.js(f"({frame}).querySelectorAll('.runs-list [data-run-pick]').length > 0 ? 'window' : ''"))
+        b.js(f"({frame}).querySelector('.runs-list [data-run-pick]').click()")  # a whole row: its flow beside it
+        until(b, f"!!({frame}).querySelector('.run-pane .run-canvas [data-run-status]')", timeout=20)
+        heads.append(b.js(f"[!({frame}).querySelector('.editor-bar'), ({frame}).location.search.includes('embed=1')]"))
+        look(b, "the window of the runs on the workflow's page", "workflow-runs-window", theme, WIDE)
+        b.js(f"({frame}).dispatchEvent(new KeyboardEvent('keydown', {{key: 'Escape', bubbles: true}}))")
+        heads[-1].append(b.js("!document.querySelector('#runs-window[open]')"))  # Escape in the frame closes it
+        b.goto(base + f"/workflows/{flows['failing']}")
+        press(b, f".page-actions a[href='/insights?workflow={flows['failing']}']")
+        loaded(b, "location.pathname === '/insights'")
+        heads.append(b.js("location.search"))
+        check(heads[0][:3] == ["Spustit v UAT", "Běhy", "Insights"] and heads[1] is False and heads[2] == "window"
+              and heads[3] == [True, True, True] and heads[4] == f"?workflow={flows['failing']}",
+              "the workflow's page has Run, Runs and Insights in its head and no card of runs; Runs opens a window with"
+              " the editor's runs (a row shows its flow, no editor bar), Insights the insights (plans 17, 28b, 28c)",
+              json.dumps(heads, ensure_ascii=False))
+        b.goto(base + the_run)
+        until(b, "!!document.querySelector('.run-pane .run-canvas [data-run-status=error]')", timeout=20)
+        b.click(".run-pane .run-canvas [data-step=d]")
+        until(b, "!!document.querySelector('.settings-window [data-step-data=d] .settings-problem')", timeout=10)
+        window_parts = b.js("""[[...document.querySelectorAll('.settings-window .settings-pane h3')].map(e => e.textContent.trim()),
+          (document.querySelector('.settings-window [data-step-state]') || {}).textContent,
+          document.querySelector('.settings-window .settings-problem').textContent,
+          !document.querySelector('.settings-window #settings-name, .settings-window [data-remove-step]')]""")
+        check(window_parts[0][0].upper().startswith("VSTUP") and window_parts[0][-1].upper().startswith("VÝSTUP")
+              and "Selhal" in (window_parts[1] or "") and "položka 1" in window_parts[2] and window_parts[3],
+              "a click on the failed step opens its window: what came in on the left, how it ended on the right, read only",
+              json.dumps(window_parts, ensure_ascii=False))
+        look(b, "the step's window of a run", "run-step-window", theme, WIDE)
+        b.key("Escape", "Escape", 27)
+        loaded(b, "!document.querySelector('.settings-window')")  # wherever the focus was
+        failed_run = b.js("location.pathname")
+        look(b, "the tab Runs with a failed run", "run-failed", theme, WIDE)
+        # A phone that opens the run (not a wide page made narrow): all its steps in view (review M15, M18).
+        b.phone(360, 740)
+        try:
+            b.goto(base + failed_run)
+            until(b, "!!document.querySelector('.run-pane .run-canvas [data-run-status=error]')", timeout=20)
+            b.js("new Promise((done) => setTimeout(done, 400))")
+            inside = b.js("""(() => { const box = document.querySelector('.run-pane .run-canvas').getBoundingClientRect();
+              return [...document.querySelectorAll('.run-pane .vue-flow__node')].every((node) => {
+                const r = node.getBoundingClientRect();
+                return r.left >= box.left - 1 && r.right <= box.right + 1 && r.top >= box.top - 1 && r.bottom <= box.bottom + 1; }); })()""")
+            look(b, "the tab Runs with a failed run on a phone", "run-failed", theme, 360)
+        finally:
+            b.desktop(WIDE, HEIGHT)
+        check(inside, "on a 360 px phone the run's canvas opens with all its steps in view")
+        # A reader of the workflow: the tab Runs read only, and a step opens by the keyboard (review M12).
+        reader = _fresh_browser()
+        reader.goto(base + "/login")
+        sign_in(reader, VIEWER[1], VIEWER_PASSWORD)
+        reader.goto(base + failed_run)
+        until(reader, "!!document.querySelector('.run-pane .run-canvas [data-run-status=error]')", timeout=20)
+        reader.js("document.querySelector('.run-pane .vue-flow__node[data-id=d]').focus()")
+        reader.key("Enter", "Enter", 13)
+        until(reader, "!!document.querySelector('.settings-window [data-step-data=d]')", timeout=10)
+        alone = reader.js("[!!document.querySelector('[data-run-cancel], .settings-window [data-remove-step], .settings-window [data-insert]'),"
+                          " !!document.querySelector('.settings-window input:not([readonly]):not([disabled]),"
+                          " .settings-window select:not([disabled]):not([data-step-source]),"  # which step's data: a view
+                          " .settings-window textarea:not([readonly])')]")
+        check(alone == [False, False], "a reader opens a run's step by the keyboard, and nothing in it can be changed",
+              json.dumps(alone))
+        reader.key("Escape", "Escape", 27)
+        until(reader, "!document.querySelector('.settings-window')", timeout=5)
+        reader.js("document.querySelector('.run-pane .vue-flow__node[data-id=m]').focus()")
+        reader.key("Enter", "Enter", 13)
+        until(reader, "!!document.querySelector('.settings-window [data-failure-text]')", timeout=10)
+        read_only = reader.js("[document.querySelector('[data-failure-text]').textContent.trim(),"
+                              " document.querySelectorAll('.settings-window input[type=radio]').length]")
+        check(read_only == ["Žádné", 0], "a reader sees the start step's Action on failure as words (plan 17)",
+              json.dumps(read_only, ensure_ascii=False))
+        # The other steps of design 0.1 (plan 18, Task 7): the store lists them, and a flow of Switch, Merge
+        # and Respond to webhook answers its call with its own code and items.
+        b.goto(base + f"/workflows/{flows['answering']}/editor")
+        loaded(b, f"{STEPS} === 6")
+        press(b, "[data-add-step]")
+        loaded(b, "!!document.querySelector('.store')")
+        listed = b.js("[...document.querySelectorAll('.store [data-step-type]')].map(e => e.dataset.stepType)")
+        b.key("Escape", "Escape", 27)
+        handles = b.js("[...document.querySelectorAll('.editor-canvas [data-step=j] .step-in-label')].map(e => e.textContent.trim())")
+        look(b, "a flow with Switch, Merge and Respond to webhook", "editor-more-steps", theme, WIDE)
+        answered = httpx.post(base + "/webhook-uat/walk/answer", json={"kind": "a"}, timeout=70)
+        check({"noOp", "stopAndError", "filter", "switch", "wait", "merge", "respondToWebhook"} <= set(listed)
+              and handles == ["A", "B"] and answered.status_code == 201
+              and [row.get("seen") for row in answered.json()] == ["a"],
+              "the store lists the new steps, Merge shows its inputs A and B, and Switch, Merge and Respond to "
+              "webhook answer a call with their own code and items (plan 18)",
+              json.dumps([listed, handles, answered.status_code, answered.text[:200]], ensure_ascii=False))
+        # The steps of data and of files (plan 19, Task 10): the store lists them, and a flow of them answers.
+        shaped = httpx.post(base + "/webhook-uat/walk/shape", json={"lines": [{"p": 3}, {"p": 9}, {"p": 1}]}, timeout=70)
+        new_steps = {"sort", "limit", "removeDuplicates", "renameKeys", "splitOut", "aggregate", "summarize", "dateTime",
+                     "crypto", "toFile", "fromFile", "xml", "html", "markdown", "compression"}
+        check(new_steps <= set(listed) and shaped.status_code == 200 and shaped.json() == {"rows": [{"p": 9}, {"p": 3}]},
+              "the store lists the steps of data and files, and Split out, Sort, Limit and Aggregate shape a call (plan 19)",
+              json.dumps([sorted(new_steps - set(listed)), shaped.status_code, shaped.text[:200]]))
+        # Loop in batches and Run a workflow (plan 20): the store lists them; three lines go in twos to Tagger
+        # and come back tagged; the run's canvas says the batches (×2).
+        looped = httpx.post(base + "/webhook-uat/walk/loop", json={"lines": [{"p": 1}, {"p": 2}, {"p": 3}]}, timeout=70)
+        control = {"loop", "runWorkflow", "calledByWorkflow"}
+        check(control <= set(listed) and looped.status_code == 200
+              and looped.json() == {"rows": [{"p": 1, "tagged": "yes"}, {"p": 2, "tagged": "yes"}, {"p": 3, "tagged": "yes"}]},
+              "the store lists the steps of flow control, and a loop in twos runs another workflow for each batch (plan 20)",
+              json.dumps([sorted(control - set(listed)), looped.status_code, looped.text[:200]]))
+        b.goto(base + f"/workflows/{flows['looping']}/editor?runs=1")
+        until(b, "!!document.querySelector('.run-pane .run-canvas [data-step=r][data-run-status=success]')", timeout=15)
+        times = b.js("[...document.querySelectorAll('.run-pane .run-canvas [data-step]')]"
+                     ".map(e => [e.dataset.step, (e.querySelector('.step-run-times') || {}).textContent || ''])")
+        check(dict(times).get("r") == "×2" and dict(times).get("l") == "×2" and dict(times).get("a") == "",
+              "the run's canvas says how many batches a loop and its steps ran (plan 20)", json.dumps(times))
+        for width in (WIDE, PHONE):
+            b.viewport(width, HEIGHT)
+            look(b, "a run of a loop in batches", "editor-run-loop", theme, width)
+        b.viewport(WIDE, HEIGHT)
+        # The preview of an expression (plan 18, Task 9): in that run, Switch's value gives "a".
+        b.goto(base + f"/workflows/{flows['answering']}/editor?runs=1")
+        until(b, "!!document.querySelector('.run-pane .run-canvas [data-step=s][data-run-status=success]')", timeout=15)
+        b.click(".run-pane .run-canvas [data-step=s]")
+        shown = until(b, "(document.querySelector('[data-preview=value]') || {}).textContent?.includes('Výsledek: a')", timeout=10)
+        check(shown, "a parameter with an expression shows what it gave in the run (plan 18)",
+              b.js("(document.querySelector('[data-preview=value]') || {}).textContent || ''"))
+        b.key("Escape", "Escape", 27)
+        # The addresses of a Webhook step (plan 18): test, UAT (on) and production (off), Copy, and Listen:
+        # a call of the test address runs the editor's content and the canvas shows that run.
+        b.goto(base + f"/workflows/{flows['hooked']}/editor")
+        loaded(b, f"{STEPS} === 2")
+        open_step(b, ".editor-canvas [data-step=w]")
+        until(b, "!!document.querySelector('.settings-window [data-addresses]')", timeout=10)
+        shown = b.js("[...document.querySelectorAll('[data-address]')].map(row => [row.dataset.address,"
+                     " row.querySelector('input').value, !!row.querySelector('.badge')])")
+        press(b, "[data-copy=uat]")
+        until(b, "document.querySelector('[data-copy=uat]').textContent.includes('Zkopírováno')", timeout=3)
+        copied = b.js("document.querySelector('[data-copy=uat]').textContent.trim()")
+        press(b, "[data-listen]")
+        until(b, "!!document.querySelector('[data-listening]')", timeout=5)
+        look(b, "a Webhook step's addresses while it listens", "editor-webhook-addresses", theme, WIDE)
+        tested = httpx.post(base + "/webhook-test/walk/hook", json={"n": 9}, timeout=10).status_code
+        heard = until(b, "document.querySelectorAll('.editor-canvas [data-run-status=success]').length === 2", timeout=15)
+        listening_after = b.js("!!document.querySelector('[data-listening]')")
+        b.key("Escape", "Escape", 27)
+        loaded(b, "!document.querySelector('.settings-window')")
+        check(shown == [["test", base + "/webhook-test/walk/hook", False], ["uat", base + "/webhook-uat/walk/hook", False],
+                        ["production", base + "/webhook/walk/hook", True]] and copied == "Zkopírováno."
+              and tested == 202 and heard and not listening_after,
+              "a Webhook step shows its test, UAT and production addresses; Listen and a call of the test address "
+              "run the editor's content and the canvas shows it (plan 18)",
+              json.dumps([shown, copied, tested, heard, listening_after], ensure_ascii=False))
+        # Run with a Webhook start listens (plan 19, Task 1): in the editor, and from the workflow's page.
+        b.goto(base + f"/workflows/{flows['hooked']}")
+        press(b, f".page-actions a[href='/workflows/{flows['hooked']}/editor?listen=w']")
+        listened = until(b, "!!document.querySelector('[data-listening-bar]')", timeout=10)
+        bar = b.js("(document.querySelector('[data-listening-bar]') || {}).textContent || ''")
+        clean = b.js("!location.search.includes('listen')")
+        called = httpx.post(base + "/webhook-test/walk/hook", json={"n": 11}, timeout=10).status_code
+        ran = until(b, "!document.querySelector('[data-listening-bar]') && "
+                       "document.querySelectorAll('.editor-canvas [data-run-status=success]').length === 2", timeout=15)
+        press(b, "[data-run-button]")
+        again = until(b, "!!document.querySelector('[data-listening-bar]')", timeout=5)
+        press(b, "[data-listening-stop]")
+        stopped = until(b, "!document.querySelector('[data-listening-bar]')", timeout=5)
+        check(listened and "/webhook-test/walk/hook" in bar and clean and called == 202 and ran and again and stopped,
+              "Run with a Webhook start listens on the test address, from the editor and from the workflow's page, "
+              "and a call runs the flow (plan 19)", json.dumps([listened, bar, clean, called, ran, again, stopped], ensure_ascii=False))
+        # Action on failure (plan 17, Task 8): the start step's window offers the flow's step On error;
+        # chosen and saved to production, a failing production call runs it.
+        guarded = flows["guarded"]
+        b.goto(base + f"/workflows/{guarded}/editor")
+        loaded(b, f"{STEPS} === 4")
+        open_step(b, ".editor-canvas [data-step=w]")
+        until(b, "!!document.querySelector('.settings-window [data-failure-action]')", timeout=10)
+        offered = b.js("[document.querySelector('[data-failure-action] legend').textContent.trim(),"
+                       " [...document.querySelectorAll('[data-failure-action] input[type=radio]')]"
+                       ".map(r => r.value + (r.checked ? '*' : '') + (r.disabled ? '-' : ''))]")
+        press(b, "[data-failure-action] input[value=step]")
+        until(b, "!!document.querySelector('[data-failure-step]')", timeout=5)
+        chosen = b.js("document.querySelector('[data-failure-step]').selectedOptions[0].textContent.trim()")
+        for width in (WIDE, PHONE):
+            b.viewport(width, HEIGHT)
+            look(b, "the start step's Action on failure", "editor-failure-action", theme, width)
+        b.viewport(WIDE, HEIGHT)
+        b.key("Escape", "Escape", 27)
+        loaded(b, "!document.querySelector('.settings-window')")
+        # The open window shows a changed setting at once: Retries make their wait editable (the window
+        # was given the same node, so it kept what it opened with; found with plan 17's check above).
+        open_step(b, ".editor-canvas [data-step=d]")
+        until(b, "!!document.querySelector('.settings-window [data-step-tab=settings]')", timeout=10)
+        press(b, "[data-step-tab=settings]")
+        retries = "(value) => { const e = document.getElementById('setting-retry'); e.value = value; e.dispatchEvent(new Event('change', {bubbles: true})); }"
+        b.js(f"({retries})('2')")
+        wait_open = until(b, "!document.getElementById('setting-wait').readOnly", timeout=5)
+        b.js(f"({retries})('0')")
+        b.key("Escape", "Escape", 27)
+        loaded(b, "!document.querySelector('.settings-window')")
+        check(wait_open, "Retries make their wait editable at once in the open window (review of plan 17)")
+        save_to(b, "production")
+        loaded(b, f"{STATUS}.includes('do produkce')")  # version 3: the flow came with versions 1 and 2
+        _in_the_database(lambda db: _production_on(db, guarded))
+        called = httpx.post(base + "/webhook/walk/guarded", json={}, timeout=10).status_code
+        deadline, ran = time.time() + 20, None
+        while ran is None and time.time() < deadline:
+            ran = _in_the_database(lambda db: _action_run(db, guarded))
+            if ran is None:
+                time.sleep(0.3)
+        check(offered[0] == "Akce při chybě" and offered[1][:2] == ["none*", "step"] and chosen == "Oops"
+              and called == 202 and ran == ["o", "webhookTrigger", "error"],
+              "a start step's Action on failure runs the flow's step On error when a production call fails (plan 17)",
+              json.dumps([offered, chosen, called, ran], ensure_ascii=False))
+        # A run that takes a while: Cancel on its line stops it (review I2).
+        _run_from_the_page(b, flows["slow"])
+        until(b, "!!document.querySelector('[data-run-cancel]')", timeout=15)
+        press(b, "[data-run-cancel]")
+        until(b, "document.querySelector('[data-run-line]').textContent.includes('Zastaven')"
+                 " || document.querySelector('[data-run-line]').textContent.includes('Hotovo')", timeout=20)
+        line = b.js("document.querySelector('[data-run-line]').textContent")
+        check("Zastaven" in line and not b.js("!!document.querySelector('[data-run-cancel]')"),
+              "Cancel on a running run's line stops it", line)
+        _run_from_the_page(b, flows["picture"])
+        until(b, "document.querySelectorAll('.run-pane .run-canvas [data-run-status=success]').length === 2", timeout=20)
+        for _attempt in range(3):  # a click while the canvas still fits itself into view can miss (as open_step)
+            b.click(".run-pane .run-canvas [data-step=h]")
+            if until(b, "!!document.querySelector('.settings-window')", timeout=3):
+                break
+        loaded(b, "!!document.querySelector('.settings-window .items-file a[download]')")
+        fetch_file = ("(async () => { const link = document.querySelector('.settings-window .items-file a[download]');"
+                      " const answer = await fetch(link.href); const bytes = new Uint8Array(await answer.arrayBuffer());"
+                      " return [answer.status, answer.headers.get('content-type'), answer.headers.get('content-disposition'),"
+                      " bytes.length, !!document.querySelector('.settings-window .items-preview')]; })()")
+        got = b.js(fetch_file)
+        check(got[:2] == [200, "image/png"] and got[2].startswith("attachment") and got[3] == len(PICTURE) and got[4],
+              "HTTP Request's picture is a file of the run: Download and a preview", json.dumps(got))
+        b.key("Escape", "Escape", 27)
+        loaded(b, "!document.querySelector('.settings-window')")
+        # The same after Run in the tab Editor (review I1: the links led to the editor's page).
+        b.goto(base + f"/workflows/{flows['picture']}/editor")
+        loaded(b, f"{STEPS} === 2")
+        press(b, "[data-run-button]")
+        until(b, f"{STATUS}.includes('hotový')", timeout=20)
+        open_step(b, ".editor-canvas [data-step=h]")
+        until(b, "!!document.querySelector('.settings-window .items-file a[download]')", timeout=10)
+        got = b.js(fetch_file)
+        check(got[:2] == [200, "image/png"] and got[3] == len(PICTURE) and got[4],
+              "after Run in the tab Editor a step's file downloads and its picture shows", json.dumps(got))
+        b.key("Escape", "Escape", 27)
+        loaded(b, "!document.querySelector('.settings-window')")
+        # The editor's tab Runs (M10): a call of the UAT webhook is its newest run, drawn with its items.
+        called = httpx.post(base + "/webhook-uat/walk/hook", json={"n": 7}, timeout=10).status_code
+        b.goto(base + f"/workflows/{flows['hooked']}/editor")
+        loaded(b, f"{STEPS} === 2")
+        press(b, "[data-tab=runs]")
+        until(b, "!!document.querySelector('[data-run-pick]') && "
+                 "document.querySelectorAll('.run-pane .editor-canvas [data-run-status=success]').length === 2", timeout=10)
+        label = b.js("document.querySelector('[data-run-pick]').textContent.trim()")
+        picked = b.js("[...document.querySelectorAll('.run-pane .editor-canvas [data-step]')].map(e => e.dataset.runStatus)")
+        carried = b.js("[...document.querySelectorAll('.run-pane [data-edge-count]')].map(e => e.textContent.trim())")
+        check(called == 202 and "Webhook" in label and picked == ["success", "success"] and carried == ["1 položka"],
+              "a call of the UAT webhook is the newest run of the tab Runs, drawn with its steps and the items on "
+              "its connection in words", json.dumps([called, label, picked, carried], ensure_ascii=False))
+        press(b, "[data-tab=runs]")  # again: the newest run stays (review I3)
+        until(b, "!!document.querySelector('.run-pane [data-run-line]') && !document.querySelector('.runs-empty')", timeout=5)
+        b.click(".run-pane .editor-canvas [data-step=s]")
+        until(b, "!!document.querySelector('.settings-window [data-items-view=schema]')", timeout=10)
+        output = ".settings-window .settings-pane:last-child"
+        b.click(f"{output} [data-items-view=schema]")
+        until(b, f"!!document.querySelector('{output} .items-schema')", timeout=5)
+        schema = b.js(f"document.querySelector('{output} .items-schema').textContent")
+        b.click(f"{output} [data-items-view=json]")
+        until(b, f"!!document.querySelector('{output} .items-json')", timeout=5)
+        as_json = b.js(f"document.querySelector('{output} .items-json').textContent")
+        b.click(f"{output} [data-items-view=table]")  # the view stays for the others
+        b.key("Escape", "Escape", 27)
+        loaded(b, "!document.querySelector('.settings-window')")
+        b.js("history.back()")
+        until(b, "document.querySelector('[data-tab=edit]').getAttribute('aria-current') === 'page'", timeout=5)
+        check("noted" in schema and '"noted"' in as_json,
+              "a step's output as its schema and as JSON, and Back returns to the tab Editor", schema[:200])
+        # A step selected before a switch of tabs is not deleted by Delete after it (review I5).
+        loaded(b, f"{STEPS} === 2 && !!document.querySelector('.editor-canvas [data-step=s]')")  # drawn again after Back
+        open_step(b, ".editor-canvas [data-step=s]")
+        until(b, "!!document.querySelector('.settings-window')", timeout=5)
+        b.key("Escape", "Escape", 27)
+        loaded(b, "!document.querySelector('.settings-window')")
+        press(b, "[data-tab=runs]")
+        until(b, "!!document.querySelector('.run-pane')", timeout=5)
+        press(b, "[data-tab=edit]")
+        loaded(b, f"{STEPS} === 2")
+        b.click(".editor-status")
+        b.key("Delete", "Delete", 46)
+        b.js("new Promise((done) => setTimeout(done, 300))")
+        kept = b.js(STEPS)
+        check(kept == 2, "after a switch of tabs Delete removes no step that is not shown selected", str(kept))
+        # Tidy up (plan 16): the steps laid out again, one change, and one Undo restores them.
+        where = "[...document.querySelectorAll('.editor-canvas .vue-flow__node')].map(e => e.style.transform).join(' | ')"
+        before = b.js(where)
+        press(b, "[data-tidy]")
+        until(b, f"{where} !== {json.dumps(before)}", timeout=5)
+        tidied = b.js(where)
+        b.key("z", "KeyZ", 90, modifiers=2)
+        until(b, f"{where} === {json.dumps(before)}", timeout=5)
+        check(tidied != before and b.js(where) == before, "Tidy up lays the steps out again, and one Undo puts them back",
+              json.dumps([before, tidied]))
+        # Insights (plans 14, 30): the UAT run counts in UAT; the menu has the item.
+        b.goto(base + "/insights?period=24h&environment=uat")
+        loaded(b, "!!document.querySelector('.insights-summary')")
+        numbers = b.js("[...document.querySelectorAll('.insights-summary dd')].map(e => e.textContent.trim())")
+        current = b.js("(document.querySelector('nav.menu a[aria-current=page]') || {}).getAttribute?.('href')")
+        check(len(numbers) >= 5 and int(numbers[0]) >= 1 and current == "/insights",
+              "insights count the UAT webhook's run in UAT, and the menu marks Insights",
+              json.dumps([numbers, current], ensure_ascii=False))
+        b.scripts(False)
+        try:
+            b.goto(base + failed_run)
+            listed = b.js("[...document.querySelectorAll('.run-steps .run-step h3')].map(e => e.textContent.trim())")
+            said = b.js("(document.querySelector('.run-step-problem') || {textContent: ''}).textContent")
+        finally:
+            b.scripts(True)
+        check(listed == ["Start", "Divide"] and "nešlo vyhodnotit" in said,
+              "without JavaScript the page of a run lists its steps with the error", json.dumps([listed, said],
+                                                                                              ensure_ascii=False))
+    finally:
+        server.shutdown()
+        server.server_close()
+    errors.fresh(b)
+
+
+def the_connection_toolbar(b):
+    """Design of the editor, E7: a click on a connection shows Turn off and Delete at it; turned
+    off it is dashed and the button turns it on; Delete takes it away and Ctrl+Z brings it back; on a
+    phone a tap shows the toolbar, its buttons big enough for a finger."""
+    theme = b.js("document.documentElement.dataset.theme")
+    flow = _in_the_database(_a_flow_with_a_connection)
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{EDGES} === 1")
+    b.click_at(*b.js(EDGE_MIDDLE))
+    loaded(b, TOOLBAR)
+    labels = b.js("[...document.querySelectorAll('.edge-toolbar button')].map(e => e.getAttribute('aria-label'))")
+    b.click(".edge-toolbar [data-edge-switch]")
+    loaded(b, EDGE_OFF)
+    turned = b.js("document.querySelector('.edge-toolbar [data-edge-switch]').getAttribute('aria-label')")
+    look(b, "a connection turned off, with its toolbar", "editor-connection", theme, WIDE)
+    b.click(".edge-toolbar [data-edge-switch]")
+    loaded(b, f"!{EDGE_OFF}")
+    b.click(".edge-toolbar [data-edge-remove]")
+    loaded(b, f"{EDGES} === 0")
+    b.key("z", "KeyZ", 90, modifiers=2)
+    loaded(b, f"{EDGES} === 1")
+    loaded(b, TOOLBAR)  # back selected, with its toolbar (review of plan 10, M1)
+    pressed = b.js("document.querySelector('.edge-toolbar [data-edge-switch]').hasAttribute('aria-pressed')")
+    check(labels == ["Vypnout propojení", "Odstranit propojení"] and turned == "Zapnout propojení" and not pressed,
+          "a click on a connection shows Turn off and Delete; turned off it is dashed and the button turns it on;"
+          " Delete takes it away and Ctrl+Z brings it back (design of the editor, E7)",
+          json.dumps([labels, turned], ensure_ascii=False))
+    b.phone(412, 860)
+    try:
+        b.goto(base + f"/workflows/{flow}/editor")
+        loaded(b, f"{EDGES} === 1")
+        middle = b.js(EDGE_MIDDLE)
+        point = (middle[0], middle[1] - 12)  # a finger beside the line (review of plan 10, M3)
+        b.touch([point], [point], steps=1)
+        loaded(b, TOOLBAR)
+        sizes = b.js("[...document.querySelectorAll('.edge-toolbar button')].map(e =>"
+                     " Math.min(e.getBoundingClientRect().width, e.getBoundingClientRect().height))")
+    finally:
+        b.desktop(WIDE, HEIGHT)
+    check(len(sizes) == 2 and min(sizes) >= 36, "on a phone a tap on a connection shows its toolbar, buttons for a finger",
+          json.dumps(sizes))
+    b.goto(base + f"/workflows/{flow}")
+    errors.fresh(b)
+
+
+def _a_flow_for_a_runner(db):
+    """Rosa may run one workflow, not edit it (review of plan 19, I4)."""
+    from sqlalchemy import select
+
+    from flowyard import accounts, projects, workflow_versions, workflows
+    from flowyard.models import User, WorkflowMember
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    rosa = User(email="rosa@example.com", name="Rosa", instance_role="member",
+                password_hash=accounts.hash_password(PASSWORD))
+    db.add(rosa)
+    db.flush()
+    projects.ensure_personal_project(db, rosa)
+    made = workflows.create(db, owner, name="Runner's flow")
+
+    def step(node_id, kind, name, params, x):
+        return {"id": node_id, "name": name, "type": kind, "type_version": 1, "position": [x, 0], "params": params,
+                "credentials": {}, "settings": {}}
+
+    nodes = [step("m", "manualTrigger", "Start", {}, 0), step("s", "set", "Shape", {"fields": [{"name": "x", "value": "1"}]}, 240),
+             step("t", "set", "Then", {"fields": [{"name": "y", "value": "2"}]}, 480)]
+    edges = [{"from": "m", "output": "main", "to": "s", "input": "main"}, {"from": "s", "output": "main", "to": "t", "input": "main"}]
+    workflow_versions.save(db, owner, made.id, target="uat", base_version=1,
+                           definition={"engine_version": 1, "settings": {}, "nodes": nodes, "edges": edges})
+    db.add(WorkflowMember(workflow_id=made.id, user_id=rosa.id, role="runner", added_by=owner.id))
+    return made.id
+
+
+def a_runner_runs_to_a_step(b):
+    """Review of plan 19, I4: a runner's canvas is read-only, yet a click on a step shows the bar with Run to
+    this step and Open the step; Tab and Enter show it too."""
+    flow_id = _in_the_database(_a_flow_for_a_runner)
+    other = _fresh_browser()
+    other.goto(base + "/login")
+    loaded(other, "!!document.querySelector('input[name=email]')")
+    sign_in(other, "rosa@example.com", PASSWORD)
+    other.goto(base + f"/workflows/{flow_id}/editor")
+    loaded(other, "!!document.querySelector('.editor-canvas [data-step=s]')")
+    other.click(".editor-canvas [data-step=s]")
+    shown = until(other, "!!document.querySelector('[data-step-run-to]')", timeout=5)
+    # an icon since 4. 12. (the owner): its words are its aria-label
+    seen = [other.js("document.querySelector('[data-step-edit]')?.getAttribute('aria-label') || ''"),
+            other.js("!!document.querySelector('.settings-window')")]
+    if shown:
+        press(other, "[data-step-run-to]")
+    ran = until(other, "document.querySelector('.editor-canvas [data-step=s]')?.dataset.runStatus === 'success'", timeout=15)
+    marks = other.js("[...document.querySelectorAll('.editor-canvas [data-step]')].map(e => [e.dataset.step, e.dataset.runStatus || ''])")
+    check(bool(shown) and seen[0] in ("Open the step", "Otevřít krok") and seen[1] is False and bool(ran)
+          and marks == [["m", "success"], ["s", "success"], ["t", "unreached"]],
+          "a runner gets the bar over a clicked step on a read-only canvas and runs to it (review of plan 19)",
+          json.dumps([shown, seen, ran, marks], ensure_ascii=False))
+    other.key("Escape", "Escape", 27)
+    until(other, "!document.querySelector('[data-step-run-to]')", timeout=3)
+    other.js("document.querySelector('.editor-canvas .vue-flow__node[data-id=t]').focus()")
+    other.key("Enter", "Enter", 13)
+    by_keys = until(other, "!!document.querySelector('[data-step-run-to]')", timeout=5)
+    check(bool(by_keys), "Tab and Enter on a step show its bar (review of plan 19)", "")
+    errors.fresh(other)
+
+
+class _EchoServer(BaseHTTPRequestHandler):
+    """A service a credential is sent to (plan 21): it says what Authorization it got."""
+    seen: list[str] = []
+
+    def do_GET(self):  # noqa: N802 - the name http.server calls
+        got = self.headers.get("Authorization") or ""
+        _EchoServer.seen.append(got)
+        body = json.dumps({"authorization": got}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_args):
+        return
+
+
+def _a_flow_with_a_credential(db, port, credential_id, name="Echo flow"):
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions, workflows
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    made = workflows.create(db, owner, name=name)
+    nodes = [{"id": "m", "name": "Start", "type": "manualTrigger", "type_version": 1, "position": [0, 0], "params": {},
+              "credentials": {}, "settings": {}},
+             {"id": "h", "name": "Ask the echo", "type": "httpRequest", "type_version": 1, "position": [280, 0],
+              "params": {"method": "GET", "url": f"http://127.0.0.1:{port}/who"}, "credentials": {"auth": credential_id},
+              "settings": {}}]
+    workflow_versions.save(db, owner, made.id, target="uat", base_version=1, definition={
+        "engine_version": 1, "settings": {}, "nodes": nodes,
+        "edges": [{"from": "m", "output": "main", "to": "h", "input": "main"}]})
+    return made.id
+
+
+def _with_credential(db, workflow_id, credential_id):
+    """A new UAT version of the echo flow whose HTTP Request takes the credential."""
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions
+    from flowyard.models import User, WorkflowVersion
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    newest = db.scalar(select(WorkflowVersion).where(WorkflowVersion.workflow_id == workflow_id)
+                       .order_by(WorkflowVersion.number.desc()).limit(1))
+    content = json.loads(json.dumps(newest.definition))
+    for node in content["nodes"]:
+        if node["id"] == "h":
+            node["credentials"] = {"auth": credential_id}
+    workflow_versions.save(db, owner, workflow_id, target="uat", base_version=newest.number, definition=content)
+
+
+def _referencing(db, workflow_id, store_id, box, fake):
+    """A credential of the whole project that references a secret keyed for the project in the fake vault."""
+    from sqlalchemy import select
+
+    from flowyard.credentials import service
+    from flowyard.models import Project, User, Workflow
+    from flowyard.secrets import keys
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    project = db.get(Project, db.get(Workflow, workflow_id).project_id)
+    fake.put("flowyard/production/shared", {"token": "shared-tok"}, {"flowyard": keys.key_of(db, project)})
+    return service.create(db, owner, box, project_id=project.id, name="Shared vault token", type="bearer",
+                          production={}, production_hosts="127.0.0.1", uat_uses_production=True, store_id=store_id,
+                          references={"production": {"token": "shared#token"}}).id
+
+
+def _failed_step(db, workflow_id):
+    from sqlalchemy import select
+
+    from flowyard.models import Execution, ExecutionStep
+
+    run = db.scalar(select(Execution.id).where(Execution.workflow_id == workflow_id).order_by(Execution.id.desc()))
+    step = db.scalar(select(ExecutionStep).where(ExecutionStep.execution_id == run, ExecutionStep.node_id == "h"))
+    return [step.status, (step.error or {}).get("message")] if step is not None else None
+
+
+class _NtfyServer(BaseHTTPRequestHandler):
+    """A fake ntfy server for Approval (plan 35): it keeps the messages it gets."""
+    messages: list[dict] = []
+
+    def do_POST(self):  # noqa: N802 - the name http.server calls
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        _NtfyServer.messages.append(json.loads(body or b"{}"))
+        answer = b'{"id": "1"}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(answer)))
+        self.end_headers()
+        self.wfile.write(answer)
+
+    def log_message(self, *_args):
+        return
+
+
+def _a_flow_to_approve(db, port, who="link", approvers=()):
+    """Start → Approve (ntfy to the fake server) → Paid; its credential of the project; internal hosts allowed."""
+    from sqlalchemy import select
+
+    from flowyard import instance_settings, workflow_versions, workflows
+    from flowyard.credentials import service
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    made = workflows.create(db, owner, name=f"Approve flow {who}")
+    instance_settings.set(db, "runs.http_allowed_hosts", "127.0.0.1\npostgres")
+    phone = service.create(db, owner, _secret_box(), project_id=made.project_id, name=f"Walk ntfy {who}", type="ntfy",
+                           production={"server": f"http://127.0.0.1:{port}", "topic": "walk"},
+                           production_hosts="127.0.0.1", uat_uses_production=True).id
+    nodes = [{"id": "m", "name": "Start", "type": "manualTrigger", "type_version": 1, "position": [0, 0], "params": {},
+              "credentials": {}, "settings": {}},
+             {"id": "a", "name": "Approve", "type": "approval", "type_version": 1, "position": [280, 0],
+              "params": {"channels": "ntfy", "title": "Pay the invoice?", "text": "Invoice 7", "comment": True,
+                         "who": who, "approvers": list(approvers)},
+              "credentials": {"ntfy": phone}, "settings": {}},
+             {"id": "p", "name": "Paid", "type": "set", "type_version": 1, "position": [560, 0],
+              "params": {"fields": [{"name": "paid", "value": "yes"}]}, "credentials": {}, "settings": {}}]
+    workflow_versions.save(db, owner, made.id, target="uat", base_version=1, definition={
+        "engine_version": 1, "settings": {}, "nodes": nodes,
+        "edges": [{"from": "m", "output": "main", "to": "a", "input": "main"},
+                  {"from": "a", "output": "approved", "to": "p", "input": "main"}]})
+    return made.id
+
+
+def an_approval(b):
+    """Plan 35: a workflow with Approval run from the editor waits (the status says where, Approve and Reject in
+    place); another browser without a session answers through the link with a comment; the run goes on through
+    Approved; a signed-in request sends a stranger to sign in; Cancel stops a waiting run."""
+    ntfy = ThreadingHTTPServer(("127.0.0.1", 0), _NtfyServer)
+    threading.Thread(target=ntfy.serve_forever, daemon=True).start()
+    _NtfyServer.messages = []
+    try:
+        flow = _in_the_database(lambda db: _a_flow_to_approve(db, ntfy.server_address[1]))
+        b.viewport(WIDE, HEIGHT)
+        b.goto(base + f"/workflows/{flow}/editor")
+        loaded(b, f"{STEPS} === 3")
+        open_step(b, ".editor-canvas .vue-flow__node:nth-of-type(2)")
+        loaded(b, "!!document.querySelector('.settings-window [data-credential-slot]')")
+        slots = b.js("[...document.querySelectorAll('.settings-window [data-credential-slot]')]"
+                     ".filter((slot) => slot.offsetParent).map((slot) => slot.dataset.credentialSlot)")
+        check(slots == ["ntfy"], "Approval shows only the credential of the channel ticked (the owner, 4. 12.)",
+              json.dumps(slots))
+        b.key("Escape", "Escape", 27)
+        press(b, "[data-run-button]")
+        loaded(b, "!!document.querySelector('[data-approval-answer]')")
+        said = b.js("document.querySelector('.editor-status').textContent")
+        shoot(b, "approval-editor")
+        link = next((word for message in _NtfyServer.messages for word in message.get("message", "").split()
+                     if "/approval/" in word), "")
+        check("Approve" in said and link.startswith(base + "/approval/"),
+              "a run with Approval waits: the status names the step, the editor offers Approve and Reject, the ntfy "
+              "message carries the link (plan 35)", json.dumps([said, link]))
+        other = _fresh_browser()
+        other.goto(link)
+        loaded(other, "!!document.querySelector('[data-approval]')")
+        shoot(other, "approval-page")
+        fill(other, "#approval-comment", "Fine by me")
+        press(other, "button[value=approved]")
+        loaded(other, "!!document.querySelector('[data-approval-said]')")
+        shoot(other, "approval-thanks")
+        loaded(b, "!document.querySelector('[data-approval-answer]')")
+        ended = _in_the_database(lambda db: _approval_run_of(db, flow))
+        check(ended == ["success", "Fine by me"], "an answer through the link without a session sends the run on "
+              "through Approved with its comment (plan 35)", json.dumps(ended))
+        guarded = _in_the_database(lambda db: _a_flow_to_approve(db, ntfy.server_address[1], "signed_in",
+                                                                  ["user-1"]))
+        b.goto(base + f"/workflows/{guarded}/editor")
+        loaded(b, f"{STEPS} === 3")
+        _NtfyServer.messages = []
+        press(b, "[data-run-button]")
+        loaded(b, "!!document.querySelector('[data-approval-answer]')")
+        link = next((word for message in _NtfyServer.messages for word in message.get("message", "").split()
+                     if "/approval/" in word), "")
+        stranger = _fresh_browser()
+        stranger.goto(link)
+        check(stranger.js("location.pathname") == "/login", "a request for signed-in people sends a stranger to sign "
+              "in first, never showing its text (plan 35)", stranger.js("location.href"))
+        run_id = _in_the_database(lambda db: _waiting_run_of(db, guarded))
+        canceled = b.js(f"fetch('/api/v1/runs/{run_id}/cancel', {{method: 'POST', headers: {{'X-Flowyard': '1', "
+                        "'Content-Type': 'application/json'}, body: '{}'}).then(r => r.json()).then(r => r.status)")
+        check(canceled == "canceled", "Cancel stops a run that waits for an answer (plan 35)", str(canceled))
+    finally:
+        ntfy.shutdown()
+        ntfy.server_close()
+
+
+def _approval_run_of(db, workflow_id):
+    from sqlalchemy import select
+
+    from flowyard.models import Approval, Execution
+
+    run = db.scalar(select(Execution).where(Execution.workflow_id == workflow_id).order_by(Execution.id.desc()).limit(1))
+    request = db.scalar(select(Approval).where(Approval.execution_id == run.id))
+    return [run.status, request.comment if request else None]
+
+
+def _waiting_run_of(db, workflow_id):
+    from sqlalchemy import select
+
+    from flowyard.models import Execution
+
+    return db.scalar(select(Execution.id).where(Execution.workflow_id == workflow_id, Execution.status == "waiting"))
+
+
+def _personal_project_of_the_owner(db):
+    from sqlalchemy import select
+
+    from flowyard.models import Project, User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    return db.scalar(select(Project.id).where(Project.kind == "personal", Project.owner_user_id == owner.id))
+
+
+def _a_flow_with_variables(db):
+    """Start → Write count (5) → Read count, in the owner's personal project."""
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions, workflows
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    made = workflows.create(db, owner, name="Variables flow")
+
+    def step(node_id, kind, name, params, x):
+        return {"id": node_id, "name": name, "type": kind, "type_version": 1, "position": [x, 0], "params": params,
+                "credentials": {}, "settings": {}}
+
+    nodes = [step("m", "manualTrigger", "Start", {}, 0),
+             step("w", "writeVariable", "Write count", {"name": "count", "value": "5", "type": "number"}, 280),
+             step("r", "readVariables", "Read count", {"names": ["count"]}, 560)]
+    edges = [{"from": "m", "output": "main", "to": "w", "input": "main"},
+             {"from": "w", "output": "main", "to": "r", "input": "main"}]
+    workflow_versions.save(db, owner, made.id, target="uat", base_version=1,
+                           definition={"engine_version": 1, "settings": {}, "nodes": nodes, "edges": edges})
+    return made.id
+
+
+def _variable_of(db, name, environment):
+    from flowyard import variables
+
+    return variables.read(db, _personal_project_of_the_owner(db), [name], environment)
+
+
+def project_variables_and_chat_starts(b):
+    """Plan 36: the dialog Variables makes a variable and lists it with its origin; a run from the editor writes one
+    (UAT only) and reads it; the step windows of Telegram message and Discord message (their messages come from the
+    services themselves: the unit tests read them from fake servers)."""
+    project = _in_the_database(_personal_project_of_the_owner)
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + f"/projects/{project}")
+    loaded(b, "!!document.querySelector('[data-dialog=variables]')")
+    press(b, ".page-actions [data-dialog=variables]")
+    modal(b, "variables")
+    b.click("#variables .variable-new > summary")
+    fill(b, "#field-variable_name-new", "region")
+    fill(b, "#field-variable_production-new", "eu")
+    fill(b, "#field-variable_comment-new", "Where invoices go")
+    shoot(b, "variables-new")
+    press(b, "#variables .variable-new button[type=submit]")
+    loaded(b, "!!document.querySelector('#variables [data-variable]')")
+    row = b.js("document.querySelector('#variables [data-variable]').textContent")
+    check("region" in row and "eu" in row and "Where invoices go" in row,
+          "the dialog Variables makes a variable and lists it with its value and comment (plan 36)", row[:200])
+    flow = _in_the_database(_a_flow_with_variables)
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 3")
+    press(b, "[data-run-button]")
+    loaded(b, "(document.querySelector('.editor-status')?.textContent || '').length > 0")
+    until(b, "/done|hotov/i.test(document.querySelector('.editor-status').textContent)", timeout=30)
+    written = _in_the_database(lambda db: [_variable_of(db, "count", "uat"), _variable_of(db, "count", "production")])
+    check(written == [{"count": 5}, {"count": None}], "a run of the editor writes a variable in UAT only and reads it "
+          "(plan 36)", json.dumps(written))
+    press(b, "[data-add-step]")
+    loaded(b, "!!document.querySelector('[data-step-type=telegramTrigger]') "
+              "&& !!document.querySelector('[data-step-type=discordTrigger]')")
+    check(True, "Steps offers Telegram message and Discord message (plan 36)")
+    b.key("Escape", "Escape", 27)
+
+
+def _a_flow_with_code_and_akamai(db):
+    """Start → Code (doubles) and an Akamai step of its own (not connected: its window is looked at only)."""
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions, workflows
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    made = workflows.create(db, owner, name="Code flow")
+
+    def step(node_id, kind, name, params, x, y=0):
+        return {"id": node_id, "name": name, "type": kind, "type_version": 1, "position": [x, y], "params": params,
+                "credentials": {}, "settings": {}}
+
+    nodes = [step("m", "manualTrigger", "Start", {}, 0),
+             step("c", "code", "Double", {"mode": "all", "code": "return [{doubled: items.length * 2}];"}, 280),
+             step("k", "akamai", "Purge", {"action": "purge", "objects": "https://example.com/"}, 280, 220)]
+    workflow_versions.save(db, owner, made.id, target="uat", base_version=1, definition={
+        "engine_version": 1, "settings": {}, "nodes": nodes,
+        "edges": [{"from": "m", "output": "main", "to": "c", "input": "main"}]})
+    return made.id
+
+
+def _last_run_output(db, workflow_id, node_id):
+    from sqlalchemy import select
+
+    from flowyard.models import Execution, ExecutionStep
+
+    run = db.scalar(select(Execution).where(Execution.workflow_id == workflow_id).order_by(Execution.id.desc()).limit(1))
+    step = db.scalar(select(ExecutionStep).where(ExecutionStep.execution_id == run.id, ExecutionStep.node_id == node_id))
+    return [run.status, step.outputs if step else None]
+
+
+def akamai_and_code(b):
+    """Plan 37: a Code step run from the editor gives what its JavaScript returned; Akamai's window shows the fields
+    of the action chosen."""
+    flow = _in_the_database(_a_flow_with_code_and_akamai)
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 3")
+    press(b, "[data-run-button]")
+    until(b, "/done|hotov/i.test(document.querySelector('.editor-status')?.textContent || '')", timeout=30)
+    ran = _in_the_database(lambda db: _last_run_output(db, flow, "c"))
+    check(ran == ["success", {"main": [{"json": {"doubled": 2}}]}],
+          "a Code step's JavaScript runs from the editor and gives its items (plan 37)", json.dumps(ran))
+    open_step(b, ".editor-canvas .vue-flow__node[data-id=k]")
+    loaded(b, "!!document.querySelector('.settings-window #param-objects')")
+    shown = b.js("(() => { const seen = (s) => !!document.querySelector(s)?.offsetParent;"
+                 " return {objects: seen('#param-objects'), path: seen('#param-path')}; })()")
+    shoot(b, "akamai-window")
+    check(shown == {"objects": True, "path": False},
+          "Akamai's window shows Fast Purge's fields and hides an API call's (plan 37)", json.dumps(shown))
+    b.key("Escape", "Escape", 27)
+
+
+def _a_flow_to_pack(db):
+    """Start → Add x → Add y → Last, in UAT."""
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions, workflows
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    made = workflows.create(db, owner, name="Package flow")
+
+    def step(node_id, name, params, x):
+        return {"id": node_id, "name": name, "type": "set" if node_id != "m" else "manualTrigger", "type_version": 1,
+                "position": [x, 0], "params": params, "credentials": {}, "settings": {}}
+
+    def setting(name, value):
+        return {"fields": [{"name": name, "value": value}]}
+
+    nodes = [step("m", "Start", {}, 0), step("a", "Add x", setting("x", "1"), 260), step("b", "Add y", setting("y", "2"), 520),
+             step("c", "Last", setting("z", "3"), 780)]
+    edges = [{"from": one, "output": "main", "to": two, "input": "main"} for one, two in (("m", "a"), ("a", "b"), ("b", "c"))]
+    workflow_versions.save(db, owner, made.id, target="uat", base_version=1,
+                           definition={"engine_version": 1, "settings": {}, "nodes": nodes, "edges": edges})
+    return made.id
+
+
+def step_packages(b):
+    """Plan 38: two steps chosen and packed (a frame with its ends, a Run package in their place); a run gives what it
+    gave before; the frame folds and unfolds; Unpack puts the steps back."""
+    flow = _in_the_database(_a_flow_to_pack)
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 4")
+    b.click(".editor-canvas [data-step=a]")
+    b.command("Input.dispatchKeyEvent", type="rawKeyDown", key="Control", code="ControlLeft", windowsVirtualKeyCode=17,
+              nativeVirtualKeyCode=17, modifiers=2)
+    b.click(".editor-canvas [data-step=b]")
+    b.command("Input.dispatchKeyEvent", type="keyUp", key="Control", code="ControlLeft", windowsVirtualKeyCode=17,
+              nativeVirtualKeyCode=17)
+    loaded(b, "!!document.querySelector('[data-pack]')")
+    press(b, "[data-pack]")
+    loaded(b, "!!document.querySelector('[data-package-frame]')")
+    packed = b.js("({frames: document.querySelectorAll('[data-package-frame]').length,"
+                  " steps: document.querySelectorAll('.editor-canvas .vue-flow__node-step').length})")
+    shoot(b, "package-packed")
+    check(packed == {"frames": 1, "steps": 7}, "Pack makes a frame of two steps with its ends and a Run package in "
+          "their place (plan 38)", json.dumps(packed))
+    press(b, "[data-run-button]")
+    until(b, "/done|hotov/i.test(document.querySelector('.editor-status')?.textContent || '')", timeout=30)
+    ran = _in_the_database(lambda db: _last_run_output(db, flow, "c"))
+    check(ran[0] == "success" and ran[1]["main"][0]["json"] == {"x": "1", "y": "2", "z": "3"},
+          "a run through the package gives what the steps gave before (plan 38)", json.dumps(ran))
+    lines = "document.querySelectorAll('.editor-canvas .vue-flow__edge path.vue-flow__edge-path').length"
+    lines_before = b.js(lines)
+    press(b, "[data-package-fold]")
+    folded = until(b, "document.querySelectorAll('.editor-canvas .vue-flow__node-step:not([style*=\"display: none\"])')"
+                      ".length === 3 || !!document.querySelector('.package-folded')", timeout=5)
+    press(b, "[data-package-fold]")
+    unfolded = until(b, "!document.querySelector('.package-folded')", timeout=5) \
+        and until(b, f"{lines} === {lines_before}", timeout=5)  # its connections drawn again (the owner, 7. 12.)
+    press(b, "[data-package-unpack]")
+    back = until(b, f"{STEPS} === 4 && !document.querySelector('[data-package-frame]')", timeout=5)
+    check(folded and unfolded and back, "a package's frame folds and unfolds, and Unpack puts its steps back (plan 38)",
+          json.dumps([folded, unfolded, back]))
+
+
+def _a_flow_with_a_package(db):
+    """Start → Run package → Last, and the package: Package input → Add y → a step with a long name → Package output."""
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions, workflows
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    made = workflows.create(db, owner, name="Packed orders")
+
+    def step(node_id, name, x, y=0, kind="set", package=None):
+        one = {"id": node_id, "name": name, "type": kind, "type_version": 1, "position": [x, y],
+               "params": {"fields": [{"name": node_id, "value": "1"}]} if kind == "set" else {}, "credentials": {},
+               "settings": {}}
+        if package:
+            one["package"] = package
+        return one
+
+    nodes = [step("m", "Start", 0, kind="manualTrigger"), step("r", "Run package", 260, kind="runPackage"),
+             step("c", "Last", 520), step("pi", "Package input", 0, 220, "packageInput", "p1"),
+             step("a", "Add y", 260, 220, package="p1"),
+             step("b", "Fetch the orders of the e-shop and the warehouse", 520, 220, package="p1"),
+             step("po", "Package output", 780, 700, "packageOutput", "p1")]  # a frame with room left empty
+    nodes[1]["params"] = {"package": "p1"}
+    edges = [{"from": one, "output": "main", "to": two, "input": "main"}
+             for one, two in (("m", "r"), ("r", "c"), ("pi", "a"), ("a", "b"), ("b", "po"))]
+    workflow_versions.save(db, owner, made.id, target="uat", base_version=1, definition={
+        "engine_version": 1, "settings": {}, "nodes": nodes, "edges": edges,
+        "packages": [{"id": "p1", "name": "Orders"}]})
+    return made.id
+
+
+FRAME_HOLDS = ("(() => { const f = document.querySelector('[data-package-frame]').getBoundingClientRect();"
+               " return [...document.querySelectorAll('.editor-canvas .vue-flow__node-step')]"
+               ".map((n) => n.getBoundingClientRect()).filter((r) => r.top > f.top && r.top < f.bottom)"
+               ".every((r) => r.right <= f.right && r.bottom <= f.bottom); })()")
+FRAME_AT = "document.querySelector('.vue-flow__node-package').style.transform"
+PANE_AT = "document.querySelector('.vue-flow__viewport, .vue-flow__transformationpane').style.transform"
+
+
+def a_package_chosen_with_steps_outside_it(b):
+    """The owner, 7. 12.: a box around a package and the steps above it chooses the package whole (its frame marked,
+    Pack not offered); a drag of a chosen step moves the frame with them as the mouse goes, and it stays where it was
+    let go (it jumped there only when they were let go)."""
+    flow = _in_the_database(_a_flow_with_a_package)
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, "document.querySelectorAll('.editor-canvas .vue-flow__node-step').length === 7")
+    _settled(b, PANE_AT)
+    b.right_drag((40, 500), (40, 650))  # the steps above the package off the editor's bar
+    _settled(b, PANE_AT)
+    frame = b.js("(() => { const r = document.querySelector('.vue-flow__node-package').getBoundingClientRect();"
+                 " return [r.left, r.top, r.right, r.bottom]; })()")
+    b.drag((frame[0] - 30, frame[1] - 160), (frame[2] + 20, frame[3] + 20))
+    chosen = until(b, "document.querySelectorAll('.editor-canvas .vue-flow__node-step.selected').length === 7"
+                      " && !!document.querySelector('.package-chosen') && !!document.querySelector('[data-selection-bar]')"
+                      " && !document.querySelector('[data-selection-pack]')", timeout=5)
+    start = b.centre(".editor-canvas .vue-flow__node[data-id=m]")
+    before = b.js(FRAME_AT)
+    b.mouse("mouseMoved", *start)
+    b.mouse("mousePressed", *start, buttons=1)
+    for i in range(1, 11):
+        b.mouse("mouseMoved", start[0] + 8 * i, start[1] + 5 * i, buttons=1)
+        time.sleep(0.02)
+    time.sleep(0.15)
+    during = b.js(FRAME_AT)
+    b.mouse("mouseReleased", start[0] + 80, start[1] + 50, buttons=0)
+    time.sleep(0.6)
+    after = b.js(FRAME_AT)
+    def at(text):
+        return [float(one) for one in re.findall(r"-?[0-9.]+", text or "")[:2]]
+
+    same = len(at(after)) == 2 and len(at(during)) == 2 and all(abs(x - y) < 1.5 for x, y in zip(at(after), at(during)))
+    check(chosen and during != before and same, "a package chosen with the steps outside it is marked whole, "
+          "and its frame goes with them as they are dragged, staying where it was let go (the owner, 7. 12.)",
+          json.dumps([chosen, before, during, after]))
+
+
+def a_draft_comes_back_and_a_save_is_named(b):
+    """The owner, 7. 12.: a workflow left unsaved keeps its changes as a draft and shows them again, with Discard; a
+    save asks for the version's name and notes (what changed), and the versions tell first what runs in production and
+    in UAT, their rows marked."""
+    flow = _in_the_database(_a_flow_with_a_package)
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, "document.querySelectorAll('.editor-canvas .vue-flow__node-step').length === 7")
+    _settled(b, PANE_AT)
+    open_step(b, ".editor-canvas [data-step=c]")
+    loaded(b, "!!document.querySelector('.settings-window #settings-name')")
+    b.js("(() => { const e = document.querySelector('#settings-name'); e.value = 'Last of all';"
+         " e.dispatchEvent(new Event('change')); })()")
+    b.key("Escape", "Escape", 27)
+    time.sleep(2)  # kept as a draft a moment after the change
+    b.goto(base + f"/workflows/{flow}/editor")
+    back = until(b, "!!document.querySelector('[data-draft-back]')"
+                    " && document.querySelector('.editor-canvas [data-step=c]')?.textContent.includes('Last of all')", timeout=10)
+    look(b, "a draft brought back in the editor", "editor-draft-back", b.js("document.documentElement.dataset.theme"), WIDE)
+    press(b, "[data-save-menu]")
+    press(b, "[data-save=uat]")
+    loaded(b, "!!document.querySelector('[data-save-dialog][open]')")
+    offered = b.js("[document.querySelector('[data-save-title]').value, document.querySelector('[data-save-note]').value]")
+    look(b, "a save asks for the version's name and notes", "editor-save-dialog", b.js("document.documentElement.dataset.theme"),
+         WIDE)
+    b.js("(() => { const e = document.querySelector('[data-save-title]'); e.value = 'Renamed the last step';"
+         " e.dispatchEvent(new Event('input')); })()")
+    press(b, "[data-save-confirm]")
+    saved = until(b, "!document.querySelector('[data-draft-back]') && !document.querySelector('[data-save-dialog][open]')",
+                  timeout=10)
+    press(b, "[data-versions-open]")
+    shown = until(b, "document.querySelector('[data-deployed=uat]')?.textContent.includes('Renamed the last step')"
+                     " && !!document.querySelector('.version-row.is-uat [data-version-badge=uat]')", timeout=10)
+    look(b, "the versions, what runs where first", "editor-versions", b.js("document.documentElement.dataset.theme"), WIDE)
+    b.goto(base + f"/workflows/{flow}/editor")
+    gone = until(b, "document.querySelectorAll('.editor-canvas .vue-flow__node-step').length === 7", timeout=10) \
+        and not b.js("!!document.querySelector('[data-draft-back]')")
+    check(back and offered[1].startswith(("Změněno", "Changed")) and saved and shown and gone,
+          "a workflow left unsaved comes back as it was; a save asks for the version's name and notes (what changed); "
+          "the versions tell what runs where first (the owner, 7. 12.)", json.dumps([back, offered, saved, shown, gone],
+                                                                                    ensure_ascii=False))
+
+
+def back_and_forward_in_a_step_s_window(b):
+    """The owner, 7. 12.: a step's window has buttons on its sides to the step before and after it in the flow (Alt
+    with an arrow too), and its data panels do not glow."""
+    flow = _in_the_database(_a_flow_with_a_package)
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, "document.querySelectorAll('.editor-canvas .vue-flow__node-step').length === 7")
+    _settled(b, PANE_AT)
+    open_step(b, ".editor-canvas [data-step=a]")
+    loaded(b, "document.querySelector('.settings-window')?.dataset.settingsStep === 'a'")
+    sides = b.js("[...document.querySelectorAll('[data-step-nav]')].map((one) => one.dataset.stepNav).join(',')")
+    look(b, "a step's window with the steps before and after it", "step-window-sides",
+         b.js("document.documentElement.dataset.theme"), WIDE)
+    press(b, "[data-step-nav=after]")
+    forward = until(b, "document.querySelector('.settings-window')?.dataset.settingsStep === 'b'", timeout=5)
+    b.key("ArrowLeft", "ArrowLeft", 37, modifiers=1)  # Alt
+    back = until(b, "document.querySelector('.settings-window')?.dataset.settingsStep === 'a'", timeout=5)
+    plain = b.js("[...document.querySelectorAll('.settings-window .step-data')]"
+                 ".every((one) => getComputedStyle(one).boxShadow === 'none')")
+    b.key("Escape", "Escape", 27)
+    check(sides == "before,after" and forward and back and plain, "a step's window goes to the step before or after "
+          "it, by its side buttons or Alt and an arrow; its data panels do not glow (the owner, 7. 12.)",
+          json.dumps([sides, forward, back, plain]))
+
+
+def packages_on_a_phone(b):
+    """The owner, 7. 12.: a package's frame holds a step with a long name; ? says what a package is; on a phone a finger
+    beside a step's dot inside the frame starts a connection, and a drag on the frame's empty part moves the canvas,
+    never the package (the frame is moved by its head)."""
+    flow = _in_the_database(_a_flow_with_a_package)
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, "document.querySelectorAll('.editor-canvas .vue-flow__node-step').length === 7"
+              " && !!document.querySelector('[data-package-frame]')")
+    holds = until(b, FRAME_HOLDS, timeout=5)
+    _settled(b, PANE_AT)  # the first fit done
+    head = b.js("(() => { const r = document.querySelector('.package-count').getBoundingClientRect();"
+                " return [r.right + 30, r.top + r.height / 2]; })()")
+    under = b.js("(() => { const e = document.elementFromPoint(%f, %f); return (e ? e.className : 'none') + ' / '"
+                 " + document.querySelectorAll('dialog[open]').length; })()" % tuple(head))
+    before = b.js(FRAME_AT)
+    step_at = "document.querySelector('.vue-flow__node[data-id=a]').style.transform"
+    step_before = b.js(step_at)
+    b.mouse("mouseMoved", *head)
+    b.mouse("mousePressed", *head, buttons=1)
+    for i in range(1, 11):
+        b.mouse("mouseMoved", head[0] + 6 * i, head[1] + 4 * i, buttons=1)
+        time.sleep(0.02)
+    time.sleep(0.15)  # the canvas draws the move
+    step_during, frame_during = b.js(step_at), b.js(FRAME_AT)  # the frame's steps go with it as it moves
+    b.mouse("mouseReleased", head[0] + 60, head[1] + 40, buttons=0)
+    by_head = until(b, f"{FRAME_AT} !== {json.dumps(before)}", timeout=5) and step_during != step_before
+    frame_after = b.js(FRAME_AT)
+    b.key("z", "KeyZ", 90, modifiers=2)
+    # a step of the package (its input) dragged twice: the second move goes with the mouse too (the owner, 7. 12.)
+    input_at = "document.querySelector('.vue-flow__node[data-id=pi]').style.transform"
+    steps_follow = []
+    for _ in range(2):
+        start = b.centre(".editor-canvas .vue-flow__node[data-id=pi]")
+        was = b.js(input_at)
+        b.mouse("mouseMoved", *start)
+        b.mouse("mousePressed", *start, buttons=1)
+        for i in range(1, 9):
+            b.mouse("mouseMoved", start[0] + 5 * i, start[1] + 3 * i, buttons=1)
+            time.sleep(0.02)
+        # while it is held (a busy machine draws later than a fixed wait)
+        steps_follow.append(until(b, f"{input_at} !== {json.dumps(was)}", timeout=3))
+        b.mouse("mouseReleased", start[0] + 40, start[1] + 24, buttons=0)
+        time.sleep(0.4)
+    moved_by_head = by_head
+    by_head = by_head and all(steps_follow)
+    press(b, "[data-package-help]")
+    helped = until(b, "document.querySelector('[data-package-help-text]')?.open === true", timeout=5)
+    look(b, "What is a package?", "package-help", b.js("document.documentElement.dataset.theme"), WIDE)
+    b.key("Escape", "Escape", 27)
+    until(b, "!document.querySelector('dialog[open]')", timeout=5)
+    # a step added from the output of a step of the package belongs to it
+    dot = b.js("(() => { const r = document.querySelector('.vue-flow__node[data-id=a] .vue-flow__handle.source')"
+               ".getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()")
+    b.drag(tuple(dot), (dot[0] + 40, dot[1] + 140))
+    loaded(b, "!!document.querySelector('.store')")
+    press(b, ".store [data-step-type=set]")
+    joined = until(b, "parseInt(document.querySelector('.package-count')?.textContent || '0', 10) === 5"
+                      " && !document.querySelector('.step-unfinished [data-missing]')?.textContent.includes('package')",
+                   timeout=5)
+    b.key("Escape", "Escape", 27)  # the new step's window
+    time.sleep(0.3)
+    b.key("z", "KeyZ", 90, modifiers=2)  # the step taken back: the editor as it was saved
+    check(holds and helped and by_head and joined, "a package's frame holds a step with a long name, ? says what a "
+          "package is, its head moves it with its steps, a step added from one of them belongs to it (the owner, 7. 12.)",
+          json.dumps([holds, helped, by_head, joined, before, frame_during, step_before, step_during, head, under,
+                      moved_by_head, frame_after, steps_follow]))
+    b.phone(400, 800)
+    try:
+        b.goto(base + f"/workflows/{flow}/editor")
+        loaded(b, "!!document.querySelector('[data-package-frame]')")
+        time.sleep(1)  # fitted
+        dot = b.js("(() => { const r = document.querySelector('.vue-flow__node[data-id=a] .vue-flow__handle.source')"
+                   ".getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()")
+        frame = b.js(FRAME_AT)
+        x, y = dot[0] + 5, dot[1] + 6  # a finger beside the dot, not on it
+        b.command("Input.dispatchTouchEvent", type="touchStart", touchPoints=[{"x": x, "y": y, "id": 0}])
+        for i in range(1, 13):
+            b.command("Input.dispatchTouchEvent", type="touchMove",
+                      touchPoints=[{"x": x + 3 * i, "y": y + 12 * i, "id": 0}])
+            time.sleep(0.02)
+        line = b.js("!!document.querySelector('.vue-flow__connection path, .vue-flow__connectionline')")
+        b.command("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
+        time.sleep(0.4)
+        b.js("document.querySelector('.store .store-head button')?.click()")  # Steps opened for the connection
+        until(b, "!document.querySelector('.store')", timeout=5)
+        kept = b.js(FRAME_AT) == frame
+        # the frame's empty lower left, far from its head and its steps (a finger near the head takes the head: the
+        # browser moves a touch to what can be touched nearby)
+        body = b.js("(() => { const r = document.querySelector('[data-package-frame]').getBoundingClientRect();"
+                    " return [r.left + r.width * 0.2, r.bottom - r.height * 0.25]; })()")
+        pane = b.js(PANE_AT)
+        under = b.js("(() => { const e = document.elementFromPoint(%f, %f); return e ? e.className : null; })()" % tuple(body))
+        b.touch([tuple(body)], [(body[0] + 40, body[1] - 60)])
+        time.sleep(0.4)
+        moved = [pane, b.js(PANE_AT), frame, b.js(FRAME_AT), under, body]
+        panned = moved[1] != moved[0] and moved[3] == moved[2]
+    finally:
+        b.desktop(WIDE, HEIGHT)
+    check(line and kept and panned, "on a phone a finger beside a step's dot in a package starts a connection, and a "
+          "drag on the frame's empty part moves the canvas, never the package (the owner, 7. 12.)",
+          json.dumps([line, kept, panned, moved]))
+
+
+def _a_flow_with_vars_and_console(db):
+    """Start → Set ({{ vars.region }} and {{ json }} marked) → Code (console.log), in UAT; the project's variable."""
+    from sqlalchemy import select
+
+    from flowyard import variables, workflow_versions, workflows
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    made = workflows.create(db, owner, name="Night flow")
+    variables.create(db, owner, made.project_id, name="night_region", type="text", production="eu", uat="test-eu",
+                     uat_same=False, comment="The walk-through's")
+    nodes = [{"id": "m", "name": "Start", "type": "manualTrigger", "type_version": 1, "position": [0, 0], "params": {},
+              "credentials": {}, "settings": {}},
+             {"id": "s", "name": "Mark", "type": "set", "type_version": 1, "position": [260, 0],
+              "params": {"fields": [{"name": "where", "value": "{{ vars.night_region }}/{{ execution.environment }}"}]},
+              "credentials": {}, "settings": {}},
+             {"id": "c", "name": "Tell", "type": "code", "type_version": 1, "position": [520, 0],
+              "params": {"mode": "all", "code": 'console.log("seen", items.length, vars.night_region);\nreturn items;'},
+              "credentials": {}, "settings": {}}]
+    edges = [{"from": one, "output": "main", "to": two, "input": "main"} for one, two in (("m", "s"), ("s", "c"))]
+    workflow_versions.save(db, owner, made.id, target="uat", base_version=1,
+                           definition={"engine_version": 1, "settings": {}, "nodes": nodes, "edges": edges})
+    return made.id
+
+
+def _console_of(db, workflow_id, node_id):
+    from sqlalchemy import select
+
+    from flowyard.models import Execution, ExecutionStep
+
+    run = db.scalar(select(Execution).where(Execution.workflow_id == workflow_id).order_by(Execution.id.desc()).limit(1))
+    step = db.scalar(select(ExecutionStep).where(ExecutionStep.execution_id == run.id, ExecutionStep.node_id == node_id))
+    return [run.id, step.log if step else None]
+
+
+def _a_form_in_pages_with_a_check(db):
+    """A form in two pages, a field shown by an earlier one, the browser's check; on in production."""
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions, workflows
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    made = workflows.create(db, owner, name="Night form")
+
+    def field(kind, name, label, required=False, options=(), show_if=None):
+        found = {"kind": kind, "label": label, "name": name, "required": required, "hint": "", "options": list(options)}
+        return {**found, "show_if": show_if} if show_if else found
+
+    fields = [field("choice", "who", "I am", True, ["person", "company"]),
+              field("text", "company", "Company", True, show_if={"field": "who", "is": "company"}),
+              field("page", "delivery", "Delivery"), field("text", "city", "City", True)]
+    nodes = [{"id": "f", "name": "Form", "type": "formTrigger", "type_version": 1, "position": [0, 0],
+              "params": {"path": "night-form", "title": "Night order", "fields": fields, "captcha": "check"},
+              "credentials": {}, "settings": {}}]
+    for target, base_version in (("uat", 1), ("production", 2)):
+        workflow_versions.save(db, owner, made.id, target=target, base_version=base_version,
+                               definition={"engine_version": 1, "settings": {}, "nodes": nodes, "edges": []})
+    workflows.switch(db, owner, made.id, uat=True, production=True)
+    return made.id
+
+
+def the_night_of_5_december(b):
+    """Plans 39-43: {{ vars.name }} in a field (marked in colour) and in Code, console.log in the step's record and on
+    the run page; the minimap; Settings: the runs' files in a backup, the log sent on, Check for updates as a task."""
+    flow = _in_the_database(_a_flow_with_vars_and_console)
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 3")
+    check(b.js("!!document.querySelector('[data-minimap] svg')"), "the canvas shows the whole workflow small in its "
+          "corner (plan 43)")
+    open_step(b, ".editor-canvas [data-step=s]")
+    loaded(b, "!!document.querySelector('.settings-window')")
+    marked = until(b, "document.querySelectorAll('.settings-window [data-expr-mirror] .expr-part').length === 2",
+                   timeout=5)
+    b.js("document.querySelector('.settings-window .settings-row .expr-field input').scrollLeft = 0")
+    shoot(b, "expression-marked")
+    check(marked, "a field's {{ }} are marked in colour (plan 43)",
+          json.dumps(b.js("[...document.querySelectorAll('.settings-window .expr-part')].map((one) => one.textContent)")))
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 3")
+    press(b, "[data-run-button]")
+    until(b, "/done|hotov/i.test(document.querySelector('.editor-status')?.textContent || '')", timeout=30)
+    ran = _in_the_database(lambda db: _last_run_output(db, flow, "s"))
+    check(ran[0] == "success" and ran[1]["main"][0]["json"].get("where") == "test-eu/uat",
+          "{{ vars.region }} gives the project's variable as UAT has it (plan 39)", json.dumps(ran))
+    run_id, lines = _in_the_database(lambda db: _console_of(db, flow, "c"))
+    check(lines == ["seen 1 test-eu"], "console.log of Code reaches the step's record (plan 39)", json.dumps(lines))
+    b.goto(base + f"/workflows/{flow}/runs/{run_id}")
+    until(b, "!!document.querySelector('.run-pane .run-canvas [data-step=c][data-run-status=success]')", timeout=20)
+    b.click(".run-pane .run-canvas [data-step=c]")
+    shown = until(b, "!!document.querySelector('.settings-window [data-step-console]')", timeout=10)
+    shoot(b, "step-console")
+    check(shown and "seen 1 test-eu" in b.js("document.querySelector('.settings-window [data-step-console]')"
+                                             ".textContent"), "the run's step window shows its console (plan 39)")
+    b.goto(base + "/settings?section=tasks")
+    loaded(b, "!!document.querySelector('[data-task=update_check]')")
+    check(b.js("!!document.querySelector('[data-task=backup] input[name=files]')"),
+          "Settings → Tasks: Check for updates is a task, and Backups can take the runs' files (plans 41, 43)")
+    shoot(b, "tasks-night")
+    b.goto(base + "/settings?section=log")
+    loaded(b, "!!document.querySelector('[data-log-shipping]')")
+    _both_themes_and_a_phone(b, "log-shipping")
+    check(b.js("!!document.querySelector('form[action=\"/settings/log/shipping\"] select[name=kind]')"),
+          "Settings → Log: the log can be sent on to OpenSearch, Elasticsearch or Logstash (plan 42)")
+    _in_the_database(_a_form_in_pages_with_a_check)
+    b.goto(base + "/form/night-form")
+    loaded(b, "!!document.querySelector('[data-form-page=\"1\"]')")
+    start = b.js("({second: document.querySelector('[data-form-page=\"1\"]').hidden,"
+                 " company: document.querySelector('[data-show-field=who]').hidden,"
+                 " send: document.querySelector('.form-actions').hidden})")
+    b.js("const who = document.querySelector('#field-form-who'); who.value = 'company';"
+         " who.dispatchEvent(new Event('change', {bubbles: true}))")
+    shown = b.js("!document.querySelector('[data-show-field=who]').hidden")
+    fill(b, "#field-form-company", "ACME")
+    _both_themes_and_a_phone(b, "form-pages")
+    press(b, "[data-form-page='0'] [data-form-next]")
+    second = until(b, "!document.querySelector('[data-form-page=\"1\"]').hidden", timeout=5)
+    check(start == {"second": True, "company": True, "send": True} and shown and second,
+          "a form shows one page at a time and a field only when an earlier field has its value (plan 44)",
+          json.dumps(start))
+    fill(b, "#field-form-city", "Brno")
+    checked = until(b, "!!document.querySelector('input[name=pow_nonce]').value", timeout=60)
+    press(b, ".form-actions button[type=submit]")
+    sent = until(b, "location.pathname.includes('/sent/')", timeout=20)
+    check(checked and sent, "the browser's check that a person sends it lets the form go (plan 44)",
+          b.js("location.pathname"))
+
+
+def _a_run_waiting_for_a_form(db):
+    """A run of Invoices-like workflow waiting at a step Form, its request opened (the link's token returned)."""
+    from sqlalchemy import select
+
+    from flowyard import workflows
+    from flowyard.models import User, utcnow
+    from flowyard.runs import approvals, records
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    made = workflows.create(db, owner, name="Waits for a form")
+    run = records.create(db, workflow=made, environment="uat", trigger_type="manualTrigger", start_node_id="m",
+                         definition={"engine_version": 1, "settings": {}, "nodes": [], "edges": []},
+                         version_number=None, triggered_by=owner.id)
+    run.status = "waiting"
+    fields = [{"kind": "text", "label": "City", "name": "city", "required": True, "hint": "", "options": []}]
+    token = approvals.open(db, run.id, "f", mode="link", approvers=[], comment_on=False, valid_for=None,
+                           remind_after=None, now=utcnow(), title="Your address", kind="form",
+                           form={"title": "Your address", "description": "", "fields": fields, "send_label": ""})
+    return run.id, token
+
+
+def _form_values(db, run_id):
+    from sqlalchemy import select
+
+    from flowyard.models import Approval
+
+    return db.scalar(select(Approval.values).where(Approval.execution_id == run_id))
+
+
+def database_move_and_the_form_step(b):
+    """Plans 48 and 49: Settings → Database shows the one used now and tests another (no real move here: it would
+    restart the server under the walk-through); a run waiting at a step Form is filled through its link."""
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + "/settings?section=database")
+    loaded(b, "!!document.querySelector('[data-database]')")
+    if b.js("!!document.querySelector('[data-database-variable]')"):  # FLOWYARD_DATABASE_URL decides (run_live.sh)
+        _both_themes_and_a_phone(b, "settings-database")
+        check(not b.js("!!document.querySelector('[data-database-move]')"),
+              "Settings → Database: the variable decides, nothing is offered (plan 48)")
+    else:
+        on_sqlite = "SQLite" in b.js("document.querySelector('[data-database-now]').textContent")
+        b.js("const kind = document.querySelector('#field-database-kind'); kind.value = 'sqlite';"
+             " kind.dispatchEvent(new Event('change', {bubbles: true}))")
+        _both_themes_and_a_phone(b, "settings-database")
+        press(b, "[data-database-test]")
+        until(b, "!!document.querySelector('main .problems, [data-database-result]')", timeout=15)
+        shoot(b, "settings-database-tested")
+        said = b.js("(document.querySelector('main .problems') || document.querySelector('[data-database-result]'))"
+                    ".innerText")
+        refused = ("uses now", "používá teď", "holds Flowyard's data", "už v ní jsou data")  # the same file: either
+        check(any(one in said for one in refused) if on_sqlite else ("reachable and empty" in said
+                                                                     or "odpovídá a je prázdná" in said),
+              "Settings → Database tests a target: the one used now is refused, another empty one is welcome (plan 48)",
+              said[:400])
+    run_id, token = _in_the_database(_a_run_waiting_for_a_form)
+    b.goto(base + f"/fill/{token}")
+    loaded(b, "!!document.querySelector('#field-form-city')")
+    _both_themes_and_a_phone(b, "form-step-fill")
+    fill(b, "#field-form-city", "Brno")
+    press(b, ".form-actions button[type=submit]")
+    until(b, "!document.querySelector('#field-form-city')", timeout=10)
+    values = _in_the_database(lambda db: _form_values(db, run_id))
+    check(values == {"city": "Brno"}, "a form a run waits for is filled through its link (plan 49)", json.dumps(values))
+
+
+def credentials_in_a_vault(b):
+    """Plan 24, Task 5: a Vault connection (the fake server of the tests) with Test; a credential kept in it,
+    made from a step's window and so of that one workflow; a run using it; the same credential refused in
+    another workflow's run; a key removed in the vault stopping a run."""
+    from tests.fakes import vaults
+
+    fake = vaults.Vault()
+    vault_server, vault_address = vaults.start(fake)
+    echo = ThreadingHTTPServer(("127.0.0.1", 0), _EchoServer)
+    threading.Thread(target=echo.serve_forever, daemon=True).start()
+    try:
+        b.viewport(WIDE, HEIGHT)
+        b.goto(base + "/settings?section=secret-stores")
+        loaded(b, "!!document.querySelector('[data-dialog=new-store]')")
+        press(b, "[data-dialog=new-store]")
+        modal(b, "new-store")
+        fill(b, "#new-store #field-name", "Walk Vault")
+        choose(b, "field-kind", "vault")
+        fill(b, "#field-address", vault_address)
+        choose(b, "field-auth", "token")
+        fill(b, "#field-token", fake.token)  # the test server's own, nothing real
+        _both_themes_and_a_phone(b, "secret-store-new")
+        press(b, "#new-store form[action='/settings/secret-stores'] button[type=submit]")  # not the dialog's close
+        loaded(b, "!!document.querySelector('[data-store-test-button]')")
+        store = int(b.js("document.querySelector('[id^=store-]').id.split('-')[1]"))
+        press(b, f"#store-{store} [data-store-test-button]")
+        loaded(b, "!!document.querySelector('[data-store-test]')")
+        said = b.js("document.querySelector('[data-store-test]').textContent.trim()")
+        _both_themes_and_a_phone(b, "secret-stores")
+        check(said.startswith("Funguje") and fake.token not in b.js("document.documentElement.outerHTML"),
+              "an admin connects a Vault and Test says it works, its token never on the page (plan 24)", said)
+        flow = _in_the_database(lambda db: _a_flow_with_a_credential(db, echo.server_address[1], None, "Vault flow"))
+        b.goto(base + f"/workflows/{flow}/editor")
+        loaded(b, f"{STEPS} === 2")
+        open_step(b, ".editor-canvas [data-step=h]")
+        loaded(b, "!!document.querySelector('[data-credential-new]')")
+        editor_at = b.js("location.href")
+        slot = b.js("document.querySelector('[data-credential-slot]').dataset.credentialSlot")
+        # Plan 25: New credential opens a window over the editor, the editor stays where it is.
+        press(b, "[data-credential-new]")
+        until(b, "!!document.querySelector('[data-new-credential]')?.open"
+                 " && !!document.querySelector('[data-new-credential-form]')", timeout=10)
+        opened = b.js("""[location.href, document.querySelector('[data-whole-project]').checked,
+          (document.querySelector('[data-only-workflow]') || {}).textContent?.trim(),
+          document.querySelector('#nc-project').value, [...document.querySelectorAll('#nc-type option')].map(o => o.value),
+          !!document.querySelector('.settings-window')]""")
+        press(b, "[data-new-credential-create]")  # nothing typed: the name refused under its field
+        until(b, "!!document.querySelector('#nc-name-error')", timeout=10)
+        refused_name = b.js("[document.querySelector('#nc-name').getAttribute('aria-invalid'),"
+                            " document.querySelector('#nc-name-error').textContent.trim()]")
+        _typed(b, "#nc-name", "Vault token")
+        choose(b, "nc-type", "bearer")  # the slot's first kind is Header
+        choose(b, "nc-store", str(store))
+        until(b, "!!document.querySelector('[data-new-credential] [data-secret-pick]')", timeout=10)
+        _typed(b, "#nc-production-token", "vault-tok-789")
+        _typed(b, "#nc-production-hosts", "127.0.0.1")
+        b.js("document.querySelector('[data-environment=uat] .check-line input').click()")  # UAT uses production's
+        # A phone of 390 px (review of plan 25, I3): the window inside the screen, nothing wider than it inside (a
+        # long name of a workflow wraps, M1), Create reachable by scrolling the window.
+        b.phone(390, 844)
+        phone = b.js("""(() => {
+          const d = document.querySelector('[data-new-credential]'), only = document.querySelector('[data-only-workflow]');
+          const was = only.textContent;
+          only.textContent = 'Only-for-the-workflow-with-a-very-long-name-and-no-space-in-it-at-all-'.repeat(2);
+          const box = d.getBoundingClientRect(), inside = d.scrollWidth <= d.clientWidth;
+          only.textContent = was;
+          const create = document.querySelector('[data-new-credential-create]');
+          create.scrollIntoView({block: 'nearest'});
+          const button = create.getBoundingClientRect();
+          return [box.left >= 0 && box.right <= innerWidth, inside,
+                  button.top >= 0 && button.bottom <= innerHeight && button.right <= innerWidth]; })()""")
+        b.desktop(WIDE, HEIGHT)
+        _both_themes_and_a_phone(b, "credential-in-a-vault-new")
+        press(b, "[data-new-credential-create]")
+        until(b, "!document.querySelector('[data-new-credential]')", timeout=10)
+        made = b.js(f"""[location.href, document.querySelector('#credential-{slot}').value, document.activeElement?.id,
+          !!document.querySelector('.settings-window')]""")
+        credential = int(made[1] or 0)
+        check(opened[0] == editor_at and opened[1] is False and opened[2] == "Jen pro workflow Vault flow"
+              and opened[3] == "Osobní" and opened[4] and "smtp" not in opened[4] and opened[5]
+              and refused_name[0] == "true" and refused_name[1] and phone == [True, True, True]
+              and made[0] == editor_at and credential and made[2] == f"credential-{slot}" and made[3]
+              and [entry["data"] for entry in fake.entries.values() if entry["custom_metadata"].get("flowyard_own")]
+              == [{"token": "vault-tok-789"}]
+              and "vault-tok-789" not in b.js("document.documentElement.outerHTML"),
+              "a credential made in a window over the editor (the address unchanged, an empty name refused under its"
+              " field, the window inside a phone's width) is that workflow's, keeps its value in the vault and is chosen"
+              " in the step (plans 24 and 25)", json.dumps([opened, refused_name, phone, made], ensure_ascii=False))
+        press(b, "[data-credential-new]")
+        until(b, "!!document.querySelector('[data-new-credential-form]')", timeout=10)
+        b.js("document.querySelector('[data-new-credential]').focus()")
+        b.key("z", "KeyZ", 90, modifiers=2)  # Ctrl+Z in the window: not the editor's undo behind it (review M5)
+        _typed(b, "#nc-name", "Typed and left")
+        b.key("Escape", "Escape", 27)
+        until(b, "!document.querySelector('[data-new-credential]')", timeout=5)
+        after_escape = b.js(f"[!!document.querySelector('.settings-window'), document.activeElement?.id,"
+                            f" document.querySelector('#credential-{slot}').value]")
+        press(b, "[data-credential-new]")
+        until(b, "!!document.querySelector('[data-new-credential-form]')", timeout=10)
+        again = b.js("document.querySelector('#nc-name').value")
+        press(b, "[data-new-credential-close]")
+        until(b, "!document.querySelector('[data-new-credential]')", timeout=5)
+        check(after_escape == [True, f"credential-{slot}", str(credential)] and again == "",
+              "Escape closes the window of a new credential only, the focus back on the step's list, Ctrl+Z in it undid"
+              " nothing behind it; opened again it is empty (plan 25)", json.dumps([after_escape, again]))
+        b.key("Escape", "Escape", 27)
+        save_to(b, "uat")
+        until(b, "[...document.querySelectorAll('.editor-bar .env-pill')].some(p => p.textContent.includes('v3'))",
+              timeout=10)
+        b.goto(base + f"/workflows/{flow}/editor")
+        loaded(b, f"{STEPS} === 2")
+        _EchoServer.seen.clear()
+        press(b, "[data-run-button]")
+        until(b, "['success', 'error'].includes(document.querySelector('.editor-canvas [data-step=h]')?.dataset.runStatus)",
+              timeout=20)
+        check(_EchoServer.seen == ["Bearer vault-tok-789"], "a run reads the credential's value from the vault (plan 24)",
+              json.dumps(_EchoServer.seen))
+        press(b, "[data-tab=runs]")  # a run's step window is read only: no New credential there (plan 25)
+        until(b, "!!document.querySelector('.run-pane .run-canvas [data-step=h]')", timeout=20)
+        b.click(".run-pane .run-canvas [data-step=h]")
+        until(b, "!!document.querySelector('.settings-window')", timeout=10)
+        locked = b.js("[!!document.querySelector('.settings-window [data-credential-slot]'),"
+                      " !!document.querySelector('.settings-window [data-credential-new]')]")
+        b.key("Escape", "Escape", 27)
+        check(locked == [True, False], "a read-only step window has its credential but no New credential (plan 25)",
+              json.dumps(locked))
+        try:  # another workflow naming it is refused at its save already (review of plan 24, minor 15)
+            _in_the_database(lambda db: _a_flow_with_a_credential(db, echo.server_address[1], credential, "Other flow"))
+            refused = None
+        except Exception as error:  # noqa: BLE001 - DefinitionRefused with its problem
+            refused = ["refused", str(error)]
+        shared = _in_the_database(lambda db: _referencing(db, flow, store, _secret_box(), fake))
+        keyed = _in_the_database(lambda db: _a_flow_with_a_credential(db, echo.server_address[1], shared,
+                                                                      "Keyed flow"))
+        fake.entries["flowyard/production/shared"]["custom_metadata"] = {}  # its key removed in the vault
+        b.goto(base + f"/workflows/{keyed}/editor")
+        loaded(b, f"{STEPS} === 2")
+        press(b, "[data-run-button]")
+        until(b, "document.querySelector('.editor-canvas [data-step=h]')?.dataset.runStatus === 'error'", timeout=20)
+        stopped = _in_the_database(lambda db: _failed_step(db, keyed))
+        check(refused == ["refused", "This credential belongs to another workflow."]
+              and stopped == ["error", "The secret {secret} does not belong to this project or workflow."],
+              "a credential of one workflow is refused in another workflow's save, and a key removed in the vault "
+              "stops a run (plan 24)", json.dumps([refused, stopped], ensure_ascii=False))
+        errors.fresh(b)
+    finally:
+        vault_server.shutdown()
+        vault_server.server_close()
+        echo.shutdown()
+        echo.server_close()
+
+
+def _kept_of(db, workflow_id):
+    from sqlalchemy import select
+
+    from flowyard.models import Execution, ExecutionStep
+
+    run = db.scalar(select(Execution.id).where(Execution.workflow_id == workflow_id).order_by(Execution.id.desc()))
+    return json.dumps([step.outputs for step in db.scalars(select(ExecutionStep).where(ExecutionStep.execution_id == run))],
+                      ensure_ascii=False)  # •••• as it is
+
+
+def credentials_in_a_run(b):
+    """Plan 21, Task 8: New credential on its page (a Bearer token with UAT values), its page never showing
+    a value; a run of the editor uses its UAT value, which reaches the service and never what the run
+    keeps (••••)."""
+    theme = b.js("document.documentElement.dataset.theme")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _EchoServer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        b.viewport(WIDE, HEIGHT)
+        b.goto(base + "/credentials")
+        loaded(b, "!!document.querySelector('.page-actions [data-dialog=new]')")
+        press(b, ".page-actions [data-dialog=new]")
+        modal(b, "new")
+        hidden = b.js("[...document.querySelectorAll('#new [data-value-of]')].filter(e => !e.hidden)"
+                      ".map(e => (e.querySelector('input, textarea, select') || {}).name)")
+        fill(b, "#field-name", "Echo token")
+        fill(b, "#field-production_token", "prod-tok-123")
+        fill(b, "#field-production_hosts", "127.0.0.1")
+        fill(b, "#field-uat_token", "uat-tok-456")
+        fill(b, "#field-uat_hosts", "127.0.0.1")
+        tick_whole_project(b)  # for the whole project, as credentials were before plan 24
+        press(b, "#new form[action='/credentials'] button[type=submit]")  # not the dialog's own close button
+        loaded(b, "location.pathname.startsWith('/credentials/')")
+        page = text(b)
+        check(hidden == ["production_token", "production_hosts", "uat_token", "uat_hosts"]  # hosts: a kind sent to them
+              and "tok-" not in b.js("document.documentElement.outerHTML")
+              and "token" in page and "127.0.0.1" in page,
+              "New credential shows the fields of its kind and its page says which values are set, never a value (plan 21)",
+              json.dumps([hidden, page[:200]], ensure_ascii=False))
+        credential_page = b.js("location.pathname")
+        credential_id = int(credential_page.rsplit("/", 1)[1])
+        for width in (WIDE, PHONE):
+            b.viewport(width, HEIGHT)
+            b.goto(base + credential_page)
+            look(b, "a credential's page", "credential", theme, width)
+            b.goto(base + "/credentials")
+            look(b, "the credentials", "credentials", theme, width)
+        b.viewport(WIDE, HEIGHT)
+        flow = _in_the_database(lambda db: _a_flow_with_a_credential(db, server.server_address[1], credential_id))
+        b.goto(base + f"/workflows/{flow}/editor")
+        loaded(b, f"{STEPS} === 2")
+        _EchoServer.seen.clear()
+        press(b, "[data-run-button]")
+        until(b, "document.querySelector('.editor-canvas [data-step=h]')?.dataset.runStatus === 'success'", timeout=20)
+        kept = _in_the_database(lambda db: _kept_of(db, flow))
+        check(_EchoServer.seen == ["Bearer uat-tok-456"] and "tok-" not in kept and "Bearer ••••" in kept,
+              "a UAT run sends the credential's UAT value to its host and keeps it masked (plan 21)",
+              json.dumps([_EchoServer.seen, kept[:300]], ensure_ascii=False))
+        errors.fresh(b)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _a_flow_with_a_database(db, credential_id, box):
+    from sqlalchemy import select
+
+    from flowyard import instance_settings, workflow_versions, workflows
+    from flowyard.credentials import service
+    from flowyard.models import User
+    from tests.test_sql_steps import _test_password
+
+    instance_settings.set(db, "runs.http_allowed_hosts", "127.0.0.1\npostgres")  # the test database is internal
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    # the test server's password into the credential here, never through the page (nothing of it in the browser)
+    service.update(db, owner, box, credential_id, production={"password": _test_password()})
+    made = workflows.create(db, owner, name="Database flow")
+    nodes = [{"id": "m", "name": "Start", "type": "manualTrigger", "type_version": 1, "position": [0, 0], "params": {},
+              "credentials": {}, "settings": {}},
+             {"id": "q", "name": "Ask the database", "type": "postgres", "type_version": 1, "position": [280, 0],
+              "params": {"query": "SELECT %s::int + 1\n  AS answer", "parameters": [41]},
+              "credentials": {"database": credential_id}, "settings": {}}]
+    workflow_versions.save(db, owner, made.id, target="uat", base_version=1, definition={
+        "engine_version": 1, "settings": {}, "nodes": nodes,
+        "edges": [{"from": "m", "output": "main", "to": "q", "input": "main"}]})
+    return made.id
+
+
+def _a_flow_to_debug(db):
+    """Start → One (x) → Two (y) → Pause (Wait 3 s) → Done; Start → Side (z); One and Side into Join (a Merge)."""
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions, workflows
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    made = workflows.create(db, owner, name="Debug flow")
+
+    def step(node_id, kind, name, params, x, y=0):
+        return {"id": node_id, "name": name, "type": kind, "type_version": 1, "position": [x, y], "params": params,
+                "credentials": {}, "settings": {}}
+
+    def setting(name, value):
+        return {"fields": [{"name": name, "value": value}]}
+
+    def into(source, target, entry="main"):
+        return {"from": source, "output": "main", "to": target, "input": entry}
+
+    nodes = [step("m", "manualTrigger", "Start", {}, 0), step("a", "set", "One", setting("x", "1"), 260),
+             step("b", "set", "Two", setting("y", "2"), 520), step("w", "wait", "Pause", {"seconds": 3}, 780),
+             step("d", "set", "Done", setting("done", "1"), 1040), step("c", "set", "Side", setting("z", "3"), 260, 220),
+             step("j", "merge", "Join", {"mode": "append"}, 520, 220)]
+    edges = [into("m", "a"), into("a", "b"), into("b", "w"), into("w", "d"), into("m", "c"), into("a", "j", "a"),
+             into("c", "j", "b")]
+    workflow_versions.save(db, owner, made.id, target="uat", base_version=1,
+                           definition={"engine_version": 1, "settings": {}, "nodes": nodes, "edges": edges})
+    return made.id
+
+
+def debugging_step_by_step(b):
+    """Plan 26: running step by step makes no run in the list; the next step shows its input before it runs; Run the
+    steps before fills a Merge's inputs; a reload keeps (and follows) the debugging; Run is listed as before."""
+    flow = _in_the_database(_a_flow_to_debug)
+    listed = f"(async () => (await (await fetch('/api/v1/workflows/{flow}/runs')).json()).total)()"
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 7")
+
+    def run_to(step_id):
+        b.click(f".editor-canvas [data-step={step_id}]")
+        loaded(b, "!!document.querySelector('[data-step-run-to]')")
+        press(b, "[data-step-run-to]")
+
+    run_to("a")
+    until(b, "document.querySelector('.editor-canvas [data-step=a]').dataset.runStatus === 'success'", timeout=15)
+    open_step(b, ".editor-canvas [data-step=b]")
+    until(b, "!!document.querySelector('.settings-window [data-input-before-note]')", timeout=10)
+    before = b.js("""[document.querySelector('.settings-window [data-input-before]').innerText.includes('x'),
+      !!document.querySelector('.settings-window [data-input-before] .items-view'),
+      !document.querySelector('.settings-window [data-run-before]')]""")
+    b.key("Escape", "Escape", 27)
+    loaded(b, "!document.querySelector('.settings-window')")
+    run_to("b")
+    until(b, "document.querySelector('.editor-canvas [data-step=b]').dataset.runStatus === 'success'", timeout=15)
+    taken = b.js("!!document.querySelector('.editor-canvas [data-step=a] .step-run-reused')")
+    count = b.js(listed)
+    check(before == [True, True, True] and taken and count == 0,
+          "the next step's window shows what goes into it before it runs, a run to it takes the data before, and "
+          "running step by step lists no run (plan 26)", json.dumps([before, taken, count]))
+    open_step(b, ".editor-canvas [data-step=j]")
+    until(b, "!!document.querySelector('.settings-window [data-run-before]')", timeout=10)
+    missing = b.js("!!document.querySelector('.settings-window [data-input-before-missing]')")
+    press(b, ".settings-window [data-run-before]")
+    until(b, "document.querySelectorAll('.settings-window [data-input-before] .items-view').length === 2"
+             " && !document.querySelector('.settings-window [data-input-before-missing]')", timeout=20)
+    joined = b.js("[...document.querySelectorAll('.settings-window [data-input-before] .items-view')].map(e => e.innerText)")
+    _both_themes_and_a_phone(b, "editor-input-before-a-step-runs")
+    check(missing and len(joined) == 2 and "x" in joined[0] and "z" in joined[1]
+          and b.js("document.querySelector('.editor-canvas [data-step=j]').dataset.runStatus") != "success",
+          "Run the steps before fills both inputs of a Merge without running it (plan 26)", json.dumps([missing, joined]))
+    b.key("Escape", "Escape", 27)
+    loaded(b, "!document.querySelector('.settings-window')")
+    run_to("d")  # past a Wait of 3 s: the page reloaded meanwhile follows the run to its end
+    until(b, "['queued', 'running'].includes(document.querySelector('.editor-canvas [data-step=d]')?.dataset.runStatus)"
+             " || document.querySelector('.editor-canvas [data-step=w]')?.dataset.runStatus === 'running'", timeout=10)
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 7")
+    until(b, "document.querySelector('.editor-canvas [data-step=d]').dataset.runStatus === 'success'", timeout=20)
+    followed = b.js("(document.querySelector('.editor-status') || {}).textContent || ''")
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 7")
+    until(b, "document.querySelector('.editor-canvas [data-step=d]').dataset.runStatus === 'success'", timeout=10)
+    open_step(b, ".editor-canvas [data-step=d]")
+    kept = until(b, "!!document.querySelector('.settings-window [data-step-data=d] .items-view')", timeout=10)
+    b.key("Escape", "Escape", 27)
+    loaded(b, "!document.querySelector('.settings-window')")
+    check(kept and not followed.strip(),
+          "a reload in the middle of a debug run follows it to its end, and after it the editor still shows its data "
+          "(plan 26)", json.dumps([kept, followed]))
+    press(b, "[data-run-button]")
+    counted = 0
+    for _attempt in range(40):  # until() reads a condition, not a promise: the API asked from here
+        counted = b.js(listed)
+        if counted:
+            break
+        time.sleep(0.5)
+    check(counted == 1, "Run of the whole workflow is listed among the runs as before (plan 26)", json.dumps(counted))
+    until(b, "!['queued', 'running'].includes(document.querySelector('.editor-canvas [data-step=w]').dataset.runStatus)"
+             " && document.querySelector('.editor-canvas [data-step=d]').dataset.runStatus === 'success'", timeout=20)
+    errors.fresh(b)
+
+
+def _typed(b, selector, value):
+    """Type into a field the editor's Vue reads (it hears the input event, not a value set alone)."""
+    b.js(f"(function () {{ const e = document.querySelector({json.dumps(selector)}); e.value = {json.dumps(value)};"
+         " e.dispatchEvent(new Event('input', {bubbles: true})); })()")
+
+
+def _flows_for_plan_28(db):
+    """A manual flow saved only to production, one saved to both, and a Webhook that requires a token, saved to both
+    and on in both (plan 28)."""
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions, workflows
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+
+    def step(node_id, kind, name, params, x):
+        return {"id": node_id, "name": name, "type": kind, "type_version": 1, "position": [x, 0], "params": params,
+                "credentials": {}, "settings": {}}
+
+    def flow(start):
+        return {"engine_version": 1, "settings": {}, "nodes": [start, step("s", "set", "Note", {
+            "fields": [{"name": "n", "value": "1"}]}, 260)], "edges": [{"from": start["id"], "output": "main", "to": "s",
+                                                                         "input": "main"}]}
+
+    manual = flow(step("m", "manualTrigger", "Start", {}, 0))
+    hook = flow(step("w", "webhookTrigger", "Hook", {"path": "walk/tokened", "method": "POST", "require_token": True}, 0))
+    made = {}
+    for key, name, content, targets in (("production_only", "Production only flow", manual, ("production",)),
+                                        ("both", "Both environments flow", manual, ("uat", "production")),
+                                        ("off", "Production off flow", manual, ("production",)),
+                                        ("tokened", "Tokened flow", hook, ("uat", "production"))):
+        workflow = workflows.create(db, owner, name=name)
+        base = 1
+        for target in targets:
+            base = workflow_versions.save(db, owner, workflow.id, target=target, base_version=base,
+                                          definition=content).number
+        workflows.switch(db, owner, workflow.id, production=key != "off", uat="uat" in targets or None)
+        made[key] = workflow.id
+    return made
+
+
+def run_environments_and_webhook_tokens(b):
+    """Plan 28: Run on the workflow's page runs production when only production can run, a menu chooses when both
+    can; a Webhook that requires a token shows its two tokens to its editor, refuses a call without the right one,
+    and New token stops the old one at once."""
+    import httpx
+
+    flows = _in_the_database(_flows_for_plan_28)
+    environment = "(async (id) => (await (await fetch('/api/v1/runs/' + id)).json()).environment)"
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + f"/workflows/{flows['production_only']}")
+    loaded(b, "!!document.querySelector('.page-actions')")
+    label = b.js("(document.querySelector('.page-actions form.run-start button') || {}).textContent || ''").strip()
+    address = _run_in_the_window(b, ".page-actions form.run-start button")
+    until(b, "document.querySelector('[data-run-result-text]').textContent.includes('proběhl')", timeout=20)
+    said = [b.js("document.querySelector('[data-run-result-text]').textContent")]
+    first = b.js(f"{environment}({json.dumps(address.split('/runs/')[1])})")
+    b.key("Escape", "Escape", 27)
+    press(b, ".page-actions [data-dialog=runs-window]")  # Runs after a run of the page lists it (plans 28b, 28c)
+    frame = "document.querySelector('#runs-window .runs-frame').contentDocument"
+    until(b, f"!!({frame}) && !!({frame}).querySelector('.runs-list [data-run-pick]')", timeout=20)
+    b.key("Escape", "Escape", 27)
+    loaded(b, "!document.querySelector('#runs-window[open]')")
+    check(label in ("Run in production", "Spustit v produkci") and first == "production" and "Běh proběhl" in said[0],
+          "a workflow only in production: Run says so, runs production and its window says it succeeded (plans 28, 28b)",
+          json.dumps([label, first, said], ensure_ascii=False))
+    b.goto(base + f"/workflows/{flows['off']}")  # a refusal is said in the window (plan 28b, Review Focus 3)
+    press(b, ".page-actions form.run-start button")
+    until(b, "document.querySelector('[data-run-result-text]').textContent.includes('nespustil')", timeout=10)
+    said.append(b.js("document.querySelector('[data-run-result-text]').textContent"))
+    check("vypnutá" in said[-1] and b.js(f"!document.querySelector('{RUN_LINK}')"),
+          "Run refused (production off) says why in its window, with no run to open (plan 28b)", said[-1])
+    b.goto(base + f"/workflows/{flows['both']}")
+    loaded(b, "!!document.querySelector('[data-run-menu]')")
+    press(b, "[data-run-menu] > summary")
+    loaded(b, "document.querySelector('[data-run-menu]').open")
+    until(b, "document.activeElement?.value === 'uat'")  # the first item takes the focus once it opened (its toggle)
+    offered = b.js("[[...document.querySelectorAll('[data-run-menu] button')].map(x => x.value),"
+                   " document.activeElement?.value || '']")
+    b.key("ArrowDown", "ArrowDown", 40)
+    moved = b.js("document.activeElement?.value || ''")
+    _both_themes_and_a_phone(b, "workflow-run-menu")
+    b.key("Escape", "Escape", 27)
+    closed = b.js("[!document.querySelector('[data-run-menu]').open, document.activeElement?.tagName]")
+    press(b, "[data-run-menu] > summary")
+    until(b, "document.activeElement?.value === 'uat'")
+    b.tab()
+    b.tab()  # past its last item: the menu closes (review of plan 28, minor 6)
+    closed.append(b.js("!document.querySelector('[data-run-menu]').open"))
+    press(b, "[data-run-menu] > summary")
+    loaded(b, "document.querySelector('[data-run-menu]').open")
+    second = b.js(f"{environment}({json.dumps(_run_in_the_window(b, '[data-run-menu] button[value=production]').split('/runs/')[1])})")
+    check(offered == [["uat", "production"], "uat"] and moved == "production" and closed == [True, "SUMMARY", True]
+          and second == "production",
+          "Run's menu offers UAT and production, moves with the arrows, closes with Escape, and runs production",
+          json.dumps([offered, moved, closed, second]))
+    b.goto(base + f"/workflows/{flows['tokened']}/editor")
+    loaded(b, f"{STEPS} === 2")
+    open_step(b, ".editor-canvas [data-step=w]")
+    token_of = "((document.querySelector('.settings-window [data-token={}] input') || {{}}).value || '')"
+    until(b, f"{token_of.format('production')}.startsWith('fy_wh_') && {token_of.format('uat')}.startsWith('fy_wh_')",
+          timeout=10)
+    tokens = {kind: b.js(token_of.format(kind)) for kind in ("production", "uat")}
+    b.js("document.querySelector('[data-webhook-tokens]').scrollIntoView({block: 'center'})")
+    _both_themes_and_a_phone(b, "editor-webhook-tokens")
+    address = base + "/webhook/walk/tokened"
+    calls = [httpx.post(address, json={}, timeout=20).status_code,
+             httpx.post(address, json={}, headers={"Authorization": f"Bearer {tokens['uat']}"}, timeout=20).status_code,
+             httpx.post(address, json={}, headers={"Authorization": f"Bearer {tokens['production']}"}, timeout=20).status_code]
+    press(b, ".settings-window [data-token-renew=production]")
+    loaded(b, "!!document.querySelector('.settings-window [data-token-renew-yes=production]')")
+    press(b, ".settings-window [data-token-renew-yes=production]")
+    until(b, f"{token_of.format('production')} !== {json.dumps(tokens['production'])}"
+             f" && {token_of.format('production')}.startsWith('fy_wh_')", timeout=10)
+    renewed = b.js(token_of.format("production"))
+    calls += [httpx.post(address, json={}, headers={"Authorization": f"Bearer {tokens['production']}"}, timeout=20).status_code,
+              httpx.post(address, json={}, headers={"Authorization": f"Bearer {renewed}"}, timeout=20).status_code]
+    b.key("Escape", "Escape", 27)
+    loaded(b, "!document.querySelector('.settings-window')")
+    check(tokens["production"] != tokens["uat"] and calls == [401, 401, 202, 401, 202],
+          "a Webhook that requires a token shows its two tokens, refuses a call without its production token, and a "
+          "new token stops the old one (plan 28)", json.dumps(calls))
+
+
+def _both_themes_and_a_phone(b, name):
+    """Shots of what is open: the theme of the page, the other theme, and a phone (review of plan 22)."""
+    theme = b.js("document.documentElement.dataset.theme")
+    shoot(b, name)
+    b.js("document.documentElement.dataset.theme = " + json.dumps("light" if theme == "dark" else "dark"))
+    time.sleep(0.3)  # the colours' transitions (0.15 s) end first: a shot mid-way shows pale buttons (plan 29)
+    shoot(b, f"{name}-other-theme")
+    b.js("document.documentElement.dataset.theme = " + json.dumps(theme))
+    b.viewport(PHONE, HEIGHT)
+    shoot(b, f"{name}-phone")
+    b.viewport(WIDE, HEIGHT)
+
+
+def services_in_a_run(b):
+    """Plan 22, Task 8: a credential of a service (PostgreSQL) made on its page with its own fields, and the
+    step PostgreSQL asking the test database in a run of the editor."""
+    if not os.environ.get("PGPASSFILE"):
+        return
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + "/credentials")
+    loaded(b, "!!document.querySelector('.page-actions [data-dialog=new]')")
+    press(b, ".page-actions [data-dialog=new]")
+    modal(b, "new")
+    choose(b, "field-type", "postgres")
+    b.js("document.getElementById('field-type').dispatchEvent(new Event('change'))")
+    shown = b.js("[...document.querySelectorAll('#new [data-value-of]')].filter(e => !e.hidden)"
+                 ".map(e => (e.querySelector('input, textarea, select') || {}).name)")
+    sent = b.js("[...new FormData(document.querySelector('#new form[action=\\'/credentials\\']')).keys()]"
+                ".filter(k => k.endsWith('_ssl') || k.endsWith('_security'))")
+    fill(b, "#field-name", "Test database")
+    fill(b, "#field-production_host", os.environ.get("FLOWYARD_TEST_PG_HOST", "localhost"))
+    fill(b, "#field-production_database", "postgres")
+    fill(b, "#field-production_user", os.environ.get("FLOWYARD_TEST_PG_USER", "postgres"))
+    choose(b, "field-production_ssl-postgres", "disable")
+    b.js("document.querySelector('#new input[name=uat_uses_production]').checked = true")
+    _both_themes_and_a_phone(b, "service-credential-new")
+    tick_whole_project(b)  # for the whole project, as credentials were before plan 24
+    press(b, "#new form[action='/credentials'] button[type=submit]")
+    loaded(b, "location.pathname.startsWith('/credentials/')")
+    page = text(b)
+    press(b, "[data-dialog=edit]")
+    modal(b, "edit")
+    removable = b.js("[...document.querySelectorAll('#edit input[name$=__clear]')].map(e => e.name)")
+    _both_themes_and_a_phone(b, "service-credential-edit")
+    b.key("Escape", "Escape", 27)
+    check(removable == [],  # its port and password are optional, neither was written
+          "Edit offers no box to remove a value that is not optional or not set (review of plan 22)", json.dumps(removable))
+    check(shown == ["production_host", "production_port", "production_database", "production_user", "production_password",
+                    "production_ssl", "uat_host", "uat_port", "uat_database", "uat_user", "uat_password", "uat_ssl"]
+          and sent == ["production_ssl", "uat_ssl"] and "database, host, ssl, user" in page,
+          "New credential of a service shows its own fields, its host among them, its TLS from its own list "
+          "(the other kinds' not sent), and no list of hosts (plan 22)",
+          json.dumps([shown, sent, page[:200]], ensure_ascii=False))
+    credential_id = int(b.js("location.pathname").rsplit("/", 1)[1])
+    flow = _in_the_database(lambda db: _a_flow_with_a_database(db, credential_id, _secret_box()))
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 2")
+    press(b, "[data-run-button]")
+    until(b, "['success', 'error'].includes(document.querySelector('.editor-canvas [data-step=q]')?.dataset.runStatus)",
+          timeout=20)
+    kept = _in_the_database(lambda db: _kept_of(db, flow))
+    check('"answer": 42' in kept, "the step PostgreSQL asks the database with a parameter in a run (plan 22)", kept[:300])
+    open_step(b, ".editor-canvas .vue-flow__node:nth-of-type(2)")
+    loaded(b, "!!document.getElementById('param-query')")
+    field = b.js("(function () { const f = document.getElementById('param-query');"
+                 " return [f.tagName, f.rows, f.value, f.classList.contains('code')]; })()")
+    check(field == ["TEXTAREA", 6, "SELECT %s::int + 1\n  AS answer", True],
+          "a query is written over lines in a field of lines (review of plan 22)", json.dumps(field))
+    b.key("Escape", "Escape", 27)
+    errors.fresh(b)
+
+
+def _a_flow_by_mail(db, credential_id, name="Orders by mail"):
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions, workflows
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    made = workflows.create(db, owner, name=name)
+    trigger = {"id": "t", "name": "Mail", "type": "emailTrigger", "type_version": 1, "position": [0, 0],
+               "params": {"folder": "INBOX", "every": 5},
+               "credentials": {"mailbox": credential_id} if credential_id else {}, "settings": {}}
+    nothing = {"id": "n", "name": "Next", "type": "noOp", "type_version": 1, "position": [280, 0], "params": {},
+               "credentials": {}, "settings": {}}
+    flow = {"engine_version": 1, "settings": {}, "nodes": [trigger, nothing],
+            "edges": [{"from": "t", "output": "main", "to": "n", "input": "main"}]}
+    if not credential_id:  # unfinished: UAT only
+        workflow_versions.save(db, owner, made.id, target="uat", base_version=1, definition=flow)
+        return made.id
+    workflow_versions.save(db, owner, made.id, target="production", base_version=1, definition=flow)
+    workflows.switch(db, owner, made.id, production=True)
+    return made.id
+
+
+def _look_at_the_mailboxes(minutes_on):
+    """A pass of the server's looks at its mailboxes, `minutes_on` minutes from now (the looks of the server
+    itself run beside it: a mail runs once whoever claims its look)."""
+    from datetime import timedelta
+
+    from flowyard.config import load_settings
+    from flowyard.db import Database
+    from flowyard.files import DiskFileStore
+    from flowyard.models import utcnow
+    from flowyard.runs import mailboxes
+
+    settings = load_settings()
+    database = Database(settings.database_url)
+    try:
+        return mailboxes.look(database, DiskFileStore(settings.data_dir / "files"), _secret_box(),
+                              utcnow() + timedelta(minutes=minutes_on))
+    finally:
+        database.dispose()
+
+
+def _mail_state(db, workflow_id):
+    from sqlalchemy import select
+
+    from flowyard.models import MailState
+
+    state = db.scalar(select(MailState).where(MailState.workflow_id == workflow_id))
+    return None if state is None else [state.uid_validity, state.last_uid]
+
+
+def _mail_runs(db, workflow_id):
+    from sqlalchemy import select
+
+    from flowyard.models import Execution
+
+    return [[run.status, run.trigger_type, run.start_items[0]["json"]["subject"]]
+            for run in db.scalars(select(Execution).where(Execution.workflow_id == workflow_id).order_by(Execution.id))]
+
+
+def a_mailbox_starts_a_workflow(b):
+    """Plan 23, Task 5: a mailbox's credential made on its page, the window of Email received, and a mail that
+    arrives running the workflow once (the first look only remembers where the mailbox is)."""
+    import time
+    from email.message import EmailMessage
+
+    from tests.fakes import imap
+
+    box = imap.Mailbox()
+    box.folders["INBOX"].add(b"Subject: old\r\n\r\nold\r\n")
+    server, port = imap.start(box)
+    try:
+        b.viewport(WIDE, HEIGHT)
+        b.goto(base + "/credentials")
+        loaded(b, "!!document.querySelector('.page-actions [data-dialog=new]')")
+        press(b, ".page-actions [data-dialog=new]")
+        modal(b, "new")
+        choose(b, "field-type", "imap")
+        shown = b.js("[...document.querySelectorAll('#new [data-value-of]')].filter(e => !e.hidden)"
+                     ".map(e => (e.querySelector('input, textarea, select') || {}).name)")
+        fill(b, "#field-name", "Orders mailbox")
+        fill(b, "#field-production_host", "127.0.0.1")
+        fill(b, "#field-production_port", str(port))
+        choose(b, "field-production_security-imap", "none")
+        fill(b, "#field-production_user", imap.USER)
+        fill(b, "#field-production_password", imap.PASSWORD)  # the test server's own, nothing real
+        tick_whole_project(b)  # for the whole project, as credentials were before plan 24
+        press(b, "#new form[action='/credentials'] button[type=submit]")
+        loaded(b, "location.pathname.startsWith('/credentials/')")
+        page = text(b)
+        check(shown == ["production_host", "production_port", "production_security", "production_user",
+                        "production_password", "uat_host", "uat_port", "uat_security", "uat_user", "uat_password"]
+              and "host, password, port, security, user" in page,
+              "New credential of a mailbox (IMAP) shows its own fields (plan 23)", json.dumps([shown, page[:200]]))
+        credential_id = int(b.js("location.pathname").rsplit("/", 1)[1])
+        flow = _in_the_database(lambda db: _a_flow_by_mail(db, credential_id))
+        b.goto(base + f"/workflows/{flow}/editor")
+        loaded(b, f"{STEPS} === 2")
+        open_step(b, ".editor-canvas .vue-flow__node:nth-of-type(1)")
+        loaded(b, "!!document.getElementById('param-folder')")
+        window = b.js("['folder', 'every', 'after', 'move_to', 'attachments'].map(name => { const f = document"
+                      ".querySelector(`[data-param=${name}] input, [data-param=${name}] select`) || {};"
+                      " return [f.type || null, f.type === 'checkbox' ? f.checked : f.value]; })")
+        _both_themes_and_a_phone(b, "email-trigger-window")
+        # Changes list a step's credential taken away, by its name (TODO, 3. 12.); then it is chosen again
+        choose_credential = ("(value) => { const s = document.getElementById('credential-mailbox'); s.value = value; "
+                             "s.dispatchEvent(new Event('change', {bubbles: true})); }")
+        b.js(f"({choose_credential})('')")
+        b.key("Escape", "Escape", 27)
+        press(b, "[data-changes]")
+        loaded(b, "!!document.querySelector('[data-changed-credential]')")
+        loaded(b, "!document.querySelector('[data-changed-credential]').textContent.includes('id ')")
+        credential_changed = b.js("document.querySelector('[data-changed-credential]').textContent.trim()")
+        press(b, "aside.changes .store-head button")
+        open_step(b, ".editor-canvas .vue-flow__node:nth-of-type(1)")
+        loaded(b, "!!document.getElementById('credential-mailbox')")
+        b.js(f"({choose_credential})('{credential_id}')")
+        check(credential_changed == "Schránka: Orders mailbox → —",
+              "Changes list a step's credential taken away, by its name (TODO, 3. 12.)", credential_changed)
+        b.key("Escape", "Escape", 27)
+        unfinished = _in_the_database(lambda db: _a_flow_by_mail(db, None, name="Unfinished mail"))
+        b.goto(base + f"/workflows/{unfinished}/editor")
+        loaded(b, f"{STEPS} === 2")
+        save_to(b, "uat")
+        loaded(b, f"{STATUS}.includes('2')")  # saved as version 2, with its warnings
+        open_step(b, ".editor-canvas .vue-flow__node:nth-of-type(1)")
+        loaded(b, "!!document.querySelector('[data-credential-slot=mailbox]')")
+        said = b.js("[...document.querySelectorAll('[data-credential-slot=mailbox] .settings-problem')]"
+                    ".map(e => e.textContent.trim())")
+        b.key("Escape", "Escape", 27)
+        check(said == ["Vyber přihlašovací údaj schránky."],
+              "a trigger without its mailbox says so under the choice of credential (review of plan 23)",
+              json.dumps(said, ensure_ascii=False))
+        check(window == [["text", "INBOX"], ["number", "5"], ["select-one", "read"], ["text", ""], ["checkbox", True]],
+              "the window of Email received has its folder, how often, what then and attachments, a value the "
+              "definition left out at its default (plan 23)",
+              json.dumps(window))
+        _look_at_the_mailboxes(0)  # the first look: where the mailbox is (or the server's own did it)
+        # the step's window shows that look (TODO, 3. 12.)
+        b.goto(base + f"/workflows/{flow}/editor")
+        loaded(b, f"{STEPS} === 2")
+        open_step(b, ".editor-canvas .vue-flow__node:nth-of-type(1)")
+        shown_look = until(b, "!!document.querySelector('[data-mail-look=production]')", timeout=10)
+        look_text = b.js("(document.querySelector('[data-mail-look=production]') || {}).textContent || ''").strip()
+        _both_themes_and_a_phone(b, "email-trigger-looks")
+        b.key("Escape", "Escape", 27)
+        check(shown_look and "Díval se" in look_text,
+              "the window of Email received shows its last look at the mailbox (TODO, 3. 12.)", look_text)
+        deadline = time.monotonic() + 30
+        while _in_the_database(lambda db: _mail_state(db, flow)) in (None, [None, None]) and time.monotonic() < deadline:
+            time.sleep(0.5)
+        message = EmailMessage()
+        message["From"] = "shop@example.com"
+        message["Subject"] = "Order 42"
+        message.set_content("Please send it.")
+        box.folders["INBOX"].add(message.as_bytes())
+        queued = _look_at_the_mailboxes(6) + _look_at_the_mailboxes(7)  # its time; a second look runs it no more
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and any(
+                status in ("queued", "running") for status, *_rest in _in_the_database(lambda db: _mail_runs(db, flow))):
+            time.sleep(0.5)
+        ran = _in_the_database(lambda db: _mail_runs(db, flow))
+        check(len(queued) == 1 and ran == [["success", "emailTrigger", "Order 42"]]
+              and "\\Seen" in box.folders["INBOX"].mails[-1][1] and box.folders["INBOX"].mails[0][1] == set(),
+              "a mail that arrives runs the workflow once and is marked read, the old one is left (plan 23)",
+              json.dumps([queued, ran, [sorted(one[1]) for one in box.folders["INBOX"].mails]]))
+    finally:
+        server.shutdown()
+        server.server_close()
+    errors.fresh(b)
+
+
+def _a_flow_on_days(db):
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions, workflows
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    made = workflows.create(db, owner, name="On chosen days")
+    plan = {"id": "p", "name": "Plan", "type": "scheduleTrigger", "type_version": 1, "position": [0, 0],
+            "params": {"mode": "at", "at": "08:00", "days": "custom", "custom_days": "wed, mon"},
+            "credentials": {}, "settings": {}}
+    nothing = {"id": "n", "name": "Next", "type": "noOp", "type_version": 1, "position": [280, 0], "params": {},
+               "credentials": {}, "settings": {}}
+    workflow_versions.save(db, owner, made.id, target="uat", base_version=1, definition={
+        "engine_version": 1, "settings": {}, "nodes": [plan, nothing],
+        "edges": [{"from": "p", "output": "main", "to": "n", "input": "main"}]})
+    return made.id
+
+
+def the_mail_server_of_the_instance(b):
+    """Settings → Email (the owner, 3. 12.): the instance's own mail server, saved with its password never shown,
+    in both themes and on a phone."""
+    b.goto(base + "/settings?section=email")
+    loaded(b, "!!document.getElementById('field-host')")
+    fill(b, "#field-host", "mail.example.com")
+    fill(b, "#field-user", "robot")
+    fill(b, "#field-password", "walk-mail-password")
+    fill(b, "#field-sender", "flowyard@example.com")
+    submitted(b, "form[action='/settings/email'] button[type=submit]")
+    said = toast_text(b)
+    page = b.js("document.documentElement.outerHTML")
+    _both_themes_and_a_phone(b, "settings-email")
+    check(said == "Poštovní server je uložený." and "walk-mail-password" not in page
+          and b.js("document.getElementById('field-host').value") == "mail.example.com"
+          and b.js("!!document.querySelector(\"form[action='/settings/email/test']\")"),
+          "Settings → Email keeps the mail server, never shows its password, and offers a test email (the owner, 3. 12.)",
+          said)
+    errors.fresh(b)
+
+
+FORM_FIELDS = [{"kind": "text", "label": "Your name", "name": "name", "required": True, "hint": "As on the invoice",
+                "options": []},
+               {"kind": "choice", "label": "Model", "name": "model", "required": False, "hint": "",
+                "options": ["ThinkPad", "Mac"]}]
+
+
+def _a_form(db, path, auth="none"):
+    """A workflow of a Form start and a Form ending, in production and on (plan 29)."""
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions, workflows
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    made = workflows.create(db, owner, name=f"Form {path}")
+    start = {"id": "f", "name": "Form", "type": "formTrigger", "type_version": 1, "position": [0, 0],
+             "params": {"path": path, "title": "Order a laptop", "description": "We answer within a day.",
+                        "fields": FORM_FIELDS, "auth": auth}, "credentials": {}, "settings": {}}
+    ending = {"id": "e", "name": "Thanks", "type": "formEnding", "type_version": 1, "position": [280, 0],
+              "params": {"mode": "page", "title": "Thank you, {{ json.name }}",
+                         "text": "Your {{ json.model }} is on its way.\nWe write within a day."},
+              "credentials": {}, "settings": {}}
+    workflow_versions.save(db, owner, made.id, target="production", base_version=1, definition={
+        "engine_version": 1, "settings": {}, "nodes": [start, ending],
+        "edges": [{"from": "f", "output": "main", "to": "e", "input": "main"}]})
+    workflows.switch(db, owner, made.id, production=True)
+    if auth == "password":
+        from flowyard.runs import form_logins
+
+        form_logins.put(db, owner, made.id, "f", "orders", "walk-form-pass-1", ip=None)
+    return made.id
+
+
+def _runs_of(db, workflow_id):
+    from sqlalchemy import func, select
+
+    from flowyard.models import Execution
+
+    return db.scalar(select(func.count()).select_from(Execution).where(Execution.workflow_id == workflow_id))
+
+
+def web_forms(b):
+    """Plan 29, Task 6: a form's step window; the form filled in by a stranger: refused, sent, waited for, Form
+    ending's page and Start again, a reload that sends nothing; a name and password; Flowyard's users only."""
+    flow = _in_the_database(lambda db: _a_form(db, "w-orders"))
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 2")
+    open_step(b, ".editor-canvas .vue-flow__node:nth-of-type(1)")
+    loaded(b, "!!document.querySelector('[data-form-fields]')")
+    window = b.js("[document.querySelectorAll('[data-form-field]').length,"
+                  " !!document.querySelector('[data-open=production]')]")
+    _both_themes_and_a_phone(b, "form-start-window")
+    b.key("Escape", "Escape", 27)
+    check(window == [2, True], "Form start's window has its fields as rows and its addresses with Open (plan 29)",
+          json.dumps(window))
+
+    other = _fresh_browser()
+    other.goto(base + "/form/w-orders")
+    loaded(other, "!!document.querySelector('form[action=\"/form/w-orders\"]')")
+    _both_themes_and_a_phone(other, "form-page")
+    # the browser refuses an empty required field itself; the server checks too (a browser that does not)
+    other.js("document.querySelector('form[action=\"/form/w-orders\"]').noValidate = true")
+    submitted(other, "form[action='/form/w-orders'] button[type=submit]")
+    refused = other.js("[...document.querySelectorAll('.field-error')].map(e => e.textContent.trim())")
+    fill(other, "#field-form-name", "Ada")
+    other.js("document.getElementById('field-form-model').value = 'Mac'")
+    submitted(other, "form[action='/form/w-orders'] button[type=submit]")
+    waited = until(other, "document.querySelector('[data-form-state]')?.dataset.formState === 'ending'", timeout=30)
+    ending = other.js("document.querySelector('main').innerText")
+    _both_themes_and_a_phone(other, "form-ending")
+    for _ in range(2):
+        other.goto(other.js("location.href"))
+        loaded(other)
+    sent_once = _in_the_database(lambda db: _runs_of(db, flow))
+    press(other, "main a.btn.primary")
+    loaded(other, "location.pathname === '/form/w-orders'")
+    again = other.js("!!document.querySelector('#field-form-name') && document.querySelector('#field-form-name').value === ''")
+    check(refused == ["Vyplň tohle."] and waited and "Thank you, Ada" in ending and "Your Mac is on its way." in ending
+          and sent_once == 1 and again,
+          "a form filled in by a stranger: refused empty, sent, its ending page, a reload sends nothing, Start again "
+          "(plan 29)", json.dumps([refused, waited, ending[:200], sent_once, again], ensure_ascii=False))
+
+    _in_the_database(lambda db: _a_form(db, "w-secret", auth="password"))
+    other.goto(base + "/form/w-secret")
+    loaded(other, "!!document.querySelector('input[name=form_step]')")
+    _both_themes_and_a_phone(other, "form-sign-in")
+    fill(other, "#field-username", "orders")
+    fill(other, "#field-password", "not-the-password")
+    submitted(other, "main form button[type=submit]")
+    still = other.js("!!document.querySelector('input[name=form_step]')")
+    fill(other, "#field-username", "orders")
+    fill(other, "#field-password", "walk-form-pass-1")
+    submitted(other, "main form button[type=submit]")
+    inside = other.js("!!document.querySelector('#field-form-name')")
+    check(still and inside, "a form's name and password: a wrong one asks again, the right one lets in (plan 29)",
+          json.dumps([still, inside]))
+
+    _in_the_database(lambda db: _a_form(db, "w-staff", auth="users"))
+    stranger = _fresh_browser()
+    stranger.goto(base + "/form/w-staff")
+    loaded(stranger, "location.pathname === '/login'")
+    check(stranger.js("location.search") == "?next=%2Fform%2Fw-staff",
+          "a form for Flowyard's users sends a stranger to sign-in and back (plan 29)", stranger.js("location.search"))
+    errors.fresh(b)
+    errors.fresh(other)
+    errors.fresh(stranger)
+
+
+def _a_switch(db):
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions, workflows
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    made = workflows.create(db, owner, name="Sorted by kind")
+    start = {"id": "m", "name": "Start", "type": "manualTrigger", "type_version": 1, "position": [0, 0], "params": {},
+             "credentials": {}, "settings": {}}
+    sort = {"id": "s", "name": "Sort", "type": "switch", "type_version": 1, "position": [280, 0],
+            "params": {"value": "{{ json.kind }}"}, "credentials": {}, "settings": {}}
+    workflow_versions.save(db, owner, made.id, target="uat", base_version=1, definition={
+        "engine_version": 1, "settings": {}, "nodes": [start, sort],
+        "edges": [{"from": "m", "output": "main", "to": "s", "input": "main"}]})
+    return made.id
+
+
+def switch_with_its_cases(b):
+    """Plan 53: a Switch saved without the number keeps four cases and Other; six cases draw seven outputs and the
+    fields of cases 5 and 6."""
+    flow = _in_the_database(_a_switch)
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 2")
+    outs = "document.querySelectorAll('.editor-canvas [data-step=s] .step-out').length"
+    before = b.js(outs)
+    open_step(b, ".editor-canvas [data-step=s]")
+    loaded(b, "!!document.querySelector('#param-cases')")
+    fields = ("[...document.querySelectorAll('.settings-window [data-param^=case]:not([data-param=cases])')]"
+              ".filter((field) => field.checkVisibility()).length")  # the window hides the others (v-show)
+    shown_before = b.js(fields)
+    b.js("(() => { const s = document.querySelector('#param-cases'); s.value = '6';"
+         " s.dispatchEvent(new Event('change', {bubbles: true})); })()")
+    grown = until(b, f"{outs} === 7", timeout=5)
+    shown_after = b.js(fields)
+    b.key("Escape", "Escape", 27)
+    check(before == 5 and grown and (shown_before, shown_after) == (4, 6),
+          "Switch draws the cases it uses and Other, and six cases give seven outputs and their fields (plan 53)",
+          json.dumps([before, grown, shown_before, shown_after]))
+
+
+def _rest_on(b, selector):
+    """The pointer rests on a link: Chromium fetches its page ahead (speculation rules, "moderate")."""
+    x, y = b.js(f"(() => {{ const r = document.querySelector({json.dumps(selector)}).getBoundingClientRect();"
+                " return [r.x + r.width / 2, r.y + r.height / 2]; })()")
+    b.mouse("mouseMoved", x, y)
+    time.sleep(0.8)
+
+
+def pages_open_at_once(b):
+    """The owner, 6. 12. (no blink between pages): a page whose link the pointer rested on comes prepared ahead (here
+    fetched: DevTools turns prerendering off, a browser of a person prerenders it), and a change in between (the
+    panel folded in place) clears it, so the page shown is the new one."""
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + "/")
+    loaded(b, "!!document.querySelector('.sidebar-toggle')")
+    _rest_on(b, ".sidebar a[href='/insights']")
+    press(b, ".sidebar a[href='/insights']")
+    loaded(b, "location.pathname === '/insights'")
+    ahead = b.js("performance.getEntriesByType('navigation')[0].deliveryType")
+    _rest_on(b, ".sidebar a[href='/account']")
+    press(b, ".sidebar-toggle")  # a change: what was fetched ahead goes (Clear-Site-Data)
+    loaded(b, "document.body.classList.contains('sidebar-folded')")
+    press(b, ".sidebar a[href='/account']")
+    loaded(b, "location.pathname === '/account'")
+    fresh = b.js("[performance.getEntriesByType('navigation')[0].deliveryType,"
+                 " document.body.classList.contains('sidebar-folded')]")
+    press(b, ".sidebar-toggle")
+    loaded(b, "!document.body.classList.contains('sidebar-folded')")
+    check(ahead == "navigational-prefetch" and fresh == ["", True],
+          "a page the pointer rested on comes prepared ahead, and a change in between clears it (the owner, 6. 12.)",
+          json.dumps([ahead, fresh]))
+
+
+def _a_call_without_its_address(db):
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions, workflows
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    made = workflows.create(db, owner, name="Unfinished call")
+    start = {"id": "m", "name": "Start", "type": "manualTrigger", "type_version": 1, "position": [0, 0], "params": {},
+             "credentials": {}, "settings": {}}
+    call = {"id": "h", "name": "Call", "type": "httpRequest", "type_version": 1, "position": [280, 0],
+            "params": {"method": "GET", "url": ""}, "credentials": {}, "settings": {}}
+    workflow_versions.save(db, owner, made.id, target="uat", base_version=1, definition={
+        "engine_version": 1, "settings": {}, "nodes": [start, call],
+        "edges": [{"from": "m", "output": "main", "to": "h", "input": "main"}]})
+    return made.id
+
+
+def _a_call_with_its_address(db):
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions, workflows
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    made = workflows.create(db, owner, name="Orders to the shop")
+    start = {"id": "m", "name": "Start", "type": "manualTrigger", "type_version": 1, "position": [0, 0], "params": {},
+             "credentials": {}, "settings": {}}
+    call = {"id": "h", "name": "Call", "type": "httpRequest", "type_version": 1, "position": [280, 0],
+            "params": {"method": "GET", "url": "https://shop.internal.example/orders"}, "credentials": {}, "settings": {}}
+    workflow_versions.save(db, owner, made.id, target="uat", base_version=1, definition={
+        "engine_version": 1, "settings": {}, "nodes": [start, call],
+        "edges": [{"from": "m", "output": "main", "to": "h", "input": "main"}]})
+    return made.id
+
+
+def a_workflow_exported_and_imported(b):
+    """Plan 58 (the owner, 6. 12.): a workflow's page exports it (only the structure by default: no address in the
+    file); the overview imports the file, the editor opens on the new workflow with what it misses marked."""
+    flow = _in_the_database(_a_call_with_its_address)
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + f"/workflows/{flow}")
+    loaded(b, "!!document.querySelector('[data-dialog=export]')")
+    look_dialog(b, "[data-dialog=export]", "export", "the dialog Export the workflow", "workflow-export", b.js("document.documentElement.dataset.theme"), WIDE)
+    content = b.js(f"fetch('/workflows/{flow}/export?structure_only=1').then((answer) => answer.text())")
+    b.goto(base + "/")
+    loaded(b, "!!document.querySelector('[data-dialog=import]')")
+    press(b, "[data-dialog=import]")
+    modal(b, "import")
+    b.js("(() => { const data = new DataTransfer(); data.items.add(new File([" + json.dumps(content) + "], "
+         "'orders.flowyard-workflow.json', {type: 'application/json'}));"
+         " document.getElementById('field-import-file').files = data.files; })()")
+    look(b, "the dialog Import a workflow", "workflow-import", b.js("document.documentElement.dataset.theme"), WIDE)
+    press(b, "#import form[action='/workflows/import'] button[type=submit]")  # not the cross (method=dialog)
+    loaded(b, "location.pathname.endsWith('/editor')")
+    loaded(b, f"{STEPS} === 2")
+    marked = until(b, "!!document.querySelector('.editor-canvas .step-unfinished[data-step=h]')", timeout=10)
+    check("shop.internal.example" not in content and marked and b.js("location.pathname") != f"/workflows/{flow}/editor",
+          "a workflow exported (only the structure, no address) and imported opens in the editor with what it misses "
+          "marked (plan 58)", json.dumps([len(content), marked, b.js("location.pathname")]))
+
+
+GREETER = {"format": 1, "id": "walk.greeter", "version": "1.0.0", "name": "Greeter", "icon": "custom",
+           "description": "Greets whoever is named.", "fields": [{"name": "who", "label": "Who", "kind": "text"}],
+           "operations": [{"name": "greet", "label": "Greet", "fields": ["who"],
+                           "blocks": [{"use": "script", "name": "hello"}]}],
+           "scripts": {"hello": "return { greeting: 'Hello ' + params.who };"}}
+
+
+def _a_flow_greeting(db):
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions, workflows
+    from flowyard.models import User
+
+    from flowyard.custom_steps import registry
+
+    registry.refresh(db)  # installed through the server: this process learns the step from the database
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    made = workflows.create(db, owner, name="Greetings")
+    start = {"id": "m", "name": "Start", "type": "manualTrigger", "type_version": 1, "position": [0, 0], "params": {},
+             "credentials": {}, "settings": {}}
+    greet = {"id": "g", "name": "Greeter", "type": "custom:walk.greeter@1.0.0", "type_version": 1, "position": [280, 0],
+             "params": {"who": "Ada"}, "credentials": {}, "settings": {}}
+    workflow_versions.save(db, owner, made.id, target="uat", base_version=1, definition={
+        "engine_version": 1, "settings": {}, "nodes": [start, greet],
+        "edges": [{"from": "m", "output": "main", "to": "g", "input": "main"}]})
+    return made.id
+
+
+def a_custom_step_installed_and_run(b):
+    """Plan 59 (the owner, 6. 12.: custom steps people make and share): Settings → Custom steps reads a file and sums
+    it up (where it may reach) before it is installed; the step is in the editor's panel of steps and runs."""
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + "/custom-steps")
+    loaded(b, "!!document.querySelector('[data-dialog=import-step]')")
+    press(b, "[data-dialog=import-step]")
+    modal(b, "import-step")
+    b.js("(() => { const data = new DataTransfer(); data.items.add(new File([" + json.dumps(json.dumps(GREETER)) + "], "
+         "'greeter.flowyard-step.json', {type: 'application/json'}));"
+         " document.getElementById('field-step-file').files = data.files; })()")
+    press(b, "#import-step form[action='/custom-steps/import'] button[type=submit]")  # not the cross
+    loaded(b, "!!document.querySelector('[data-pending-step]')")
+    hosts = b.js("document.querySelector('[data-pending-hosts]').textContent.trim()")
+    look(b, "a custom step summed up before it is installed", "custom-step-pending", b.js("document.documentElement.dataset.theme"), WIDE)
+    press(b, "[data-install-step]")
+    installed = until(b, "!!document.querySelector('[data-custom-step=\"walk.greeter\"]')", timeout=10)
+    look(b, "Custom steps", "custom-steps", b.js("document.documentElement.dataset.theme"), WIDE)
+    flow = _in_the_database(_a_flow_greeting)
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 2")
+    press(b, "[data-add-step]")
+    listed = until(b, "[...document.querySelectorAll('.store [data-step-type]')].some(e => e.dataset.stepType === "
+                      "'custom:walk.greeter@1.0.0')", timeout=5)
+    b.key("Escape", "Escape", 27)
+    press(b, "[data-run-button]")
+    ran = until(b, "!!document.querySelector('.editor-canvas [data-step=g][data-run-status=success]')", timeout=20)
+    check(hosts and installed and listed and ran, "a custom step is summed up, installed, listed in the editor and runs "
+          "(plan 59)", json.dumps([hosts, installed, listed, ran], ensure_ascii=False))
+
+
+def _typed(b, selector, value, event="input"):
+    """A value typed into a field of the Vue app (the maker): set, then the event the app listens to."""
+    b.js(f"(() => {{ const field = document.querySelector({json.dumps(selector)}); field.value = {json.dumps(value)};"
+         f" field.dispatchEvent(new Event({json.dumps(event)})); }})()")
+
+
+def _saved(b):
+    return until(b, "(document.querySelector('[data-maker-state]') || {}).className?.includes('maker-state-saved')",
+                 timeout=10)
+
+
+def _new_step(b, start="empty", example=None, text=None):
+    """New step in Custom steps (plan 61: a dialog, how to start): empty, from an example, or a pasted file."""
+    loaded(b, "!!document.querySelector('[data-dialog=new-step]')")
+    press(b, "[data-dialog=new-step]")
+    modal(b, "new-step")
+    b.js(f"document.querySelector('#new-step input[name=start][value={start}]').click()")
+    if example:
+        b.js(f"document.querySelector('#field-new-example').value = {json.dumps(example)}")
+    if text is not None:
+        b.js(f"document.querySelector('#field-new-text').value = {json.dumps(text)}")
+    press(b, "#new-step [data-new-step]")
+    loaded(b, "!!document.querySelector('[data-maker-tab=what]')")
+
+
+def a_custom_step_led_through_its_stages(b):
+    """Plan 61 (the owner, 7. 12.: nobody knows yet what is where): a step from an example is made in five stages,
+    each saying first what it is for; Continue goes on and reads the stage's heading; a missing label is counted on
+    its stage and listed in it, and goes when typed; the step's window beside them shows the operation's fields;
+    Connect lists the hosts by protocol and the sign-in with the fields a person fills in."""
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + "/custom-steps")
+    _new_step(b, "example", example="cloudflare")
+    staged = b.js("[...document.querySelectorAll('[data-maker-tab]')].map((one) => one.dataset.makerTab).join(',')")
+    intro = b.js("(document.querySelector('[data-maker-intro]') || {}).textContent || ''")
+    press(b, "[data-maker-continue]")
+    went = until(b, "document.querySelector('[aria-selected=true]')?.dataset.makerTab === 'fields'"
+                    " && document.activeElement?.id === 'maker-stage-title'", timeout=5)
+    _typed(b, "#field-label-0", "")
+    counted = until(b, "document.querySelector('[data-maker-tab=fields] [data-maker-stage-count]')"
+                       " && document.querySelectorAll('[data-maker-stage-problems] li').length === 1", timeout=10)
+    _typed(b, "#field-label-0", "Zone ID")
+    cleared = until(b, "!document.querySelector('[data-maker-stage-count]')", timeout=10)
+    _typed(b, "#maker-window-operation", "purge", "change")
+    windowed = until(b, "!!document.querySelector('[data-maker-window-field=zone]')", timeout=5)
+    look(b, "the maker's stage Fields with the step's window", "maker-stages", b.js("document.documentElement.dataset.theme"),
+         WIDE)
+    press(b, "[data-maker-tab=connect]")
+    connect = until(b, "document.querySelector('#maker-hosts-http')?.value.includes('api.cloudflare.com')"
+                       " && document.querySelector('[data-maker-kind=bearer] input').checked"
+                       " && !!document.querySelector('[data-maker-kind=akamai]')", timeout=5)
+    check(staged == "what,fields,connect,does,try" and "Cloudflare" in intro and went and counted and cleared
+          and windowed and connect, "the maker leads in five stages: each says what it is for, Continue goes on, a "
+          "stage counts and lists what it lacks, the step's window beside it, Connect by protocol (plan 61)",
+          json.dumps([staged, intro[:80], went, counted, cleared, windowed, connect]))
+
+
+def the_guide_and_a_pasted_step(b):
+    """Plan 61: the guide says what a step's file holds, copies the prompt for an AI and gives the JSON Schema; the
+    file an AI wrote, pasted into New step, becomes a draft whose stages say what it still lacks; an SMB block makes
+    Connect ask for SMB hosts and an SMB credential."""
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + "/custom-steps")
+    press(b, "[data-guide-link]")
+    loaded(b, "!!document.querySelector('#ai-prompt')")
+    look(b, "the guide of custom steps", "custom-steps-guide", b.js("document.documentElement.dataset.theme"), WIDE)
+    press(b, "[data-copy=ai-prompt]")
+    copied = until(b, "!!(document.querySelector('[data-copy-status]') || {}).textContent", timeout=5)
+    schema = b.js("fetch('/custom-steps/schema.json').then((r) => r.json()).then((s) => s.title)")
+    b.goto(base + "/custom-steps")
+    pasted = json.dumps({"format": 1, "id": "ai.files", "version": "1.0.0", "name": "Files from an AI",
+                         "operations": [{"name": "list", "label": "List", "blocks": []}]})
+    _new_step(b, "paste", text=pasted)
+    lacks = until(b, "!!document.querySelector('[data-maker-tab=does] [data-maker-stage-count]')", timeout=10)
+    press(b, "[data-maker-tab=does]")
+    _typed(b, "#op-add-0", "smb", "change")
+    press(b, "[data-maker-add-block]")
+    press(b, "[data-maker-tab=connect]")
+    smb = until(b, "!!document.querySelector('[data-maker-hosts-for=smb]')"
+                   " && !!document.querySelector('[data-maker-kind=smb]')"
+                   " && !document.querySelector('[data-maker-kind=bearer]')", timeout=5)
+    look(b, "Connect with an SMB block", "maker-connect-smb", b.js("document.documentElement.dataset.theme"), WIDE)
+    check(copied and schema == "A custom step of Flowyard" and lacks and smb, "the guide copies the prompt for an AI "
+          "and gives the schema; a pasted file becomes a draft whose stage says what it lacks; an SMB block asks for "
+          "SMB hosts and an SMB credential (plan 61)", json.dumps([copied, schema, lacks, smb]))
+
+
+def a_custom_step_made_tried_and_installed(b):
+    """Plan 60 (the owner, 7. 12.): Custom steps is a section of its own; New step opens the maker; a field, an
+    operation with a script and Try make items; Install lists it. Edit makes the next version, whose install switches
+    no workflow: the editor of one that uses the older offers Update and marks the step; the section lists the
+    workflow under its version. On a phone the maker's tabs and Try work."""
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + "/custom-steps")
+    _new_step(b)
+    _typed(b, "#maker-name", "Maker walk")
+    _typed(b, "#maker-id", "walk.maker")
+    press(b, "[data-maker-tab=fields]")
+    press(b, "[data-maker-add-field]")
+    press(b, "[data-maker-tab=does]")
+    _typed(b, "#op-add-0", "script", "change")
+    press(b, "[data-maker-add-block]")
+    _typed(b, "#script-code-script_1", "return { hello: params.field_1 };")
+    ready = _saved(b) and until(b, "!document.querySelector('[data-maker-problems]')", timeout=10)
+    look(b, "the maker of a custom step: Operations", "maker-operations", b.js("document.documentElement.dataset.theme"), WIDE)
+    press(b, "[data-maker-tab=fields]")
+    press(b, "[data-maker-preview]")
+    previewed = until(b, "!!document.querySelector('[data-maker-preview-window] .settings-window')", timeout=10)
+    b.js("document.querySelector('[data-maker-preview-window] .settings-backdrop')?.click()")
+    press(b, "[data-maker-tab=try]")
+    loaded(b, "!!document.querySelector('#try-field_1')")
+    _typed(b, "#try-field_1", "Ada")
+    press(b, "[data-maker-run-once]")
+    tried = until(b, "(document.querySelector('[data-maker-items]') || {}).textContent?.includes('Ada')", timeout=20)
+    look(b, "Try in the maker", "maker-try", b.js("document.documentElement.dataset.theme"), WIDE)
+    press(b, "[data-maker-install]")
+    loaded(b, "document.querySelector('[data-maker-summary]').open")
+    press(b, "[data-maker-install-now]")
+    installed = until(b, "location.pathname === '/custom-steps'"
+                         " && !!document.querySelector('[data-custom-step=\"walk.maker\"]')", timeout=10)
+    check(ready and previewed and tried and installed, "Custom steps: New step, a field, a script, the step's window, "
+          "Try and Install (plan 60)", json.dumps([ready, previewed, tried, installed]))
+    # Edit of the greeter of plan 59 (a workflow uses its 1.0.0): the next version, installed beside it
+    press(b, "tr[data-custom-step='walk.greeter'] [data-edit-step]")
+    loaded(b, "!!document.querySelector('[data-maker-tab=what]')")
+    edited = until(b, "(document.querySelector('.maker-head .subtitle') || {}).textContent?.includes('1.0.1')", timeout=10)
+    press(b, "[data-maker-install]")
+    loaded(b, "document.querySelector('[data-maker-summary]').open")
+    press(b, "[data-maker-install-now]")
+    loaded(b, "location.pathname === '/custom-steps'")
+    flow = _in_the_database(lambda db: db.scalar(select_workflow_id("Greetings")))
+    listed = b.js(f"!!document.querySelector('[data-used-by] a[href=\"/workflows/{flow}\"]')")
+    look(b, "Custom steps with their versions", "custom-steps-versions", b.js("document.documentElement.dataset.theme"), WIDE)
+    b.goto(base + f"/workflows/{flow}/editor")
+    offered = until(b, "!!document.querySelector('[data-custom-update]')", timeout=10)
+    press(b, "[data-custom-update-now]")
+    marked = until(b, "!!document.querySelector('.editor-canvas .vue-flow__node[data-id=g] .step-badge')", timeout=5)
+    b.key("z", "KeyZ", 90, modifiers=2)  # taken back: the workflow stays on 1.0.0 for the rest of the walk
+    check(edited and listed and offered and marked, "Edit makes the next version; installing it switches no workflow: "
+          "the section lists the workflow under its version, its editor offers Update and marks the step (plan 60)",
+          json.dumps([edited, listed, offered, marked]))
+    b.phone(400, 800)
+    try:
+        b.goto(base + "/custom-steps")
+        _new_step(b)
+        press(b, "[data-maker-tab=try]")
+        phone = until(b, "!!document.querySelector('[data-maker-try]')"
+                         " && document.documentElement.scrollWidth <= window.innerWidth + 1", timeout=5)
+        look(b, "the maker on a phone", "maker-phone", b.js("document.documentElement.dataset.theme"), 400)
+    finally:
+        b.desktop(WIDE, HEIGHT)
+    check(phone, "on a phone the maker's tabs and Try fit the screen (plan 60)", json.dumps(phone))
+
+
+def select_workflow_id(name):
+    from sqlalchemy import select
+
+    from flowyard.models import Workflow
+
+    return select(Workflow.id).where(Workflow.name == name, Workflow.deleted_at.is_(None))
+
+
+def unfinished_steps_marked(b):
+    """Plan 57 (the owner, 6. 12.): a step that misses something is marked as the workflow is built: a dashed
+    outline and what it misses under its name; the bar counts them and shows the next; filling it unmarks it."""
+    flow = _in_the_database(_a_call_without_its_address)
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 2")
+    marked = until(b, "!!document.querySelector('.editor-canvas .step-unfinished[data-step=h]')", timeout=10)
+    said = b.js("(document.querySelector('[data-missing=h]') || {}).textContent || ''")
+    look(b, "a step that misses something", "editor-unfinished", b.js("document.documentElement.dataset.theme"), WIDE)
+    press(b, "[data-unfinished]")
+    shown = until(b, "!!document.querySelector('.editor-canvas .vue-flow__node.selected [data-step=h]')", timeout=5)
+    time.sleep(0.6)  # the canvas moves the step into view (200 ms): a click on its way may miss
+    open_step(b, ".editor-canvas [data-step=h]")
+    loaded(b, "!!document.querySelector('.settings-window #param-url')")
+    in_view_click(b, "#param-url")
+    b.type_text("https://example.com/orders")
+    window_text(b)
+    b.key("Escape", "Escape", 27)
+    cleared = until(b, "!document.querySelector('.editor-canvas .step-unfinished') && "
+                       "!document.querySelector('[data-unfinished]')", timeout=10)
+    check(marked and "URL" in said and shown and cleared,
+          "a step without its URL is marked with what it misses, the bar shows it, and filling it unmarks it (plan 57)",
+          json.dumps([marked, said, shown, cleared], ensure_ascii=False))
+
+
+def pins_typed_and_kept(b):
+    """Plan 53 (the owner, 5. 12. night): data typed by hand pin a step; the pin is the workflow's, kept on the
+    server, so a reload of the editor still shows it; one click on the canvas's label unpins it for good."""
+    flow = _in_the_database(_a_flow_on_days)
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 2")
+    open_step(b, ".editor-canvas [data-step=n]")
+    loaded(b, "!!document.querySelector('.settings-window [data-pin-type]')")
+    press(b, ".settings-window [data-pin-type]")
+    loaded(b, "!!document.querySelector('.settings-window [data-pin-typed] textarea')")
+    b.js("(() => { const area = document.querySelector('.settings-window [data-pin-typed] textarea');"
+         " area.value = '[{\"order\": 7}]'; area.dispatchEvent(new Event('input', {bubbles: true})); })()")
+    press(b, ".settings-window [data-pin-typed-save]")
+    pinned = until(b, "!!document.querySelector('.editor-canvas .step-mark-pinned[data-step=n]')", timeout=10)
+    b.key("Escape", "Escape", 27)
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 2")
+    kept = until(b, "!!document.querySelector('.editor-canvas .step-mark-pinned[data-step=n]')", timeout=10)
+    press(b, ".editor-canvas [data-unmark=n]")
+    until(b, "!document.querySelector('.editor-canvas .step-mark-pinned')", timeout=5)
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 2")
+    time.sleep(1)  # the pins come after the steps
+    gone = not b.js("!!document.querySelector('.editor-canvas .step-mark-pinned')")
+    check(pinned and kept and gone, "data typed by hand pin a step, the pin stays after a reload, and unpinning ends it "
+                                    "for good (plan 53)", json.dumps([pinned, kept, gone]))
+
+
+def the_side_panel_folds(b):
+    """Plan 51 (the owner, 5. 12.): the panel's button folds it to a strip of icons on a wide screen, nothing sticks
+    out, the words stay for a screen reader (clipped, not removed) and show as a tooltip; the button expands it again."""
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + "/")
+    loaded(b, "!!document.querySelector('.sidebar-toggle')")
+    width = "Math.round(document.querySelector('.sidebar').getBoundingClientRect().width)"
+    wide = b.js(width)
+    fill(b, "#filter-q", "half typed")  # stays: the panel folds in place (review of plans 51-54, M12)
+    b.js("window.walkStayed = true")
+    press(b, ".sidebar-toggle")
+    loaded(b, "document.body.classList.contains('sidebar-folded')")
+    stayed = b.js("window.walkStayed === true && document.getElementById('filter-q').value === 'half typed'")
+    folded = b.js(f"""(() => {{
+      const link = document.querySelector('.sidebar .side-link[href="/insights"]');
+      const words = link.querySelector('span:not(.swatch)');
+      return {{width: {width}, overflow: document.documentElement.scrollWidth - innerWidth,
+               words: words.textContent.trim().length > 0 && words.getBoundingClientRect().width <= 1,
+               title: link.getAttribute('title') || '', shown: getComputedStyle(words).display !== 'none'}};
+    }})()""")
+    theme = b.js("document.documentElement.dataset.theme")
+    look(b, "the side panel folded to a strip of icons", "sidebar-folded", theme, WIDE)
+    # the owner, 7. 12.: the mouse over the folded panel unfolds it whole, over the page; away, it folds again
+    b.mouse("mouseMoved", WIDE - 200, 400)
+    time.sleep(0.4)
+    beside = b.js(width)
+    b.mouse("mouseMoved", 40, 300)
+    peeked = until(b, f"{width} > 200 && document.querySelector('.sidebar .side-link[href=\"/insights\"] span')"
+                      ".getBoundingClientRect().width > 20", timeout=5)
+    page_left = b.js("Math.round(document.querySelector('main').getBoundingClientRect().left)")
+    look(b, "the folded side panel under the mouse", "sidebar-peek", theme, WIDE)
+    b.mouse("mouseMoved", WIDE - 200, 400)
+    refolded = until(b, f"{width} < 100", timeout=5)
+    check(beside < 100 and peeked and refolded and page_left == b.js("Math.round(document.querySelector('main')"
+          ".getBoundingClientRect().left)"), "the folded panel unfolds under the mouse over the page and folds when "
+          "it leaves (the owner, 7. 12.)", json.dumps([beside, peeked, refolded, page_left]))
+    b.goto(base + "/")  # the choice was saved: a new page is folded too
+    loaded(b, "document.body.classList.contains('sidebar-folded')")
+    press(b, ".sidebar-toggle")
+    loaded(b, "!document.body.classList.contains('sidebar-folded')")
+    back = b.js(width)
+    check(wide > 200 and folded["width"] < 100 and folded["overflow"] <= 0 and folded["words"] and folded["shown"]
+          and folded["title"] and back == wide and stayed,
+          "the panel's button folds it to a strip of icons, the words kept for a screen reader and as a tooltip, and "
+          "expands it again (plan 51), in place (review M12)", json.dumps([wide, folded, back, stayed]))
+
+
+def steps_are_copied_and_pasted(b):
+    """TODO, 3. 12.: a step chosen on the canvas is copied (the clipboard's own event) and pasted with a name of its
+    own, chosen, and one undo takes the paste."""
+    flow = _in_the_database(_a_flow_on_days)
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 2")
+    b.click(".editor-canvas .vue-flow__node:nth-of-type(2)")
+    loaded(b, "document.querySelectorAll('.editor-canvas .vue-flow__node.selected').length === 1")
+    b.js("(() => { const data = new DataTransfer(); const step = document.querySelector('.editor-canvas .vue-flow__node.selected');"
+         " step.dispatchEvent(new ClipboardEvent('copy', {clipboardData: data, bubbles: true}));"
+         " window.walkCopied = data.getData('text/plain');"
+         " const again = new DataTransfer(); again.setData('text/plain', window.walkCopied);"
+         " step.dispatchEvent(new ClipboardEvent('paste', {clipboardData: again, bubbles: true})); })()")
+    pasted = until(b, f"{STEPS} === 3", timeout=5)
+    names = b.js("[...document.querySelectorAll('.editor-canvas .vue-flow__node.selected')].map(n => n.textContent)")
+    b.key("z", "KeyZ", 90, modifiers=2)
+    undone = until(b, f"{STEPS} === 2", timeout=5)
+    check(pasted and len(names) == 1 and "Next 2" in names[0] and undone,
+          "a step is copied and pasted with a name of its own, chosen, and one undo takes it (TODO, 3. 12.)",
+          json.dumps([pasted, names, undone], ensure_ascii=False))
+    errors.fresh(b)
+
+
+def versions_in_the_editor(b):
+    """Plan 30, Task 3: the saved versions listed; one opened read-only; an older one restored into the editor as
+    an unsaved change that one Undo takes back."""
+    flow = _in_the_database(_a_flow_on_days)  # version 1 made, version 2 in UAT
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 2")
+    press(b, "[data-versions-open]")
+    loaded(b, "document.querySelectorAll('[data-version]').length === 2")
+    listed = b.js("[...document.querySelectorAll('[data-version]')].map(row => row.dataset.version)")
+    _both_themes_and_a_phone(b, "versions-panel")
+    press(b, "[data-version='1'] [data-version-restore]")
+    restored = until(b, f"{STEPS} === 0", timeout=5)  # version 1: the empty workflow it was made as
+    b.key("z", "KeyZ", 90, modifiers=2)
+    undone = until(b, f"{STEPS} === 2", timeout=5)
+    b.goto(base + f"/workflows/{flow}/editor?version=1")
+    loaded(b, "!!document.querySelector('[data-viewing]')")
+    read_only = b.js("!document.querySelector('[data-save-menu]') && !!document.querySelector('[data-viewing-back]')")
+    check(listed == ["2", "1"] and restored and undone and read_only,
+          "the editor lists the versions, restores one as an unsaved change and opens one read-only (plan 30)",
+          json.dumps([listed, restored, undone, read_only]))
+    errors.fresh(b)
+
+
+def tasks_and_backups(b):
+    """Plan 30, Task 5: Back up now makes a backup, listed with Download and Restore…; Restore's dialog asks for a
+    tick first (the restore itself, which restarts the server, is in tests/test_backups.py)."""
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + "/settings?section=tasks")
+    loaded(b, "!!document.querySelector('[data-task-run]')")
+    press(b, "[data-task-run]")
+    loaded(b, "!!document.querySelector('[data-toast]')")
+    listed = False
+    for _ in range(40):
+        b.goto(base + "/settings?section=tasks")
+        loaded(b, "!!document.querySelector('[data-task-run]')")
+        if b.js("!!document.querySelector('[data-backup]') && !!document.querySelector('[data-task-last] .badge-ok')"):
+            listed = True
+            break
+        time.sleep(0.25)
+    # only the fields of its "how often" (the review of the GUI, 4. 12.): a backup every day shows no hours
+    folded = b.js("document.querySelector('[data-task=backup] [data-shown-for=hours]').hidden"
+                  " && !document.querySelector('[data-task=backup] [data-shown-for~=day]').hidden")
+    _both_themes_and_a_phone(b, "settings-tasks")
+    b.viewport(WIDE, HEIGHT)
+    press(b, "[data-backups] [data-dialog^='restore-']")
+    asked = until(b, "!!document.querySelector('dialog[open] input[name=confirm]')", timeout=5)
+    shoot(b, "settings-tasks-restore")
+    b.key("Escape", "Escape", 27)
+    check(listed and asked and folded, "Back up now makes a backup listed in Settings → Tasks and backups; Restore asks "
+                                       "first (plan 30); a schedule shows its own fields", json.dumps([listed, asked, folded]))
+    errors.fresh(b)
+
+
+def notifications_in_settings(b):
+    """Plan 31: Settings → Notifications has a card for each channel and each of the instance's own troubles, with
+    its variables."""
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + "/settings?section=notifications")
+    loaded(b, "!!document.querySelector('[data-channel=ntfy]')")
+    cards = b.js("[document.querySelectorAll('[data-channel]').length, document.querySelectorAll('[data-event]').length]")
+    _both_themes_and_a_phone(b, "settings-notifications")
+    check(cards == [4, 7], "Settings → Notifications: four channels and seven of the instance's troubles (plans 31, 55)",
+          json.dumps(cards))
+    # plan 55: the limits of a full disk and a slow database on their cards, saved with the card
+    limits = ("[...document.querySelectorAll('[data-event=disk] input[name^=disk_], [data-event=database] input[name^=db_]')]"
+              ".map(e => e.name + '=' + e.value)")
+    shown = b.js(limits)
+    fill(b, "[data-event=database] input[name=db_seconds]", "3,5")
+    press(b, "[data-event=database] form .form-actions button[type=submit]")
+    loaded(b, "!!document.querySelector('[data-toast]')")
+    saved = b.js(limits)
+    check(shown == ["disk_percent=10", "disk_gb=2", "db_seconds=2", "db_probes=3"]
+          and "db_seconds=3.5" in saved, "the cards of a full disk and a slow database show their limits, and a "
+          "limit saved stays (plan 55)", json.dumps([shown, saved]))
+    fill(b, "[data-event=database] input[name=db_seconds]", "2")
+    press(b, "[data-event=database] form .form-actions button[type=submit]")
+    loaded(b, "!!document.querySelector('[data-toast]')")
+    errors.fresh(b)
+
+
+def _a_flow_asking_ai(db):
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions, workflows
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    made = workflows.create(db, owner, name="Ask a model")
+    start = {"id": "m", "name": "Start", "type": "manualTrigger", "type_version": 1, "position": [0, 0], "params": {},
+             "credentials": {}, "settings": {}}
+    ask = {"id": "a", "name": "Ask", "type": "ai", "type_version": 1, "position": [280, 0],
+           "params": {"model": "claude-sonnet-5-5", "prompt": "Sort {{ json.text }}", "answer": "data", "fields": []},
+           "credentials": {}, "settings": {}}
+    workflow_versions.save(db, owner, made.id, target="uat", base_version=1, definition={
+        "engine_version": 1, "settings": {}, "nodes": [start, ask],
+        "edges": [{"from": "m", "output": "main", "to": "a", "input": "main"}]})
+    return made.id
+
+
+def the_fields_of_an_ai_s_data(b):
+    """Plan 32, Task 3: the step AI's window takes the fields of its data (a name, a type, what it means)."""
+    flow = _in_the_database(_a_flow_asking_ai)
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 2")
+    open_step(b, ".editor-canvas [data-step=a]")
+    loaded(b, "!!document.querySelector('.settings-window [data-data-field-add]')")
+    press(b, ".settings-window [data-data-field-add]")
+    added = until(b, "document.querySelectorAll('.settings-window [data-data-field]').length === 1", timeout=5)
+    b.js("(() => { const name = document.querySelector('.settings-window [data-data-field] input');"
+         " name.value = 'Due date'; name.dispatchEvent(new Event('change')); })()")
+    named = until(b, "document.querySelector('.settings-window [data-data-field] input').value === 'Due_date'",
+                  timeout=5)
+    _both_themes_and_a_phone(b, "ai-data-fields")
+    b.key("Escape", "Escape", 27)
+    check(added and named, "the step AI takes the fields of its data, a name as the server takes it (plan 32)",
+          json.dumps([added, named]))
+    errors.fresh(b)
+
+
+def a_step_turned_off_from_its_bar(b):
+    """The owner, 4. 12.: a pointer over a step shows its bar (Run to this step, Turn off, Edit) without a click; Turn
+    off fades the step and labels it, Turn on brings it back, and Undo takes a change back."""
+    flow = _in_the_database(_a_flow_asking_ai)
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 2")
+    where = b.js("(() => { const r = document.querySelector('.editor-canvas [data-step=a]').getBoundingClientRect();"
+                 " return [r.left + r.width / 2, r.top + r.height / 2]; })()")
+    b.mouse("mouseMoved", *where)
+    shown = until(b, "!!document.querySelector('[data-step-switch]') && !!document.querySelector('[data-step-run-to]')"
+                     " && !document.querySelector('.editor-canvas [data-step=a].step-selected')", timeout=5)
+    look(b, "a step's bar on a pointer over it", "step-bar-hover", b.js("document.documentElement.dataset.theme"), WIDE)
+    press(b, "[data-step-switch]")
+    off = until(b, "!!document.querySelector('.editor-canvas [data-step=a][data-off]')", timeout=5)
+    look(b, "a step turned off", "step-off", b.js("document.documentElement.dataset.theme"), WIDE)
+    b.mouse("mouseMoved", where[0], where[1] + 200)  # away first: a move to the same point enters nothing
+    b.mouse("mouseMoved", *where)
+    until(b, "!!document.querySelector('[data-step-switch]')", timeout=5)
+    press(b, "[data-step-switch]")
+    on = until(b, "!document.querySelector('.editor-canvas [data-step=a][data-off]')", timeout=5)
+    b.key("z", "KeyZ", 90, modifiers=2)
+    undone = until(b, "!!document.querySelector('.editor-canvas [data-step=a][data-off]')", timeout=5)
+    b.mouse("mouseMoved", *where)  # Remove from the bar (the owner, 4. 12.): the step goes, Undo brings it back
+    until(b, "!!document.querySelector('[data-step-remove]')", timeout=5)
+    press(b, "[data-step-remove]")
+    removed = until(b, f"{STEPS} === 1", timeout=5)
+    b.key("z", "KeyZ", 90, modifiers=2)
+    back = until(b, f"{STEPS} === 2", timeout=5)
+    start = b.js("(() => { const r = document.querySelector('.editor-canvas [data-step=m]').getBoundingClientRect();"
+                 " return [r.left + r.width / 2, r.top + r.height / 2]; })()")
+    b.mouse("mouseMoved", *start)  # a start step is never turned off (review C1)
+    no_switch = until(b, "!!document.querySelector('[data-step-run-to]') && !document.querySelector('[data-step-switch]')",
+                      timeout=5)
+    b.mouse("mouseMoved", 5, 5)
+    b.js("new Promise((done) => setTimeout(done, 400))")
+    b.click(".editor-canvas [data-step=m]")
+    b.command("Input.dispatchKeyEvent", type="rawKeyDown", key="Control", code="ControlLeft", windowsVirtualKeyCode=17,
+              nativeVirtualKeyCode=17, modifiers=2)  # Ctrl held: a second step chosen too
+    b.click(".editor-canvas [data-step=a]")
+    b.command("Input.dispatchKeyEvent", type="keyUp", key="Control", code="ControlLeft", windowsVirtualKeyCode=17,
+              nativeVirtualKeyCode=17)
+    b.mouse("mouseMoved", 5, 5)
+    b.js("new Promise((done) => setTimeout(done, 400))")
+    bars = b.js("document.querySelectorAll('.step-toolbar').length")  # two chosen: no bar on each (review I1)
+    check(shown and off and on and undone and no_switch and bars <= 1 and removed and back,
+          "a pointer over a step shows its bar; Turn off and on, and Undo, work; a start step has no Turn off; "
+          "two steps chosen show no bar each; Remove and Undo (the owner, 4. 12.)",
+          json.dumps([shown, off, on, undone, no_switch, bars, removed, back]))
+    errors.fresh(b)
+
+
+def a_forgotten_password(b):
+    """Spec 2026-12-03-flowyard-invitations-and-forgotten-password-design.md: with the mail server set, the sign-in page
+    offers a forgotten password; its answer says nothing of the account; a link that no longer works says so."""
+    other = _fresh_browser()
+    other.goto(base + "/login")
+    loaded(other, "!!document.querySelector('form[action=\"/login\"]')")
+    offered = other.js("!!document.querySelector('a[href=\"/password/forgot\"]')")
+    press(other, "a[href='/password/forgot']")
+    loaded(other, "location.pathname === '/password/forgot'")
+    _both_themes_and_a_phone(other, "password-forgot")
+    fill(other, "#field-email", "nobody@example.com")
+    submitted(other, "form[action='/password/forgot'] button[type=submit]")
+    said = toast_text(other)
+    other.goto(base + "/password/set?token=no-such-link")
+    loaded(other, "!!document.querySelector('a[href=\"/password/forgot\"]')")
+    gone = other.js("document.querySelector('main h1').textContent.trim()")
+    _both_themes_and_a_phone(other, "password-link-gone")
+    check(offered and said == "Pokud tu je účet s tímto e-mailem, poslali jsme mu zprávu."
+          and gone == "Nastav si heslo",
+          "a forgotten password from the sign-in page, its answer the same for all, a dead link says so (3. 12.)",
+          json.dumps([offered, said, gone], ensure_ascii=False))
+
+
+def the_days_of_a_schedule_are_ticked(b):
+    """TODO, 3. 12.: Schedule's chosen days are boxes, not a text to type; a definition's "wed, mon" shows Monday
+    and Wednesday ticked, and a box ticked keeps the days in the week's order."""
+    flow = _in_the_database(_a_flow_on_days)
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 2")
+    attribution = b.js("!!document.querySelector('.vue-flow__attribution')")
+    check(not attribution, "the canvas has no link of its library in the Tab order (TODO; credited in NOTICE)",
+          json.dumps(attribution))
+    open_step(b, ".editor-canvas .vue-flow__node:nth-of-type(1)")
+    loaded(b, "!!document.querySelector('[data-choices=custom_days]')")
+    boxes = "[...document.querySelectorAll('[data-choices=custom_days] input[type=checkbox]')]"
+    before = b.js(f"{boxes}.map(box => [box.closest('label').textContent.trim(), box.checked])")
+    b.js(f"{boxes}[4].click()")
+    loaded(b, f"{boxes}[4].checked")
+    after = b.js(f"{boxes}.filter(box => box.checked).map(box => box.value)")
+    legend = b.js("document.querySelector('[data-choices=custom_days] legend').textContent.trim()")
+    visible = ("['mode', 'every', 'unit', 'at', 'days', 'custom_days', 'uat_too'].filter(name => "
+               "document.querySelector(`.settings-window [data-param=${name}]`)?.offsetParent)")
+    at_a_time = b.js(visible)
+    # the box of a switch and its words share their middle (the owner, 3. 12.: the box sat higher)
+    middles = b.js("(() => { const line = document.querySelector('.settings-window [data-param=uat_too] .check-line');"
+                   " const middle = e => { const r = e.getBoundingClientRect(); return r.top + r.height / 2; };"
+                   " return [middle(line.querySelector('input')), middle(line.querySelector('span')),"
+                   " getComputedStyle(line).fontWeight]; })()")
+    _both_themes_and_a_phone(b, "schedule-days")
+    choose_in_window = ("(name, value) => { const s = document.querySelector(`#param-${name}`); s.value = value; "
+                        "s.dispatchEvent(new Event('change', {bubbles: true})); }")
+    b.js(f"({choose_in_window})('days', 'every_day')")
+    loaded(b, "!document.querySelector('.settings-window [data-param=custom_days]').offsetParent")
+    every_day = b.js(visible)
+    b.js(f"({choose_in_window})('mode', 'every')")
+    loaded(b, "!!document.querySelector('.settings-window [data-param=every]').offsetParent")
+    every_while = b.js(visible)
+    b.key("Escape", "Escape", 27)
+    check([day for day, ticked in before if ticked] == ["Pondělí", "Středa"] and len(before) == 7
+          and after == ["mon", "wed", "fri"] and legend == "Vybrané dny",
+          "Schedule's chosen days are boxes of the week, those of the definition ticked (TODO, 3. 12.)",
+          json.dumps([before, after, legend], ensure_ascii=False))
+    check(at_a_time == ["mode", "at", "days", "custom_days", "uat_too"]
+          and every_day == ["mode", "at", "days", "uat_too"] and every_while == ["mode", "every", "unit", "uat_too"],
+          "Schedule's window shows only the fields of the choices made (the owner, 3. 12.)",
+          json.dumps([at_a_time, every_day, every_while]))
+    check(abs(middles[0] - middles[1]) <= 1.5 and middles[2] == "400",
+          "a switch's box and its words share their middle in a step's window (the owner, 3. 12.)", json.dumps(middles))
+    errors.fresh(b)
+
+
+LDAP_FORM = "form[action='/settings/sign-in/ldap']"
+DEMO_OPS = "cn=ops,ou=groups,dc=demo,dc=flowyard"
+
+
+def _fresh_browser():
+    """A browser of its own (no cookies), as another person on another computer."""
+    other = Browser(1280, 860)
+    browsers.append(other)
+    other.viewport(WIDE, HEIGHT)
+    return other
+
+
+def _sees_the_team(other) -> bool:
+    other.goto(base + "/")
+    loaded(other, "!!document.querySelector('main')")
+    return TEAM in text(other)
+
+
+def ldap_and_sso_from_the_settings(b):
+    """Plan 05, Task 7 (design of sign-in through LDAP and OpenID Connect, S1-S8, S16, S17): the
+    owner sets up the demo directory and a provider in Settings → Sign-in; a person of the directory
+    signs in through the form and a person of the provider through its button, both in another
+    browser, and the mapped group gives them the team project; with local sign-in off the page offers
+    no local account, and /login?local=1 lets the owner in."""
+    import fake_idp_server
+    from cdp import free_port
+
+    theme = b.js("document.documentElement.dataset.theme")
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + "/settings?section=sign-in")
+    loaded(b, "!!document.getElementById('ldap')")
+    fill(b, f"{LDAP_FORM} input[name=base_dn]", "dc=demo,dc=flowyard")
+    fill(b, f"{LDAP_FORM} textarea[name=mappings]", f"{DEMO_OPS} → {GROUP}")
+    submitted(b, f"{LDAP_FORM} button[type=submit]", TOAST_ANNOUNCED)
+    submitted(b, "form[action='/settings/sign-in/ldap/enabled'] button", TOAST_ANNOUNCED)
+    fill(b, "form[action='/settings/sign-in/ldap/test'] input[name=username]", "lena")
+    submitted(b, "form[action='/settings/sign-in/ldap/test'] button", "!!document.querySelector('.test-report')")
+    report = b.js("document.querySelector('.test-report').innerText")
+    check("uid=lena,ou=people,dc=demo,dc=flowyard" in report and DEMO_OPS in report,
+          "Test connection finds a person of the directory and lists their groups", report)
+    port = free_port()
+    idp, server = fake_idp_server.start(port, {"subject": "nora-1", "email": "nora@example.com", "name": "Nora Sso",
+                                              "groups": ["ops"]})
+    try:
+        b.goto(base + "/settings?section=sign-in")
+        press(b, "[data-dialog='new-provider']")
+        loaded(b, "document.getElementById('new-provider').open")
+        # the internal address shows once its box is ticked (the owner, 3. 12.)
+        internal = "!!document.querySelector('#new-provider [name=internal_url]').offsetParent"
+        shown = [b.js(internal)]
+        b.js("document.querySelector('#new-provider [name=use_internal]').click()")
+        shown.append(until(b, internal, timeout=2))
+        b.js("document.querySelector('#new-provider [name=use_internal]').click()")
+        shown.append(until(b, "!" + internal, timeout=2))
+        check(shown == [False, True, True], "a provider's internal address shows only with its box ticked (the owner, 3. 12.)",
+              json.dumps(shown))
+        for name, value in (("name", "Walk SSO"), ("issuer", f"http://127.0.0.1:{port}"), ("client_id", "flowyard"),
+                            ("client_secret", "client-secret-1"), ("allowed_domains", "example.com"),
+                            ("mappings", f"ops → {GROUP}")):
+            fill(b, f"#new-provider [name={name}]", value)
+        submitted(b, "#new-provider form[action='/settings/sign-in/providers'] button[type=submit]",
+                  "location.hash.startsWith('#provider-') && location.hash.endsWith('-edit')")
+        provider = b.js("location.hash.split('-')[1]")
+        callback = b.js(f"document.querySelector('#provider-{provider}-edit input[readonly]').value")
+        check(callback == f"{base}/auth/oidc/{provider}/callback",
+              "a new provider's dialog shows the callback address to give the provider", callback)
+        b.goto(base + "/settings?section=sign-in")
+        submitted(b, f"#provider-{provider} form button", TOAST_ANNOUNCED)
+        for width in (WIDE, PHONE):
+            b.viewport(width, HEIGHT)
+            look(b, "Settings → Sign-in with LDAP and a provider", "settings-sign-in", theme, width)
+        b.viewport(WIDE, HEIGHT)
+        lena = _fresh_browser()
+        lena.goto(base + "/login")
+        # One sign-in form (plan 15): with a provider on, the name first; no choice, no buttons.
+        loaded(lena, "!!document.querySelector('input[name=step][value=name]')")
+        plain = lena.js("!document.querySelector('input[name=source], .sign-in-providers, input[name=password]')")
+        for width in (WIDE, PHONE):
+            lena.viewport(width, HEIGHT)
+            look(lena, "the sign-in page with a directory and a provider", "sign-in-ways", "dark", width)
+        lena.viewport(WIDE, HEIGHT)
+        fill(lena, "input[name=email]", "lena")
+        press(lena, "form[action='/login'] button[type=submit]")
+        loaded(lena, "!!document.querySelector('input[name=password]')")
+        look(lena, "the password step of signing in", "sign-in-password", "dark", WIDE)
+        fill(lena, "input[name=password]", "lena-demo-password")
+        press(lena, "form[action='/login'] button[type=submit]")
+        loaded(lena, "location.pathname === '/'")
+        check(plain and _sees_the_team(lena), "a person of the directory signs in by the name first, then the password, "
+              "and the mapped group gives them the team project", text(lena)[:300])
+        nora = _fresh_browser()
+        nora.goto(base + "/login")
+        loaded(nora, "!!document.querySelector('input[name=step][value=name]')")
+        fill(nora, "input[name=email]", "nora@example.com")
+        press(nora, "form[action='/login'] button[type=submit]")
+        loaded(nora, "location.pathname === '/'")
+        check(_sees_the_team(nora) and "Nora Sso" in text(nora),
+              "an address of the provider's domain goes to the provider and back signed in, and the mapped group gives "
+              "them the team project", text(nora)[:300])
+    finally:
+        server.shutdown()
+    b.goto(base + "/settings?section=sign-in")
+    press(b, "[data-dialog='local-off']")
+    loaded(b, "document.getElementById('local-off').open")
+    submitted(b, "#local-off form[action='/settings/sign-in/local'] button[type=submit]", TOAST_ANNOUNCED)
+    owner = _fresh_browser()
+    owner.goto(base + "/login")
+    loaded(owner, "!!document.querySelector('main')")
+    # Local sign-in off: the owner's own password at /login is the one sentence (review of plan 15, M3).
+    sign_in(owner, EMAIL, PASSWORD, page="!!document.querySelector('.problems, [role=alert]')")
+    offered = owner.js("location.pathname !== '/login' || !!document.querySelector('.account-name')")
+    owner.goto(base + "/login?local=1")
+    loaded(owner, "!!document.querySelector('input[name=local][value=\"1\"]')")
+    fill(owner, "input[name=email]", EMAIL)
+    fill(owner, "input[name=password]", PASSWORD)
+    press(owner, "form[action='/login'] button[type=submit]")
+    loaded(owner, "location.pathname === '/'")
+    check(not offered and owner.js("!!document.querySelector('.account-name')"),
+          "with local sign-in off /login refuses the owner's password, and /login?local=1 lets the owner in",
+          str(offered))
+    b.goto(base + "/settings?section=sign-in")
+    submitted(b, "form[action='/settings/sign-in/local'] button", TOAST_ANNOUNCED)
+    errors.fresh(b)
+
+
+def log_and_updates(b):
+    """Settings → Log and Settings → Updates in both themes."""
+    theme = b.js("document.documentElement.dataset.theme")
+    for step in range(2):
+        if step:
+            b.viewport(WIDE, HEIGHT)
+            b.goto(base + "/settings?section=log")
+            press(b, THEME_SWITCH)
+            theme = "light" if theme == "dark" else "dark"
+            loaded(b, f"document.documentElement.dataset.theme === '{theme}'")
+        the_log(b, theme)
+        the_updates(b, theme)
+    errors.fresh(b)
+
+
+b = Browser(1280, 860)
+browsers = [b]
+try:
+    choose_the_database(b)
+    foundation(b)
+    for width in (WIDE, PHONE):
+        every_page(b, "dark", width)
+    switch_to_light(b)
+    switch_after_a_refused_form(b)
+    links_move_the_focus(b)
+    for width in (WIDE, PHONE):
+        every_page(b, "light", width)
+    toast_with_js(b, "light")
+    the_toast_leaves_the_focus_free(b)
+    keeps_the_place_after_saving(b, "light")
+    without_javascript(b)
+    users_groups_and_keys(b, *overview_and_projects(b))
+    log_and_updates(b)
+    admins_keys_and_trash(b)
+    permissions_on_workflows(b)
+    the_editor(b)
+    the_connection_toolbar(b)
+    runs_of_a_workflow(b)
+    a_runner_runs_to_a_step(b)
+    credentials_in_a_run(b)
+    services_in_a_run(b)
+    a_mailbox_starts_a_workflow(b)
+    the_days_of_a_schedule_are_ticked(b)
+    steps_are_copied_and_pasted(b)
+    versions_in_the_editor(b)
+    tasks_and_backups(b)
+    notifications_in_settings(b)
+    the_fields_of_an_ai_s_data(b)
+    a_step_turned_off_from_its_bar(b)
+    web_forms(b)
+    the_mail_server_of_the_instance(b)
+    a_forgotten_password(b)
+    credentials_in_a_vault(b)
+    an_approval(b)
+    project_variables_and_chat_starts(b)
+    akamai_and_code(b)
+    step_packages(b)
+    packages_on_a_phone(b)
+    a_package_chosen_with_steps_outside_it(b)
+    back_and_forward_in_a_step_s_window(b)
+    a_draft_comes_back_and_a_save_is_named(b)
+    the_night_of_5_december(b)
+    database_move_and_the_form_step(b)
+    the_side_panel_folds(b)
+    pins_typed_and_kept(b)
+    unfinished_steps_marked(b)
+    a_workflow_exported_and_imported(b)
+    a_custom_step_installed_and_run(b)
+    a_custom_step_made_tried_and_installed(b)
+    a_custom_step_led_through_its_stages(b)
+    the_guide_and_a_pasted_step(b)
+    pages_open_at_once(b)
+    switch_with_its_cases(b)
+    debugging_step_by_step(b)
+    run_environments_and_webhook_tokens(b)
+    ldap_and_sso_from_the_settings(b)
+except Exception as error:  # a step that cannot go on: what was checked so far is still printed
+    check(False, "the walk-through went on to the end", f"{type(error).__name__}: {error}")
+else:
+    console = [e for browser in browsers for e in browser.console_errors]
+    exceptions = [e for browser in browsers for e in browser.exceptions]
+    for browser in browsers:
+        errors.fresh(browser)
+    csp = [e for e in errors.all if e.startswith("CSP")] + [e for e in console if e.startswith("[security]")]
+    check(not csp, "no CSP violations in any step", json.dumps(csp))
+    unexpected = [e for e in console if not expected(e)]
+    check(exceptions == [] and unexpected == [], "no JS exceptions or unexpected console errors in any step",
+          json.dumps(exceptions + unexpected))
+finally:
+    for browser in browsers:
+        browser.close()
+
+for label, ok, detail in results:
+    print(("PASS " if ok else "FAIL ") + label + (f": {detail}" if detail else ""))
+sys.exit(0 if all(ok for _, ok, _ in results) else 1)

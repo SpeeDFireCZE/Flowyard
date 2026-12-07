@@ -1,0 +1,69 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- The name and password a Form start asks for (plan 29): an editor sets them here (kept hashed on the server,
+     outside the definition); once set, "Password set" with Change; one who only reads sees that it asks for them. -->
+<script setup>
+import { ref, watch } from "vue";
+import { t } from "../texts.js";
+import { api } from "../api.js";
+
+const props = defineProps({
+  node: { type: Object, required: true },
+  workflow: { type: [Number, String], default: null },
+  locked: { type: Boolean, default: false },
+});
+const username = ref("");
+const password = ref("");
+const passwordSet = ref(false);
+const changing = ref(false);
+const problem = ref("");
+const saved = ref(false);
+
+async function load() {
+  problem.value = "";
+  if (!props.workflow || props.locked) return;
+  try {
+    const found = await api.formLogin(props.workflow, props.node.id);
+    username.value = found.username;
+    passwordSet.value = found.password_set;
+  } catch (error) {
+    problem.value = error.message || t("The name and password could not be read.");
+  }
+}
+watch(() => props.node.id, load, { immediate: true });
+
+async function save() {
+  problem.value = "";
+  saved.value = false;
+  try {
+    const found = await api.saveFormLogin(props.workflow, props.node.id, { username: username.value, password: password.value });
+    username.value = found.username;
+    passwordSet.value = found.password_set;
+    password.value = "";
+    changing.value = false;
+    saved.value = true;
+  } catch (error) {
+    problem.value = error.message;
+  }
+}
+</script>
+
+<template>
+  <section v-if="workflow" class="settings-addresses" data-form-login>
+    <h3 class="settings-addresses-title">{{ t("Name and password of the form") }}</h3>
+    <p v-if="locked" class="settings-note">{{ t("Asks for a name and password.") }}</p>
+    <template v-else-if="passwordSet && !changing">
+      <p class="settings-note" data-form-login-set>{{ t("Name {name}; the password is set.", { name: username }) }}</p>
+      <button type="button" class="btn small" data-form-login-change @click="changing = true; saved = false">
+        {{ t("Change") }}</button>
+      <p v-if="saved" class="hint" role="status">{{ t("Saved. The forms signed in with the old password ask again.") }}</p>
+    </template>
+    <form v-else class="settings-form-login" @submit.prevent="save">
+      <label class="field-label" for="form-login-name">{{ t("Name") }}</label>
+      <input id="form-login-name" v-model="username" autocomplete="off" spellcheck="false">
+      <label class="field-label" for="form-login-password">{{ t("Password") }}</label>
+      <input id="form-login-password" v-model="password" type="password" autocomplete="new-password">
+      <button type="submit" class="btn small" data-form-login-save>{{ t("Save") }}</button>
+    </form>
+    <p v-if="problem" class="settings-problem" role="alert">{{ problem }}</p>
+  </section>
+</template>

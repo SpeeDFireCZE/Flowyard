@@ -1,0 +1,6 @@
+# Flowyard - what the tests need on top of the application
+-r requirements.txt
+pytest==9.2.0               # test runner
+ruff==0.17.6                # finds syntax a Python 3.12 would not accept and unused names
+pyftpdlib==2.2.0            # a real FTP server for the tests of the step FTP (plan 22)
+pyOpenSSL==26.4.0           # pyftpdlib's FTPS, for the tests of the step FTP over TLS (review of plan 22)

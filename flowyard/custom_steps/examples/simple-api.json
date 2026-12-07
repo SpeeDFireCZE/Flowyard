@@ -1,0 +1,24 @@
+{
+  "format": 1,
+  "id": "example.simple-api",
+  "version": "1.0.0",
+  "name": "Simple API",
+  "description": "Reads a list from an API that wants a token, and gives each entry as an item.",
+  "icon": "httpRequest",
+  "author": "Flowyard examples",
+  "license": "AGPL-3.0-or-later",
+  "allowed": {"http": ["api.example.com"]},
+  "credential": {"kind": "bearer"},
+  "fields": [
+    {"name": "path", "label": "What to read", "kind": "text", "default": "orders", "required": true,
+     "hint": "The part of the address after api.example.com/, such as orders."}
+  ],
+  "operations": [
+    {"name": "read", "label": "Read the list", "fields": ["path"],
+     "blocks": [
+       {"use": "http", "method": "GET", "url": "https://api.example.com/{{ params.path }}", "sign_in": true},
+       {"use": "items", "from": "{{ answer.body }}"}
+     ]}
+  ],
+  "scripts": {}
+}

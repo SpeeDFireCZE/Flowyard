@@ -1,0 +1,28 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- The maker of a custom step (web/custom_steps_pages.py; plan 60): a draft made in a Vue app, a second entry of the
+    editor's bundle (frontend/src/maker/). Its data come from /api/v1/custom-steps/drafts, its texts from
+    /editor-texts.json. Without a build, or without JavaScript, the page says so and leads back to the section. -#}
+{%- extends "base.html" %}
+{%- from "_icons.html" import icon %}
+{% block title %}{{ draft.data.get("name") or _("Unnamed step") }} · {{ _("Custom steps") }}{% endblock %}
+{% block scripts %}
+{%- if built %}
+{%- for sheet in built.css %}
+<link rel="stylesheet" href="/static/editor/{{ sheet }}">
+{%- endfor %}
+<script type="module" src="/static/editor/{{ built.js }}"></script>
+{%- endif %}
+{% endblock %}
+{% block content %}
+<div id="maker" data-draft="{{ draft.id }}" data-texts="/editor-texts.json" data-back="/custom-steps"
+     data-guide="/custom-steps/guide" data-kinds="{{ kinds|tojson|forceescape }}"
+     data-may-install="{{ 'true' if may_install else 'false' }}">
+  {%- if built %}
+  <noscript><div class="card"><p class="card-text">{{ _("Making a step needs JavaScript.") }}</p></div>
+    <p><a class="btn" href="/custom-steps">{{ icon("chevron-left", 16) }}{{ _("Back to Custom steps") }}</a></p></noscript>
+  {%- else %}
+  <div class="card"><p class="card-text">{{ _("The editor is not built, so steps cannot be made here yet.") }}</p></div>
+  <p><a class="btn" href="/custom-steps">{{ icon("chevron-left", 16) }}{{ _("Back to Custom steps") }}</a></p>
+  {%- endif %}
+</div>
+{% endblock %}

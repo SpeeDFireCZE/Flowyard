@@ -1,0 +1,121 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- Settings → Tasks and backups (web/settings/tasks.py; plans 30 and 31): a card for each task with its last run, Run
+    now and its schedule (Backup's also how many and where), then the backups with Download and Restore (confirmed in
+    a dialog; the restore is done by the restart). A refused form shows what was typed with the problem at its field
+    (field-<task>-<field>). -#}
+{%- from "_macros.html" import field, select_field, check_cards, dialog, dialog_button, badge %}
+{%- set outcomes = {"ok": (_("Succeeded"), "ok"), "failed": (_("Failed"), "danger")} %}
+<div class="settings-grid">  {#- side by side where the page is wide (the review of the GUI, 4. 12.) #}
+{%- for task in tasks %}
+{%- set name, chosen = task.name, task.schedule %}
+{%- set values = form if form and form.task == name else {"on": "1" if chosen.on else "", "at": chosen.at,
+                                                          "every": chosen.every, "hours": chosen.hours,
+                                                          "days": chosen.days, "weekday": chosen.weekday,
+                                                          "keep": chosen.keep, "folder": chosen.folder,
+                                                          "files": "1" if chosen.files else ""} %}
+<section class="card form-card{% if name == "backup" %} card-wide{% endif %}" data-task="{{ name }}">
+  <div class="card-head"><h2>{{ _(task.label) }}</h2></div>
+  <p class="hint">{{ _(task.description) }}</p>
+  <dl class="facts">
+    <div><dt>{{ _("Last run") }}</dt>
+      <dd data-task-last>
+      {%- if task.state.running %}{{ badge(_("Running"), "info") }} {{ task.state.started }}
+      {%- elif task.state.outcome %}{{ badge(*outcomes[task.state.outcome]) }} {{ task.state.ended }}
+      {%- if task.state.message %} · {{ problem_text(task.state.message, task.state["values"]) }}{% endif %}
+      {%- else %}{{ _("Never") }}{% endif %}</dd></div>
+    <div><dt>{{ _("Next run") }}</dt>
+      <dd data-task-next>{{ task.next ~ " (" ~ zone ~ ")" if task.next else _("Off") }}</dd></div>
+    {%- if name == "backup" %}
+    <div><dt>{{ _("Folder") }}</dt>
+      <dd><code>{{ backup.folder }}</code></dd></div>
+    {%- endif %}
+  </dl>
+  <form method="post" action="/settings/tasks/{{ name }}/run" class="form-actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="btn" data-task-run{% if task.state.running %} disabled{% endif %}>{{ _("Back up now") if name == "backup" else _("Run now") }}</button>
+  </form>
+  <form method="post" action="/settings/tasks/{{ name }}" class="form" data-task-form>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- check_cards("on", _("Schedule"), [("1", _("Run by the schedule"), None)], ["1"] if values.on == "1" else [],
+                    problems=problems, key=name ~ "-on") }}
+    {{- select_field("every", _("How often"), [("hours", _("Every few hours")), ("day", _("Every day")),
+                                                ("days", _("Every few days")), ("week", _("Once a week"))],
+                     value=values.every, problems=problems, key=name ~ "-every", data_every="") }}
+    {#- each field for the "how often" it is of; tasks.js shows only those (the review of the GUI, 4. 12.) #}
+    <div data-shown-for="hours">
+    {{- field("hours", _("Every how many hours"), type="number", value=values.hours, problems=problems, min=1, max=24,
+              key=name ~ "-hours", hint=_("With “Every few hours”, counted from midnight. From {low} to {high}.", low=1, high=24)) }}
+    </div>
+    <div data-shown-for="day days week">
+    {{- field("at", _("At (the instance's time zone)"), type="time", value=values.at, problems=problems, required=true,
+              key=name ~ "-at", hint=_("Not with “Every few hours”.")) }}
+    </div>
+    <div data-shown-for="days">
+    {{- field("days", _("Every how many days"), type="number", value=values.days, problems=problems, min=2, max=365,
+              key=name ~ "-days", hint=_("With “Every few days”. From {low} to {high}.", low=2, high=365)) }}
+    </div>
+    <div data-shown-for="week">
+    {{- select_field("weekday", _("On the day"), [("0", _("Monday")), ("1", _("Tuesday")), ("2", _("Wednesday")),
+                                            ("3", _("Thursday")), ("4", _("Friday")), ("5", _("Saturday")),
+                                            ("6", _("Sunday"))], value=values.weekday|string, problems=problems,
+                     key=name ~ "-weekday", hint=_("With “Once a week”.")) }}
+    </div>
+    {%- if name == "backup" %}
+    {{- field("keep", _("Backups kept"), type="number", value=values.keep, problems=problems, min=1, max=1000,
+              key="backup-keep", hint=_("The newest are kept, the older deleted. From {low} to {high}.", low=1, high=1000)) }}
+    {{- field("folder", _("Folder"), value=values.folder, problems=problems, key="backup-folder",
+              hint=_("A full path; empty: backups/ in the data folder.")) }}
+    {{- check_cards("files", _("Files of runs"), [("1", _("Back up the files of runs too"), _("files/ in the data folder, beside the backup; a restore puts them back as they were."))],
+                    ["1"] if values.files == "1" else [], problems=problems, key="backup-files") }}
+    <p class="hint">{{ _("A backup holds the database. Keep the encryption key apart: a backup is restored only with the key it was made with.") }}</p>
+    {%- endif %}
+    <div class="form-actions"><button type="submit" class="btn primary">{{ _("Save") }}</button></div>
+  </form>
+</section>
+{%- endfor %}
+</div>
+<section class="card" data-backups>
+  <div class="card-head"><h2>{{ _("Backups") }}</h2></div>
+  {%- if backup.last_restore %}
+  <p class="hint" data-last-restore>{{ badge(*outcomes[backup.last_restore.outcome]) }}
+    {{ _("Last restore: {name}, {when}.", name=backup.last_restore.name, when=backup.last_restore.when) }}
+    {%- if backup.last_restore.message %} {{ problem_text(backup.last_restore.message, backup.last_restore["values"]) }}{% endif %}</p>
+  {%- endif %}
+  {%- if backup.list %}
+  <table class="table">
+    <thead><tr><th scope="col">{{ _("Backup") }}</th><th scope="col">{{ _("Made") }}</th><th scope="col">{{ _("Why") }}</th>
+      <th scope="col">{{ _("Size") }}</th><th scope="col"><span class="sr-only">{{ _("Actions") }}</span></th></tr></thead>
+    <tbody>
+    {%- set kinds = {"scheduled": _("By the schedule"), "manual": _("By hand"), "before-restore": _("Before a restore"),
+                    "before-migration": _("Before a migration"), "before-update": _("Before an update")} %}
+    {%- for one in backup.list %}
+    <tr data-backup="{{ one.name }}">
+      <td data-label="{{ _('Backup') }}"><code>{{ one.name }}</code></td>
+      <td data-label="{{ _('Made') }}" class="nowrap">{{ one.made_at }}</td>
+      <td data-label="{{ _('Why') }}">{{ kinds.get(one.kind, one.kind) }}</td>
+      <td data-label="{{ _('Size') }}" class="nowrap">{{ one.size }}</td>
+      <td class="row-actions">
+        <a class="btn small" href="/settings/backups/{{ one.name }}" download>{{ _("Download") }}</a>
+        {{ dialog_button("restore-" ~ one.name, _("Restore…"), classes="btn small", aria_label=_("Restore {name}…", name=one.name)) }}
+      </td>
+    </tr>
+    {%- endfor %}
+    </tbody>
+  </table>
+  {%- if backup.more %}<p class="hint">{{ _("And {count} older.", count=backup.more) }}</p>{% endif %}
+  <p class="hint">{{ _("Download gives the backup with what it says of itself in one .tar file: manage.py restore takes it, also on another server.") }}</p>
+  {%- for one in backup.list %}
+  {%- call dialog("restore-" ~ one.name, _("Restore {name}", name=one.name), open=open_form == "restore-" ~ one.name,
+                  text=_("Everything in the database is replaced with this backup: what changed since is lost. Flowyard restarts to do it; what is there now is backed up first.")) %}
+  <form method="post" action="/settings/backups/{{ one.name }}/restore" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- check_cards("confirm", _("Confirm"), [("1", _("I know the database is replaced"), None)], [],
+                    problems=problems, key="confirm-" ~ one.name, label_hidden=true) }}
+    <div class="form-actions"><button type="submit" class="btn danger">{{ _("Restore and restart") }}</button></div>
+  </form>
+  {%- endcall %}
+  {%- endfor %}
+  {%- else %}
+  <p class="hint">{{ _("No backups yet.") }}</p>
+  {%- endif %}
+</section>

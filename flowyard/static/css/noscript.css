@@ -1,0 +1,45 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Only for browsers without JavaScript: base.html links this sheet inside <noscript>, after
+   app.css. Nothing takes a toast away then, so it must not float over the page: it stands in
+   the content above the heading and stays, covering nothing (its cross stays hidden). */
+.toast, .shell .toast {
+  position: static;
+  width: auto;
+  margin: 0 0 18px;
+  box-shadow: none;
+  animation: none;
+}
+/* As specific as app.css's fade for a page whose app.js did not load (html:not([data-js]) ...), so
+   that without JavaScript the toast stays (review of plan 11, I1). */
+html:not([data-js]) .toast-success, html:not([data-js]) .toast-info { animation: none; }
+
+/* A dialog cannot open: the button that would open it does nothing, so it is hidden and the link
+   in <noscript> next to it stands in for it (a <noscript> takes no box of its own). The dialog
+   the address names (#new, #edit, #move, #delete), or the one a refused form draws open, stands
+   in the page as a card under the heading; its cross (a form of method dialog) closes only what
+   showModal() opened, so Cancel, a link to #content, closes the card. The menu of a row gives way
+   to its link to the workflow's page, or to its actions as small links and buttons (row_menu;
+   row_menu_light's, which app.js would make the menu, show here), which on a narrow screen stand
+   under the row rather than in its corner, and the filters get their button. Copy needs
+   JavaScript: the key's field stays, to be selected by hand. */
+noscript { display: contents; }
+[data-dialog], [data-menu-button], .dialog-close, [data-copy] { display: none; }
+dialog.reveal:target, dialog.reveal.is-open {
+  display: block;
+  position: static;
+  width: auto;
+  max-width: 680px;
+  max-height: none;
+  margin: 0 0 18px;
+  overflow: visible;
+  border-radius: var(--radius-card);
+  box-shadow: none;
+}
+dialog.reveal { scroll-margin-top: 16px; }
+.filter-button { display: inline-flex; }
+.table-stack td.cell-actions { position: static; padding-top: 8px; }
+.row-actions[data-menu-from] { display: flex; }
+.js-only { display: none !important; }
+
+/* A run's address without JavaScript (plan 16): the editor's page scrolls to show the run's breakdown. */
+body.editor-page { height: auto; min-height: 100vh; overflow: auto; }

@@ -1,0 +1,149 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Plan 55, Task 1 (spec 2026-12-06; the owner, 6. 12.): two more troubles of the instance told through its
+notifications, as the five before them, once on a change: the data folder (and the backups' folder elsewhere)
+running out of space, and a slow database (a probe every minute)."""
+from __future__ import annotations
+
+from collections import namedtuple
+
+import pytest
+
+from flowyard import maintenance, watch
+from flowyard.models import NotificationState
+from flowyard.notifications import channels, events
+
+GB = watch.GB
+Usage = namedtuple("Usage", "total used free")
+
+
+@pytest.fixture
+def sent(client, monkeypatch):
+    got = []
+    monkeypatch.setattr(channels, "send_all", lambda database, box, title, text: got.append((title, text)) or {})
+    return got
+
+
+def usage_of(free: dict[str, float], total: float = 100 * GB):
+    """A disk_usage that answers `free` (bytes) for each folder; a folder missing from it cannot be read."""
+    def usage(path):
+        if str(path) not in free:
+            raise OSError("No such file or directory")
+        return Usage(total, total - free[str(path)], free[str(path)])
+    return usage
+
+
+def state(client, key: str) -> bool | None:
+    with client.app.state.database.session() as db:
+        found = db.get(NotificationState, key)
+        return None if found is None else found.failing
+
+
+def look(client, usage, probe=lambda: 0.01) -> watch.Watch:
+    watcher = watch.Watch(client.app.state.database, client.app.state.settings, usage=usage, probe=probe)
+    watcher.round()
+    events.flush()
+    return watcher
+
+
+def test_a_folder_below_either_limit_fails_and_recovers_only_above_the_margin(client, sent):
+    data = str(client.app.state.settings.data_dir.resolve())
+    key = f"disk:{data}"
+    look(client, usage_of({data: 50 * GB}))
+    assert state(client, key) is False and sent == []  # plenty: nothing to say
+    look(client, usage_of({data: 9 * GB}))
+    assert state(client, key) is True and len(sent) == 1 and data in sent[0][1] and "9.0 GB" in sent[0][1]
+    look(client, usage_of({data: 11 * GB}))  # above 10 %, below the margin of 12 %: still failing, nothing new
+    assert state(client, key) is True and len(sent) == 1
+    look(client, usage_of({data: 13 * GB}))
+    assert state(client, key) is False and len(sent) == 2
+    look(client, usage_of({data: 1.5 * GB}, total=10 * GB))  # 15 % free, but under 2 GB
+    assert state(client, key) is True and len(sent) == 3
+
+
+def test_the_backups_folder_elsewhere_is_watched_too(client, sent, tmp_path):
+    from flowyard import backups, instance_settings
+
+    elsewhere = tmp_path / "backups-elsewhere"
+    elsewhere.mkdir()
+    with client.app.state.database.session() as db:
+        chosen = backups.schedule(db)
+        instance_settings.set(db, backups.SCHEDULE_KEY, __import__("json").dumps(
+            {**chosen.__dict__, "folder": str(elsewhere)}))
+        db.commit()
+    data = str(client.app.state.settings.data_dir.resolve())
+    look(client, usage_of({data: 50 * GB, str(elsewhere.resolve()): 1 * GB}))
+    assert state(client, f"disk:{data}") is False and state(client, f"disk:{elsewhere.resolve()}") is True
+    assert len(sent) == 1 and str(elsewhere.resolve()) in sent[0][1]
+
+
+def test_a_folder_that_cannot_be_read_is_skipped_and_the_rest_goes_on(client, sent):
+    look(client, usage_of({}), probe=lambda: 0.01)  # no folder answers: no crash, no message
+    assert sent == []
+
+
+def test_three_slow_probes_tell_and_three_quick_ones_recover(client, sent):
+    data = str(client.app.state.settings.data_dir.resolve())
+    roomy = usage_of({data: 50 * GB})
+    watcher = watch.Watch(client.app.state.database, client.app.state.settings, usage=roomy, probe=lambda: 2.5)
+    for count in range(3):
+        watcher.round()
+        events.flush()
+        assert (state(client, "database") is True) == (count == 2)
+    assert len(sent) == 1 and "2.5" in sent[0][1]
+    watcher.probe = lambda: 0.05
+    for count in range(3):
+        watcher.round()
+        events.flush()
+        assert state(client, "database") is (count != 2)
+    assert len(sent) == 2
+
+
+def test_a_probe_that_cannot_connect_counts_as_slow(client, sent):
+    def broken():
+        raise RuntimeError("connection refused")
+
+    data = str(client.app.state.settings.data_dir.resolve())
+    watcher = watch.Watch(client.app.state.database, client.app.state.settings, usage=usage_of({data: 50 * GB}),
+                          probe=broken)
+    for _ in range(3):
+        watcher.round()
+    events.flush()
+    assert state(client, "database") is True and "connection refused" in sent[0][1]
+
+
+def test_nothing_is_looked_at_while_the_database_moves(client, sent):
+    data = str(client.app.state.settings.data_dir.resolve())
+    maintenance.begin(maintenance.MOVING)
+    try:
+        look(client, usage_of({data: 1 * GB}), probe=lambda: 9.0)
+    finally:
+        maintenance.end()
+    assert sent == [] and state(client, f"disk:{data}") is None
+
+
+def test_the_two_events_have_their_texts_and_variables():
+    assert [name for name, _meaning, _example in events.EVENTS["disk"].variables] == ["folder", "free", "size", "time"]
+    assert [name for name, _meaning, _example in events.EVENTS["database"].variables] == ["seconds", "error", "time"]
+    assert watch.DEFAULTS == {"disk_percent": 10.0, "disk_gb": 2.0, "db_seconds": 2.0, "db_probes": 3}
+
+
+def test_the_probe_runs_first_and_counts_when_the_database_cannot_be_read(client, sent):
+    """Review of plans 55-59, Important 4: a full pool or a database that cannot be reached fails the watch's own
+    reading of its limits too; the probe runs before it, with the limits it read last, so the trouble is told."""
+    real = client.app.state.database
+
+    class Unreadable:  # the watch's sessions fail, as with a full pool; the events' sender has its own database
+        engine = real.engine
+
+        @staticmethod
+        def session():
+            raise RuntimeError("QueuePool limit reached")
+
+    def refused():
+        raise RuntimeError("connection refused")
+
+    watcher = watch.Watch(Unreadable(), client.app.state.settings, usage=usage_of({}), probe=refused)
+    for _ in range(3):
+        watcher.round()
+    events.flush()
+    assert state(client, "database") is True and "connection refused" in sent[0][1]

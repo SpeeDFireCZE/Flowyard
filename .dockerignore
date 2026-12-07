@@ -1,0 +1,13 @@
+# What the image never needs (docker build sends the rest as its context).
+.git
+.venv
+**/node_modules
+**/__pycache__
+flowyard/static/editor
+tests
+spike
+docs
+data
+.superpowers
+.env
+*.db

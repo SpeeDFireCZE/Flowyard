@@ -1,0 +1,196 @@
+{
+  "about": "A manual start into Set, an IF with both branches: the true one runs, the false one is skipped; steps[] reaches an earlier step.",
+  "definition": {
+    "engine_version": 1,
+    "nodes": [
+      {
+        "id": "m",
+        "name": "Start",
+        "type": "manualTrigger",
+        "type_version": 1,
+        "position": [
+          0,
+          0
+        ],
+        "params": {},
+        "credentials": {},
+        "settings": {}
+      },
+      {
+        "id": "s",
+        "name": "Set",
+        "type": "set",
+        "type_version": 1,
+        "position": [
+          200,
+          0
+        ],
+        "params": {
+          "fields": [
+            {
+              "name": "n",
+              "value": "{{ 5 }}"
+            },
+            {
+              "name": "who",
+              "value": "Ada"
+            }
+          ]
+        },
+        "credentials": {},
+        "settings": {}
+      },
+      {
+        "id": "i",
+        "name": "IF",
+        "type": "if",
+        "type_version": 1,
+        "position": [
+          400,
+          0
+        ],
+        "params": {
+          "conditions": [
+            {
+              "left": "{{ json.n }}",
+              "operator": "greater",
+              "right": "3"
+            }
+          ]
+        },
+        "credentials": {},
+        "settings": {}
+      },
+      {
+        "id": "b",
+        "name": "Big",
+        "type": "set",
+        "type_version": 1,
+        "position": [
+          600,
+          0
+        ],
+        "params": {
+          "fields": [
+            {
+              "name": "size",
+              "value": "big"
+            },
+            {
+              "name": "from_set",
+              "value": "{{ steps['Set'][0].n }}"
+            }
+          ]
+        },
+        "credentials": {},
+        "settings": {}
+      },
+      {
+        "id": "l",
+        "name": "Small",
+        "type": "set",
+        "type_version": 1,
+        "position": [
+          600,
+          200
+        ],
+        "params": {
+          "fields": [
+            {
+              "name": "size",
+              "value": "small"
+            }
+          ]
+        },
+        "credentials": {},
+        "settings": {}
+      }
+    ],
+    "edges": [
+      {
+        "from": "m",
+        "output": "main",
+        "to": "s",
+        "input": "main"
+      },
+      {
+        "from": "s",
+        "output": "main",
+        "to": "i",
+        "input": "main"
+      },
+      {
+        "from": "i",
+        "output": "true",
+        "to": "b",
+        "input": "main"
+      },
+      {
+        "from": "i",
+        "output": "false",
+        "to": "l",
+        "input": "main"
+      }
+    ],
+    "settings": {}
+  },
+  "start": "m",
+  "first_items": [
+    {
+      "json": {}
+    }
+  ],
+  "status": "success",
+  "steps": {
+    "Start": {
+      "status": "success",
+      "outputs": {
+        "main": [
+          {}
+        ]
+      }
+    },
+    "Set": {
+      "status": "success",
+      "outputs": {
+        "main": [
+          {
+            "n": 5,
+            "who": "Ada"
+          }
+        ]
+      }
+    },
+    "IF": {
+      "status": "success",
+      "outputs": {
+        "true": [
+          {
+            "n": 5,
+            "who": "Ada"
+          }
+        ],
+        "false": []
+      }
+    },
+    "Big": {
+      "status": "success",
+      "outputs": {
+        "main": [
+          {
+            "n": 5,
+            "who": "Ada",
+            "size": "big",
+            "from_set": 5
+          }
+        ]
+      }
+    },
+    "Small": {
+      "status": "skipped",
+      "outputs": {
+        "main": []
+      }
+    }
+  }
+}

@@ -1,0 +1,93 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- What Settings → API and My account share about API keys:
+      - new_key_card: a key made just before (web/secrets.py NewKey), shown this once with Copy
+        (app.js puts it on the clipboard) and the sentence that it is not shown again. app.js puts
+        the focus on its heading (tabindex -1), which a screen reader reads with that sentence. The
+        card is data-secret: app.js takes the key out of the page when the page is left, so the way
+        back does not show it. A key that is gone (shown already, expired) leaves only a note;
+      - revoke_dialog: the question before a key is revoked, for good (`return_to`: the row whose
+        menu opened it through the address, see dialog in _macros.html);
+      - key_rights: what a key reads (design of the key selection, K1, K5): everything, or only the
+        ticked areas and, when any is ticked, only the ticked projects (all their workflows, later
+        ones too) and workflows. `modes` and `areas` are (value, title, description) as the cards
+        show them, `values` has mode, scopes, projects and workflows, `selectable` what the key may
+        be limited to (key_selection.selectable). A filter above the list (app.js, data-filter-list)
+        narrows it while one types; without JavaScript the whole list stands. The areas and the
+        list show only with "Only selected" (elements.css).
+    Use: {% from "_api_keys.html" import new_key_card, revoke_dialog, key_rights %} -#}
+{%- from "_icons.html" import icon -%}
+{%- from "_macros.html" import check_cards, dialog, radio_cards -%}
+{%- from "_list_parts.html" import cancel -%}
+
+{%- macro new_key_card(new_key) -%}
+{%- if new_key and new_key.token %}
+<section class="card secret-card" id="new-key-card" data-secret aria-labelledby="new-key-card-title">
+  <div class="card-head"><h2 id="new-key-card-title" tabindex="-1" aria-describedby="new-key-warning">{{ _("New key “{name}”", name=new_key.name) }}</h2></div>
+  <p class="secret-warning" id="new-key-warning">{{ icon("alert", 18) }}<span>{{ _("Save it now, you won't see it again.") }}</span></p>
+  <div class="secret-row">
+    <label class="sr-only" for="new-key-value">{{ _("The new key") }}</label>
+    <input type="text" id="new-key-value" class="secret-value" value="{{ new_key.token }}" readonly autocomplete="off" spellcheck="false">
+    <button type="button" class="btn" data-copy="new-key-value" data-copied="{{ _('Copied') }}" data-copy-failed="{{ _('Selected: copy it with Ctrl+C.') }}">{{ _("Copy") }}</button>
+  </div>
+  <p class="hint" role="status" data-copy-status></p>
+</section>
+{%- elif new_key %}
+<p class="notice" role="status">{{ icon("info", 18) }}<span>{{ _("The new key can't be shown again. If you didn't save it, revoke it and create a new one.") }}</span></p>
+{%- endif %}
+{%- endmacro %}
+
+{%- macro revoke_dialog(id, name, action, csrf_token, return_to=None) -%}
+{% call dialog(id, _("Revoke the key “{name}”?", name=slot), name=name, return_to=return_to,
+               text=_("Whatever uses it stops working at once. Its usage log keeps its name. This cannot be undone.")) %}
+  <form method="post" action="{{ action }}" class="dialog-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn danger">{{ _("Revoke key") }}</button></div>
+  </form>
+{% endcall %}
+{%- endmacro %}
+
+{%- macro key_selection(selectable, chosen_projects, chosen_workflows, suffix, problems, values_hidden=0) -%}
+{%- set id = "selection" ~ suffix %}
+{%- set by_field = problems_by_field(problems) %}
+{%- set messages = by_field.get("projects" ~ suffix, []) + by_field.get("workflows" ~ suffix, []) %}
+<fieldset class="key-selection" id="field-projects{{ suffix }}" tabindex="-1"{% if messages %} aria-describedby="{{ id }}-error"{% endif %}>
+  <legend>{{ _("Projects and workflows") }}</legend>
+  <p class="hint">{{ _("Nothing ticked: every project the key may read. A ticked project is all its workflows, later ones too.") }}</p>
+  {%- if values_hidden %}
+  <p class="notice" role="note">{{ icon("info", 18) }}<span>{{ _n("It also reads {count} choice not shown here (in the trash, or out of your reach); it stays.", values_hidden) }}</span></p>
+  {%- endif %}
+  {%- if messages %}
+  <div class="field-error" id="{{ id }}-error">{{ icon("alert", 16) }}<div>{% for problem in messages %}<p id="field-{{ problem.field }}-error">{{ problem_text(problem.message, problem.values) }}</p>{% endfor %}</div></div>
+  {%- endif %}
+  {%- if selectable %}
+  <label class="sr-only" for="{{ id }}-filter">{{ _("Filter the projects and workflows") }}</label>
+  <input type="search" id="{{ id }}-filter" class="selection-filter js-only" data-filter-list="field-workflows{{ suffix }}" data-filter-status="{{ id }}-status" data-filter-says="{{ _('{count} shown#items of a filtered list') }}" placeholder="{{ _('Filter') }}" autocomplete="off">
+  <p class="sr-only" id="{{ id }}-status" role="status"></p>
+  <ul class="selection-list" id="field-workflows{{ suffix }}" tabindex="-1">
+    {%- for project in selectable %}
+    <li class="selection-project" data-filter-text="{{ project.label|lower }}">
+      <label class="check-line"><input type="checkbox" name="projects" value="{{ project.id }}"{% if project.id in chosen_projects %} checked{% endif %}> <span>{{ project.label }}</span></label>
+      {%- if project.workflows %}
+      <ul class="selection-workflows">
+        {%- for workflow in project.workflows %}
+        <li data-filter-text="{{ workflow.name|lower }}"><label class="check-line"><input type="checkbox" name="workflows" value="{{ workflow.id }}"{% if workflow.id in chosen_workflows %} checked{% endif %}> <span>{{ workflow.name }}</span></label></li>
+        {%- endfor %}
+      </ul>
+      {%- endif %}
+    </li>
+    {%- endfor %}
+  </ul>
+  {%- else %}
+  <p class="card-text muted">{{ _("There is no project to choose yet.") }}</p>
+  {%- endif %}
+</fieldset>
+{%- endmacro %}
+
+{%- macro key_rights(modes, areas, values, suffix, selectable, problems) -%}
+{{- radio_cards("mode", _("What the key reads"), modes, values.mode or "all", problems=problems, key="mode" ~ suffix) }}
+<div class="key-scopes">
+  {{- check_cards("scopes", _("Areas"), areas, values.scopes or [], problems=problems, key="scopes" ~ suffix,
+                  hint=_("Only with “Only selected”.")) }}
+  {{- key_selection(selectable, values.projects or [], values.workflows or [], suffix, problems, values.hidden or 0) }}
+</div>
+{%- endmacro %}

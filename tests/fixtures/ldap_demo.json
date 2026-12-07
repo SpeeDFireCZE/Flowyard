@@ -1,0 +1,14 @@
+{
+  "_comment": "The demo directory of Flowyard (FLOWYARD_LDAP_DEMO_FILE): made-up people for trying sign-in through LDAP without a server. Not for real use: the passwords are in this file.",
+  "people": [
+    {"username": "lena", "dn": "uid=lena,ou=people,dc=demo,dc=flowyard", "password": "lena-demo-password",
+     "email": "lena@demo.flowyard", "name": "Lena Demo",
+     "groups": ["cn=ops,ou=groups,dc=demo,dc=flowyard", "cn=staff,ou=groups,dc=demo,dc=flowyard"]},
+    {"username": "omar", "dn": "uid=omar,ou=people,dc=demo,dc=flowyard", "password": "omar-demo-password",
+     "email": "omar@demo.flowyard", "name": "Omar Demo",
+     "groups": ["cn=staff,ou=groups,dc=demo,dc=flowyard"]},
+    {"username": "ada", "dn": "uid=ada,ou=people,dc=demo,dc=flowyard", "password": "ada-demo-password",
+     "email": "ada@demo.flowyard", "name": "Ada Demo",
+     "groups": ["cn=admins,ou=groups,dc=demo,dc=flowyard", "cn=staff,ou=groups,dc=demo,dc=flowyard"]}
+  ]
+}

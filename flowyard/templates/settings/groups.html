@@ -1,0 +1,125 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- Settings → Groups (web/settings/groups.py): a card for each group with its name, description,
+    number of members and whether its members may have API keys of their own, and its dialogs:
+    Members (add through a choice of the users, remove; drawn only for the group the address names,
+    ?group=<id>, so the page does not carry every account in every group), Edit and Delete. New group
+    opens its dialog. Each dialog is also an address (#group-<id>-<action>), so it works without
+    JavaScript. -#}
+{%- from "_macros.html" import check_cards, dialog, dialog_button, field, select_field, textarea_field %}
+{%- from "_list_parts.html" import cancel %}
+{%- macro group_fields(values, suffix) -%}
+{{- field("name", _("Name#of a group"), value=values.name, problems=problems, key="name" ~ suffix, required=true,
+          maxlength=max_group_name, autocomplete="off") }}
+{{- textarea_field("description", _("Description"), value=values.description, problems=problems,
+                   key="description" ~ suffix, maxlength=max_group_description, rows=3,
+                   hint=_("Optional. It stands under the name on the group's card.")) }}
+{{- check_cards("may_have_api_keys", _("API keys"), [("1", _("May have API keys of their own"),
+                _("Its members may create API keys in My account."))], ["1"] if values.may_have_api_keys else [],
+                problems=problems, label_hidden=true, key="may_have_api_keys" ~ suffix) }}
+{%- endmacro %}
+<section class="card" id="groups">
+  <div class="card-head">
+    <div class="card-title"><h2>{{ _("Groups") }}</h2><span class="card-note">{{ _n("{count} group", groups|length) }}</span></div>
+    {%- if groups %}
+    {{ dialog_button("new-group", _("New group"), "btn primary", "plus") }}
+    {%- endif %}
+  </div>
+  {%- if groups %}
+  <p class="card-text">{{ _("A group adds several people to a project at once and can allow them API keys of their own.") }}</p>
+  <div class="group-grid">
+    {%- for card in groups %}
+    {%- set group = card.group %}
+    <section class="group-card" id="group-{{ group.id }}" aria-labelledby="group-{{ group.id }}-name">
+      <h3 id="group-{{ group.id }}-name">{{ group.name }}</h3>
+      {%- if group.description %}
+      <p class="group-description">{{ group.description }}</p>
+      {%- endif %}
+      <p class="group-meta">
+        <span>{{ _n("{count} member", group.member_count) }}</span>
+        {%- if group.may_have_api_keys %}
+        <span class="badge badge-info"><span class="badge-dot" aria-hidden="true"></span>{{ _("May have API keys of their own") }}</span>
+        {%- endif %}
+      </p>
+      <div class="group-actions">
+        <a class="btn small" href="{{ card.members_address }}">{{ _("Members…") }}</a>
+        {{ dialog_button("group-" ~ group.id ~ "-edit", _("Edit…"), "btn small") }}
+        {{ dialog_button("group-" ~ group.id ~ "-delete", _("Delete…"), "btn small") }}
+      </div>
+    </section>
+    {%- endfor %}
+  </div>
+  {%- else %}
+  <div class="empty-state">
+    <p class="empty-title">{{ _("There is no group yet.") }}</p>
+    <p class="empty-text">{{ _("A group adds several people to a project at once and can allow them API keys of their own.") }}</p>
+    <div class="empty-actions">{{ dialog_button("new-group", _("New group"), "btn primary empty-action", "plus") }}</div>
+  </div>
+  {%- endif %}
+</section>
+
+{%- for card in groups %}
+{%- set group = card.group %}
+{%- set key = "group-" ~ group.id %}
+{%- if card.members is defined %}
+{% call dialog(key ~ "-members", _("Members of “{name}”", name=slot), name=group.name, size="wide",
+               open=open_form == key ~ "-members") %}
+  {%- if card.members %}
+  <ul class="member-list" aria-label="{{ _('Members') }}">
+    {%- for member in card.members %}
+    <li class="member-row">
+      <span class="member-text"><span class="member-name">{{ member.name }}</span><span class="cell-sub">{{ member.email }}</span></span>
+      {#- a group admin adds and removes people in the group (plan 28d; the owner, 3. 12.) #}
+      <form method="post" action="/settings/groups/{{ group.id }}/members/{{ member.id }}/admin">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="on" value="{{ '0' if member.group_admin else '1' }}">
+        <button type="submit" class="btn small" data-group-admin="{{ member.id }}" aria-pressed="{{ 'true' if member.group_admin else 'false' }}">
+          {{- _("Group admin") if member.group_admin else _("Make group admin") }}</button>
+      </form>
+      <form method="post" action="/settings/groups/{{ group.id }}/members/{{ member.id }}/remove">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="btn small" aria-label="{{ _('Remove {name} from the group', name=member.name) }}">{{ _("Remove") }}</button>
+      </form>
+    </li>
+    {%- endfor %}
+  </ul>
+  {%- else %}
+  <p class="dialog-note">{{ _("Nobody is in this group yet.") }}</p>
+  {%- endif %}
+  {%- if card.candidates %}
+  <form method="post" action="/settings/groups/{{ group.id }}/members" class="member-add">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- select_field("user_id", _("Add a user"), card.candidates, problems=problems, key="user_id-" ~ group.id) }}
+    <button type="submit" class="btn">{{ _("Add member") }}</button>
+  </form>
+  {%- else %}
+  <p class="dialog-note">{{ _("Everybody is in this group already.") }}</p>
+  {%- endif %}
+  <div class="dialog-foot">{{ cancel(_("Close")) }}</div>
+{% endcall %}
+{%- endif %}
+{%- set editing = open_form == key ~ "-edit" %}
+{% call dialog(key ~ "-edit", _("Edit the group “{name}”", name=slot), name=group.name, open=editing,
+               closedby="closerequest") %}
+  <form method="post" action="/settings/groups/{{ group.id }}" class="dialog-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- group_fields(form if editing else group, "-" ~ group.id) }}
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn primary">{{ _("Save group") }}</button></div>
+  </form>
+{% endcall %}
+{% call dialog(key ~ "-delete", _("Delete the group “{name}”?", name=slot), name=group.name,
+               text=_("Its members lose what the group gave them in projects; the people stay. This cannot be undone.")) %}
+  <form method="post" action="/settings/groups/{{ group.id }}/delete" class="dialog-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn danger">{{ _("Delete group") }}</button></div>
+  </form>
+{% endcall %}
+{%- endfor %}
+
+{% call dialog("new-group", _("New group"), open=open_form == "new-group", closedby="closerequest",
+               text=_("Add its members once it exists.")) %}
+  <form method="post" action="/settings/groups" class="dialog-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- group_fields(form, "") }}
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn primary">{{ _("Create group") }}</button></div>
+  </form>
+{% endcall %}

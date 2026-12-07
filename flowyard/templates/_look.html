@@ -1,0 +1,19 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- An account's own look beyond the theme (the owner, 7. 12.), for base.html and editor.html.
+    look_attributes: the page's background, lively where one arrives (the sign-in, the overview: `lively`), calm
+    where one works, or as the account chose (glass.css); and its motion when the account chose it.
+    look_sheets: motion.css and still.css with the media of the account's motion, as the system asks (default), on
+    (motion.css for every page, still.css never) or off (still.css for every page, motion.css never). -#}
+{%- macro look_attributes(viewer, lively=false) -%}
+{%- set backdrop = (viewer.backdrop if viewer else none) or ("lively" if lively or not viewer else "calm") -%}
+{{ " " }}data-backdrop="{{ backdrop }}"{% if viewer and viewer.motion %} data-motion="{{ viewer.motion }}"{% endif %}
+{%- endmacro -%}
+{%- macro look_sheets(viewer) -%}
+{%- set motion = viewer.motion if viewer else none -%}
+{%- if motion != "off" %}
+  <link rel="stylesheet" href="{{ asset('/static/css/motion.css') }}"{% if motion != "on" %} media="(prefers-reduced-motion: no-preference)"{% endif %}>
+{%- endif %}
+{%- if motion != "on" %}
+  <link rel="stylesheet" href="{{ asset('/static/css/still.css') }}"{% if motion != "off" %} media="(prefers-reduced-motion: reduce)"{% endif %}>
+{%- endif %}
+{%- endmacro -%}

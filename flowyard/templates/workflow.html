@@ -1,0 +1,202 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- The page of one workflow (web/workflows.py): its name, its project and the versions in UAT
+    and production; the card Details (name, description, tags as text separated by commas, with
+    its own save), the card Versions, and an empty canvas until the editor comes (stage 3). Its
+    actions: duplicate (a form; the answer is the copy's page), move to another project and
+    delete, each a dialog (#move, #delete: without JavaScript a card under the heading). The
+    actions and the form of the details are an editor's (may_edit, R4): a viewer and a runner of
+    the project read the details instead. -#}
+{%- extends "base.html" %}
+{%- from "_icons.html" import icon %}
+{%- from "_macros.html" import field, textarea_field, dialog_button, select_field, dialog, toast, radio_cards %}
+{%- from "_list_parts.html" import cancel %}
+{%- from "_list_parts.html" import env_pills, move_workflow, delete_workflow %}
+{% block title %}{{ workflow.name }}{% endblock %}
+{% block scripts %}
+{%- if editor_built %}
+{%- for sheet in editor_built.css %}
+<link rel="stylesheet" href="/static/editor/{{ sheet }}">
+{%- endfor %}
+<script type="module" src="/static/editor/{{ editor_built.js }}"></script>
+{%- endif %}
+{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div class="page-identity">
+    <span class="tile tile-large {{ workflow.project.color|color_class }}" aria-hidden="true">{{ icon("workflow", 22) }}</span>
+    <div>
+      <h1 class="workflow-title">{{ workflow.name }}</h1>
+      <p class="subtitle workflow-where">
+        {%- if project_visible %}
+        <a class="project-chip" href="/projects/{{ workflow.project_id }}"><span class="swatch {{ workflow.project.color|color_class }}" aria-hidden="true"></span>{{ project_label }}</a>
+        {%- else %}
+        <span class="project-chip"><span class="swatch {{ workflow.project.color|color_class }}" aria-hidden="true"></span>{{ project_label }}</span>
+        {%- endif %}
+        {{ env_pills(uat, production, workflow.uat_active, workflow.production_active) }}
+      </p>
+    </div>
+  </div>
+  <div class="page-actions">
+    {#- Run, Runs and Insights in the head (the owner, 28. 11.; plan 17, Task 4): Runs opens the
+        editor's tab Runs, Insights the insights of this workflow. #}
+    {%- if runs.may_run %}
+    {#- Run starts UAT or production (plan 28; the owner, 30. 11.): a menu when both can run, else a button for the
+        one that can (UAT when none can: its refusal says why). A Webhook start in UAT listens in the editor
+        (plan 19); in production its address starts it. #}
+    {%- set listen = run_choices.listen %}
+    {%- set choices = (["uat"] if run_choices.uat or listen else []) + (["production"] if run_choices.production else []) %}
+    {%- if choices|length == 2 %}
+    <details class="run-menu" data-run-menu>
+      <summary class="btn primary">{{ icon("play", 16) }}{{ _("Run") }}{{ icon("chevron-down", 14) }}</summary>
+      <form method="post" action="/workflows/{{ workflow.id }}/runs" class="run-menu-list">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        {%- if listen %}
+        <a href="/workflows/{{ workflow.id }}/editor?listen={{ listen|urlencode }}">{{ _("UAT") }} <span class="run-menu-version">v{{ uat }}</span></a>
+        {%- else %}
+        <button type="submit" name="environment" value="uat">{{ _("UAT") }} <span class="run-menu-version">v{{ uat }}</span></button>
+        {%- endif %}
+        <button type="submit" name="environment" value="production">{{ _("Production") }} <span class="run-menu-version">v{{ production }}</span></button>
+      </form>
+    </details>
+    {%- elif listen %}
+    <a class="btn primary" href="/workflows/{{ workflow.id }}/editor?listen={{ listen|urlencode }}">{{ icon("play", 16) }}{{ _("Run in UAT") }}</a>
+    {%- elif choices == ["production"] %}
+    <form method="post" action="/workflows/{{ workflow.id }}/runs" class="run-start">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="environment" value="production">
+      <button type="submit" class="btn primary">{{ icon("play", 16) }}{{ _("Run in production") }}</button>
+    </form>
+    {%- elif run_choices.uat or not run_choices.by_address %}
+    <form method="post" action="/workflows/{{ workflow.id }}/runs" class="run-start">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="environment" value="uat">
+      <button type="submit" class="btn primary" title="{{ _('Run starts the version in UAT; the editor runs what you see in it.') }}">{{ icon("play", 16) }}{{ _("Run in UAT") }}</button>
+    </form>
+    {%- endif %}
+    {%- if run_choices.by_address %}
+    <span class="run-by-address">{{ _("Runs when its production address is called.") }}</span>
+    {%- endif %}
+    {%- endif %}
+    {#- Runs open in a window on the page (plan 28b; the owner, 30. 11.); without JavaScript the list below. #}
+    <button type="button" class="btn" data-dialog="runs-window" aria-haspopup="dialog">{{ _("Runs") }}</button>
+    <noscript><a class="btn" href="#runs">{{ _("Runs") }}</a></noscript>
+    <a class="btn" href="/insights?workflow={{ workflow.id }}">{{ _("Insights") }}</a>
+    {{ dialog_button("permissions", _("Permissions")) }}
+    {{ dialog_button("export", _("Export…")) }}
+    {%- if may_copy %}
+    <form method="post" action="/workflows/{{ workflow.id }}/duplicate">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="btn">{{ _("Duplicate") }}</button>
+    </form>
+    {%- endif %}
+    {%- if may_manage %}
+    {{ dialog_button("move", _("Move to project…")) }}
+    {{ dialog_button("delete", _("Delete…")) }}
+    {%- endif %}
+  </div>
+</div>
+{% include "_problems.html" %}
+{#- Export (plan 58): a file to move the workflow to another instance, never with credentials or internal data. #}
+{%- call dialog("export", _("Export the workflow"), closedby="any") %}
+  <form method="get" action="/workflows/{{ workflow.id }}/export" class="dialog-form">
+    {{- radio_cards("structure_only", _("What goes into the file"), [
+          ("1", _("Only the structure"), _("The steps, their connections and how they run; every field empty.")),
+          ("0", _("With the steps' settings"), _("The fields too, without credentials, addresses (URLs, e-mails, hosts), people and secrets Flowyard recognises. A secret typed into code or a text may stay: keep secrets in credentials."))],
+        "1", label_hidden=true, key="export-what") }}
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn primary">{{ _("Download") }}</button></div>
+  </form>
+{%- endcall %}
+{%- if runs.may_run %}
+{#- Run answers here (plan 28b; the owner, 30. 11.): app.js starts the run through the API and follows it in this
+    window; without JavaScript the form opens the run's page as before. The words wait in data- attributes. #}
+{%- call dialog("run-result", _("Run"), closedby="closerequest") %}
+<div class="run-result" data-text-running="{{ _('Running…') }}" data-text-queued="{{ _('Waiting for a worker…') }}"
+     data-text-success="{{ _('The run succeeded ({duration}).', duration='{duration}') }}"
+     data-text-error="{{ _('The run failed at {step}: {message}', step='{step}', message='{message}') }}"
+     data-text-failed="{{ _('The run failed: {message}', message='{message}') }}" data-text-canceled="{{ _('The run was cancelled.') }}"
+     data-text-refused="{{ _('The run could not start: {message}', message='{message}') }}"
+     data-text-refused-plain="{{ _('The run could not start.') }}" data-text-failed-plain="{{ _('The run failed.') }}"
+     data-text-lost="{{ _('The run can no longer be followed here: open it to see how it went.') }}">
+  <p class="run-result-text" data-run-result-text role="status"></p>
+  <div class="dialog-foot">{{ cancel(_("Close")) }}<a class="btn" data-run-result-link hidden>{{ _("Open the run") }}</a></div>
+</div>
+{%- endcall %}
+<template data-run-toast="success">{{ toast("", "success") }}</template>
+<template data-run-toast="error">{{ toast("", "error") }}</template>
+{%- endif %}
+{#- Runs: the editor's tab Runs framed here (plan 28c; the owner, 3. 12.): the list, the run's flow, its steps' data.
+    app.js gives the frame its address each time the window opens, so the page never loads it before. #}
+{%- call dialog("runs-window", _("Runs"), size="wide") %}
+<iframe class="runs-frame" title="{{ _('Runs') }}" data-src="/workflows/{{ workflow.id }}/editor?runs=1&amp;embed=1"></iframe>
+<div class="dialog-foot">{{ cancel(_("Close")) }}<a class="btn" href="/workflows/{{ workflow.id }}/editor?runs=1">{{ _("Open in the editor") }}</a></div>
+{%- endcall %}
+{% include "_workflow_members.html" %}
+{%- if may_manage %}
+{{ move_workflow("move", "/workflows/" ~ workflow.id ~ "/move", workflow.name, move_options, workflow.project_id|string, csrf_token) }}
+{{ delete_workflow("delete", "/workflows/" ~ workflow.id ~ "/delete", workflow.name, csrf_token) }}
+{%- endif %}
+<div class="card-grid workflow-cards">
+  <section class="card" aria-labelledby="details-title">
+    <div class="card-head"><h2 id="details-title">{{ _("Details") }}</h2></div>
+    {%- if may_edit %}
+    <form method="post" action="/workflows/{{ workflow.id }}" class="form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {{- field("name", _("Name#of a project or workflow"), value=form.name, problems=problems, required=true, maxlength=200, autocomplete="off") }}
+      {{- textarea_field("description", _("Description"), value=form.description, problems=problems, maxlength=max_description, rows=3) }}
+      {{- field("tags", _("Tags"), value=form.tags, problems=problems, autocomplete="off",
+                hint=_("Separate the tags with commas, for example: invoices, chat.")) }}
+      {{- field("time_saved_minutes", _("Minutes a run saves"), type="number", value=form.time_saved_minutes,
+                problems=problems, min=0, max=1440, inputmode="numeric",
+                hint=_("What a successful production run saves somebody; insights add it up.")) }}
+      <div class="form-actions"><button type="submit" class="btn primary">{{ _("Save details") }}</button></div>
+    </form>
+    {%- else %}
+    <dl class="facts facts-text">
+      <div><dt>{{ _("Description") }}</dt><dd{% if not workflow.description %} class="muted"{% endif %}>{{ workflow.description or _("No description") }}</dd></div>
+      <div><dt>{{ _("Tags") }}</dt><dd{% if not form.tags %} class="muted"{% endif %}>{{ form.tags or _("No tags") }}</dd></div>
+      <div><dt>{{ _("Minutes a run saves") }}</dt><dd>{{ time_saved }}</dd></div>
+    </dl>
+    <p class="hint facts-note">{{ _("The editors and owners of its project change it.") }}</p>
+    {%- endif %}
+  </section>
+  <section class="card" aria-labelledby="versions-title">
+    <div class="card-head"><h2 id="versions-title">{{ _("Versions") }}</h2></div>
+    <dl class="facts">
+      <div><dt>{{ _("UAT") }}</dt><dd>{{ (_("Version {number}", number=uat) if workflow.uat_active else _("Version {number}, off", number=uat)) if uat else _("Not deployed") }}</dd></div>
+      <div><dt>{{ _("Production") }}</dt><dd>{{ (_("Version {number}", number=production) if workflow.production_active else _("Version {number}, off", number=production)) if production else _("Not deployed") }}</dd></div>
+      <div><dt>{{ _("Created") }}</dt><dd>{{ created }}</dd></div>
+      <div><dt>{{ _("Updated") }}</dt><dd>{{ updated }}</dd></div>
+    </dl>
+    {#- The switches (design of runs, B4): an editor and up; a webhook and a schedule run only when on. #}
+    {%- if may_edit %}
+    <form method="post" action="/workflows/{{ workflow.id }}/switches" class="form switches">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label class="check-line"><input type="checkbox" name="uat"{% if workflow.uat_active %} checked{% endif %}> <span>{{ _("UAT on") }}</span></label>
+      <label class="check-line"><input type="checkbox" name="production"{% if workflow.production_active %} checked{% endif %}{% if not production %} disabled{% endif %}> <span>{{ _("Production on") }}</span></label>
+      <p class="hint">{{ _("A webhook answers and a schedule runs only in an environment that is on; Run works either way.") }}</p>
+      <div class="form-actions"><button type="submit" class="btn">{{ _("Save switches") }}</button></div>
+    </form>
+    {%- from "_secret_key.html" import secret_key %}
+    {{ secret_key("workflow-secret-key", workflow_secret_key) }}
+    {%- endif %}
+  </section>
+</div>
+{#- The flow, read only (design of the editor, E1): the editor's app in its preview; a click on it,
+    or Open editor, opens the editor over the whole page. #}
+<section class="card canvas-card" aria-labelledby="canvas-title">
+  <div class="card-head"><h2 id="canvas-title">{{ _("Editor") }}</h2>
+    <a class="btn primary" href="/workflows/{{ workflow.id }}/editor">{{ _("Open editor") }}</a></div>
+  {%- if editor_built %}
+  <div id="editor" data-preview="true" data-workflow="{{ workflow.id }}" data-texts="/editor-texts.json"
+       data-editor="/workflows/{{ workflow.id }}/editor"></div>
+  <noscript><div class="canvas"><p class="canvas-note">{{ _("The preview needs JavaScript.") }}</p></div></noscript>
+  {%- else %}
+  <div class="canvas">
+    <span class="empty-icon" aria-hidden="true">{{ icon("workflow", 26) }}</span>
+    <p class="canvas-note">{{ _("The editor is not built on this server.") }}</p>
+  </div>
+  {%- endif %}
+</section>
+{#- The list of runs for a browser without JavaScript (Runs in the head needs the editor). #}
+<noscript class="runs-noscript">{% include "_runs.html" %}</noscript>
+{% endblock %}

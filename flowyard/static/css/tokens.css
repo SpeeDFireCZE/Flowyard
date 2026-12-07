@@ -1,0 +1,146 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Look "Aurora" (plan 50, the owner's choice of 5. 12. 2026): the design tokens. Every fixed colour of Flowyard
+   lives here; the other style sheets use the variables, and app.css draws the focus ring with --focus.
+   The opaque colours (#RRGGBB) are the plates text stands on and the fallback where glass is off (reduced
+   transparency, more contrast, no backdrop-filter); tests/test_contrast.py checks the WCAG contrast of every pair
+   on them, and of text on each glass over the brightest light of the aurora. rgba() is for what is translucent:
+   the glass, the backdrop and shadows.
+   The server picks the theme with <html data-theme>: dark is the default, light only when a signed-in user chose
+   it. Both themes define the same variables. --aurora is the lights alone, laid over --bg (glass.css): a browser
+   without color-mix() keeps the plate. The lights are as strong as the design shows them; the page's own small text
+   is --text-page, light enough over them (test_contrast). The colours of projects are any colour a user picks:
+   /project-colors.css draws them, derived from the plates below (flowyard.web.project_colors reads them here). */
+
+/* Type and radii do not change with the theme. */
+:root {
+  --font-ui: "Outfit", system-ui, sans-serif;
+  --font-code: "JetBrains Mono", ui-monospace, monospace;
+  --radius-control: 12px;
+  --radius-card: 20px;
+  --radius-dialog: 24px;
+}
+
+/* Dark (default): a deep night, teal and violet light behind dark glass. */
+:root, [data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0A0F22;
+  --canvas: #0C1128;
+  --rail: #111833;
+  --rail-raised: #232C5A;
+  --surface: #151C3A;
+  --raised: #1F2850;
+  --field: #080C20;
+  --line: #2B3560;
+  --line-strong: #6F7BAA;
+  --text: #EEF1FF;
+  --text-muted: #B9C0E0;
+  --text-page: #E6EAFB; /* the page's own small text, over the lights */
+  --primary: #3EE6C4;
+  --on-primary: #04121A;
+  --focus: #B79CFF;
+  --ok: #7DE38B;
+  --ok-bg: #183A2A;
+  --warn: #FFD166;
+  --warn-bg: #3A3220;
+  --danger: #FF8A9B;
+  --danger-bg: #3D1D2A;
+  --info: #6FB6FF;
+  --info-bg: #172C4D;
+  --uat: #B79CFF;
+  --uat-bg: #2C2552;
+  --backdrop: rgba(4, 6, 16, 0.62);
+  --shadow-float: 0 20px 60px rgba(0, 0, 0, 0.5);
+  --cat-trigger-fg: #FFD166;
+  --cat-trigger-bg: #3A3220;
+  --cat-action-fg: #6FB6FF;
+  --cat-action-bg: #172C4D;
+  --cat-logic-fg: #B79CFF;
+  --cat-logic-bg: #2C2552;
+  --cat-data-fg: #3EE6C4;
+  --cat-data-bg: #113A3A;
+  /* the glass and the lights behind it */
+  --glass-panel: rgba(12, 18, 42, 0.64);
+  --glass-card: rgba(12, 18, 42, 0.56);
+  --glass-float: rgba(16, 22, 58, 0.8);
+  --glass-control: rgba(160, 190, 255, 0.1);
+  --glass-edge: rgba(160, 190, 255, 0.22);
+  --glass-blur: blur(22px) saturate(140%);
+  --glass-shine: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  /* two neighbouring lights, blue and violet (the owner, 7. 12.: four colliding colours were too loud): never the
+     colour of an action (teal, --primary) nor one near an error's (magenta); lively where one arrives (the sign-in,
+     the overview), calm where one works (--aurora-calm, glass.css), or as the account chose */
+  --aurora-1: #3D5BFF;
+  --aurora-2: #7C5CFF;
+  --aurora: radial-gradient(60vmax 55vmax at 0% 95%, color-mix(in srgb, var(--aurora-1) 42%, transparent), transparent 70%),
+    radial-gradient(65vmax 55vmax at 85% -10%, color-mix(in srgb, var(--aurora-2) 50%, transparent), transparent 70%);
+  --aurora-calm: radial-gradient(60vmax 55vmax at 0% 95%, color-mix(in srgb, var(--aurora-1) 14%, transparent), transparent 70%),
+    radial-gradient(65vmax 55vmax at 85% -10%, color-mix(in srgb, var(--aurora-2) 20%, transparent), transparent 70%);
+  --primary-glow: 0 0 26px rgba(62, 230, 196, 0.45);
+  --nav-current: rgba(124, 92, 255, 0.26);
+  --nav-current-glow: inset 0 0 0 1px rgba(183, 156, 255, 0.45), 0 0 22px rgba(124, 92, 255, 0.35);
+  --glow-trigger: 0 14px 34px -8px rgba(255, 209, 102, 0.45);
+  --glow-action: 0 14px 34px -8px rgba(111, 182, 255, 0.45);
+  --glow-logic: 0 14px 34px -8px rgba(183, 156, 255, 0.45);
+  --glow-data: 0 14px 34px -8px rgba(62, 230, 196, 0.45);
+}
+
+/* Light: a pale dawn, milky glass. The primary button is the night's ink (teal on white would not carry white
+   text), its glow violet. */
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #EEF3FF;
+  --canvas: #F2F5FF;
+  --rail: #F6F8FF;
+  --rail-raised: #FFFFFF;
+  --surface: #FFFFFF;
+  --raised: #E8EDFB;
+  --field: #FFFFFF;
+  --line: #D9DEF0;
+  --line-strong: #7C84A6;
+  --text: #0E1430;
+  --text-muted: #3D4568;
+  --text-page: #2B3354;
+  --primary: #0E1430;
+  --on-primary: #FFFFFF;
+  --focus: #5B3FD6;
+  --ok: #0A7553;
+  --ok-bg: #DDF5EC;
+  --warn: #8A5F00;
+  --warn-bg: #FBEFD2;
+  --danger: #B4283C;
+  --danger-bg: #FCE4E8;
+  --info: #1F5FBF;
+  --info-bg: #E1ECFF;
+  --uat: #6B3FC2;
+  --uat-bg: #ECE4FF;
+  --backdrop: rgba(14, 20, 48, 0.28);
+  --shadow-float: 0 20px 60px rgba(70, 60, 160, 0.18);
+  --cat-trigger-fg: #8A5F00;
+  --cat-trigger-bg: #FBEFD2;
+  --cat-action-fg: #1F5FBF;
+  --cat-action-bg: #E1ECFF;
+  --cat-logic-fg: #6B3FC2;
+  --cat-logic-bg: #EEE6FF;
+  --cat-data-fg: #127A5C;
+  --cat-data-bg: #DDF4EC;
+  --glass-panel: rgba(255, 255, 255, 0.64);
+  --glass-card: rgba(255, 255, 255, 0.62);
+  --glass-float: rgba(255, 255, 255, 0.82);
+  --glass-control: rgba(255, 255, 255, 0.72);
+  --glass-edge: rgba(255, 255, 255, 0.9);
+  --glass-blur: blur(22px) saturate(150%);
+  --glass-shine: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --aurora-1: #A8B4FF;
+  --aurora-2: #B8A6FF;
+  --aurora: radial-gradient(60vmax 55vmax at 0% 95%, color-mix(in srgb, var(--aurora-1) 50%, transparent), transparent 70%),
+    radial-gradient(65vmax 55vmax at 85% -10%, color-mix(in srgb, var(--aurora-2) 40%, transparent), transparent 70%);
+  --aurora-calm: radial-gradient(60vmax 55vmax at 0% 95%, color-mix(in srgb, var(--aurora-1) 22%, transparent), transparent 70%),
+    radial-gradient(65vmax 55vmax at 85% -10%, color-mix(in srgb, var(--aurora-2) 18%, transparent), transparent 70%);
+  --primary-glow: 0 10px 26px -6px rgba(91, 63, 214, 0.5);
+  --nav-current: rgba(124, 92, 255, 0.16);
+  --nav-current-glow: inset 0 0 0 1px rgba(91, 63, 214, 0.35), 0 6px 18px -6px rgba(91, 63, 214, 0.35);
+  --glow-trigger: 0 14px 34px -10px rgba(138, 95, 0, 0.35);
+  --glow-action: 0 14px 34px -10px rgba(31, 95, 191, 0.35);
+  --glow-logic: 0 14px 34px -10px rgba(107, 63, 194, 0.35);
+  --glow-data: 0 14px 34px -10px rgba(18, 122, 92, 0.35);
+}

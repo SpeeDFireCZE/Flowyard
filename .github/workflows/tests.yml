@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# ---------------------------------------------------------------------------
+# The test suite on every push and pull request, and once a week (a dependency
+# that goes bad on its own should not wait for the next commit).
+#
+# Every feature works on SQLite and on PostgreSQL, so the suite runs on both;
+# and on the oldest Python Flowyard supports (python-minimum) and the one its
+# Docker image uses. The editor is built first: pages and tests read its files.
+# ---------------------------------------------------------------------------
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 5 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: ${{ matrix.db }}, Python ${{ matrix.python }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
+        db: [sqlite, postgres]
+
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres   # of this run's throwaway server only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      FLOWYARD_TEST_PG_HOST: localhost
+      FLOWYARD_TEST_PG_USER: postgres
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Install the Python packages
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install -r requirements-dev.txt
+
+      - name: Build the editor
+        run: |
+          bash frontend/install.sh
+          npm --prefix frontend run build
+
+      - name: The password file of the throwaway PostgreSQL server
+        run: |
+          echo "localhost:5432:*:postgres:postgres" > "$HOME/.pgpass"
+          chmod 600 "$HOME/.pgpass"
+          echo "PGPASSFILE=$HOME/.pgpass" >> "$GITHUB_ENV"
+
+      - name: Run the test suite on ${{ matrix.db }}
+        run: .venv/bin/python -m pytest --db=${{ matrix.db }} -q
+
+  editor:
+    name: the editor's tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Install and test
+        run: |
+          bash frontend/install.sh
+          npm --prefix frontend test

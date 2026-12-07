@@ -1,0 +1,10 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- A form's address that answers nothing, or a send refused as a whole (web/form_pages.py; plan 29). -#}
+{%- extends "base.html" %}
+{% block title %}{{ _("Form") }}{% endblock %}
+{% block content %}
+<section class="card form-page">
+  <h1>{{ _("Form") }}</h1>
+  <p class="card-text">{{ _(said) }}</p>
+</section>
+{% endblock %}

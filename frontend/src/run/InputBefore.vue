@@ -1,0 +1,74 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- A step's input before it runs (spec 2026-11-29-flowyard-debug-runs-design.md; plan 26, Task 5): in the editor,
+     for a step that has no record in the last run, what the steps before it gave there (inputBefore.js), each
+     input apart, its fields insertable into a parameter as from any input; when some step before it has no
+     data, Run the steps before (a debug run up to this step without it) for one who may run. -->
+<script setup>
+import { computed, ref, watch } from "vue";
+import { runs } from "../api.js";
+import { t } from "../texts.js";
+import ItemsView from "./ItemsView.vue";
+import { inputBefore } from "./inputBefore.js";
+
+const props = defineProps({
+  run: { type: Object, default: null }, // the editor's last run, as the API reads it
+  node: { type: String, required: true },
+  edges: { type: Array, default: () => [] }, // the editor's connections now
+  inputs: { type: Array, default: () => ["main"] }, // the step's inputs (a Merge's a and b)
+  inputLabels: { type: Object, default: () => ({}) },
+  files: { type: String, default: "" },
+  insertable: { type: Boolean, default: false },
+  mayRun: { type: Boolean, default: false },
+});
+const emit = defineEmits(["insert", "run-before"]);
+const GAVE = ["success", "skipped"];
+const LIVE = ["queued", "running"];
+const found = ref(null);
+const failed = ref(false);
+const into = computed(() => props.edges.filter((edge) => edge.to === props.node));
+const given = computed(() => (found.value ? found.value.inputs.some((one) => one.count > 0 || one.items.length) : false));
+const live = computed(() => Boolean(props.run && LIVE.includes(props.run.status)));
+// What it shows stays while the next is read (review M5): asked again when the run moves on or a connection into the
+// step changes; an answer to an older ask is dropped.
+let asked = 0;
+async function load() {
+  const mine = ++asked;
+  const records = {};
+  try {
+    for (const id of new Set(into.value.filter((edge) => !edge.disabled).map((edge) => edge.from))) {
+      const record = props.run?.steps.find((step) => step.node_id === id);
+      records[id] = record && GAVE.includes(record.status) ? await runs.step(props.run.id, id) : null;
+    }
+  } catch {
+    if (mine === asked) failed.value = true;
+    return;
+  }
+  if (mine !== asked) return;
+  failed.value = false;
+  found.value = inputBefore({ edges: into.value }, props.node, props.inputs, records);
+}
+watch(() => [props.run?.id, props.run?.status, props.run?.steps?.length, JSON.stringify(into.value)], load,
+  { immediate: true });
+</script>
+
+<template>
+  <div class="step-data" data-input-before>
+    <p v-if="failed" class="settings-note" role="alert">{{ t("The data could not be loaded.") }}</p>
+    <template v-else-if="found">
+      <template v-if="given">
+        <p class="settings-note" data-input-before-note>{{ t("Not run yet: what the steps before it gave in the last run") }}</p>
+        <ItemsView v-for="one in found.inputs" :key="one.input" :title="found.inputs.length > 1 ? (inputLabels[one.input] || one.input) : ''"
+                   :items="one.items" :count="one.count" :shown="one.items.length" :files="files" :insertable="insertable"
+                   @insert="(text) => emit('insert', text)" />
+      </template>
+      <p v-if="run && found.empty" class="settings-note" data-input-before-empty>
+        {{ t("The steps before it gave nothing here in the last run.") }}</p>
+      <template v-else-if="found.missing.length || !run">
+        <p class="settings-note" data-input-before-missing>{{ t("Some steps before it have no data yet.") }}</p>
+        <!-- not while a run goes on: it may still give them (review M5) -->
+        <button v-if="mayRun && !live" type="button" class="btn small" data-run-before @click="emit('run-before')">
+          {{ t("Run the steps before") }}</button>
+      </template>
+    </template>
+  </div>
+</template>

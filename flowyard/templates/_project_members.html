@@ -1,0 +1,97 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- The dialog Members of a project's page (project.html; `members`: web/members.py
+    members_context), opened by the number of members in the head of the page, and by the address
+    #members (after each change of the members the page comes back with it open).
+    Every member reads it: the people, then the groups, each with its role (a disabled account only
+    an admin of the instance, with a badge, R16). An owner of a team
+    project gets for each member a choice of the role with its own save and Remove…, which opens a
+    dialog of its own that asks first (member-<id>-remove, beside this one in the page, so
+    without JavaScript its card shows on its own), except for the project's last active owner
+    (R6), whose role stays a badge with a note; and the form Add a member: a person or a group
+    by name, and the role. A personal project lists its owner and says that it takes nobody else.
+    Each form carries the list's address (next), as the other forms of the page. -#}
+{%- from "_icons.html" import icon %}
+{%- from "_macros.html" import badge, dialog, dialog_button, select_field %}
+{%- from "_list_parts.html" import cancel %}
+{%- if members.personal %}
+{%- set intro = _("A personal project has only its owner. To work on a workflow with others, move it to a team project.") %}
+{%- elif members.manage %}
+{%- set intro = _("Owners of the project manage its members. A group gives its role to everybody in it.") %}
+{%- else %}
+{%- set intro = _("Only an owner of the project changes its members. A group gives its role to everybody in it.") %}
+{%- endif %}
+{% call dialog("members", _("Permissions of “{name}”#of a project", name=slot), name=label, size="wide",
+               open=open_form == "members", text=intro) %}
+  {%- if members.managed_as %}
+  <p class="dialog-note">{{ _("You manage this project as an admin.") }}</p>
+  {%- endif %}
+  {%- if members.ownerless %}
+  <p class="notice" role="note">{{ icon("info", 18) }}<span>{{ _("Nobody owns this project. Add an owner in Permissions.") }}</span></p>
+  {%- endif %}
+  {%- if members.entries %}
+  <ul class="member-list project-members" aria-label="{{ _('Members') }}">
+    {%- for member in members.entries %}
+    <li class="member-row">
+      <span class="member-who">
+        <span class="member-icon" aria-hidden="true">{{ icon("users" if member.kind == "group" else "user", 18) }}</span>
+        <span class="member-text"><span class="member-name">{{ member.name }}</span><span class="member-kind">{{ member.kind_name }}</span></span>
+        {%- if member.disabled %}{{ badge(_("Disabled"), "warn") }}{% endif %}
+      </span>
+      {%- if members.manage and member.last_owner %}
+      <span class="member-actions member-kept">{{ badge(member.role_name, "role-" ~ member.role) }}<span class="member-note">{{ _("The last owner") }}</span></span>
+      {%- elif members.manage %}
+      <span class="member-actions">
+        <form method="post" action="/projects/{{ project.id }}/members/{{ member.id }}" class="member-role">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="next" value="{{ here }}" data-list-next>
+          {{- select_field("role", _("Role of {name}", name=member.name), members.roles, member.role, problems=problems,
+                           key="role-" ~ member.id, label_hidden=true) }}
+          <button type="submit" class="btn small" aria-label="{{ _('Change role for {name}', name=member.name) }}">{{ _("Change role") }}</button>
+        </form>
+        {{ dialog_button("member-" ~ member.id ~ "-remove", _("Remove…"), "btn small",
+                         aria_label=_("Remove {name}…", name=member.name)) }}
+      </span>
+      {%- else %}
+      {{ badge(member.role_name, "role-" ~ member.role) }}
+      {%- endif %}
+    </li>
+    {%- endfor %}
+  </ul>
+  {%- elif members.orphaned %}
+  <p class="dialog-note">{{ _("Its owner's account was deleted.") }}</p>
+  {%- endif %}
+  {%- if members.manage %}
+  <section class="member-new" aria-labelledby="member-new-title">
+    <h3 id="member-new-title">{{ _("Add a member") }}</h3>
+    {%- if members.choices_address %}
+    <p class="dialog-note"><a class="btn" href="{{ members.choices_address }}" data-choices data-list-link="members">{{ _("Add a person or group…") }}</a></p>
+    {%- elif members.people or members.groups %}
+    <form method="post" action="/projects/{{ project.id }}/members" class="member-add">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="next" value="{{ here }}" data-list-next>
+      {{- select_field("member", _("Person or group"), [("", _("Choose…"))], members.new.member, problems=problems,
+                       groups=[(_("People"), members.people), (_("Groups"), members.groups)]) }}
+      {{- select_field("role", _("Role"), members.roles, members.new.role, problems=problems, key="new-role") }}
+      <button type="submit" class="btn">{{ _("Add member") }}</button>
+    </form>
+    <p class="hint member-roles">{{ _("Viewer: sees the workflows. Runner: also runs them, once runs exist. Editor: also creates, changes and copies them. Owner: also moves and deletes them, and manages the members and the project.") }}</p>
+    {%- else %}
+    <p class="dialog-note">{{ _("Every person and group is a member already.") }}</p>
+    {%- endif %}
+  </section>
+  {%- endif %}
+  <div class="dialog-foot">{{ cancel(_("Close")) }}</div>
+{% endcall %}
+{%- if members.manage %}
+{%- for member in members.entries if not member.last_owner %}
+{% call dialog("member-" ~ member.id ~ "-remove", _("Remove “{name}” from the project?", name=slot), name=member.name,
+               text=_("Its people no longer get a role in the project through it.") if member.kind == "group"
+               else _("They no longer see the project, unless one of their groups is a member.")) %}
+  <form method="post" action="/projects/{{ project.id }}/members/{{ member.id }}/remove" class="dialog-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="next" value="{{ here }}" data-list-next>
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn danger">{{ _("Remove member") }}</button></div>
+  </form>
+{% endcall %}
+{%- endfor %}
+{%- endif %}

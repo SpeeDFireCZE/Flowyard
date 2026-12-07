@@ -1,0 +1,362 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Signing in through OpenID Connect providers (design of sign-in through LDAP and OpenID Connect,
+S2, S3, S12; plan 05, Task 4).
+
+- metadata() reads a provider's discovery document (cached for METADATA_LIFETIME seconds); its
+  issuer must be the provider's.
+- authorization_url() is where the browser goes: the authorization code flow with PKCE (S256), a
+  state and a nonce.
+- complete() exchanges the code (with the verifier and the client's secret), checks the ID token -
+  signature against the provider's JWKS (fetched again once when the token names an unknown key),
+  iss, aud (and azp with more audiences), exp, iat and the nonce - and asks userinfo for what the
+  token leaves out (email, email_verified, the groups claim). It gives an external.Identity; the
+  account rules are flowyard.auth.external's.
+- The state, nonce, verifier and the page to go back to wait in this process's memory under a random
+  handle (the browser keeps only the handle, in an HttpOnly cookie) for LOGIN_LIFETIME seconds,
+  taken once (Ruling R2 of plan 05): a replayed, forged or old state finds nothing.
+- Every request to a provider waits TIMEOUT seconds at most; whatever goes wrong there is
+  Unavailable, a token that is not to be trusted Invalid. The sign-in page says both in one general
+  sentence (S5.3); the detail goes to the log.
+- An internal address (the owner, 3. 12.: Keycloak behind Traefik in the same Kubernetes, inside only http): the
+  server's calls (the discovery, the token, the keys, userinfo) go to it, with the public Host, X-Forwarded-Host and
+  X-Forwarded-Proto, so the proxy finds the provider and the provider names its public addresses; the browser and
+  the tokens keep the public issuer. http goes only to that address.
+"""
+from __future__ import annotations
+
+import base64
+import dataclasses
+import hashlib
+import secrets
+import threading
+import time
+from typing import Any
+from urllib.parse import quote_plus, urlencode, urlsplit, urlunsplit
+
+import httpx
+from joserfc import jwt
+from joserfc.errors import InvalidKeyIdError, JoseError
+from joserfc.jwk import KeySet
+
+from ..models import OidcProvider
+from . import external
+from .checks import LOOPBACK
+
+TIMEOUT = 5.0  # seconds for every request to a provider
+METADATA_LIFETIME = 600.0
+FAILURE_LIFETIME = 30.0  # a provider that did not answer is not asked again for this long (review M6)
+LOGIN_LIFETIME = 600.0
+LOGIN_MAX = 10_000
+LEEWAY = 60  # seconds of clock difference allowed for exp and iat
+ALGORITHMS = ("RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA")
+TRANSPORT: httpx.BaseTransport | None = None  # the tests put the fake provider here
+now = time.monotonic  # the clock of the memory (tests move it)
+wall = time.time  # the clock of the tokens
+
+
+class Unavailable(Exception):
+    """The provider did not answer as it should (no connection, an error, an answer that is no JSON). `status`: the
+    HTTP status it answered with, None when it did not answer (notifications tell a refused code from a provider
+    that is down; plan 31)."""
+
+    def __init__(self, message: str, *, status: int | None = None, source: str = "") -> None:
+        super().__init__(message)
+        self.status, self.source = status, source
+
+
+class Invalid(Exception):
+    """An answer of the provider that is not to be trusted (the issuer of the discovery, the token)."""
+
+
+def _client() -> httpx.Client:
+    return httpx.Client(timeout=TIMEOUT, transport=TRANSPORT, follow_redirects=False)
+
+
+def _json(response: httpx.Response, what: str) -> dict[str, Any]:
+    if response.status_code != 200:
+        raise Unavailable(f"the {what} answered {response.status_code}: {response.text[:200]}",
+                          status=response.status_code, source=what)
+    try:
+        found = response.json()
+    except ValueError:
+        raise Unavailable(f"the {what} answered no JSON") from None
+    if not isinstance(found, dict):
+        raise Unavailable(f"the {what} answered no JSON object")
+    return found
+
+
+DEFAULT_PORTS = {"https": 443, "http": 80}
+
+
+def _origin(url: str) -> tuple[str, str]:
+    """(scheme, host[:port]) in lower case, a scheme's own port left out: https://idp:443 is https://idp (review of
+    3. 12., 5)."""
+    parts = urlsplit(url)
+    scheme, host = parts.scheme.lower(), (parts.hostname or "").lower()
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    host = f"[{host}]" if ":" in host else host
+    return scheme, host if port in (None, DEFAULT_PORTS.get(scheme)) else f"{host}:{port}"
+
+
+def _route(provider: OidcProvider, url: str) -> tuple[str, dict[str, str]]:
+    """Where a call of the server to `url` goes, and the headers it adds: with an internal address, an address of
+    the public issuer goes to the internal one (an address the provider names there already stays), with the public
+    Host, X-Forwarded-Host and X-Forwarded-Proto; any other address goes as it is."""
+    internal = provider.internal_url
+    if not internal:
+        return url, {}
+    public = urlsplit(provider.issuer)
+    headers = {"Host": public.netloc, "X-Forwarded-Host": public.netloc, "X-Forwarded-Proto": public.scheme}
+    origin = _origin(url)
+    if origin == _origin(provider.issuer):
+        target, inner = urlsplit(url), urlsplit(internal)
+        return urlunsplit((inner.scheme, inner.netloc, target.path, target.query, "")), headers
+    if origin == _origin(internal):
+        return url, headers
+    return url, {}
+
+
+def _get(url: str, what: str, *, provider: OidcProvider, headers: dict[str, str] | None = None) -> dict[str, Any]:
+    routed, added = _route(provider, url)
+    try:
+        with _client() as client:
+            return _json(client.get(routed, headers={**added, **(headers or {})}), what)
+    except httpx.HTTPError as error:
+        raise Unavailable(f"the {what} did not answer: {type(error).__name__}: {str(error)[:200]}") from None
+
+
+# --- the discovery and the keys, cached ----------------------------------------------------------------
+
+_cache: dict[str, tuple[float, dict[str, Any] | Exception]] = {}
+_cache_lock = threading.Lock()
+
+
+def _cached(key: str, fetch: Any, *, fresh: bool = False) -> dict[str, Any]:
+    """What fetch() gives, kept METADATA_LIFETIME seconds; a failure is kept FAILURE_LIFETIME seconds,
+    so a provider that does not answer holds no worker for every anonymous start (review M6)."""
+    moment = now()
+    with _cache_lock:
+        held = _cache.get(key)
+    if held is not None and held[0] > moment and not (fresh and isinstance(held[1], dict)):
+        if isinstance(held[1], Exception):
+            raise held[1]
+        return held[1]
+    try:
+        found = fetch()
+    except (Unavailable, Invalid) as error:
+        with _cache_lock:
+            _cache[key] = (moment + FAILURE_LIFETIME, error)
+        raise
+    with _cache_lock:
+        _cache[key] = (moment + METADATA_LIFETIME, found)
+    return found
+
+
+def forget_cache() -> None:
+    with _cache_lock:
+        _cache.clear()
+
+
+def _protected(url: str, provider: OidcProvider | None = None) -> bool:
+    """https, http to this computer (as for the issuer: a provider of tests), or, for a call of the server, what
+    goes to the provider's internal address (chosen by an admin: inside their cluster)."""
+    parts = urlsplit(url)
+    if parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in LOOPBACK):
+        return True
+    return provider is not None and bool(provider.internal_url) and \
+        _origin(_route(provider, url)[0]) == _origin(provider.internal_url)
+
+
+def metadata(provider: OidcProvider) -> dict[str, Any]:
+    """The provider's discovery document; Invalid when it names another issuer or lacks an endpoint."""
+    def fetch() -> dict[str, Any]:
+        found = _get(provider.issuer.rstrip("/") + "/.well-known/openid-configuration", "discovery", provider=provider)
+        if found.get("issuer") != provider.issuer:
+            raise Invalid(f"the discovery names the issuer {str(found.get('issuer'))[:200]!r}")
+        missing = [name for name in ("authorization_endpoint", "token_endpoint", "jwks_uri")
+                   if not isinstance(found.get(name), str)]
+        if missing:
+            raise Invalid(f"the discovery has no {', '.join(missing)}")
+        # the browser's page always protected; the server's calls also to the internal address
+        plain = [name for name in ("authorization_endpoint", "token_endpoint", "jwks_uri", "userinfo_endpoint")
+                 if isinstance(found.get(name), str)
+                 and not _protected(found[name], None if name == "authorization_endpoint" else provider)]
+        if plain:  # the code, the client secret and the tokens travel only protected (review M7)
+            raise Invalid(f"the discovery names {', '.join(plain)} without https")
+        return found
+
+    return _cached(f"metadata {provider.issuer} {provider.internal_url or ''}", fetch)
+
+
+def _keys(provider: OidcProvider, found: dict[str, Any], *, fresh: bool = False) -> KeySet:
+    document = _cached(f"jwks {found['jwks_uri']} {provider.internal_url or ''}",
+                       lambda: _get(found["jwks_uri"], "JWKS", provider=provider), fresh=fresh)
+    try:
+        return KeySet.import_key_set(document)  # type: ignore[arg-type]
+    except (JoseError, ValueError, TypeError, KeyError) as error:
+        raise Invalid(f"the JWKS is no key set: {error}") from None
+
+
+# --- the way there --------------------------------------------------------------------------------------
+
+def _challenge(verifier: str) -> str:
+    return base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+
+
+def new_secrets() -> tuple[str, str, str]:
+    """(state, nonce, code verifier): random, one sign-in each."""
+    return secrets.token_urlsafe(32), secrets.token_urlsafe(32), secrets.token_urlsafe(48)
+
+
+def authorization_url(provider: OidcProvider, *, state: str, nonce: str, code_verifier: str, redirect_uri: str,
+                      login_hint: str | None = None) -> str:
+    """The provider's page of sign-in; `login_hint`: the address typed on Flowyard's page (one sign-in
+    form, plan 15), so the person need not type it again."""
+    endpoint = metadata(provider)["authorization_endpoint"]
+    params = {"response_type": "code", "client_id": provider.client_id, "redirect_uri": redirect_uri,
+              "scope": provider.scopes, "state": state, "nonce": nonce, "code_challenge": _challenge(code_verifier),
+              "code_challenge_method": "S256"}
+    if login_hint:
+        params["login_hint"] = login_hint
+    return endpoint + ("&" if "?" in endpoint else "?") + urlencode(params)
+
+
+# --- the way back ---------------------------------------------------------------------------------------
+
+def _exchange(provider: OidcProvider, found: dict[str, Any], *, code: str, code_verifier: str, redirect_uri: str,
+              client_secret: str | None) -> dict[str, Any]:
+    body = {"grant_type": "authorization_code", "code": code, "redirect_uri": redirect_uri,
+            "code_verifier": code_verifier, "client_id": provider.client_id}
+    methods = found.get("token_endpoint_auth_methods_supported") or ["client_secret_basic"]
+    auth = None
+    if client_secret:
+        if "client_secret_basic" in methods:  # each part form-urlencoded first (RFC 6749 2.3.1, review M8)
+            auth = (quote_plus(provider.client_id), quote_plus(client_secret))
+        else:
+            body["client_secret"] = client_secret
+    routed, added = _route(provider, found["token_endpoint"])
+    try:
+        with _client() as client:
+            answer = _json(client.post(routed, data=body, auth=auth,
+                                       headers={**added, "Accept": "application/json"}), "token endpoint")
+    except httpx.HTTPError as error:
+        raise Unavailable(f"the token endpoint did not answer: {type(error).__name__}: {str(error)[:200]}") from None
+    if not isinstance(answer.get("id_token"), str):
+        raise Invalid("the token endpoint sent no ID token")
+    return answer
+
+
+def _decode(provider: OidcProvider, token: str, found: dict[str, Any]) -> dict[str, Any]:
+    """The claims of a token signed by one of the provider's keys; a key it does not know yet makes
+    it fetch the JWKS again, once (the provider may have rotated its keys)."""
+    for fresh in (False, True):
+        try:
+            return dict(jwt.decode(token, _keys(provider, found, fresh=fresh), algorithms=list(ALGORITHMS)).claims)
+        except InvalidKeyIdError:
+            if fresh:
+                raise Invalid("the ID token is signed by a key the provider does not have") from None
+        except (JoseError, ValueError) as error:
+            raise Invalid(f"the ID token is not valid: {type(error).__name__}: {error}") from None
+    raise Invalid("the ID token cannot be read")  # pragma: no cover - the loop returns or raises
+
+
+def _check(claims: dict[str, Any], provider: OidcProvider, nonce: str) -> None:
+    moment = wall()
+    audience = claims.get("aud")
+    audiences = [audience] if isinstance(audience, str) else audience if isinstance(audience, list) else []
+    problems = []
+    if claims.get("iss") != provider.issuer:
+        problems.append("iss")
+    if provider.client_id not in audiences or (len(audiences) > 1 and claims.get("azp") != provider.client_id):
+        problems.append("aud")
+    if not isinstance(claims.get("exp"), (int, float)) or claims["exp"] < moment - LEEWAY:
+        problems.append("exp")
+    if not isinstance(claims.get("iat"), (int, float)) or claims["iat"] > moment + LEEWAY:
+        problems.append("iat")
+    if not isinstance(claims.get("nonce"), str) or not secrets.compare_digest(claims["nonce"].encode(), nonce.encode()):
+        problems.append("nonce")
+    if not isinstance(claims.get("sub"), str) or not claims["sub"]:
+        problems.append("sub")
+    if problems:
+        raise Invalid(f"the ID token's {', '.join(problems)} is wrong")
+
+
+def _userinfo(provider: OidcProvider, found: dict[str, Any], access_token: Any, subject: str) -> dict[str, Any]:
+    """What userinfo says, when the provider has it; {} when it has none or says it of another subject."""
+    if not isinstance(found.get("userinfo_endpoint"), str) or not isinstance(access_token, str):
+        return {}
+    try:
+        info = _get(found["userinfo_endpoint"], "userinfo endpoint", provider=provider,
+                    headers={"Authorization": f"Bearer {access_token}"})
+    except Unavailable:
+        return {}
+    return info if info.get("sub") == subject else {}
+
+
+def _verified(value: Any) -> bool:
+    return value is True or (isinstance(value, str) and value.lower() == "true")
+
+
+def _groups(value: Any) -> list[str] | None:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        return [item for item in value if isinstance(item, str)]
+    return None
+
+
+def complete(provider: OidcProvider, *, code: str, code_verifier: str, nonce: str, redirect_uri: str,
+             client_secret: str | None) -> external.Identity:
+    """The person the provider signed in, from the code it sent back (S2, S12)."""
+    found = metadata(provider)
+    answer = _exchange(provider, found, code=code, code_verifier=code_verifier, redirect_uri=redirect_uri,
+                       client_secret=client_secret)
+    claims = _decode(provider, answer["id_token"], found)
+    _check(claims, provider, nonce)
+    wanted = ("email", "email_verified", provider.groups_claim)
+    info = _userinfo(provider, found, answer.get("access_token"), claims["sub"]) \
+        if any(name not in claims for name in wanted) else {}
+    merged = {**info, **claims}
+    email = merged.get("email") if isinstance(merged.get("email"), str) else None
+    name = next((merged[key] for key in ("name", "preferred_username") if isinstance(merged.get(key), str)), None)
+    return external.Identity(source="oidc", provider_id=provider.id,
+                             external_id=external.oidc_external_id(provider, claims["sub"]), email=email,
+                             email_verified=_verified(merged.get("email_verified")), name=name,
+                             groups=_groups(merged.get(provider.groups_claim)))
+
+
+# --- the sign-in that waits for the provider (Ruling R2) -------------------------------------------------
+
+@dataclasses.dataclass(frozen=True)
+class _Held:
+    value: str
+    until: float
+
+
+_held: dict[str, _Held] = {}
+_held_lock = threading.Lock()
+
+
+def hold_login(value: str) -> str:
+    """Keep what a sign-in needs when the provider sends the person back; the handle for the cookie."""
+    handle = secrets.token_urlsafe(32)
+    moment = now()
+    with _held_lock:
+        for expired in [key for key, held in _held.items() if held.until <= moment]:
+            del _held[expired]
+        while len(_held) >= LOGIN_MAX:
+            del _held[next(iter(_held))]
+        _held[handle] = _Held(value, moment + LOGIN_LIFETIME)
+    return handle
+
+
+def take_login(handle: Any) -> str | None:
+    """What waits under the handle, once; None for an unknown, used or expired handle."""
+    if not isinstance(handle, str) or not handle:
+        return None
+    with _held_lock:
+        held = _held.pop(handle, None)
+    return held.value if held is not None and held.until > now() else None

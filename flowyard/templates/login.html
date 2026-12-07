@@ -1,0 +1,65 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- The sign-in page (web/login.py login_form; design 2026-11-28-flowyard-sign-in-one-form, which
+    changes S7 of the design of sign-in): Flowyard finds the account's door itself. `step`: "one" (a
+    name and a password), "name" (a provider is on: the name first), "password" (after the name, which
+    stays with Change), "choose" (several providers take the name's domain: their buttons).
+    `emergency`: the local form of /login?local=1 while local sign-in is off. -#}
+{%- extends "base.html" %}
+{% block title %}{{ _("Sign in") }}{% endblock %}
+{% block scripts %}
+{%- if form and step == "away" %}
+<meta http-equiv="refresh" content="0; url={{ buttons[0].href }}">
+{%- endif %}
+{% endblock %}
+{% block content %}
+{%- from "_macros.html" import field %}
+<section class="card">
+  <h1>{{ _("Sign in") }}</h1>
+  {% include "_problems.html" %}
+  {%- if not form %}
+  <p class="card-text">{{ _("No way of signing in is on here.") }} {{ _("An admin signs in at /login?local=1.") }}</p>
+  {%- elif step in ("password", "choose", "away") %}
+  <p class="sign-in-name"><span>{{ values.email }}</span> <a href="{{ change_href }}">{{ _("Change") }}</a></p>
+  {%- if step == "away" %}
+  <p class="card-text">{{ _("Going on to {name}…", name=buttons[0].name) }}</p>
+  <div class="sign-in-providers"><a class="btn primary" href="{{ buttons[0].href }}">{{ _("Sign in with {name}", name=buttons[0].name) }}</a></div>
+  {%- elif step == "choose" %}
+  <div class="sign-in-providers">
+    {%- for button in buttons %}
+    <a class="btn" href="{{ button.href }}">{{ _("Sign in with {name}", name=button.name) }}</a>
+    {%- endfor %}
+  </div>
+  {%- else %}
+  <form method="post" action="/login" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="next" value="{{ next }}">
+    <input type="hidden" name="step" value="password">
+    {#- A text field, not a hidden one: password managers file the password under this name. #}
+    <div class="sr-only" aria-hidden="true"><input type="text" name="email" value="{{ values.email }}"
+         autocomplete="username" readonly tabindex="-1"></div>
+    {{- field("password", _("Password"), type="password", problems=problems, required=true, autofocus=true,
+              autocomplete="current-password") }}
+    <div class="form-actions"><button type="submit" class="btn primary">{{ _("Sign in") }}</button></div>
+  </form>
+  {%- endif %}
+  {%- else %}
+  <form method="post" action="/login" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="next" value="{{ next }}">
+    {%- if emergency %}<input type="hidden" name="local" value="1">{% endif %}
+    {%- if step == "name" %}<input type="hidden" name="step" value="name">{% endif %}
+    {{- field("email", _("Email or username") if username_too else _("Email"), value=values.email,
+              problems=problems, required=true, maxlength=320, autocomplete="username", autofocus=true,
+              spellcheck="false", autocapitalize="none") }}
+    {%- if step == "one" %}
+    {{- field("password", _("Password"), type="password", problems=problems, required=true,
+              autocomplete="current-password") }}
+    {%- endif %}
+    <div class="form-actions"><button type="submit" class="btn primary">{{ _("Continue") if step == "name" else _("Sign in") }}</button></div>
+  </form>
+  {%- endif %}
+  {%- if forgot %}
+  <p class="card-text sign-in-forgot"><a href="/password/forgot">{{ _("Forgot your password?") }}</a></p>
+  {%- endif %}
+</section>
+{% endblock %}

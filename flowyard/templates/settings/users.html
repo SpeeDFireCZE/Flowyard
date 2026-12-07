@@ -1,0 +1,163 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- Settings → Users (web/settings/users.py): every account in a table (on a narrow screen each row
+    a block of its own), its role, source, state and last sign-in, and the menu of the row with only
+    what the reader may do to it (users_admin.actions: R1, R2, S11). Each action is a dialog of the
+    account; the page draws the dialogs of the one account its address names (`chosen`), and the
+    items of a row's menu are links to that address (#user-<id>-<action>, also without JavaScript).
+    The rows' menus are row_menu_light: app.js builds them from the rows' actions, so a long list
+    holds each action once.
+    Enable is a plain form; Disable and Delete name the team projects left without an owner (P2).
+    "Add user" opens its dialog. -#}
+{%- from "_macros.html" import badge, dialog, dialog_button, field, menu_icon, radio_cards, row_menu_light, select_field %}
+{%- from "_list_parts.html" import cancel %}
+{%- from "_icons.html" import icon %}
+{%- macro left_without_owner(person) -%}
+{%- if person.left_without_owner %}
+  <p class="notice dialog-takeover">{{ icon("info", 18) }}<span>{{ _("Their team projects that nobody else owns will have no owner: {projects}. Add one in each project's Permissions.", projects=person.left_without_owner|join(", ")) }}</span></p>
+{%- endif %}
+{%- endmacro %}
+<section class="card table-card" id="users">
+  <div class="card-head">
+    <div class="card-title"><h2>{{ _("Users") }}</h2><span class="card-note">{{ _n("{count} account", users|length) }}</span></div>
+    {%- if sso_providers %}
+    {{ dialog_button("add-sso-user", _("Add an SSO account"), "btn") }}
+    {%- endif %}
+    {{ dialog_button("add-user", _("Add user"), "btn primary", "plus") }}
+  </div>
+  <table class="table table-stack">
+    <thead>
+      <tr><th scope="col">{{ _("Name") }}</th><th scope="col">{{ _("Role") }}</th><th scope="col">{{ _("Source") }}</th><th scope="col">{{ _("State") }}</th><th scope="col">{{ _("Last sign-in") }}</th><th scope="col"><span class="sr-only">{{ _("Actions") }}</span></th></tr>
+    </thead>
+    <tbody>
+      {%- for person in users %}
+      <tr class="user-row" id="user-{{ person.id }}">
+        <td class="cell-main"><span class="user-name">{{ person.name }}</span>{% if person.oneself %} <span class="muted">{{ _("(you)") }}</span>{% endif %}<span class="cell-sub">{{ person.email }}</span></td>
+        <td data-label="{{ _('Role') }}">{{ badge(_(role_names[person.role]) if person.role in role_names else person.role, "role-" ~ person.role) }}
+          {%- if person.role_from_source %}<span class="cell-sub">{{ _("Set by the provider") if person.source == "oidc" else _("Set by the directory") }}</span>{% endif %}</td>
+        <td data-label="{{ _('Source') }}">{{ person.source_text }}</td>
+        <td data-label="{{ _('State') }}">{{ badge(_("Disabled"), "warn") if person.disabled else badge(_("Active"), "ok") }}{% if person.directory_gone %} {{ badge(_("Not in the directory"), "warn") }}{% endif %}</td>
+        <td data-label="{{ _('Last sign-in') }}" class="nowrap">{{ person.last_login }}</td>
+        <td class="cell-actions">
+          {%- if person.menu %}{{ row_menu_light("user-" ~ person.id, _("Actions for {name}", name=person.name), person.menu) }}{% endif %}
+          {%- if person.invite %}
+          <form id="user-{{ person.id }}-invite" method="post" action="/settings/users/{{ person.id }}/invite" hidden>
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          </form>
+          {%- endif %}
+          {%- if person.allowed.enable %}
+          <form id="user-{{ person.id }}-enable" method="post" action="/settings/users/{{ person.id }}/enable" hidden>
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          </form>
+          {%- endif %}
+        </td>
+      </tr>
+      {%- endfor %}
+    </tbody>
+  </table>
+  {{ menu_icon() }}
+</section>
+
+{%- if chosen %}
+{%- set person = chosen %}
+{%- set key = "user-" ~ person.id %}
+{%- if person.allowed.roles %}
+{%- set options = [] %}
+{%- for role in person.allowed.roles %}{% set _ignored = options.append((role, _(role_names[role]), _(role_descriptions[role]))) %}{% endfor %}
+{% call dialog(key ~ "-role", _("Change the role of “{name}”", name=slot), name=person.name, return_to=key, open=open_form == key ~ "-role",
+               text=_("You'll be signed out and sign in again with the new role.") if person.oneself
+                    else _("Their sessions end, so they sign in again with the new role.")) %}
+  <form method="post" action="/settings/users/{{ person.id }}/role" class="dialog-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- radio_cards("role", _("Role"), options, person.role, problems=problems, label_hidden=true, key="role-" ~ person.id) }}
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn primary">{{ _("Change role") }}</button></div>
+  </form>
+{% endcall %}
+{%- endif %}
+{%- if person.allowed.api_keys_override %}
+{%- set choices = [] %}
+{%- for value, title, description in override_choices %}{% set _ignored = choices.append((value, _(title), _(description))) %}{% endfor %}
+{% call dialog(key ~ "-api-keys", _("API keys of their own for “{name}”", name=slot), name=person.name, return_to=key,
+               open=open_form == key ~ "-api-keys",
+               text=_("Admins may always have keys of their own; for the others their groups decide, unless the account has an exception.")
+                    if person.local else _(directory_keys)) %}
+  {%- if person.local %}
+  <form method="post" action="/settings/users/{{ person.id }}/api-keys" class="dialog-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- radio_cards("api_keys_override", _("API keys of their own"), choices, person.override, problems=problems,
+                    label_hidden=true, key="api_keys_override-" ~ person.id) }}
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn primary">{{ _("Save exception") }}</button></div>
+  </form>
+  {%- else %}
+  {{- radio_cards("api_keys_override", _("API keys of their own"), choices, person.override, label_hidden=true,
+                  key="api_keys_override-" ~ person.id, disabled=true) }}
+  <div class="dialog-foot">{{ cancel(_("Close")) }}</div>
+  {%- endif %}
+{% endcall %}
+{%- endif %}
+{%- if person.allowed.password %}
+{% call dialog(key ~ "-password", _("New password for “{name}”", name=slot), name=person.name, return_to=key,
+               open=open_form == key ~ "-password", closedby="closerequest",
+               text=_("Their sessions end, so they sign in again with the new password.")) %}
+  <form method="post" action="/settings/users/{{ person.id }}/password" class="dialog-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- field("password", _("New password"), type="password", problems=problems, key="password-" ~ person.id,
+              required=true, minlength=min_password_length, autocomplete="new-password",
+              hint=_("Give it to them; they can change it in My account.") ~ " " ~ _("At least {min} characters.", min=min_password_length)) }}
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn primary">{{ _("Set password") }}</button></div>
+  </form>
+{% endcall %}
+{%- endif %}
+{%- if person.allowed.disable %}
+{% call dialog(key ~ "-disable", _("Disable “{name}”?", name=slot), name=person.name, return_to=key,
+               text=_("Their sessions end and their API keys stop working. You can enable the account again.")) %}
+  {{- left_without_owner(person) }}
+  <form method="post" action="/settings/users/{{ person.id }}/disable" class="dialog-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn danger">{{ _("Disable user") }}</button></div>
+  </form>
+{% endcall %}
+{%- endif %}
+{%- if person.allowed.delete %}
+{% call dialog(key ~ "-delete", _("Delete “{name}”?", name=slot), name=person.name, return_to=key,
+               text=_("Their sessions, API keys of their own and memberships go too. Their personal project and its workflows stay, without an owner. This cannot be undone.")) %}
+  {{- left_without_owner(person) }}
+  <form method="post" action="/settings/users/{{ person.id }}/delete" class="dialog-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn danger">{{ _("Delete user") }}</button></div>
+  </form>
+{% endcall %}
+{%- endif %}
+{%- endif %}
+
+{%- set new_roles = [] %}
+{%- for role in new_user_roles %}{% set _ignored = new_roles.append((role, _(role_names[role]), _(role_descriptions[role]))) %}{% endfor %}
+{% call dialog("add-user", _("Add user"), open=open_form == "add-user", closedby="closerequest",
+               text=_("A local account: they sign in with the email address and the first password.") if not invitations
+                    else _("A local account: they sign in with the email address. Leave the password empty and they get an invitation by email to set their own.")) %}
+  <form method="post" action="/settings/users" class="dialog-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- field("name", _("Name"), value=form.name, problems=problems, required=true, maxlength=max_name_length,
+              autocomplete="off") }}
+    {{- field("email", _("Email"), type="email", value=form.email, problems=problems, required=true, autocomplete="off") }}
+    {{- radio_cards("role", _("Role"), new_roles, form.role or "member", problems=problems) }}
+    {{- field("password", _("First password"), type="password", problems=problems, required=not invitations,
+              minlength=min_password_length, autocomplete="new-password",
+              hint=(_("Empty: an invitation by email, the link holds for 7 days.") ~ " " if invitations else "")
+                   ~ _("Give it to the user; they can change it in My account.") ~ " " ~ _("At least {min} characters.", min=min_password_length)) }}
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn primary">{{ _("Add user") }}</button></div>
+  </form>
+{% endcall %}
+{%- if sso_providers %}
+{% call dialog("add-sso-user", _("Add an SSO account"), open=open_form == "add-sso-user", closedby="closerequest",
+               text=_("An account for a person of a provider, made beforehand: their first sign-in there with this verified email links it. It has no password here.")) %}
+  <form method="post" action="/settings/users/oidc" class="dialog-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- field("name", _("Name"), value=form.name, problems=problems, key="sso-name", required=true, maxlength=max_name_length,
+              autocomplete="off") }}
+    {{- field("email", _("Email"), type="email", value=form.email, problems=problems, key="sso-email", required=true,
+              autocomplete="off") }}
+    {{- select_field("provider_id", _("Provider"), sso_providers, value=form.provider_id, problems=problems) }}
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn primary">{{ _("Add account") }}</button></div>
+  </form>
+{% endcall %}
+{%- endif %}

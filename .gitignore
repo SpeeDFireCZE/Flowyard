@@ -1,0 +1,21 @@
+.venv/
+.venv
+data/
+__pycache__/
+*.db
+*.db-wal
+*.db-shm
+.pytest_cache/
+node_modules/
+flowyard/static/editor/
+*.egg-info/
+.superpowers/sdd/
+*.migration-lock
+# this machine's PostgreSQL server for the tests (tests/conftest.py)
+.test.env
+
+# The built editor (design 0.1 M11: built, not committed) and its packages
+flowyard/static/editor/
+frontend/node_modules/
+frontend/node_modules
+.worktrees/

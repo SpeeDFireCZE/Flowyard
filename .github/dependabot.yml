@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# ---------------------------------------------------------------------------
+# Dependabot watches the pinned versions for known vulnerabilities and opens a
+# pull request; the test workflow says at once whether the new version breaks
+# anything. (tools/check_vulnerabilities.py asks OSV the same before a release.)
+# ---------------------------------------------------------------------------
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps"
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+
+  # The workflows have dependencies too (actions/checkout and friends).
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: "ci"

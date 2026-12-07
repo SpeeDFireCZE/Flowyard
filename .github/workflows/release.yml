@@ -1,0 +1,98 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# ---------------------------------------------------------------------------
+# A release, made when a tag is pushed (the version alone: 1.2.3).
+#
+# In this order on purpose: first the version in the code must equal the tag,
+# then the tests pass, and only then the release appears. Update and restart
+# in Settings installs the tag of the release it showed, so a release that
+# did not pass its tests would be installed by people.
+#
+# How a release is cut: CONTRIBUTING.md, Releases. Its notes are the version's
+# section of CHANGELOG.md; its title is the message of the annotated tag
+# (git tag -a 1.2.3 -m "1.2.3 – one sentence about the main thing").
+# ---------------------------------------------------------------------------
+name: release
+
+on:
+  push:
+    tags: ["[0-9]*"]
+
+permissions:
+  contents: write   # to create the release
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # the tag's message is the release's title
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: The version in the code must equal the tag
+        run: |
+          tag="$GITHUB_REF_NAME"
+          code=$(python -c "import re, pathlib; print(re.search(r'__version__ = \"([^\"]+)\"', pathlib.Path('flowyard/__init__.py').read_text()).group(1))")
+          echo "tag: $tag, in the code: $code"
+          if [ "$tag" != "$code" ]; then
+              echo "::error::the tag $tag is not __version__ $code"
+              exit 1
+          fi
+
+      - name: Install the Python packages
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install -r requirements-dev.txt
+
+      - name: Build and test the editor
+        run: |
+          bash frontend/install.sh
+          npm --prefix frontend run build
+          npm --prefix frontend test
+
+      - name: Run the test suite
+        run: .venv/bin/python -m pytest --db=sqlite -q
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The section of CHANGELOG.md that belongs to this tag: from "## 1.2.3" to the next "## ".
+          version="$GITHUB_REF_NAME"
+          awk -v wanted="## $version" '
+              $0 == wanted    { reading = 1; next }
+              /^## / && reading { exit }
+              reading         { print }
+          ' CHANGELOG.md > notes.md
+
+          title=$(git tag -l --format='%(contents:subject)' "$GITHUB_REF_NAME")
+          [ -n "$title" ] || title="$GITHUB_REF_NAME"
+          echo "the release's title: $title"
+
+          if [ -s notes.md ]; then
+              gh release create "$GITHUB_REF_NAME" --title "$title" --notes-file notes.md
+          else
+              echo "::warning::CHANGELOG.md has no section for $version, taking the commits"
+              gh release create "$GITHUB_REF_NAME" --title "$title" --generate-notes
+          fi
+
+  # The image on Docker Hub (amd64 and arm64), only after the tests passed and the release exists. Called from
+  # here, not on `release: published`: a release made with this workflow's token starts no other workflow.
+  docker:
+    needs: release
+    permissions:
+      contents: read
+    uses: ./.github/workflows/docker-image.yml
+    with:
+      version: ${{ github.ref_name }}
+    secrets: inherit

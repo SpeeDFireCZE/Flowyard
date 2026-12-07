@@ -1,0 +1,25 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- The overview, the start page: every workflow of the projects in the user's lists, with the
+    filters in the address (web/overview.py). "New workflow" opens its dialog; the rows' menus
+    open Move to project and Delete workflow (row_dialogs). With JavaScript overview.js redraws
+    the list in place while one filters. -#}
+{%- extends "base.html" %}
+{%- from "_macros.html" import dialog_button %}
+{%- from "_list_parts.html" import filter_bar, import_workflow, new_workflow, row_dialogs %}
+{% block title %}{{ _("Overview") }}{% endblock %}
+{% block scripts %}<script src="{{ asset('/static/js/overview.js') }}" defer></script>{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{{ _("Overview") }}</h1>
+    <p class="subtitle">{{ _("Every workflow from every project you have access to.") }}</p>
+  </div>
+  <div class="page-actions">{{ dialog_button("import", _("Import")) }}{{ dialog_button("new", _("New workflow"), "btn primary", "plus") }}</div>
+</div>
+{% include "_problems.html" %}
+{{ new_workflow(new, here, problems, open_form, csrf_token) }}
+{{ import_workflow(new, here, problems, open_form, csrf_token) }}
+{{ filter_bar("/", filters, filter_projects, tags, sort_names, show_mine=may_choose_mine) }}
+{% include "_workflow_list.html" %}
+{{ row_dialogs(move_options, here, csrf_token) }}
+{% endblock %}

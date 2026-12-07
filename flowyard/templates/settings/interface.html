@@ -1,0 +1,38 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- Settings → Interface (web/settings/interface.py): the default language (English while nobody
+    chose one). -#}
+{%- from "_macros.html" import field, radio_cards %}
+<div class="settings-grid">  {#- side by side where the page is wide (the review of the GUI, 4. 12.) #}
+<section class="card form-card">
+  <div class="card-head"><h2>{{ _("Default language") }}</h2></div>
+  <form method="post" action="/settings/interface" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- radio_cards("default_language", _("Default language"), ui_languages.items()|list, default_language,
+          problems=problems, label_hidden=true,
+          hint=_("The language for everyone who has not chosen their own, and for the sign-in page.")) }}
+    <div class="form-actions"><button type="submit" class="btn primary">{{ _("Save default language") }}</button></div>
+  </form>
+</section>
+{#- The time zone (design of runs, B9): a name of zoneinfo, offered from a list of them. #}
+<section class="card form-card">
+  <div class="card-head"><h2>{{ _("Time zone") }}</h2></div>
+  <form method="post" action="/settings/interface/time-zone" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- field("time_zone", _("Time zone"), value=form.get("time_zone", time_zone), problems=problems, list="time-zones", autocomplete="off",
+              hint=_("The times of the step Schedule and the days of insights; UTC until you choose one.")) }}
+    <datalist id="time-zones">{% for zone in time_zones %}<option value="{{ zone }}">{% endfor %}</datalist>
+    <div class="form-actions"><button type="submit" class="btn">{{ _("Save time zone") }}</button></div>
+  </form>
+</section>
+<section class="card form-card">
+  <div class="card-head"><h2>{{ _("Side panel") }}</h2></div>
+  <form method="post" action="/settings/interface/sidebar" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- radio_cards("sidebar", _("Side panel"), [
+          ("expanded", _("Expanded"), _("Icons with their names.")),
+          ("folded", _("Folded"), _("A strip of icons; their names when you point at them.")),
+        ], sidebar, hint=_("For everybody who has not chosen in My account."), problems=problems, label_hidden=true) }}
+    <div class="form-actions"><button type="submit" class="btn">{{ _("Save side panel") }}</button></div>
+  </form>
+</section>
+</div>

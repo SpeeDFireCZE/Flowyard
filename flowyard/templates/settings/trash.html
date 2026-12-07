@@ -1,0 +1,65 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- Settings → Trash (web/settings/trash.py; design of the trash, T4-T7): what was deleted, what
+    goes for good first at the top; Restore, and Delete for good after a question; how many days
+    it stays. -#}
+{%- from "_macros.html" import dialog, dialog_button, field %}
+{%- from "_list_parts.html" import cancel %}
+<section class="card table-card" id="trash">
+  <div class="card-head">
+    <div class="card-title"><h2>{{ _("Trash") }}</h2><span class="card-note">{{ _n("Kept for {count} day", trash.days) }}</span></div>
+  </div>
+  <p class="card-text">{{ _("Deleted workflows and projects wait here before they go for good. A workflow here is switched off; restored, it comes back out of production, to be deployed again.") }}</p>
+  {%- if trash["items"] %}
+  <table class="table table-stack">
+    <thead>
+      <tr><th scope="col">{{ _("Name") }}</th><th scope="col">{{ _("What") }}</th><th scope="col">{{ _("Project") }}</th><th scope="col">{{ _("Deleted by") }}</th><th scope="col">{{ _("Deleted") }}</th><th scope="col">{{ _("Goes for good") }}</th><th scope="col"><span class="sr-only">{{ _("Actions") }}</span></th></tr>
+    </thead>
+    <tbody>
+      {%- for entry in trash["items"] %}
+      {%- set item = entry.item %}
+      {%- set key = item.kind ~ "-" ~ item.id %}
+      <tr class="trash-row" id="trash-{{ key }}">
+        <td class="cell-main"><span class="cell-strong">{{ item.name }}</span></td>
+        <td data-label="{{ _('What') }}">{{ _(entry.kind_name) }}</td>
+        <td data-label="{{ _('Project') }}"{% if not item.project_name %} class="cell-empty"{% endif %}>{{ item.project_name or "—" }}</td>
+        <td data-label="{{ _('Deleted by') }}"{% if not item.deleted_by_name %} class="cell-empty"{% endif %}>{{ item.deleted_by_name or "—" }}</td>
+        <td data-label="{{ _('Deleted') }}" class="nowrap">{{ entry.deleted }}</td>
+        <td data-label="{{ _('Goes for good') }}" class="nowrap">{{ entry.purge_at }}</td>
+        <td class="cell-actions">
+          <form method="post" action="/settings/trash/{{ item.kind }}/{{ item.id }}/restore" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="btn small" aria-label="{{ _('Restore {name}', name=item.name) }}">{{ _("Restore") }}</button>
+          </form>
+          {{- dialog_button("purge-" ~ key, _("Delete for good…"), "btn small danger",
+                            aria_label=_("Delete {name} for good…", name=item.name)) }}
+        </td>
+      </tr>
+      {%- endfor %}
+    </tbody>
+  </table>
+  {%- else %}
+  <p class="card-text muted">{{ _("The trash is empty.") }}</p>
+  {%- endif %}
+</section>
+{%- for entry in trash["items"] %}
+{%- set item = entry.item %}
+{% call dialog("purge-" ~ item.kind ~ "-" ~ item.id, _("Delete “{name}” for good?", name=slot), name=item.name,
+               text=(_n("Its {count} workflow in the trash goes with it. Nothing can be restored after this.", item.workflows_inside)
+                     if item.workflows_inside else _("It cannot be restored after this."))) %}
+  <form method="post" action="/settings/trash/{{ item.kind }}/{{ item.id }}/purge" class="dialog-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn danger">{{ _("Delete for good") }}</button></div>
+  </form>
+{% endcall %}
+{%- endfor %}
+
+<section class="card" id="trash-days">
+  <div class="card-head"><div class="card-title"><h2>{{ _("How long the trash keeps things") }}</h2></div></div>
+  <form method="post" action="/settings/trash/retention" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- field("retention_days", _("Keep for (days)"), type="number", value=form.get("retention_days", trash.days),
+              problems=problems, min=trash.range[0], max=trash.range[1], required=true, inputmode="numeric",
+              hint=_("From 1 to 3650 days. What stays longer is deleted for good, at most once an hour.")) }}
+    <div class="form-actions"><button type="submit" class="btn">{{ _("Save") }}</button></div>
+  </form>
+</section>

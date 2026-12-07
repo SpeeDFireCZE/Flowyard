@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Flowyard from the ready-made image on Docker Hub: nothing to build, no git (as Jellyscope's).
+#
+#     docker compose up -d                          starts Flowyard in the background: http://127.0.0.1:8460
+#     docker compose pull && docker compose up -d   updates it to the newest release
+#     docker compose logs -f                        shows what it is doing
+#     docker compose down                           stops it (the data stays in ./data)
+#
+# Save this file as docker-compose.yml. Nothing has to be set: the first visit asks for the database (SQLite, or a
+# PostgreSQL of your own) and then for the first account. What can be set comes from a `.env` file next to it, as with
+# docker-compose.yml: the same service, only the image comes from Docker Hub instead of being built here.
+
+services:
+  flowyard:
+    # Built by GitHub Actions at every release, for linux/amd64 and linux/arm64 (a Raspberry Pi 4 or 5 on a 64-bit
+    # system, Apple Silicon). `latest` follows the newest release; put a version instead (…/flowyard:1.0.0) to stay
+    # on one.
+    image: speedfirecze/flowyard:latest
+    container_name: flowyard
+    restart: unless-stopped
+
+    ports:
+      # BIND=127.0.0.1 (the default) means "only through a reverse proxy on this server". Without a proxy put
+      # BIND=0.0.0.0 into .env, so Flowyard can be reached from the network.
+      - "${BIND:-127.0.0.1}:${FLOWYARD_PORT:-8460}:8460"
+
+    environment:
+      # The address people use, e.g. https://flowyard.example.com (behind a proxy: also FLOWYARD_TRUSTED_PROXIES).
+      FLOWYARD_PUBLIC_URL: "${FLOWYARD_PUBLIC_URL:-}"
+      # The proxies whose X-Forwarded-* Flowyard believes, e.g. 172.16.0.0/12 for one in another container.
+      FLOWYARD_TRUSTED_PROXIES: "${FLOWYARD_TRUSTED_PROXIES:-}"
+      # Names the first visit (Choose the database, the first account) may be opened on besides IP addresses,
+      # localhost and FLOWYARD_PUBLIC_URL's host.
+      FLOWYARD_ALLOWED_HOSTS: "${FLOWYARD_ALLOWED_HOSTS:-}"
+      # Empty: chosen at the first visit. Set, it chooses and nothing is asked.
+      FLOWYARD_DATABASE_URL: "${FLOWYARD_DATABASE_URL:-}"
+      # Threads that run workflows (1-32).
+      FLOWYARD_WORKERS: "${FLOWYARD_WORKERS:-4}"
+
+    volumes:
+      # Everything Flowyard keeps: the database choice, its keys (without them stored secrets cannot be read), the
+      # SQLite database, the files of runs, the log. A folder on the host, so a backup is a copy of a folder.
+      - "${DATA_DIR:-./data}:/data"
+
+    security_opt:
+      - no-new-privileges:true

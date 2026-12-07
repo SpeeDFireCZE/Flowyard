@@ -1,0 +1,150 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* The look Aurora (plan 50): the lights under every page and the glass of what lies over them. Loaded last, so it
+   only changes backgrounds, edges and shadows of rules the other sheets lay out.
+   Glass only where the browser blurs what is behind (@supports): without the blur a translucent panel would be hard
+   to read. Who asked the system for less transparency or more contrast gets the opaque plates back (the media block
+   at the end); the colours of both are tokens (tokens.css), and tests/test_glass.py holds the pairs together. */
+
+body { background-color: var(--bg); background-image: var(--aurora); background-attachment: fixed; }
+/* calm where one works, or as the account chose (base.html, editor.html: data-backdrop; the owner, 7. 12.) */
+html[data-backdrop="calm"] body { background-image: var(--aurora-calm); }
+
+/* The primary action glows (a box-shadow: it costs nothing to read through). */
+.btn.primary { box-shadow: var(--primary-glow); }
+
+/* A pane of glass is a layer of its own: a menu opening out of one would go under the next. The one whose menu is
+   open lies over its neighbours (found by the walk-through). */
+.card:has([aria-expanded="true"]), .workflow-row:has([aria-expanded="true"]) { position: relative; z-index: 3; }
+/* the same, marked by app.js, for a browser that blurs but has no :has() (Firefox ESR 115) */
+.card.has-open-menu, .workflow-row.has-open-menu { position: relative; z-index: 3; }
+
+/* The editor (plan 50, task 6). Its own rules come in its bundle after this sheet, so these name its page
+   (.editor-page …), one class more. Steps are never blurred (a flow of dozens pans smoothly): a step is the surface
+   a little translucent, and glows in the colour of its kind at no specificity (:where), so the ring of a selected or
+   marked step, the editor's own, wins. The edges of the last run glow too. */
+@supports (color: color-mix(in srgb, red 50%, transparent)) {
+  .editor-page .step { background-color: color-mix(in srgb, var(--surface) 84%, transparent); }
+}
+/* a step on the canvas only (.step): the data panel of a step's window is .step-data too, and glowed (the owner, 7. 12.) */
+:where(.step.step-trigger) { box-shadow: var(--glow-trigger); }
+:where(.step.step-action) { box-shadow: var(--glow-action); }
+:where(.step.step-logic) { box-shadow: var(--glow-logic); }
+:where(.step.step-data) { box-shadow: var(--glow-data); }
+.editor-page .vue-flow__edge.step-edge-ran .vue-flow__edge-path { filter: drop-shadow(0 0 4px var(--ok)); }
+
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  /* the page's own small text stands on the lights: a little lighter than muted (tokens.css, test_contrast) */
+  .page-head .subtitle, .list-count, .pager-status, .pager-size-label { color: var(--text-page); }
+  /* the current item of the side panel glows */
+  .side-link[aria-current="page"] { background: var(--nav-current); box-shadow: var(--nav-current-glow); }
+  /* on a wide screen the side panel floats, a rounded pane apart from the page's edges (the design, the owner 5. 12.) */
+  @media (min-width: 861px) {
+    .shell { grid-template-columns: 264px minmax(0, 1fr); }
+    .shell.sidebar-folded { grid-template-columns: 92px minmax(0, 1fr); }
+    .sidebar-folded:not(.sidebar-peek) .sidebar { width: 76px; }  /* its column, inside its margin */
+    .sidebar-folded.sidebar-peek .sidebar { width: 248px; }  /* the expanded panel's, inside its margin */
+    .sidebar {
+      top: 16px;
+      height: calc(100vh - 32px);
+      margin: 16px 0 16px 16px;
+      border: 1px solid var(--glass-edge);
+      border-radius: calc(var(--radius-card) + 4px);
+      box-shadow: var(--glass-shine), var(--shadow-float);
+    }
+  }
+  /* the side panel */
+  .sidebar {
+    background: var(--glass-panel);
+    border-right-color: var(--glass-edge);
+    backdrop-filter: var(--glass-blur);
+    -webkit-backdrop-filter: var(--glass-blur);
+  }
+  /* what lies on the page: cards, and each workflow of a list */
+  .card, .workflow-row {
+    background: var(--glass-card);
+    border-color: var(--glass-edge);
+    box-shadow: var(--glass-shine);
+    backdrop-filter: var(--glass-blur);
+    -webkit-backdrop-filter: var(--glass-blur);
+  }
+  /* the English original under a translated outage page stays a dashed, see-through card (the review of plan 50) */
+  .card.outage-source { background: transparent; backdrop-filter: none; -webkit-backdrop-filter: none; }
+  /* what floats over the page: dialogs, menus, toasts */
+  .dialog, .more-menu, .run-menu-list, .toast {
+    background: var(--glass-float);
+    border-color: var(--glass-edge);
+    box-shadow: var(--glass-shine), var(--shadow-float);
+    backdrop-filter: var(--glass-blur);
+    -webkit-backdrop-filter: var(--glass-blur);
+  }
+  /* the editor: the canvas lets the aurora through; its bars, its panel of steps and a step's window are glass */
+  .editor-page .editor-body, .editor-page .run-canvas { background-color: transparent; }
+  .editor-page .vue-flow { --xy-background-color: transparent; } /* Vue Flow's own canvas colour */
+  /* each a layer of its own now: the bar's Save menu over the strip of the status, the canvas, the corner's buttons
+     (4) and Steps (5) */
+  .editor-page .editor-bar { position: relative; z-index: 12; } /* over an open step's window too (its backdrop: 10) */
+  .editor-page .editor-status:not(:empty) { position: relative; z-index: 11; }
+  .editor-page .editor-bar, .editor-page .editor-status:not(:empty) {
+    background: var(--glass-panel);
+    border-bottom-color: var(--glass-edge);
+    backdrop-filter: var(--glass-blur);
+    -webkit-backdrop-filter: var(--glass-blur);
+  }
+  /* a step's window is opaque, not glass: the aurora glowed through it under its data (the owner, 7. 12.) */
+  .editor-page .store, .editor-page .step-toolbar, .editor-page .edge-toolbar {
+    background: var(--glass-float);
+    border-color: var(--glass-edge);
+    box-shadow: var(--glass-shine), var(--shadow-float);
+    backdrop-filter: var(--glass-blur);
+    -webkit-backdrop-filter: var(--glass-blur);
+  }
+  .editor-page .flow-minimap.vue-flow__minimap, .editor-page .canvas-corner .btn {
+    background: var(--glass-card);
+    border-color: var(--glass-edge);
+    backdrop-filter: var(--glass-blur);
+    -webkit-backdrop-filter: var(--glass-blur);
+  }
+  /* the ordinary buttons: a pane of their own glass (no blur: they are small and many) */
+  .btn:where(:not(.primary):not(.danger):not(.ghost)) { background: var(--glass-control); }
+  .btn:where(:not(.primary):not(.danger):not(.ghost)):hover:not(:disabled), .workflow-row:hover { background: var(--raised); }
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  body { background-image: none; }
+  /* and the plain lines as edges: the glass's edge vanishes on an opaque plate (the review of plan 50) */
+  .sidebar { background: var(--rail); border-right-color: var(--line); backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .card, .workflow-row {
+    background: var(--surface);
+    border-color: var(--line);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .dialog, .more-menu, .run-menu-list, .toast {
+    background: var(--surface);
+    border-color: var(--line);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .btn:where(:not(.primary):not(.danger):not(.ghost)) { background: var(--surface); }
+  .editor-page .editor-body, .editor-page .run-canvas { background-color: var(--canvas); }
+  .editor-page .vue-flow { --xy-background-color: var(--canvas); }
+  .editor-page .editor-bar, .editor-page .editor-status:not(:empty) {
+    background: var(--surface);
+    border-bottom-color: var(--line);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .editor-page .store, .editor-page .step-toolbar, .editor-page .edge-toolbar {
+    background: var(--surface);
+    border-color: var(--line);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .editor-page .flow-minimap.vue-flow__minimap, .editor-page .canvas-corner .btn {
+    background: var(--surface);
+    border-color: var(--line);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .editor-page .step { background-color: var(--surface); }
+}

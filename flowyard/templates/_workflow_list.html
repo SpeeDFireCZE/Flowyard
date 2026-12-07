@@ -1,0 +1,115 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- The list of workflows of the overview and of a project's page (`listing`: web/overview.py
+    list_context). It stands alone too: ?fragment=list answers only this, for a script that
+    redraws the list in place. One frame of rows: a tile in the project's colour, the name (a link
+    to the workflow that covers the whole row, overview.css; plan 17), the project (only on the overview), the tags and who changed it when, the
+    versions in UAT and production, and the menu of the row (app.js): open and, where the
+    viewer is at least an editor of the row's project (row.may_copy), duplicate (a POST form of
+    its own), and move and delete, which open the page's dialogs (row_dialogs in
+    _list_parts.html) with the row's workflow. Without JavaScript the row has a link to the
+    workflow's page instead, where its actions are. Then the empty state ("New workflow" only
+    where the viewer may create one, listing.may_create) or the pages, and the
+    options of the tag select for the projects of the list (overview.js puts them into the select
+    after a redraw: another project has other tags).
+    data-here: the address of the list as it is shown (overview.js puts it in the address bar). -#}
+{%- from "_icons.html" import icon -%}
+{%- from "_macros.html" import dialog_button -%}
+{%- from "_list_parts.html" import env_pills, tag_options -%}
+<div class="workflow-list-box" id="workflow-list" data-list data-here="{{ listing.here }}">
+  <p class="list-count" data-list-count>{{ _n("{count} workflow", listing.found.total) }}</p>
+  {%- if listing.rows %}
+  <ul class="workflow-list" aria-label="{{ _('Workflows') }}">
+    {%- for row in listing.rows %}
+    <li class="workflow-row">
+      <span class="tile {{ row.color|color_class }}" aria-hidden="true">{{ icon("workflow", 19) }}</span>
+      <div class="workflow-main">
+        <a class="workflow-name" href="{{ row.href }}">{{ row.name }}</a>
+        <div class="workflow-meta">
+          {%- if not listing.in_project and row.project_visible %}
+          <a class="project-chip" href="/projects/{{ row.project_id }}"><span class="swatch {{ row.color|color_class }}" aria-hidden="true"></span>{{ row.project }}</a>
+          {%- elif not listing.in_project %}
+          <span class="project-chip"><span class="swatch {{ row.color|color_class }}" aria-hidden="true"></span>{{ row.project }}</span>
+          {%- endif %}
+          {%- for tag in row.tags %}
+          <span class="tag">{{ tag }}</span>
+          {%- endfor %}
+          <span class="updated">{{ row.updated }}</span>
+        </div>
+      </div>
+      {{ env_pills(row.uat, row.production, row.uat_on, row.production_on) }}
+      {%- set actions = _("Actions for {name}", name=row.name) %}
+      <div class="more" data-menu>
+        <button type="button" class="btn icon ghost more-button" data-menu-button aria-haspopup="menu" aria-expanded="false" aria-controls="menu-{{ row.id }}" aria-label="{{ actions }}">{{ icon("more", 18) }}</button>
+        <div class="more-menu" role="menu" id="menu-{{ row.id }}" aria-label="{{ actions }}" hidden>
+          <a class="menu-item" role="menuitem" tabindex="-1" href="{{ row.href }}">{{ _("Open") }}</a>
+          {%- if row.may_copy %}
+          <button type="submit" class="menu-item" role="menuitem" tabindex="-1" form="duplicate-{{ row.id }}">{{ _("Duplicate") }}</button>
+          {%- endif %}
+          {%- if row.may_manage %}
+          <button type="button" class="menu-item" role="menuitem" tabindex="-1" data-dialog="move-workflow" aria-haspopup="dialog" data-dialog-action="{{ row.href }}/move" data-dialog-name="{{ row.name }}" data-dialog-value="{{ row.project_id }}">{{ _("Move to project…") }}</button>
+          <div class="menu-line" role="separator"></div>
+          <button type="button" class="menu-item menu-danger" role="menuitem" tabindex="-1" data-dialog="delete-workflow" aria-haspopup="dialog" data-dialog-action="{{ row.href }}/delete" data-dialog-name="{{ row.name }}">{{ _("Delete…") }}</button>
+          {%- endif %}
+        </div>
+        {%- if row.may_copy %}
+        <form id="duplicate-{{ row.id }}" method="post" action="{{ row.href }}/duplicate" hidden>
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="next" value="{{ listing.here }}">
+        </form>
+        {%- endif %}
+        <noscript><a class="btn icon ghost" href="{{ row.href }}" aria-label="{{ actions }}">{{ icon("more", 18) }}</a></noscript>
+      </div>
+    </li>
+    {%- endfor %}
+  </ul>
+  {%- else %}
+  <div class="empty-state">
+    <span class="empty-icon" aria-hidden="true">{{ icon("search" if listing.empty == "filtered" else "workflow", 26) }}</span>
+    {%- if listing.empty == "filtered" %}
+    <p class="empty-title">{{ _("Nothing matches the filter.") }}</p>
+    <p class="empty-text">{{ _("Try another word or clear the filter.") }}</p>
+    <div class="empty-actions"><a class="btn empty-action" href="{{ listing.clear_address }}">{{ _("Clear filter") }}</a></div>
+    {%- elif listing.empty == "project" %}
+    <p class="empty-title">{{ _("There is no workflow in this project yet.") }}</p>
+    {%- if listing.may_create %}
+    <p class="empty-text">{{ _("Create the first one; whoever sees the project sees it too.") }}</p>
+    <div class="empty-actions">{{ dialog_button("new", _("New workflow"), "btn primary empty-action", "plus") }}</div>
+    {%- else %}
+    <p class="empty-text">{{ _("The project's editors and owners create its workflows.") }}</p>
+    {%- endif %}
+    {%- else %}
+    <p class="empty-title">{{ _("There is no workflow yet.") }}</p>
+    <p class="empty-text">{{ _("Create your first one. It goes to your personal project, and you can move it later.") }}</p>
+    <div class="empty-actions">{{ dialog_button("new", _("New workflow"), "btn primary empty-action", "plus") }}</div>
+    {%- endif %}
+  </div>
+  {%- endif %}
+  {%- if listing.found.pages > 1 or listing.size %}
+  <nav class="pager" aria-label="{{ _('Pages') }}">
+    {%- if listing.found.pages > 1 %}
+    {%- if listing.previous_address %}
+    <a class="btn" rel="prev" href="{{ listing.previous_address }}">{{ icon("chevron-left", 16) }}{{ _("Previous") }}</a>
+    {%- endif %}
+    <span class="pager-status">{{ _("Page {page} of {pages}", page=listing.found.page, pages=listing.found.pages) }}</span>
+    {%- if listing.next_address %}
+    <a class="btn" rel="next" href="{{ listing.next_address }}">{{ _("Next") }}{{ icon("chevron-right", 16) }}</a>
+    {%- endif %}
+    {%- endif %}
+    {%- if listing.size %}
+    {#- The size of the pages (plan 50), a field of the filters' form (form=list-filters: one form, the filters and
+        the size together, and a new size starts at the first page): overview.js redraws the list on a change;
+        without it the button sends the filters' form. #}
+    <div class="pager-size" data-list-size>
+      <label class="pager-size-label" for="list-size">{{ _("Per page") }}</label>
+      <select id="list-size" name="per" form="list-filters">
+        {%- for size in listing.size.sizes %}
+        <option value="{{ size }}"{% if size == listing.size.chosen %} selected{% endif %}>{{ size }}</option>
+        {%- endfor %}
+      </select>
+      <button type="submit" class="btn pager-size-show" form="list-filters">{{ _("Show") }}</button>
+    </div>
+    {%- endif %}
+  </nav>
+  {%- endif %}
+  <template data-tag-options>{{ tag_options(listing.tags) }}</template>
+</div>

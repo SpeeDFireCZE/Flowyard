@@ -1,0 +1,15 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- The problems of a refused form at the top of the page (`problems`: a list of forms.Problem).
+    Each one links to its field, which shows it again (see _macros.html); a problem of the whole
+    form, such as a wrong sign-in, has no link. -#}
+{%- from "_icons.html" import icon -%}
+{%- if problems %}
+<div class="problems" role="alert">
+  {{ icon("alert") }}
+  <ul>
+    {%- for problem in problems %}
+    <li>{% if problem.field %}<a href="#field-{{ problem.field }}">{{ problem_text(problem.message, problem.values) }}</a>{% else %}{{ problem_text(problem.message, problem.values) }}{% endif %}</li>
+    {%- endfor %}
+  </ul>
+</div>
+{%- endif %}

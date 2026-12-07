@@ -1,0 +1,80 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- The breakdown of a run (web/runs.py; design of runs, B7, B12): on the editor's page at the run's
+    address, for a browser without JavaScript or an editor not built (plan 16): its heading with
+    Refresh and Cancel, its facts, and each step in the order it ran: its state, how long it took, its
+    error, and what came in and went out (what was kept, the counts, the files with Download and a
+    preview of a picture). -#}
+{%- from "_macros.html" import badge %}
+<div class="run-body" id="run-body">
+  <div class="page-head run-noscript-head"><div><h1>{{ run.title }}</h1>
+    <p class="subtitle"><a href="/workflows/{{ workflow.id }}">{{ workflow.name }}</a></p></div>
+    <div class="page-actions"><a class="btn" href="{{ here }}">{{ _("Refresh") }}</a></div></div>
+  {%- if may_run and run.cancelable %}
+  <form method="post" action="/workflows/{{ workflow.id }}/runs/{{ run.id }}/cancel" class="run-cancel">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="btn danger">{{ _("Cancel") }}</button>
+  </form>
+  {%- endif %}
+  <dl class="facts run-facts">
+    <div><dt>{{ _("State") }}</dt><dd>{{ badge(run.status_text, run.status_kind) }}</dd></div>
+    <div><dt>{{ _("Environment") }}</dt><dd>{{ run.environment }}</dd></div>
+    <div><dt>{{ _("Started by") }}</dt><dd>{{ run.trigger }}{% if triggered_by %}, {{ triggered_by.name }}{% endif %}</dd></div>
+    <div><dt>{{ _("What ran") }}</dt><dd>{{ run.version }}</dd></div>
+    <div><dt>{{ _("Queued") }}</dt><dd>{{ run.queued }}</dd></div>
+    <div><dt>{{ _("Took") }}</dt><dd>{{ run.duration or "–" }}</dd></div>
+  </dl>
+  {%- if waiting_at %}
+  <p class="notice run-waiting" role="note">{{ _("Waits for an answer at the step {name}.", name=waiting_at) }}</p>
+  {%- endif %}
+  {%- if run.error %}
+  <p class="notice run-error" role="note">{{ run.error }}</p>
+  {%- endif %}
+  {%- if not steps %}
+  <p class="runs-empty">{{ _("No step has run yet.") if run.live else _("No step ran.") }}</p>
+  {%- endif %}
+  <ol class="run-steps">
+    {%- for step in steps %}
+    <li class="run-step run-step-{{ step.status }}" id="step-{{ step.node_id }}">
+      <div class="run-step-head"><h3>{{ step.name }}</h3> <span class="muted">{{ step.type }}</span>
+        {{ badge(step.status_text, step.status_kind) }} <span class="muted">{{ step.duration }}</span></div>
+      {%- if step.error %}
+      <p class="run-step-problem">{{ step.error.message }}
+        {%- if step.error.item %} <span class="muted">({{ _("item {number}", number=step.error.item) }}, {{ _("attempt {number}", number=step.error.attempt) }})</span>{% endif %}</p>
+      {%- endif %}
+      {%- if not step.with_data %}
+      <p class="run-step-counts muted">{{ _("Input") }}: {{ _n("{count} item", step.input_count) }} · {{ _("Output") }}: {{ _n("{count} item", step.output_total) }}
+        {%- if step.input_count or step.output_total %} · <a href="{{ step.href }}">{{ _("Show the data") }}</a>{% endif %}</p>
+      {%- else %}
+      {%- if step.log %}
+      <details class="run-data" open data-step-console><summary>{{ _("Console") }}: {{ _n("{count} line", step.log|length) }}</summary>
+        <pre class="run-item run-console">{{ step.log|join("\n") }}</pre>
+      </details>
+      {%- endif %}
+      {%- if step.input_count %}
+      <details class="run-data" open><summary>{{ _("Input") }}: {{ _n("{count} item", step.input_count) }}{% if step.input_cut %} · {{ step.input_cut }}{% endif %}</summary>
+        {%- for item in step.input %}
+        <pre class="run-item">{{ item.data }}</pre>
+        {%- endfor %}
+      </details>
+      {%- elif step.input_cut %}
+      <p class="muted">{{ step.input_cut }}</p>
+      {%- endif %}
+      {%- for output in step.outputs %}
+      <details class="run-data"{% if loop.first and step.status == "success" %} open{% endif %}><summary>{{ _("Output") }}{% if step.outputs|length > 1 %} {{ output.name }}{% endif %}: {{ _n("{count} item", output.count) }}{% if output.cut %} · {{ output.cut }}{% endif %}</summary>
+        {%- for item in output.entries %}
+        <pre class="run-item">{{ item.data }}</pre>
+        {%- for one in item.files %}
+        <div class="run-file">
+          {%- if one.preview %}<img class="run-file-preview" src="{{ one.preview }}" alt="{{ one.file }}">{% endif %}
+          <span>{{ one.name }}: {{ one.file }} <span class="muted">({{ one.mime }}, {{ _n("{count} byte", one.size) }})</span></span>
+          <a class="btn small" href="{{ one.href }}" download>{{ _("Download") }}</a>
+        </div>
+        {%- endfor %}
+        {%- endfor %}
+      </details>
+      {%- endfor %}
+      {%- endif %}
+    </li>
+    {%- endfor %}
+  </ol>
+</div>

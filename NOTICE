@@ -1,0 +1,18 @@
+Flowyard
+Copyright (C) 2026 the Flowyard contributors
+
+Flowyard is free software: you can redistribute it and/or modify it under the
+terms of the GNU Affero General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later version.
+See the LICENSE file for the full text.
+
+There is no enterprise edition, no license key and no paid feature gate.
+
+The typefaces in flowyard/static/fonts/ are not part of the AGPL code: Outfit (Copyright 2021 The
+Outfit Project Authors) and JetBrains Mono (Copyright 2020 The JetBrains Mono Project Authors) are
+licensed under the SIL Open Font License 1.1 (OFL-1.1); the licence is the OFL.txt next to each font.
+
+The workflow editor's canvas is built on Vue Flow (@xyflow/vue, https://vueflow.dev), Copyright (c) 2019-2025
+webkid GmbH, licensed under the MIT License. Thank you.
+
+n8n is a trademark of n8n GmbH; Flowyard is not affiliated with it.

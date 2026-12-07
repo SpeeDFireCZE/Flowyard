@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Blank issues stay on: a question that fits no template is still worth asking.
+blank_issues_enabled: true
+contact_links:
+  - name: Security issue
+    url: https://github.com/SpeeDFireCZE/flowyard/security/advisories/new
+    about: Report it privately, not as an issue - issues are public.

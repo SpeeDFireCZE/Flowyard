@@ -1,0 +1,92 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* The maker of custom steps (plan 60): its tabs, the lists of fields, operations, blocks and scripts, Try's result.
+   The app's own tokens and elements (app.css, the editor's step window) do the rest. */
+.maker { display: grid; gap: 14px; min-width: 0; }
+.maker-head h1 { overflow-wrap: anywhere; }
+.maker-state-saved { color: var(--ok); }
+.maker-state-conflict, .maker-state-failed { color: var(--danger); }
+.maker-state-changed, .maker-state-saving { color: var(--text-muted); }
+.maker-conflict { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.maker-problems ul { margin: 6px 0 0; padding-left: 20px; }
+.maker-problems li { color: var(--danger); }
+.maker-panel { min-width: 0; }
+.maker-form, .maker-list { display: grid; gap: 12px; min-width: 0; }
+.maker-two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 0 14px; }
+.maker-item { display: grid; gap: 4px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-card);
+  background: color-mix(in srgb, var(--surface) 70%, transparent); min-width: 0; }
+.maker-item-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.maker-item-head strong { overflow-wrap: anywhere; }
+.maker-item-tools { display: flex; gap: 4px; margin-left: auto; align-items: flex-start; }
+.maker-add { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.maker-add select { width: auto; flex: 0 1 240px; min-width: 0; }
+.maker-blocks { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 8px; }
+.maker-block { padding: 10px; border: 1px dashed var(--line-strong); border-radius: var(--radius-card); min-width: 0; }
+.maker-block-number { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%;
+  background: var(--field); font-size: 12.5px; font-weight: 700; }
+.maker-block-form { display: grid; gap: 8px; }
+.maker-url { display: flex; flex-wrap: wrap; gap: 0 10px; }
+.maker-url .maker-grow { flex: 1 1 260px; min-width: 0; }
+.maker-pairs { margin: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
+.maker-pairs legend { padding: 0 4px; font-size: 13px; color: var(--text-muted); }
+.maker-scripts { display: grid; gap: 8px; margin-top: 8px; }
+.maker-choices { display: grid; gap: 8px; }
+.maker-choice { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border: 1px solid var(--line);
+  border-radius: 8px; cursor: pointer; }
+.maker-choice > span { display: grid; gap: 2px; }
+.maker-try, .maker-result { display: grid; gap: 10px; min-width: 0; }
+.maker-try > .btn { justify-self: start; }
+.maker-result pre { margin: 0; padding: 10px; overflow: auto; max-height: 360px; border-radius: 8px; background: var(--field);
+  font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.maker-result h3 { margin: 8px 0 4px; font-size: 13px; color: var(--text-muted); }
+.maker-trace { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.maker-trace summary { cursor: pointer; font-weight: 600; }
+.maker-preview { position: fixed; inset: 0; z-index: 60; background: color-mix(in srgb, var(--bg) 70%, transparent); }
+.maker-preview .settings-backdrop { position: absolute; }
+.maker textarea, .maker input:not([type=checkbox]):not([type=radio]), .maker select { max-width: 100%; }
+
+/* The maker in five stages (plan 61): a numbered bar, each stage's intro, its problems, Back and Continue; the step's
+   window beside them on a wide screen, behind a button on a narrow one. */
+.maker-left { margin: 0; color: var(--text-muted); }
+.maker-stages { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; scrollbar-width: thin; }
+.maker-stages button { flex: 1 0 auto; display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 8px 12px;
+  border: 1px solid var(--line); border-radius: 12px; background: color-mix(in srgb, var(--surface) 70%, transparent);
+  color: var(--text-muted); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.maker-stages button[aria-selected="true"] { color: var(--text); border-color: var(--focus);
+  background: color-mix(in srgb, var(--focus) 14%, var(--surface)); }
+.maker-stages button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.maker-stage-number { display: inline-grid; place-items: center; flex: none; width: 26px; height: 26px; border-radius: 50%;
+  background: var(--field); color: var(--text); font-size: 13px; }
+.maker-stages button[aria-selected="true"] .maker-stage-number { background: var(--focus); color: var(--on-accent, #fff); }
+.maker-stage-count { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px;
+  border-radius: 10px; background: color-mix(in srgb, var(--danger) 22%, transparent); color: var(--danger); font-size: 12px; }
+.maker-body { display: grid; gap: 14px; align-items: start; min-width: 0; }
+.maker-intro { display: grid; gap: 6px; padding: 12px 14px; margin-bottom: 14px; border-radius: 12px;
+  border-left: 3px solid var(--focus); background: color-mix(in srgb, var(--focus) 8%, transparent); }
+.maker-intro h2 { margin: 0; font-size: 18px; }
+.maker-intro h2:focus { outline: none; }
+.maker-intro p { margin: 0; max-width: 72ch; line-height: 1.5; }
+.maker-intro-more { justify-self: start; font-size: 13.5px; }
+.maker-stage-problems { margin: 0 0 12px; padding-left: 20px; color: var(--danger); }
+.maker-nav { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; margin-top: 18px;
+  padding-top: 14px; border-top: 1px solid var(--line); }
+.maker-nav .btn.primary { margin-left: auto; }
+.maker-side { display: grid; gap: 8px; min-width: 0; order: -1; }  /* above the stage on a narrow screen */
+.maker-preview-toggle { justify-self: start; }
+.maker-window { display: none; gap: 10px; padding: 16px; }
+.maker-body.preview-open .maker-window { display: grid; }
+.maker-window-tag { margin: 0; font-size: 12.5px; color: var(--text-muted); }
+.maker-window-head { display: grid; gap: 2px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.maker-window-name { font-size: 16px; overflow-wrap: anywhere; }
+.maker-window :is(input, select, textarea) { pointer-events: none; opacity: 0.85; }
+.maker-window #maker-window-operation { pointer-events: auto; opacity: 1; }
+.maker-more { border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; }
+.maker-more > summary { cursor: pointer; font-weight: 600; }
+.maker-more[open] > summary { margin-bottom: 8px; }
+.maker-block-says { margin-left: 4px; }
+.maker-group { display: grid; gap: 8px; }
+@media (min-width: 1100px) {
+  .maker-body { grid-template-columns: minmax(0, 1fr) 340px; }
+  .maker-side { position: sticky; top: 16px; order: 0; }
+  .maker-preview-toggle { display: none; }
+  .maker-window { display: grid; }
+}

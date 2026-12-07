@@ -1,0 +1,189 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- My account: the head with the initials, the name and the role, then one card per topic, each
+    with its own save (adapted from Jellyscope, same author): Profile (read only), Language,
+    Theme, Password for local accounts (a directory account changes it where it comes from), and
+    API keys for an account that may have keys of its own (web/my_account.py): one's keys with
+    Revoke, New key, and a new key shown once. -#}
+{%- extends "base.html" %}
+{% block title %}{{ _("My account") }}{% endblock %}
+{% block content %}
+{%- from "_macros.html" import badge, check_cards, dialog, dialog_button, field, radio_cards %}
+{%- from "_list_parts.html" import cancel %}
+{%- from "_api_keys.html" import key_rights, new_key_card, revoke_dialog %}
+{%- set role = _(role_names[user.instance_role]) if user.instance_role in role_names else user.instance_role %}
+<div class="page-head">
+  <div class="page-identity">
+    <span class="avatar avatar-large" aria-hidden="true">{{ user.name|initials }}</span>
+    <div>
+      <h1>{{ _("My account") }}</h1>
+      <p class="subtitle"><span class="subtitle-strong">{{ user.name }}</span> · {{ role }}</p>
+    </div>
+  </div>
+</div>
+{% include "_problems.html" %}
+<section class="card form-card">
+  <div class="card-head"><h2>{{ _("Profile") }}</h2><span class="card-note">{{ _("Read only") }}</span></div>
+  <dl class="facts">
+    <div><dt>{{ _("Name") }}</dt><dd>{{ user.name }}</dd></div>
+    <div><dt>{{ _("Email") }}</dt><dd>{{ user.email }}</dd></div>
+    <div><dt>{{ _("Account") }}</dt><dd>{{ _(auth_source_name) }}</dd></div>
+  </dl>
+  {%- if user.auth_source != "local" %}
+  <p class="hint facts-note">{{ _("The name, email and password of this account are managed where it comes from.") }}</p>
+  {%- endif %}
+</section>
+<section class="card form-card">
+  <div class="card-head"><h2>{{ _("Language") }}</h2></div>
+  <form method="post" action="/account/language" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {%- set same_as_instance = _("Same as the instance ({language})", language=instance_language) %}
+    {{- radio_cards("language", _("Language of the interface"), [("", same_as_instance)] + ui_languages.items()|list,
+                    user.language or "", hint=_("Only for your account."), problems=problems, label_hidden=true) }}
+    <div class="form-actions"><button type="submit" class="btn primary">{{ _("Save language") }}</button></div>
+  </form>
+</section>
+<section class="card form-card">
+  <div class="card-head"><h2>{{ _("Theme") }}</h2></div>
+  <form method="post" action="/account/theme" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- radio_cards("theme", _("Theme"), [
+          ("dark", _("Dark"), _("Dark surfaces, easy on the eyes in the evening.")),
+          ("light", _("Light"), _("Light surfaces for a bright room.")),
+        ], user_theme, hint=_("The switch at the foot of the menu changes it too."), problems=problems,
+        label_hidden=true) }}
+    <div class="form-actions"><button type="submit" class="btn primary">{{ _("Save theme") }}</button></div>
+  </form>
+</section>
+<section class="card form-card">
+  <div class="card-head"><h2>{{ _("Side panel") }}</h2></div>
+  <form method="post" action="/account/sidebar" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- radio_cards("sidebar", _("Side panel"), [
+          ("default", _("As the instance has it"), _("Folded") if instance_sidebar == "folded" else _("Expanded")),
+          ("expanded", _("Expanded"), _("Icons with their names.")),
+          ("folded", _("Folded"), _("A strip of icons; their names when you point at them.")),
+        ], user_sidebar, hint=_("The button next to the name Flowyard in the panel changes it too."), problems=problems,
+        label_hidden=true) }}
+    <div class="form-actions"><button type="submit" class="btn primary">{{ _("Save side panel") }}</button></div>
+  </form>
+</section>
+<section class="card form-card">
+  <div class="card-head"><h2>{{ _("Motion") }}</h2></div>
+  <form method="post" action="/account/motion" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- radio_cards("motion", _("Motion"), [
+          ("default", _("As my system asks"), _("Less motion when the system or the browser asks for it.")),
+          ("on", _("On"), _("Windows, menus and pages come in smoothly.")),
+          ("off", _("Off"), _("Everything changes at once, nothing moves.")),
+        ], user_motion, problems=problems, label_hidden=true) }}
+    <div class="form-actions"><button type="submit" class="btn primary">{{ _("Save motion") }}</button></div>
+  </form>
+</section>
+<section class="card form-card">
+  <div class="card-head"><h2>{{ _("Background") }}</h2></div>
+  <form method="post" action="/account/backdrop" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- radio_cards("backdrop", _("Background"), [
+          ("default", _("As the page has it"), _("Lively on the sign-in and the overview, calm where you work.")),
+          ("lively", _("Lively"), _("Coloured lights behind every page.")),
+          ("calm", _("Calm"), _("Faint lights behind every page.")),
+        ], user_backdrop, problems=problems, label_hidden=true) }}
+    <div class="form-actions"><button type="submit" class="btn primary">{{ _("Save background") }}</button></div>
+  </form>
+</section>
+{%- if user.auth_source == "local" %}
+<section class="card form-card">
+  <div class="card-head"><h2>{{ _("Password") }}</h2></div>
+  <form method="post" action="/account/password" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- field("current_password", _("Current password"), type="password", problems=problems, required=true,
+              autocomplete="current-password") }}
+    {{- field("new_password", _("New password"), type="password", problems=problems, required=true,
+              minlength=min_password_length, autocomplete="new-password",
+              hint=_("At least {min} characters.", min=min_password_length)) }}
+    {%- if own_keys %}
+    {{- check_cards("end_keys", _("API keys"), [("1", _("Also delete my API keys"), _("Whoever knew the old password may have made one. Scripts that use a key of yours need a new one."))],
+                    ["1"], key="end-keys", label_hidden=true) }}
+    {%- endif %}
+    <div class="form-actions"><button type="submit" class="btn primary">{{ _("Change password") }}</button></div>
+  </form>
+</section>
+{%- endif %}
+{%- if keys_card %}
+<section class="card form-card table-card" id="api-keys">
+  <div class="card-head">
+    <div class="card-title"><h2>{{ _("API keys") }}</h2>{% if own_keys %}<span class="card-note">{{ _n("{count} key", own_keys|length) }}</span>{% endif %}</div>
+    {%- if may_own_keys %}
+    {{ dialog_button("new-key", _("New key"), "btn primary", "plus") }}
+    {%- endif %}
+  </div>
+  {{- new_key_card(new_key) }}
+  {%- if user.auth_source != "local" %}
+  <p class="card-text">{{ _("Accounts from a directory can't have API keys of their own yet.") }}</p>
+  {%- elif not may_own_keys %}
+  <p class="card-text">{{ _("Your account may not use keys of its own now, so these don't work. An admin of the instance can allow them.") }}</p>
+  {%- else %}
+  <p class="card-text">{{ _("For scripts and tools: a key reads what you may, and changes nothing.") }}{% if own_key_limit %} {{ _n("You may have {count} active key of your own.", own_key_limit) }}{% endif %}</p>
+  {%- endif %}
+  {%- if own_keys %}
+  <table class="table table-stack">
+    <thead>
+      <tr><th scope="col">{{ _("Name") }}</th><th scope="col">{{ _("Reads") }}</th><th scope="col">{{ _("Key") }}</th><th scope="col">{{ _("State") }}</th><th scope="col">{{ _("Created") }}</th><th scope="col">{{ _("Last used") }}</th><th scope="col"><span class="sr-only">{{ _("Actions") }}</span></th></tr>
+    </thead>
+    <tbody>
+      {%- for entry in own_keys %}
+      {%- set row = entry.row %}
+      <tr class="key-row" id="own-key-{{ row.id }}">
+        <td class="cell-main"><span class="cell-strong">{{ row.name }}</span></td>
+        <td data-label="{{ _('Reads') }}">{{ entry.reads }}</td>
+        <td data-label="{{ _('Key') }}"><code class="key-preview">{{ row.preview }}…</code></td>
+        <td data-label="{{ _('State') }}">{{ badge(_("Disabled"), "warn") if row.disabled else (badge(_("Active"), "ok") if may_own_keys else badge(_("Not allowed"), "danger")) }}</td>
+        <td data-label="{{ _('Created') }}" class="nowrap">{{ entry.created }}</td>
+        <td data-label="{{ _('Last used') }}" class="nowrap">{{ entry.last_used }}</td>
+        <td class="cell-actions">
+          {%- if may_own_keys %}<a class="btn small" href="/account?key_rights={{ row.id }}#own-key-{{ row.id }}-rights" aria-label="{{ _('Rights of the key {name}…', name=row.name) }}">{{ _("Rights…") }}</a>{% endif %}
+          {{- dialog_button("own-key-" ~ row.id ~ "-revoke", _("Revoke…"), "btn small",
+                            aria_label=_("Revoke the key {name}…", name=row.name)) }}</td>
+      </tr>
+      {%- endfor %}
+    </tbody>
+  </table>
+  {%- elif may_own_keys %}
+  <p class="card-text muted">{{ _("You have no API key yet.") }}</p>
+  {%- endif %}
+</section>
+{%- set modes, areas = [], [] %}
+{%- for value, title, description in own_mode_choices %}{% set _ignored = modes.append((value, _(title), _(description))) %}{% endfor %}
+{%- for value, title, description in scope_choices %}{% set _ignored = areas.append((value, _(title), _(description))) %}{% endfor %}
+{%- for entry in own_keys %}
+{{ revoke_dialog("own-key-" ~ entry.row.id ~ "-revoke", entry.row.name, "/account/api-keys/" ~ entry.row.id ~ "/revoke", csrf_token) }}
+{%- if may_own_keys and entry.row.id == rights_of %}
+{%- set editing = open_form == "own-key-" ~ entry.row.id ~ "-rights" %}
+{% call dialog("own-key-" ~ entry.row.id ~ "-rights", _("Rights of “{name}”", name=slot), name=entry.row.name, size="wide",
+               open=true, closedby="closerequest", return_to="own-key-" ~ entry.row.id) %}
+  <form method="post" action="/account/api-keys/{{ entry.row.id }}/rights" class="dialog-form key-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- key_rights(modes, areas, form if editing else entry, "-" ~ entry.row.id, selectable, problems) }}
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn primary">{{ _("Save rights") }}</button></div>
+  </form>
+{% endcall %}
+{%- endif %}
+{%- endfor %}
+{%- if may_own_keys %}
+{% call dialog("new-key", _("New key"), size="wide", open=open_form == "new-key", closedby="closerequest",
+               text=_("The whole key is shown once, right after it is made.")) %}
+  <form method="post" action="/account/api-keys" class="dialog-form key-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- field("key_name", _("Name#of an API key"), value=form.key_name, problems=problems, required=true,
+              maxlength=max_key_name, autocomplete="off", placeholder=_("For example: Backup script"),
+              hint=_("What it is for, so that you know it later.")) }}
+    {{- key_rights(modes, areas, form if open_form == "new-key" else {}, "", selectable, problems) }}
+    {{- field("key_password", _("Your current password"), type="password", problems=problems, required=true,
+              autocomplete="current-password",
+              hint=_("A key reads what you may: making one asks for your password.")) }}
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn primary">{{ _("Create key") }}</button></div>
+  </form>
+{% endcall %}
+{%- endif %}
+{%- endif %}
+{% endblock %}

@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+import { describe, expect, test } from "vitest";
+import * as graphs from "./graph.js";
+import * as packs from "./packages.js";
+
+const TYPES = {
+  manualTrigger: { type: "manualTrigger", group: "trigger", inputs: [], outputs: ["main"], label: "Start", params: [] },
+  set: { type: "set", group: "data", inputs: ["main"], outputs: ["main"], label: "Set", params: [] },
+  if: { type: "if", group: "logic", inputs: ["main"], outputs: ["true", "false"], label: "IF", params: [] },
+  packageInput: { type: "packageInput", group: "logic", inputs: [], outputs: ["main"], label: "Package input", params: [] },
+  packageOutput: { type: "packageOutput", group: "logic", inputs: ["main"], outputs: [], label: "Package output",
+    params: [] },
+  runPackage: { type: "runPackage", group: "logic", inputs: ["main"], outputs: ["main"], label: "Run package",
+    params: [{ name: "package", default: "" }] },
+};
+
+function step(id, type, x, y = 0) {
+  return { id, name: id, type, type_version: 1, position: [x, y], params: {}, credentials: {}, settings: {} };
+}
+
+function edge(from, to, output = "main", input = "main") {
+  return { from, output, to, input };
+}
+
+// Start → A → B → C
+function line() {
+  return graphs.createGraph({ nodes: [step("m", "manualTrigger", 0), step("a", "set", 200), step("b", "set", 400),
+    step("c", "set", 600)], edges: [edge("m", "a"), edge("a", "b"), edge("b", "c")] });
+}
+
+describe("packages of steps in the editor (plan 38)", () => {
+  test("pack keeps the flow: the selection's way in and out go to a Run package", () => {
+    const graph = line();
+    const made = packs.pack(graph, ["a", "b"], TYPES);
+    expect(made.ok).toBe(true);
+    const definition = graphs.toDefinition(graph);
+    const run = graphs.findNode(graph, made.runId);
+    expect(run.type).toBe("runPackage");
+    expect(run.params.package).toBe(made.packageId);
+    const [input, output] = packs.ends(graph, made.packageId);
+    const pairs = definition.edges.map((one) => `${one.from}>${one.to}`).sort();
+    expect(pairs).toEqual([`${input}>a`, `${made.runId}>c`, `b>${output}`, "a>b", `m>${made.runId}`].sort());
+    expect(packs.members(graph, made.packageId).sort()).toEqual(["a", "b", input, output].sort());
+    expect(definition.packages).toEqual([{ id: made.packageId, name: "Package", folded: false }]);
+    expect(packs.pack(graph, ["c"], TYPES, "Balíček").ok).toBe(true);
+    expect(graphs.toDefinition(graph).packages[1].name).toBe("Balíček");
+  });
+
+  test("pack refuses two ways in or out, a start, and steps of a package", () => {
+    const graph = graphs.createGraph({ nodes: [step("m", "manualTrigger", 0), step("i", "if", 200),
+      step("a", "set", 400), step("b", "set", 400, 200), step("c", "set", 600)],
+    edges: [edge("m", "i"), edge("i", "a", "true"), edge("i", "b", "false"), edge("a", "c"), edge("b", "c")] });
+    expect(packs.pack(graph, ["a", "b"], TYPES)).toEqual({ ok: false, reason: "one_way_in" });
+    expect(packs.pack(graph, ["m", "i"], TYPES)).toEqual({ ok: false, reason: "has_trigger" });
+    expect(packs.pack(graph, [], TYPES)).toEqual({ ok: false, reason: "empty" });
+    const two = line();
+    two.definition.edges.push(edge("a", "c"));
+    expect(packs.pack(two, ["a", "b"], TYPES)).toEqual({ ok: false, reason: "one_way_out" });
+    const packed = line();
+    const made = packs.pack(packed, ["a"], TYPES);
+    expect(packs.pack(packed, ["a", made.runId], TYPES)).toEqual({ ok: false, reason: "has_package" });
+  });
+
+  test("unpack with one caller puts the steps back in its place", () => {
+    const graph = line();
+    const made = packs.pack(graph, ["a", "b"], TYPES);
+    expect(packs.unpack(graph, made.packageId)).toEqual({ done: true, callers: 1 });
+    const definition = graphs.toDefinition(graph);
+    expect(definition.edges.map((one) => `${one.from}>${one.to}`).sort()).toEqual(["a>b", "b>c", "m>a"]);
+    expect(definition.nodes.map((one) => one.id).sort()).toEqual(["a", "b", "c", "m"]);
+    expect(definition.nodes.some((one) => one.package)).toBe(false);
+    expect(definition.packages).toBeUndefined();
+  });
+
+  test("unpack asks before it drops callers when there are several", () => {
+    const graph = line();
+    const made = packs.pack(graph, ["b"], TYPES);
+    const again = graphs.addNode(graph, TYPES.runPackage, { x: 0, y: 600 });
+    graphs.setParam(graph, again.id, "package", made.packageId);
+    expect(packs.unpack(graph, made.packageId)).toEqual({ done: false, callers: 2 });
+    expect(packs.unpack(graph, made.packageId, { drop: true })).toEqual({ done: true, callers: 2 });
+    expect(graphs.toDefinition(graph).nodes.some((one) => one.type === "runPackage")).toBe(false);
+  });
+
+  test("fold, a name of its own, and a new empty package with its ends", () => {
+    const graph = line();
+    const made = packs.pack(graph, ["a"], TYPES);
+    packs.fold(graph, made.packageId, true);
+    expect(graphs.toDefinition(graph).packages[0].folded).toBe(true);
+    const other = packs.newPackage(graph, { x: 0, y: 800 }, TYPES);
+    expect(packs.renamePackage(graph, other, "package")).toBe(packs.NAME_TAKEN);
+    expect(packs.renamePackage(graph, other, "")).toBe(packs.BAD_NAME);
+    expect(packs.renamePackage(graph, other, "Check customer")).toBe(null);
+    expect(packs.members(graph, other).length).toBe(2);
+  });
+
+  test("a step joins and leaves a package only while it is not connected; the ends never leave", () => {
+    const graph = line();
+    const made = packs.pack(graph, ["a"], TYPES);
+    const loose = graphs.addNode(graph, TYPES.set, { x: 900, y: 900 });
+    expect(packs.joinPackage(graph, loose.id, made.packageId)).toBe(true);
+    expect(packs.joinPackage(graph, loose.id, null)).toBe(true);
+    expect(packs.joinPackage(graph, "c", made.packageId)).toBe(false);  // connected outside
+    const [input] = packs.ends(graph, made.packageId);
+    expect(packs.joinPackage(graph, input, null)).toBe(false);
+  });
+
+  test("the frame holds its steps; folded it is a block", () => {
+    const graph = line();
+    const made = packs.pack(graph, ["a", "b"], TYPES);
+    const box = packs.frameOf(graph, made.packageId);
+    for (const id of packs.members(graph, made.packageId)) {
+      const [x, y] = graphs.findNode(graph, id).position;
+      expect(x >= box.x && y >= box.y && x <= box.x + box.width && y <= box.y + box.height).toBe(true);
+    }
+    packs.fold(graph, made.packageId, true);
+    expect(packs.frameOf(graph, made.packageId).height).toBeLessThan(box.height);
+  });
+
+  test("a frame, folded or not, is never narrower than its head as drawn (the owner, 7. 12.: the name did not fit)", () => {
+    const graph = line();
+    const made = packs.pack(graph, ["a", "b"], TYPES);
+    expect(packs.frameOf(graph, made.packageId, null, () => 1500).width).toBe(1500);
+    const head = () => 760;  // a long name, its count and its buttons, as the canvas measured them
+    packs.fold(graph, made.packageId, true);
+    expect(packs.frameOf(graph, made.packageId, null, head).width).toBe(760);
+    expect(packs.frameOf(graph, made.packageId).width).toBeLessThan(760);
+  });
+
+  test("the frame holds its steps as they are drawn: a wide or tall one too", () => {
+    const graph = line();
+    const made = packs.pack(graph, ["a", "b"], TYPES);
+    const ids = packs.members(graph, made.packageId);
+    const wide = { width: 320, height: 96 };  // a long name, as the canvas measured it
+    const sizeOf = (id) => (id === ids[ids.length - 1] ? wide : null);
+    const box = packs.frameOf(graph, made.packageId, sizeOf);
+    for (const id of ids) {
+      const [x, y] = graphs.findNode(graph, id).position;
+      const size = sizeOf(id) || { width: 220, height: 72 };
+      expect(x + size.width).toBeLessThanOrEqual(box.x + box.width - 16);
+      expect(y + size.height).toBeLessThanOrEqual(box.y + box.height - 16);
+    }
+    expect(packs.frameOf(graph, made.packageId).width).toBeLessThan(box.width);  // unmeasured: about a step
+  });
+
+  test("a step added from a step of a package, or put in its frame, belongs to it (the owner, 7. 12.)", () => {
+    const graph = line();
+    const made = packs.pack(graph, ["a", "b"], TYPES);
+    const [, inner] = packs.members(graph, made.packageId).filter((id) => id === "a" || id === "b");
+    expect(packs.packageFor(graph, { x: 5000, y: 5000 }, { node: inner, side: "source" }, TYPES.set))
+      .toBe(made.packageId);
+    const box = packs.frameOf(graph, made.packageId);
+    expect(packs.packageFor(graph, { x: box.x + 40, y: box.y + box.height - 10 }, null, TYPES.set)).toBe(made.packageId);
+    expect(packs.packageFor(graph, { x: -5000, y: -5000 }, null, TYPES.set)).toBe(null);
+    expect(packs.packageFor(graph, { x: -5000, y: -5000 }, { node: "c", side: "source" }, TYPES.set)).toBe(null);
+    // a start, a Run package or a package's end never goes into one
+    expect(packs.packageFor(graph, { x: 0, y: 0 }, { node: inner, side: "source" }, TYPES.manualTrigger)).toBe(null);
+    expect(packs.packageFor(graph, { x: 0, y: 0 }, { node: inner, side: "source" }, TYPES.runPackage)).toBe(null);
+    // put in the frame as the canvas draws it: a wide step makes it wider (review of 7. 12.)
+    const wide = () => ({ width: 600, height: 72 });
+    const drawn = packs.frameOf(graph, made.packageId, wide);
+    const far = { x: drawn.x + drawn.width - 5, y: drawn.y + drawn.height - 10 };
+    expect(packs.packageFor(graph, far, null, TYPES.set)).toBe(null);
+    expect(packs.packageFor(graph, far, null, TYPES.set, wide)).toBe(made.packageId);
+  });
+
+  test("folding a package moves the packages under it up, unfolding moves them down (the owner, 7. 12.)", () => {
+    const step = (id, x, y, packageId, type = "set") => ({ id, type, name: id, position: [x, y], params: {},
+      credentials: {}, settings: {}, package: packageId });
+    const graph = graphs.createGraph({ nodes: [step("ai", 0, 200, "A", "packageInput"), step("a1", 0, 500, "A"),
+      step("ao", 260, 500, "A", "packageOutput"), step("bi", 0, 800, "B", "packageInput"),
+      step("bo", 260, 800, "B", "packageOutput"), step("ci", 2000, 800, "C", "packageInput"),
+      step("co", 2260, 800, "C", "packageOutput")], edges: [],
+    packages: [{ id: "A", name: "A" }, { id: "B", name: "B" }, { id: "C", name: "C" }] });
+    const open = packs.frameOf(graph, "A");
+    const under = packs.frameOf(graph, "B");
+    const gap = under.y - (open.y + open.height);
+    packs.fold(graph, "A", true);
+    const shut = packs.frameOf(graph, "A");
+    expect(packs.frameOf(graph, "B").y - (shut.y + shut.height)).toBe(gap);  // the same gap: moved up
+    expect(packs.frameOf(graph, "C").y).toBe(packs.frameOf(graph, "C").y);  // C is beside, not under: stays
+    expect(graphs.findNode(graph, "ci").position).toEqual([2000, 800]);
+    packs.fold(graph, "A", false);
+    expect(packs.frameOf(graph, "B").y).toBe(under.y);  // back down
+    graphs.undo(graph);  // one Undo: folded again, B up again
+    expect(packs.frameOf(graph, "B").y - (shut.y + shut.height)).toBe(gap);
+  });
+
+  test("a package deleted whole: its steps, its ends, its frame and what runs it, one Undo (the owner, 7. 12.)", () => {
+    const graph = line();
+    const made = packs.pack(graph, ["a", "b"], TYPES);
+    const before = graph.definition.nodes.length;
+    expect(packs.deletePackage(graph, made.packageId)).toEqual({ steps: 4, callers: 1 });
+    expect(graph.definition.nodes.map((node) => node.id).sort()).toEqual(["c", "m"]);
+    expect(graph.definition.edges).toEqual([]);  // the connections to what runs it went with it
+    expect(graph.definition.packages).toBeUndefined();
+    graphs.undo(graph);
+    expect(graph.definition.nodes.length).toBe(before);
+  });
+
+  test("a package is chosen whole when all its steps are (the owner, 7. 12.)", () => {
+    const graph = line();
+    const made = packs.pack(graph, ["a", "b"], TYPES);
+    const inside = packs.members(graph, made.packageId);
+    expect(packs.wholeIn(graph, [...inside, "c"])).toEqual([made.packageId]);
+    expect(packs.wholeIn(graph, ["a", "c"])).toEqual([]);
+  });
+
+  test("removing the chosen steps takes a package chosen whole with it, and keeps the ends of one chosen in part", () => {
+    const graph = line();
+    const made = packs.pack(graph, ["a", "b"], TYPES);
+    const inside = packs.members(graph, made.packageId);
+    const before = graph.definition.nodes.length;
+    expect(packs.removeChosen(graph, [...inside, "c"])).toEqual({ removed: 6, callers: 1 });  // its 4, c and its caller
+    expect(graph.definition.nodes.map((node) => node.id)).toEqual(["m"]);
+    expect(graph.definition.packages).toBeUndefined();
+    graphs.undo(graph);
+    expect(graph.definition.nodes.length).toBe(before);
+    const ends = inside.filter((id) => !["a", "b"].includes(id));
+    expect(packs.removeChosen(graph, [...ends, "a"])).toEqual({ removed: 1, callers: 0 });
+    expect(graph.definition.nodes.map((node) => node.id)).toEqual(expect.arrayContaining(ends));
+  });
+
+  test("folding moves the loose steps under the frame too, by the frame as drawn (review of plan 61, M11)", () => {
+    const graph = line();
+    const made = packs.pack(graph, ["a", "b"], TYPES);
+    const tall = (id) => (id === "a" ? { width: 220, height: 300 } : null);  // a step measured taller than the default
+    const drawn = packs.frameOf(graph, made.packageId, tall);
+    const bottom = drawn.y + drawn.height + 200;
+    graph.definition.nodes.push(step("below", "set", drawn.x + 20, bottom),
+      step("aside", "set", drawn.x + drawn.width + 400, bottom));
+    packs.fold(graph, made.packageId, true, tall);
+    const shrunk = drawn.height - packs.frameOf(graph, made.packageId, tall).height;
+    expect(shrunk).toBeGreaterThan(250);  // by the frame as drawn, the tall step in it
+    expect(graphs.findNode(graph, "below").position[1]).toBe(bottom - shrunk);
+    expect(graphs.findNode(graph, "aside").position[1]).toBe(bottom);  // not under it
+  });
+
+  test("removing the chosen takes the chosen connections too (review of plan 61, M8)", () => {
+    const graph = line();
+    packs.pack(graph, ["a", "b"], TYPES);
+    const edge = graph.definition.edges.find((one) => one.from === "m");  // m to the package's call, not to c
+    packs.removeChosen(graph, ["c"], [graphs.edgeKey(edge)]);
+    expect(graph.definition.edges.some((one) => one.from === "m")).toBe(false);
+    expect(graph.definition.nodes.some((one) => one.id === "c")).toBe(false);
+  });
+
+  test("the ends are never deleted alone", () => {
+    const graph = line();
+    const made = packs.pack(graph, ["a"], TYPES);
+    const [input, output] = packs.ends(graph, made.packageId);
+    graphs.remove(graph, { nodes: [input, output, "a"] });
+    expect(packs.ends(graph, made.packageId)).toEqual([input, output]);
+    expect(graphs.findNode(graph, "a")).toBeUndefined();
+  });
+});
+
+describe("copy and paste out of a package (plan 38)", () => {
+  test("a pasted step joins no package and no connection points at an end that was not pasted", () => {
+    const graph = line();
+    const made = packs.pack(graph, ["a", "b"], TYPES);
+    const [input] = packs.ends(graph, made.packageId);
+    const text = graphs.copySteps(graph, [input, "a", "b"], "here");
+    const added = graphs.pasteSteps(graph, text, TYPES, "here");
+    expect(added.length).toBe(2);
+    const ids = new Set(graphs.toDefinition(graph).nodes.map((one) => one.id));
+    expect(graphs.toDefinition(graph).edges.every((one) => ids.has(one.from) && ids.has(one.to))).toBe(true);
+    expect(added.every((id) => !graphs.findNode(graph, id).package)).toBe(true);
+  });
+});
+
+describe("a step dropped on the canvas (plan 38)", () => {
+  test("packageAt finds the unfolded frame a point is in, never the step's own box alone", () => {
+    const graph = line();
+    const made = packs.pack(graph, ["a", "b"], TYPES);
+    const box = packs.frameOf(graph, made.packageId);
+    const inside = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    expect(packs.packageAt(graphs.toDefinition(graph), inside)).toBe(made.packageId);
+    expect(packs.packageAt(graphs.toDefinition(graph), { x: box.x - 50, y: box.y - 50 })).toBe(null);
+    // as the canvas draws it (part D's review of 7. 12.): a wide step and a long head make the frame larger than
+    // the steps' usual size; a point there is in the package
+    const wide = () => ({ width: 600, height: 72 });
+    const drawn = packs.frameOf(graph, made.packageId, wide, () => 900);
+    const far = { x: drawn.x + drawn.width - 5, y: drawn.y + 10 };
+    expect(packs.packageAt(graphs.toDefinition(graph), far)).toBe(null);  // the usual size: outside
+    expect(packs.packageAt(graphs.toDefinition(graph), far, wide, () => 900)).toBe(made.packageId);
+    packs.fold(graph, made.packageId, true);
+    expect(packs.packageAt(graphs.toDefinition(graph), inside)).toBe(null);
+  });
+
+  test("a frame's steps move with it", () => {
+    const graph = line();
+    const made = packs.pack(graph, ["a"], TYPES);
+    const before = Object.fromEntries(packs.members(graph, made.packageId)
+      .map((id) => [id, [...graphs.findNode(graph, id).position]]));
+    expect(packs.moveFrame(graph, made.packageId, 40, -10)).toBe(true);
+    for (const [id, [x, y]] of Object.entries(before)) {
+      expect(graphs.findNode(graph, id).position).toEqual([x + 40, y - 10]);
+    }
+  });
+});
+
+describe("the review of plan 38", () => {
+  test("Pack refuses a Loop or an Approval, which a package cannot hold", () => {
+    const types = { ...TYPES, loop: { type: "loop", group: "logic", inputs: ["main", "back"], outputs: ["batch", "done"],
+      label: "Loop", params: [] } };
+    const graph = graphs.createGraph({ nodes: [step("m", "manualTrigger", 0), step("l", "loop", 200)],
+      edges: [edge("m", "l")] });
+    expect(packs.pack(graph, ["l"], types)).toEqual({ ok: false, reason: "has_loop_or_approval" });
+  });
+
+  test("Pack says which expressions name steps across the frame", () => {
+    const graph = line();
+    graphs.findNode(graph, "c").params = { fields: [{ name: "x", value: "{{ steps['a'][0].x }}" }] };
+    const made = packs.pack(graph, ["a", "b"], TYPES);
+    expect(made.ok).toBe(true);
+    expect(made.across).toEqual(["c"]);
+  });
+
+  test("a step dropped into a frame joins it in the move's own step of undo", () => {
+    const graph = line();
+    const made = packs.pack(graph, ["a"], TYPES);
+    const loose = graphs.addNode(graph, TYPES.set, { x: 900, y: 900 });
+    const before = graph.past.length;
+    graphs.moveNode(graph, loose.id, { x: 950, y: 950 });
+    expect(packs.joinPackage(graph, loose.id, made.packageId, { quiet: true })).toBe(true);
+    expect(graph.past.length).toBe(before + 1);
+  });
+});

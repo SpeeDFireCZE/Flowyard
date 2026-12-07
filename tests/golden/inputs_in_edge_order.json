@@ -1,0 +1,160 @@
+{
+  "about": "A step with two incoming connections gets the items of both, in the order of the connections.",
+  "definition": {
+    "engine_version": 1,
+    "nodes": [
+      {
+        "id": "m",
+        "name": "Start",
+        "type": "manualTrigger",
+        "type_version": 1,
+        "position": [
+          0,
+          0
+        ],
+        "params": {},
+        "credentials": {},
+        "settings": {}
+      },
+      {
+        "id": "a",
+        "name": "A",
+        "type": "set",
+        "type_version": 1,
+        "position": [
+          200,
+          0
+        ],
+        "params": {
+          "fields": [
+            {
+              "name": "from",
+              "value": "a"
+            }
+          ]
+        },
+        "credentials": {},
+        "settings": {}
+      },
+      {
+        "id": "b",
+        "name": "B",
+        "type": "set",
+        "type_version": 1,
+        "position": [
+          200,
+          200
+        ],
+        "params": {
+          "fields": [
+            {
+              "name": "from",
+              "value": "b"
+            }
+          ]
+        },
+        "credentials": {},
+        "settings": {}
+      },
+      {
+        "id": "j",
+        "name": "Join",
+        "type": "set",
+        "type_version": 1,
+        "position": [
+          400,
+          0
+        ],
+        "params": {
+          "fields": [
+            {
+              "name": "joined",
+              "value": "yes"
+            }
+          ]
+        },
+        "credentials": {},
+        "settings": {}
+      }
+    ],
+    "edges": [
+      {
+        "from": "m",
+        "output": "main",
+        "to": "b",
+        "input": "main"
+      },
+      {
+        "from": "m",
+        "output": "main",
+        "to": "a",
+        "input": "main"
+      },
+      {
+        "from": "b",
+        "output": "main",
+        "to": "j",
+        "input": "main"
+      },
+      {
+        "from": "a",
+        "output": "main",
+        "to": "j",
+        "input": "main"
+      }
+    ],
+    "settings": {}
+  },
+  "start": "m",
+  "first_items": [
+    {
+      "json": {}
+    }
+  ],
+  "status": "success",
+  "steps": {
+    "Start": {
+      "status": "success",
+      "outputs": {
+        "main": [
+          {}
+        ]
+      }
+    },
+    "A": {
+      "status": "success",
+      "outputs": {
+        "main": [
+          {
+            "from": "a"
+          }
+        ]
+      }
+    },
+    "B": {
+      "status": "success",
+      "outputs": {
+        "main": [
+          {
+            "from": "b"
+          }
+        ]
+      }
+    },
+    "Join": {
+      "status": "success",
+      "outputs": {
+        "main": [
+          {
+            "from": "b",
+            "joined": "yes"
+          },
+          {
+            "from": "a",
+            "joined": "yes"
+          }
+        ]
+      }
+    }
+  }
+}

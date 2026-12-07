@@ -1,0 +1,11 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- Back to the choice of the database (web/login.py, the owner 30. 11.): Flowyard stops and asks again. -#}
+{%- extends "base.html" %}
+{% block title %}{{ _("Choose the database") }}{% endblock %}
+{%- block scripts %}<meta http-equiv="refresh" content="3;url=/">{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>{{ _("Choose the database") }}</h1>
+  <p class="notice" role="status" data-choosing-again>{{ _("Flowyard goes back to the choice of the database. This page opens it in a few seconds; if it does not, reload it.") }}</p>
+</section>
+{% endblock %}

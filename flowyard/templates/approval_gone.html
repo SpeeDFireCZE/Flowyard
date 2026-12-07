@@ -1,0 +1,11 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- A request of Approval that takes no answer (any more), or the thanks for one (web/approval_pages.py; plan 35):
+    never its text. -#}
+{%- extends "base.html" %}
+{% block title %}{{ _("Approval") }}{% endblock %}
+{% block content %}
+<section class="card form-page" data-approval-said>
+  <h1>{{ _("Approval") }}</h1>
+  <p class="card-text" role="status">{{ _(said, **values) }}</p>
+</section>
+{% endblock %}

@@ -1,0 +1,69 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- Every project one can open (web/projects.py): one's personal project and the team projects,
+    each with its colour, description and number of workflows; for admins also the
+    personal projects of the others (R5) and "New project" (R2), a dialog (the side panel's
+    "New project" opens it through the address, /projects#new). -#}
+{%- extends "base.html" %}
+{%- from "_macros.html" import dialog, dialog_button %}
+{%- from "_list_parts.html" import cancel, project_fields %}
+{%- macro project_list(items, label) %}
+<ul class="project-list" aria-label="{{ label }}">
+  {%- for item in items %}
+  <li class="project-row">
+    <span class="tile {{ item.color|color_class }}" aria-hidden="true"><span class="swatch"></span></span>
+    <div class="project-main">
+      <a class="project-name" href="{{ item.href }}">{{ item.label }}</a>
+      {%- if item.description %}<p class="project-description">{{ item.description }}</p>{% endif %}
+    </div>
+    <span class="project-count">{{ _n("{count} workflow", item.count) }}</span>
+  </li>
+  {%- endfor %}
+</ul>
+{%- endmacro %}
+{% block title %}{{ _("Projects") }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{{ _("Projects") }}</h1>
+    <p class="subtitle">{{ _("Every project you can open, with its workflows.") }}</p>
+  </div>
+  {%- if may_create %}
+  <div class="page-actions">{{ dialog_button("new", _("New project"), "btn primary", "plus") }}</div>
+  {%- endif %}
+</div>
+{% include "_problems.html" %}
+{%- if may_create %}
+{% call dialog("new", _("New project"), size="wide", open=open_form == "new", closedby="closerequest",
+               text=_("A team project: you become its first owner. Add its members on its page.")) %}
+  <form method="post" action="/projects" class="dialog-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- project_fields(form, problems) }}
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn primary">{{ _("Create project") }}</button></div>
+  </form>
+{% endcall %}
+{%- endif %}
+{#- Search and filters (the owner, 3. 12.): a form of the page, so they work without JavaScript. #}
+<form method="get" action="/projects" class="projects-filters" role="search">
+  <label for="projects-q">{{ _("Search") }}</label>
+  <input type="search" id="projects-q" name="q" value="{{ search.q }}" maxlength="200" autocomplete="off">
+  <label for="projects-kind">{{ _("Kind") }}</label>
+  <select id="projects-kind" name="kind">
+    {%- for value, label in kinds %}
+    <option value="{{ value }}"{% if value == search.kind %} selected{% endif %}>{{ label }}</option>
+    {%- endfor %}
+  </select>
+  <button type="submit" class="btn">{{ _("Filter") }}</button>
+  {%- if search.q or search.kind %}<a class="btn ghost" href="/projects">{{ _("Show all") }}</a>{% endif %}
+</form>
+{%- if not mine and not others %}
+<p class="projects-none">{{ _("No project matches.") }}</p>
+{%- endif %}
+{%- if mine %}
+{{ project_list(mine, _("Projects")) }}
+{%- endif %}
+{%- if others %}
+<h2 class="section-heading" id="others-personal">{{ _("Personal projects of others") }}</h2>
+<p class="section-note">{{ _("Only admins see them, to help their owners.") }}</p>
+{{ project_list(others, _("Personal projects of others")) }}
+{%- endif %}
+{% endblock %}

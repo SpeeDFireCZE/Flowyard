@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# A bug report. The fields are the ones that otherwise cost a round trip: the
+# same bug can behave differently on SQLite and on PostgreSQL, in Docker and
+# without it.
+name: Bug report
+description: Something does not work the way it should
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time. **Do not report security problems here**: issues are public
+        the moment you press the button. See [SECURITY.md](../blob/main/SECURITY.md).
+
+  - type: textarea
+    id: what-happens
+    attributes:
+      label: What happens
+      description: And what you expected instead. The steps to see it, if you know them.
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Flowyard version
+      description: At the bottom of the side panel, or in Settings → Updates.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: database
+    attributes:
+      label: Database
+      options: [SQLite, PostgreSQL]
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install
+    attributes:
+      label: How Flowyard runs
+      options: [Docker, Without Docker]
+    validations:
+      required: true
+
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: >-
+        The lines around the problem from Settings → Log, if there are any. Remove addresses,
+        names and tokens you do not want to be public.
+      render: text

@@ -1,0 +1,31 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- The window of a new release (web/navigation.py update_notice; adapted from Jellyscope's
+    modal-update, same author): the notes of every release newer than the running one, newest
+    first, and for an owner "Update and restart" or the reason it cannot run here. `panel` is the
+    side panel of base.html. -#}
+{%- from "_macros.html" import dialog %}
+{%- from "_list_parts.html" import cancel %}
+{%- set notice = panel.update %}
+{%- call dialog("update-dialog", _("New version {version}", version=notice.latest), size="wide",
+                text=_("Running v{version}.", version=notice.running)) %}
+  <div class="release-notes" tabindex="0" role="region" aria-label="{{ _('Release notes') }}">
+    {%- for release in notice.releases %}
+    {%- if not loop.first %}<hr>{% endif %}
+    <h3 class="release-title">v{{ release.version }}{% if release.published %} <span class="muted">· {{ release.published }}</span>{% endif %}
+      <a class="release-link" href="{{ release.url }}" target="_blank" rel="noopener noreferrer">{{ _("release page") }}</a></h3>
+    <div class="notes">{{ release.notes }}</div>
+    {%- endfor %}
+    {%- if notice.more_version %}
+    <p class="muted"><a href="{{ notice.latest_url }}" target="_blank" rel="noopener noreferrer">{{ _("More releases are on the release page.") }}</a></p>
+    {%- endif %}
+  </div>
+  {%- if notice.may_update %}
+  <form method="post" action="/settings/update" class="dialog-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <p class="hint">{{ _("Downloads the new version, installs its packages and restarts Flowyard. Running workflows are not waited for. A backup of the database before is a good idea.") }}</p>
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn primary">{{ _("Update and restart") }}</button></div>
+  </form>
+  {%- elif notice.reason %}
+  <p class="notice" role="note">{{ _(notice.reason) }}</p>
+  {%- endif %}
+{%- endcall %}

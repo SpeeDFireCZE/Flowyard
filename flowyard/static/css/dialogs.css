@@ -1,0 +1,75 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Look C "Calm": the dialogs (templates/_macros.html dialog; app.js opens them with showModal()).
+   A floating surface 520 px (narrow) or 760 px (wide) wide with radius 18 and the shadow of what
+   floats, near the top of the window over the backdrop; the heading (18 px / 600) with the cross
+   on the right, a sentence that says what happens, the fields, and a foot with the buttons on
+   the right, the main action last. Without JavaScript noscript.css draws the same dialog as a
+   card in the page. Every colour from tokens.css. */
+.dialog {
+  width: min(520px, calc(100vw - 32px));
+  max-width: none;
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 22px 24px 24px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-dialog);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-float);
+}
+.dialog-narrow { width: min(520px, calc(100vw - 32px)); }
+.dialog-wide { width: min(760px, calc(100vw - 32px)); }
+/* Near the top rather than in the middle: a dialog that grows (a problem under a field) grows
+   downwards and does not move its heading. */
+.dialog:modal {
+  margin-top: min(120px, 12vh);
+  max-height: calc(100dvh - min(120px, 12vh) - 16px);
+  animation: dialog-in 0.16s ease-out;
+}
+.dialog::backdrop { background: var(--backdrop); }
+@keyframes dialog-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+
+.dialog-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 14px;
+}
+.dialog-title {
+  min-width: 0;
+  margin: 0;
+  padding-top: 5px;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 26px;
+  overflow-wrap: anywhere;
+}
+.dialog-close-form { flex: none; margin: -2px -8px 0 0; }
+.dialog-close { color: var(--text-muted); }
+.dialog-close:hover { color: var(--text); }
+.dialog-text { margin: -4px 0 18px; color: var(--text-muted); font-size: 14px; }
+.dialog .field { max-width: none; }
+.dialog-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.dialog-text + .dialog-foot, .dialog-text + .dialog-form > .dialog-foot { margin-top: 0; }
+/* A toast that came back with its dialog (app.js) stands under the heading, in the dialog's flow. */
+.dialog .toast.is-in-dialog { position: static; width: auto; max-width: none; margin: -2px 0 16px; box-shadow: none; }
+
+@media (max-width: 860px) {
+  .dialog { padding: 18px 18px 20px; }
+  .dialog:modal { margin-top: 16px; max-height: calc(100dvh - 32px); }
+}

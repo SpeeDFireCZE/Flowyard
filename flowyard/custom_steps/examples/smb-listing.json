@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "id": "example.smb-listing",
+  "version": "1.0.0",
+  "name": "Files on a share",
+  "description": "Lists a folder of a Windows or Samba share, and reads one file of it.",
+  "icon": "smb",
+  "author": "Flowyard examples",
+  "license": "AGPL-3.0-or-later",
+  "allowed": {"smb": ["files.example.com"]},
+  "credential": {"kind": "smb"},
+  "fields": [
+    {"name": "folder", "label": "Folder", "kind": "text", "default": "reports", "required": true,
+     "hint": "A folder of the share, such as reports or reports/2026."},
+    {"name": "file", "label": "File", "kind": "text", "hint": "For Read a file: its name in the folder."}
+  ],
+  "operations": [
+    {"name": "list", "label": "List the folder", "fields": ["folder"],
+     "blocks": [
+       {"use": "smb", "operation": "list", "path": "{{ params.folder }}"},
+       {"use": "items", "from": "{{ answer }}"}
+     ]},
+    {"name": "read", "label": "Read a file", "fields": ["folder", "file"],
+     "blocks": [
+       {"use": "smb", "operation": "read", "path": "{{ params.folder }}/{{ params.file }}"}
+     ]}
+  ],
+  "scripts": {}
+}

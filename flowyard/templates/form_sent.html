@@ -1,0 +1,34 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- A send's waiting page (web/form_pages.py; plan 29): working (it refreshes every 2 seconds, without a script),
+    Form ending's page (its title and text as text, lines kept; Start again), sent, failed, or a redirect Form ending
+    asked for that is not allowed. Never the run's error: strangers fill forms in. -#}
+{%- extends "base.html" %}
+{% block title %}{{ answer.title or _("Form") }}{% endblock %}
+{% block scripts %}{% if state == "working" %}<meta http-equiv="refresh" content="2">{% elif state == "away" %}<meta http-equiv="refresh" content="0; url={{ answer.url }}">{% endif %}{% endblock %}
+{% block content %}
+<section class="card form-page" data-form-state="{{ state }}">
+  {%- if state == "working" %}
+  <h1>{{ _("Working on it…") }}</h1>
+  <p class="card-text" role="status">{{ _("This page shows the result once it is ready.") }}</p>
+  {%- elif state == "ending" %}
+  {%- if answer.title %}<h1>{{ answer.title }}</h1>{% else %}<h1 class="sr-only">{{ _("Form") }}</h1>{% endif %}
+  {%- if answer.text %}<p class="card-text form-ending-text">{{ answer.text }}</p>{% endif %}
+  {%- if answer.start_again %}
+  <div class="form-actions"><a class="btn primary" href="{{ again }}">{{ answer.label or _("Start again") }}</a></div>
+  {%- endif %}
+  {%- elif state == "away" %}
+  <h1>{{ _("Sent.") }}</h1>
+  <div class="form-actions"><a class="btn primary" href="{{ answer.url }}">{{ _("Continue") }}</a></div>
+  {%- elif state == "sent" %}
+  <h1>{{ _("Sent.") }}</h1>
+  <div class="form-actions"><a class="btn primary" href="{{ again }}">{{ _("Start again") }}</a></div>
+  {%- elif state == "refused" %}
+  <h1>{{ _("Sent.") }}</h1>
+  <p class="card-text">{{ _("This address is not allowed.") }}</p>
+  <div class="form-actions"><a class="btn" href="{{ again }}">{{ _("Start again") }}</a></div>
+  {%- else %}
+  <h1>{{ _("Something went wrong. Try again later.") }}</h1>
+  <div class="form-actions"><a class="btn primary" href="{{ again }}">{{ _("Start again") }}</a></div>
+  {%- endif %}
+</section>
+{% endblock %}

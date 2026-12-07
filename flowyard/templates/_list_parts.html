@@ -1,0 +1,191 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- What the overview, the project pages and a workflow's page share (look C "Calm"):
+      - env_pills: the versions in UAT and production, or "Production: not deployed";
+      - filter_bar: the search, the project (only the overview), the tag and the order as a GET
+        form with the button "Filter", which works without JavaScript; with it overview.js
+        redraws the list in place (data-filters) and says the count in the live region after it;
+        tag_options: the options of its tag select;
+      - new_workflow, move_workflow, delete_workflow: the dialogs of a workflow;
+      - row_dialogs: Move and Delete for the rows of a list, and the toast of a list that could
+        not be loaded;
+      - project_fields: the fields of a team project (name, colour, description).
+    The dialogs (_macros.html dialog) open from their buttons with JavaScript; without it the
+    address (#new, #move, #delete, #edit) shows them as cards, or the page draws them open after
+    a refused save (is-open).
+    Use: {% from "_list_parts.html" import env_pills, filter_bar, tag_options, new_workflow,
+    move_workflow, delete_workflow, row_dialogs, project_fields %} -#}
+{%- from "_icons.html" import icon -%}
+{%- from "_macros.html" import field, select_field, textarea_field, color_field, dialog, toast -%}
+
+{%- macro env_pills(uat, production, uat_on=false, production_on=false) -%}
+{#- A deployed environment that is switched off says so: a hollow dot and "· off" (design of roles
+    and workflow permissions, W5); the full dot only when it runs. -#}
+<span class="env-pills">
+  {%- if uat %}<span class="env-pill env-uat{% if not uat_on %} env-off{% endif %}"><span class="env-dot" aria-hidden="true"></span>{{ _("UAT v{number}", number=uat) }}{% if not uat_on %} · {{ _("off#an environment") }}{% endif %}</span>{% endif %}
+  {%- if production %}<span class="env-pill env-production{% if not production_on %} env-off{% endif %}"><span class="env-dot" aria-hidden="true"></span>{{ _("Production v{number}", number=production) }}{% if not production_on %} · {{ _("off#an environment") }}{% endif %}</span>
+  {%- else %}<span class="env-pill env-none">{{ _("Production: not deployed") }}</span>{% endif -%}
+</span>
+{%- endmacro %}
+
+{#- The options of the tag select (`tags`: web/overview.py tag_select(), the chosen one marked);
+    the list brings them too (<template data-tag-options>), for overview.js after a redraw. -#}
+{%- macro tag_options(tags) -%}
+<option value=""{% if not tags.selected %} selected{% endif %}>{{ _("All tags") }}</option>
+{%- for tag in tags.options %}
+<option value="{{ tag }}"{% if tag == tags.selected %} selected{% endif %}>{{ tag }}</option>
+{%- endfor %}
+{%- endmacro %}
+
+{#- `projects`: (value, label) pairs for the project select, or None on a project's page; `tags`:
+    the tag select (tag_options); `show_mine`: the select All workflows / Mine (admins of
+    the instance, P4). -#}
+{%- macro filter_bar(action, filters, projects, tags, sort_names, show_mine=false) -%}
+<form class="filters" id="list-filters" method="get" action="{{ action }}" role="search" aria-label="{{ _('Filter the workflows') }}" data-filters>
+  {#- On a phone the search shows and the rest folds behind Filters, which counts the chosen ones (the review of the
+      GUI, 4. 12.): CSS only, a checkbox without a name (never sent) and its label; overview.js keeps the count. #}
+  {%- set chosen = (1 if filters.mine else 0) + (1 if projects is not none and filters.project_id else 0)
+                   + (1 if filters.tag else 0) + (1 if filters.sort != "updated" else 0) %}
+  <input type="checkbox" id="filters-more" class="sr-only filters-toggle">
+  <label for="filters-more" class="btn filters-more"{% if chosen %} data-chosen{% endif %}>{{ icon("settings", 16) }}{{ _("Filters") }}<span data-filters-count>{% if chosen %} ({{ chosen }}){% endif %}</span></label>
+  {%- if show_mine %}
+  <label class="sr-only" for="filter-mine">{{ _("Show") }}</label>
+  <select id="filter-mine" name="mine">
+    <option value=""{% if not filters.mine %} selected{% endif %}>{{ _("All workflows") }}</option>
+    <option value="1"{% if filters.mine %} selected{% endif %}>{{ _("Mine#workflows of projects I own") }}</option>
+  </select>
+  {%- endif %}
+  <div class="filter-search">
+    <label class="sr-only" for="filter-q">{{ _("Search workflows") }}</label>
+    {{ icon("search", 16) }}
+    <input type="search" id="filter-q" name="q"{% if filters.q %} value="{{ filters.q }}"{% endif %} placeholder="{{ _('Search workflows') }}" maxlength="200" autocomplete="off">
+  </div>
+  {%- if projects is not none %}
+  <label class="sr-only" for="filter-project">{{ _("Project") }}</label>
+  <select id="filter-project" name="project">
+    <option value="">{{ _("All projects") }}</option>
+    {%- for value, label in projects %}
+    <option value="{{ value }}"{% if value == filters.project_id|string %} selected{% endif %}>{{ label }}</option>
+    {%- endfor %}
+  </select>
+  {%- endif %}
+  <label class="sr-only" for="filter-tag">{{ _("Tag") }}</label>
+  <select id="filter-tag" name="tag">
+    {{ tag_options(tags) }}
+  </select>
+  <label class="sr-only" for="filter-sort">{{ _("Order") }}</label>
+  <select id="filter-sort" name="sort">
+    {%- for value, name in sort_names.items() %}
+    <option value="{{ value }}"{% if value == filters.sort %} selected{% endif %}>{{ _(name) }}</option>
+    {%- endfor %}
+  </select>
+  <button type="submit" class="btn filter-button">{{ _("Filter") }}</button>
+</form>
+<p class="sr-only" role="status" data-list-status></p>
+{%- endmacro %}
+
+{#- A dialog's Cancel: a link to the content, so without JavaScript it hides the card the address
+    showed; app.js closes the dialog instead. -#}
+{%- macro cancel(label=None) -%}
+<a class="btn" href="#content" data-dialog-close>{{ label or _("Cancel") }}</a>
+{%- endmacro %}
+
+{#- `new`: web/overview.py new_workflow_form(); `here`: where the answer goes back to (overview.js
+    keeps it the list's address while one filters, data-list-next). -#}
+{%- macro new_workflow(new, here, problems, open_form, csrf_token) -%}
+{%- call dialog("new", _("New workflow"), open=open_form == "new", closedby="closerequest") %}
+  <form method="post" action="/workflows" class="dialog-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="next" value="{{ here }}" data-list-next>
+    {{- field("name", _("Name#of a project or workflow"), value=new.name, problems=problems, required=true, maxlength=200, autocomplete="off",
+              placeholder=_("For example: New orders to the team chat")) }}
+    {{- select_field("project_id", _("Project"), new.options, new.selected, problems=problems,
+                     hint=_("Whoever sees the project sees the workflow too.")) }}
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn primary">{{ _("Create workflow") }}</button></div>
+  </form>
+{%- endcall %}
+{%- endmacro %}
+
+{#- Import a workflow from a file (plan 58): into a project where one may make workflows, saved to UAT; the
+    editor opens with what the file left to fill marked (plan 57). -#}
+{%- macro import_workflow(new, here, problems, open_form, csrf_token) -%}
+{%- call dialog("import", _("Import a workflow"), open=open_form == "import", closedby="closerequest") %}
+  <form method="post" action="/workflows/import" class="dialog-form" enctype="multipart/form-data">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="next" value="{{ here }}" data-list-next>
+    <div class="field">
+      <label for="field-import-file">{{ _("File") }}</label>
+      <input type="file" id="field-import-file" name="file" accept=".json,application/json" required data-import-file
+             aria-describedby="field-import-file-hint">
+      <p class="hint" id="field-import-file-hint">{{ _("A .flowyard-workflow.json exported by Flowyard. It comes without credentials: the editor marks what to fill.") }}</p>
+    </div>
+    <div class="field">
+      <label for="field-import-name">{{ _("Name of the workflow") }}</label>
+      <input id="field-import-name" name="name" maxlength="200" autocomplete="off" data-import-name
+             aria-describedby="field-import-name-hint">
+      <p class="hint" id="field-import-name-hint">{{ _("The file's name comes here once it is chosen; change it as you like.") }}</p>
+    </div>
+    {{- select_field("project_id", _("Project"), new.options, new.selected, problems=problems, key="import-project") }}
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn primary">{{ _("Import") }}</button></div>
+  </form>
+{%- endcall %}
+{%- endmacro %}
+
+{#- Move to project. On a workflow's page `action` is its address and `name` its name; for the
+    rows of a list (`action` None, `name` "") app.js takes both and the chosen project from the
+    row's button, and the answer goes back to the list (`here`). `options`: (id, name) of the
+    projects it can go to. -#}
+{#- When the workflow's own project is not among the choices (somebody granted it alone), the
+    dialog starts from "Choose a project…", so it does not pretend the first choice is where it is;
+    the choice is required (review of plan 08, M4). For a row's shared dialog app.js leaves the
+    choice empty in that case. -#}
+{%- macro move_workflow(id, action, name, options, selected, csrf_token, here=None, field_id=None) -%}
+{%- if selected is not none and selected not in options|map("first")|list %}
+{%- set options = [("", _("Choose a project…"))] + options %}
+{%- set selected = "" %}
+{%- endif %}
+{%- call dialog(id, _("Move “{name}” to a project", name=slot), name=name, reveal=action is not none) %}
+  <form method="post"{% if action %} action="{{ action }}"{% endif %} class="dialog-form" data-dialog-form>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {%- if here is not none %}
+    <input type="hidden" name="next" value="{{ here }}" data-list-next>
+    {%- endif %}
+    {{- select_field("project_id", _("Project"), options, selected, field_id=field_id,
+                     hint=_("Whoever sees the project sees the workflow too."), data_dialog_value=true, required=true) }}
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn primary">{{ _("Move workflow") }}</button></div>
+  </form>
+{%- endcall %}
+{%- endmacro %}
+
+{#- Delete workflow: the name in the question and what it means; as move_workflow for a row. -#}
+{%- macro delete_workflow(id, action, name, csrf_token, here=None) -%}
+{%- call dialog(id, _("Delete the workflow “{name}”?", name=slot), name=name, reveal=action is not none,
+                text=_("It goes to the trash, switched off. An admin of the instance can restore it from there for a while.")) %}
+  <form method="post"{% if action %} action="{{ action }}"{% endif %} class="dialog-form" data-dialog-form>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {%- if here is not none %}
+    <input type="hidden" name="next" value="{{ here }}" data-list-next>
+    {%- endif %}
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn danger">{{ _("Delete workflow") }}</button></div>
+  </form>
+{%- endcall %}
+{%- endmacro %}
+
+{#- What the rows of a list open (their menu's Move to project… and Delete…; actions=false: none,
+    where no row may be changed, a project the viewer only reads), and the toast that overview.js
+    shows when the list could not be loaded (a <template>: not part of the page). -#}
+{%- macro row_dialogs(move_options, here, csrf_token, actions=true) -%}
+{%- if actions %}
+{{ move_workflow("move-workflow", none, "", move_options, none, csrf_token, here=here, field_id="field-move-project") }}
+{{ delete_workflow("delete-workflow", none, "", csrf_token, here=here) }}
+{%- endif %}
+<template id="list-error">{{ toast(_("The list could not be loaded. Check the connection and try again."), "error") }}</template>
+{%- endmacro %}
+
+{#- `form`: web/projects.py project_form(). -#}
+{%- macro project_fields(form, problems) -%}
+{{- field("project_name", _("Name#of a project or workflow"), value=form.project_name, problems=problems, required=true, maxlength=100,
+          autocomplete="off") }}
+{{- color_field("project_color", _("Color"), form.project_color, hint=_("Pick any color."), problems=problems) }}
+{{- textarea_field("project_description", _("Description"), value=form.project_description, problems=problems,
+                   maxlength=500, rows=3, hint=_("Optional. It stands under the name on the project's page.")) }}
+{%- endmacro %}

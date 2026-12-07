@@ -1,0 +1,120 @@
+{
+  "about": "A turned-off step passes its input on unchanged.",
+  "definition": {
+    "engine_version": 1,
+    "nodes": [
+      {
+        "id": "m",
+        "name": "Start",
+        "type": "manualTrigger",
+        "type_version": 1,
+        "position": [
+          0,
+          0
+        ],
+        "params": {},
+        "credentials": {},
+        "settings": {}
+      },
+      {
+        "id": "a",
+        "name": "Off",
+        "type": "set",
+        "type_version": 1,
+        "position": [
+          200,
+          0
+        ],
+        "params": {
+          "fields": [
+            {
+              "name": "x",
+              "value": "1"
+            }
+          ]
+        },
+        "credentials": {},
+        "settings": {
+          "disabled": true
+        }
+      },
+      {
+        "id": "b",
+        "name": "After",
+        "type": "set",
+        "type_version": 1,
+        "position": [
+          400,
+          0
+        ],
+        "params": {
+          "fields": [
+            {
+              "name": "y",
+              "value": "2"
+            }
+          ]
+        },
+        "credentials": {},
+        "settings": {}
+      }
+    ],
+    "edges": [
+      {
+        "from": "m",
+        "output": "main",
+        "to": "a",
+        "input": "main"
+      },
+      {
+        "from": "a",
+        "output": "main",
+        "to": "b",
+        "input": "main"
+      }
+    ],
+    "settings": {}
+  },
+  "start": "m",
+  "first_items": [
+    {
+      "json": {
+        "k": 1
+      }
+    }
+  ],
+  "status": "success",
+  "steps": {
+    "Start": {
+      "status": "success",
+      "outputs": {
+        "main": [
+          {
+            "k": 1
+          }
+        ]
+      }
+    },
+    "Off": {
+      "status": "skipped",
+      "outputs": {
+        "main": [
+          {
+            "k": 1
+          }
+        ]
+      }
+    },
+    "After": {
+      "status": "success",
+      "outputs": {
+        "main": [
+          {
+            "k": 1,
+            "y": "2"
+          }
+        ]
+      }
+    }
+  }
+}

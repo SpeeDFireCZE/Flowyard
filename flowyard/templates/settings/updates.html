@@ -1,0 +1,61 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- Settings → Updates (web/settings/updates.py; the Version card adapted from Jellyscope's
+    Settings → General, same author): the running version, what the last check found, the
+    repository and the daily check, and the restart (the admins of the instance). The window of a
+    new release with "Update and restart" is on every page (base.html). A restart answers with a
+    page of its own that waits for Flowyard (web/settings/updates.py waiting_page). -#}
+{%- from "_macros.html" import check_cards, dialog, dialog_button, field %}
+{%- from "_list_parts.html" import cancel %}
+{%- set state = update.state %}
+<div class="settings-grid">  {#- side by side where the page is wide (the review of the GUI, 4. 12.) #}
+<section class="card" id="version">
+  <div class="card-head">
+    <div class="card-title"><h2>{{ _("Version") }}</h2><span class="card-note">v{{ state.running }}</span></div>
+    <form method="post" action="/settings/updates/check">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="btn primary">{{ _("Check for updates") }}</button>
+    </form>
+  </div>
+  {%- if update.result %}
+  <p class="card-text">{{ problem_text(update.result[0], update.result[1]) }}{% if update.last_check %} <span class="muted">{{ _("Last checked {when}.", when=update.last_check) }}</span>{% endif %}</p>
+  {%- else %}
+  <p class="card-text">{{ _("Not checked yet.") }}</p>
+  {%- endif %}
+  {%- if state.is_newer %}
+  <p class="card-text">{{ dialog_button("update-dialog", _("What is new in {version}", version=state.latest)) }}</p>
+  {%- endif %}
+  <p class="hint">{{ _("Flowyard asks GitHub for the releases of the repository below only when you check, or once a day when the daily check is on. It installs nothing by itself.") }}</p>
+  {%- if update.reason %}
+  <p class="hint">{{ _(update.reason) }}</p>
+  {%- endif %}
+</section>
+
+<section class="card" id="update-source">
+  <div class="card-head"><div class="card-title"><h2>{{ _("Where releases come from") }}</h2></div></div>
+  <form method="post" action="/settings/updates/repository" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- field("repository", _("GitHub repository"), value=form.get("repository", state.repository), problems=problems,
+              required=true, maxlength=201, autocomplete="off", spellcheck="false",
+              hint=_("owner/name, e.g. SpeeDFireCZE/flowyard. A changed repository forgets what the last check found.")) }}
+    <div class="form-actions"><button type="submit" class="btn">{{ _("Save repository") }}</button></div>
+  </form>
+  <form method="post" action="/settings/updates/daily" class="form daily-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- check_cards("check_daily", _("Daily check"), [("1", _("Check once a day"), _("Asks GitHub at the time Settings → Tasks sets (once a day unless changed) and shows a new release here and at the foot of the side panel."))],
+                    ["1"] if state.check_daily else [], problems=problems) }}
+    <div class="form-actions"><button type="submit" class="btn">{{ _("Save") }}</button></div>
+  </form>
+</section>
+
+<section class="card" id="restart">
+  <div class="card-head"><div class="card-title"><h2>{{ _("Restart") }}</h2></div></div>
+  <p class="card-text">{{ _("Flowyard stops and starts again in a few seconds. Workflows that are running are not waited for.") }}</p>
+  <p>{{ dialog_button("restart-dialog", _("Restart Flowyard")) }}</p>
+</section>
+</div>
+{%- call dialog("restart-dialog", _("Restart Flowyard?"), text=_("Flowyard stops and starts again in a few seconds. The page reloads itself.")) %}
+  <form method="post" action="/settings/restart" class="dialog-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn primary">{{ _("Restart") }}</button></div>
+  </form>
+{%- endcall %}

@@ -1,0 +1,385 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* The editor's own styles (the canvas, the step window, Steps, ...), shared by the editor and the maker of custom
+   steps (plan 60), which shows the step window as a preview. Moved out of App.vue. */
+/* As tall as what is seen: 100vh is taller while a phone's address bar shows (100dvh follows it). */
+body.editor-page { margin: 0; min-height: 0; height: 100vh; height: 100dvh; overflow: hidden; } /* its background: glass.css */
+.editor-main, #editor { height: 100%; }
+.editor { display: flex; flex-direction: column; height: 100%; }
+.editor-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 16px;
+  border-bottom: 1px solid var(--line); background: var(--surface); }
+.editor-title { min-width: 0; flex: 1 1 240px; }
+.editor-title h1 { margin: 0; font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.editor-where { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 0; }
+.editor-where > * { flex: none; max-width: 100%; }
+.editor-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
+.editor-body { position: relative; flex: 1; min-height: 0; background: var(--canvas); }
+.editor-canvas, .flow { position: absolute; inset: 0; }
+.editor-note, .editor-empty { position: absolute; left: 50%; top: 45%; transform: translate(-50%, -50%); margin: 0;
+  color: var(--text-muted); text-align: center; pointer-events: none; max-width: 80%; }
+.store { position: absolute; top: 0; right: 0; bottom: 0; width: min(340px, 100%); overflow-y: auto; padding: 14px;
+  background: var(--surface); border-left: 1px solid var(--line); box-shadow: var(--shadow-float); z-index: 5; }
+/* The head stays at the top of the panel while the list scrolls (the owner, 4. 12.: the × scrolled away). */
+.store-head { display: flex; align-items: center; justify-content: space-between; position: sticky; top: -14px; z-index: 1;
+  margin: -14px -14px 0; padding: 14px 14px 6px; background: var(--surface); }
+.store-head h2 { margin: 0; font-size: 15px; }
+.store-search { width: 100%; margin: 10px 0 4px; }
+.store-hint { margin: 4px 0 10px; color: var(--text-muted); font-size: 12.5px; }
+.store-group h3 { margin: 14px 0 6px; font-size: 13px; font-weight: 600; color: var(--text-muted); }
+.store-step { display: flex; width: 100%; gap: 10px; align-items: center; padding: 8px; margin: 0 0 4px; text-align: left;
+  border: 1px solid transparent; border-radius: var(--radius-control); background: transparent; color: var(--text);
+  cursor: grab; font: inherit; }
+.store-step:hover, .store-step:focus-visible { border-color: var(--line-strong); background: var(--raised); }
+.store-step-text { display: flex; flex-direction: column; min-width: 0; }
+.store-step-name { font-weight: 600; }
+.store-step-about { color: var(--text-muted); font-size: 12.5px; }
+.step-tile, .tile-trigger, .tile-action, .tile-logic, .tile-data { display: inline-grid; place-items: center; flex: none;
+  width: 30px; height: 30px; border-radius: 9px; font-size: 15px; }
+.tile-trigger, .step-trigger .step-tile { background: var(--cat-trigger-bg); color: var(--cat-trigger-fg); }
+.tile-action, .step-action .step-tile { background: var(--cat-action-bg); color: var(--cat-action-fg); }
+.tile-logic, .step-logic .step-tile { background: var(--cat-logic-bg); color: var(--cat-logic-fg); }
+.tile-data, .step-data .step-tile { background: var(--cat-data-bg); color: var(--cat-data-fg); }
+.step { position: relative; display: flex; align-items: center; gap: 10px; min-width: 170px; padding: 10px 14px 10px 10px;
+  border: 1px solid var(--line-strong); border-radius: 16px; background: var(--surface); color: var(--text); }
+/* a chosen step stands out, whatever its run's colour (the owner, 7. 12.: hardly seen) */
+/* A ring of its own (::after) outside the step, which no other mark (an unfinished step's dashed outline, a run's
+   colour) covers, and a lightly tinted face. Quiet (the owner, 7. 12.: too loud, and it hid the run's result): the
+   step's own border keeps the run's colour, the ring is thin with a soft glow, the run's mark lies over it. */
+.step.step-selected { background: color-mix(in srgb, var(--focus) 8%, var(--surface)); }
+.step.step-selected::after { content: ""; position: absolute; inset: -6px; border: 2px solid var(--focus);
+  border-radius: 20px; pointer-events: none; box-shadow: 0 0 10px color-mix(in srgb, var(--focus) 30%, transparent); }
+.step-text { display: flex; flex-direction: column; min-width: 0; }
+.step-name { font-weight: 600; font-size: 13.5px; }
+/* a long name (older ones may have 100 characters) ends in … at this width, whole in its tooltip (the owner, 7. 12.) */
+.step-text { max-width: 380px; }
+.step-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.step-kind { color: var(--text-muted); font-size: 11.5px; }
+/* a step that misses something (plan 57): a dashed outline (a changed step's is solid) and its label */
+.step-unfinished { outline: 2px dashed var(--warn); outline-offset: 3px; }
+.step-missing { color: var(--warn); font-size: 11px; font-weight: 600; max-width: 200px; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.editor-unfinished { color: var(--warn); }
+.step-warn { position: absolute; top: -8px; right: -8px; width: 18px; height: 18px; border-radius: 50%;
+  background: var(--warn); color: var(--bg); font-size: 12px; font-weight: 700; display: grid; place-items: center; }
+.step-mark-added { border-color: var(--ok); box-shadow: 0 0 0 2px var(--ok); }
+.step-mark-changed { border-color: var(--warn); box-shadow: 0 0 0 2px var(--warn); }
+.step-mark-yours { border-color: var(--ok); box-shadow: 0 0 0 2px var(--ok); }
+.step-mark-pinned { border-color: var(--info); box-shadow: 0 0 0 2px var(--info); }  /* plan 30 */
+.settings-window:focus, .store:focus { outline: none; } /* focusable only to keep the keys in them */
+.step-badge { position: absolute; top: -10px; left: 12px; padding: 0 6px; border-radius: 999px; font-size: 10.5px;
+  background: var(--ok-bg); color: var(--ok); border: 1px solid var(--ok); }
+.step-badge-action { font-family: inherit; line-height: inherit; cursor: pointer; }  /* plan 30: a click unpins */
+/* A step turned off (the owner, 4. 12.): hatched and dashed, its own mark beside any label; its text keeps its
+   contrast, unlike a step a run skipped (faded; review minor 2) */
+.step-off { border-style: dashed;
+  background-image: repeating-linear-gradient(135deg, transparent 0 7px,
+    color-mix(in srgb, var(--text-muted) 22%, transparent) 7px 8px); }
+.step-off .step-tile { opacity: 0.5; }
+.step-off-mark { position: absolute; top: -10px; right: 12px; padding: 0 6px; border-radius: 999px; font-size: 10.5px;
+  background: var(--surface); color: var(--text-muted); border: 1px dashed var(--text-muted); }
+.changes-section + .changes-section { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
+.changes-title { margin: 4px 0; font-size: 13px; }
+.step-outs { position: absolute; top: 0; right: 0; bottom: 0; width: 0; }
+.step-out { position: absolute; right: 0; transform: translateY(-50%); }
+.step-out-label { position: absolute; right: 12px; top: -9px; font-size: 10.5px; color: var(--text-muted); white-space: nowrap; }
+.step-ins { position: absolute; top: 0; left: 0; bottom: 0; width: 0; }
+.step-in-at { position: absolute; left: 0; transform: translateY(-50%); }
+.step-in-label { position: absolute; left: 12px; top: -9px; font-size: 10.5px; color: var(--text-muted); white-space: nowrap; }
+.vue-flow__handle.step-dot { width: 11px; height: 11px; background: var(--surface); border: 2px solid var(--line-strong); }
+.vue-flow__handle.step-dot:hover { border-color: var(--focus); }
+/* A finger finds a dot at any zoom (the owner, 7. 12.: on a phone a drag from a step moved its package): about 40 px
+   of the screen around it, at most 44 px of the canvas so the step itself stays to be taken. */
+@media (pointer: coarse) {
+  .vue-flow__handle.step-dot::after { content: ""; position: absolute; border-radius: 50%;
+    inset: calc(-1 * min(44px, 20px / var(--flow-zoom, 1))); }
+}
+/* A package's frame lets the pointer through to the canvas; only its head is taken (rename, fold, a drag) */
+.vue-flow__node.vue-flow__node-package { pointer-events: none !important; }  /* Vue Flow sets "all" inline */
+.vue-flow__node-package .package-head { pointer-events: auto; }
+.vue-flow__edge-path { stroke: var(--line-strong); stroke-width: 2; }
+.vue-flow__edge.selected .vue-flow__edge-path { stroke: var(--focus); }
+.vue-flow__edge.step-edge-off .vue-flow__edge-path { stroke-dasharray: 6 6; opacity: .55; }
+.edge-toolbar { display: flex; gap: 4px; padding: 4px; margin-bottom: 18px; pointer-events: all; background: var(--raised);
+  border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow-float); }
+.edge-tool { display: grid; place-items: center; width: 40px; height: 40px; padding: 0; border: 0; border-radius: 8px;
+  background: transparent; color: var(--text); cursor: pointer; }
+.edge-tool:hover, .edge-tool:focus-visible { background: var(--field); }
+.edge-tool-off { color: var(--text-muted); }
+.edge-tool-danger:hover, .edge-tool-danger:focus-visible { color: var(--danger); }
+.vue-flow__node-step { padding: 0; border: 0; background: none; }
+.flow-minimap.vue-flow__minimap { background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
+  overflow: hidden; }
+.flow-minimap .vue-flow__minimap-mask { fill: color-mix(in srgb, var(--bg) 70%, transparent); stroke: var(--focus); }
+.flow-minimap .minimap-step { fill: var(--focus); stroke: none; }  /* seen far apart too (the owner, 7. 12.) */
+.flow-minimap .minimap-frame { fill: none; stroke: var(--line-strong); stroke-dasharray: 4 3; }
+@media (max-width: 640px) { .flow-minimap.vue-flow__minimap { display: none; } }
+/* The pointing hand over every step of every canvas (the owner, 29. 11.; plan 19). */
+.vue-flow__node, .vue-flow__node.draggable, .vue-flow__node.selectable { cursor: pointer; }
+/* The bar over a step: Run to this step, Turn off, Remove, Edit (plan 19, Task 2; the owner, 4. 12.). */
+.step-toolbar { display: flex; gap: 4px; padding: 4px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--raised); box-shadow: var(--shadow-float); }  /* icons, as the connection's bar (the owner, 4. 12.) */
+.editor-status { margin: 0; padding: 0 16px; min-height: 0; font-size: 13px; color: var(--text-muted); }
+.editor-status:not(:empty) { padding: 6px 16px; border-bottom: 1px solid var(--line); background: var(--surface); }
+.editor-preview { position: relative; height: 320px; border-radius: var(--radius-card); overflow: hidden; cursor: pointer;
+  background: var(--canvas); border: 1px solid var(--line); }
+.changes-item { display: block; width: 100%; margin: 0 0 4px; padding: 6px 8px; text-align: left; border-radius: var(--radius-control);
+  border: 1px solid var(--line); background: transparent; color: var(--text); font: inherit; }
+.changes-added { border-color: var(--ok); }
+.changes-changed { border-color: var(--warn); }
+.changes-removed { border-color: var(--danger); }
+.changes-detail { margin: 2px 0 8px 10px; font-size: 12.5px; color: var(--text-muted); overflow-wrap: anywhere; }
+.changes-conflict { color: var(--warn); }
+.changes-actions { display: flex; gap: 8px; margin-top: 12px; }
+/* The step window (plan 16, Task 3): over the whole height and almost the whole width, the head on top
+   and the three parts under it, each scrolling on its own; under 900 px the parts stack and the
+   window scrolls. */
+.settings-backdrop { position: absolute; inset: 0; z-index: 10; display: grid; place-items: stretch center; padding: 12px;
+  background: var(--backdrop); }
+.settings-window { width: min(1680px, 100%); height: 100%; display: flex; flex-direction: column; overflow: hidden;
+  padding: 12px 16px 16px; border-radius: var(--radius-dialog);
+  background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow-float); }
+.settings-head { display: flex; align-items: center; gap: 10px; }
+/* Back and forward in the flow, on the sides of a step's window (the owner, 7. 12.) */
+.step-nav { position: absolute; top: 50%; z-index: 2; transform: translateY(-50%); display: grid; gap: 6px; }
+.step-nav-before { left: 2px; justify-items: start; }
+.step-nav-after { right: 2px; justify-items: end; }
+.step-nav-button { width: 40px; height: 64px; border-radius: 14px; font-size: 26px; line-height: 1;
+  background: var(--surface); border: 1px solid var(--line-strong); box-shadow: var(--shadow-float); }
+.step-nav-list { list-style: none; margin: 0; padding: 6px; display: grid; gap: 2px; max-width: 220px;
+  background: var(--surface); border: 1px solid var(--line-strong); border-radius: 12px; box-shadow: var(--shadow-float); }
+.step-nav-list .btn { width: 100%; justify-content: flex-start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settings-name { flex: 1; display: flex; flex-direction: column; }
+.settings-name-field { font-size: 16px; font-weight: 600; }
+.settings-kind { color: var(--text-muted); font-size: 12.5px; margin-top: 2px; }
+.settings-panes { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(340px, 1.15fr) minmax(0, 1fr);
+  gap: 12px; margin-top: 12px; }
+.settings-pane { min-width: 0; min-height: 0; overflow: auto; padding: 12px; border: 1px solid var(--line);
+  border-radius: var(--radius-card); }
+/* Input, Parameters, Output: headings in sentence case, as the rest of the app (the review of the GUI, 4. 12.) */
+.settings-pane h3 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 0 0 10px; font-size: 14px;
+  font-weight: 650; color: var(--text); }
+.settings-run-name { margin: 0; font-size: 16px; }
+.settings-tabs { display: flex; gap: 2px; margin: -4px 0 12px; border-bottom: 1px solid var(--line); }
+.settings-tabs button { padding: 6px 10px; border: 0; border-bottom: 2px solid transparent; background: none;
+  color: var(--text-muted); font: inherit; font-weight: 600; cursor: pointer; }
+.settings-tabs button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--text); }
+.settings-tabs button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.settings-state { text-transform: none; letter-spacing: 0; font-size: 12.5px; font-weight: 600; }
+.settings-state.state-ok { color: var(--ok); }
+.settings-state.state-danger { color: var(--danger); }
+.settings-state.state-muted { color: var(--text-muted); }
+.settings-note { color: var(--text-muted); font-size: 12.5px; margin: 0; }
+.settings-field { margin-bottom: 12px; }
+.settings-field input:not([type=checkbox]), .settings-field select, .settings-field textarea { width: 100%; }
+/* {{ }} marked in colour (plan 43): the copy behind, the field's own text clear above it */
+.expr-field { position: relative; min-width: 0; }
+.expr-mirror { position: absolute; inset: 0; overflow: hidden; pointer-events: none; color: var(--text);
+  border-style: solid; border-color: transparent; box-sizing: border-box; }
+.expr-field:not(.expr-lines) .expr-mirror { display: flex; align-items: center; }
+.expr-mirror-text { white-space: pre; }
+.expr-lines .expr-mirror-text { white-space: pre-wrap; overflow-wrap: break-word; }
+.expr-part { color: var(--focus); background: color-mix(in srgb, var(--focus) 16%, transparent); border-radius: 3px; }
+.expr-on { background: var(--field); border-radius: var(--radius-control); }
+.expr-on > input, .expr-on > textarea { position: relative; color: transparent; caret-color: var(--text);
+  background: transparent; }
+.settings-row { display: flex; gap: 6px; margin-bottom: 6px; }
+/* The saved versions (plan 30) */
+/* Versions (the owner, 7. 12.: what is in UAT and in production was hard to tell): production green, UAT blue, told
+   first in two cards and carried by their rows as a stripe and a badge. */
+.versions-deployed { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 4px 0 10px; }
+.version-deployed { display: grid; gap: 2px; padding: 8px 10px; border-radius: 10px; min-width: 0;
+  border: 1px solid var(--line); border-left-width: 4px; background: var(--field); }
+.version-deployed.is-production { border-left-color: var(--ok); }
+.version-deployed.is-uat { border-left-color: var(--info); }
+.version-env { font-size: 12px; font-weight: 700; color: var(--text-muted); }
+.version-deployed.is-production .version-env { color: var(--ok); }
+.version-deployed.is-uat .version-env { color: var(--info); }
+.version-deployed-title { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.version-row { display: grid; gap: 4px; padding: 10px 8px 10px 12px; border-bottom: 1px solid var(--border);
+  border-left: 4px solid transparent; }
+.version-row.is-production, .version-row.is-both { border-left-color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 8%, transparent); }
+.version-row.is-uat { border-left-color: var(--info); background: color-mix(in srgb, var(--info) 8%, transparent); }
+.version-title { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-weight: 600; overflow-wrap: anywhere; }
+.version-number { display: inline-grid; place-items: center; min-width: 26px; height: 22px; padding: 0 6px;
+  border-radius: 11px; background: var(--field); font-size: 12px; }
+.version-badge { padding: 1px 8px; border-radius: 10px; font-size: 12px; font-weight: 700; color: var(--bg); }
+.version-badge.is-production { background: var(--ok); }
+.version-badge.is-uat { background: var(--info); }
+.version-note { margin: 2px 0 0; white-space: pre-line; font-size: 13px; color: var(--text-muted); max-height: 7.5em;
+  overflow: auto; }
+.version-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+/* A form's fields (plan 29): a row a field, its controls wrapping on a phone */
+.settings-form-fields { margin: 0; padding: 0; border: 0; min-width: 0; }
+.settings-form-field { display: grid; gap: 6px; padding: 10px; margin-bottom: 8px; border: 1px solid var(--border);
+  border-radius: var(--radius-control); }
+.settings-form-field-line { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.settings-form-field-line > input:not([type=checkbox]), .settings-form-field-line > select { flex: 1 1 140px; min-width: 0; }
+.settings-form-login { display: grid; gap: 6px; max-width: 360px; }
+.settings-choices { display: flex; flex-wrap: wrap; gap: 0 16px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.settings-choices legend { width: 100%; padding: 0; }
+.settings-row input, .settings-row select, .settings-row .expr-field { flex: 1; min-width: 0; }
+.settings-problem { margin: 4px 0 0; color: var(--danger); font-size: 12.5px; }
+@media (max-width: 900px) {
+  .settings-window { overflow: auto; }
+  .settings-panes { flex: none; grid-template-columns: 1fr; }
+  .settings-pane { overflow: visible; }
+  .settings-form { order: -1; }
+}
+.is-read-only .vue-flow__handle { opacity: .5; }
+/* A run over the flow (design of runs, B7): how each step ran, what each connection carried. */
+.step-run-success { border-color: var(--ok); box-shadow: 0 0 0 2px var(--ok); }
+.step-run-error { border-color: var(--danger); box-shadow: 0 0 0 2px var(--danger); }
+/* A run over the flow (plan 16, Task 1): done a green frame and a tick, failed a red one and "!",
+   skipped and not reached grey and dimmed; a connection says its items, one that carried none in grey. */
+.step-run-skipped, .step-run-unreached { border-color: var(--line-strong); }
+.step-run-skipped { border-style: dashed; opacity: .6; }
+.step-run-unreached { opacity: .45; }
+.step-run-mark { position: absolute; z-index: 2; top: -9px; right: -9px; min-width: 18px; height: 18px; padding: 0 5px;
+  border-radius: 999px; display: grid; place-items: center; font-size: 11px; font-weight: 700;
+  background: var(--danger); color: var(--bg); }
+.step-run-mark.step-run-done { background: var(--ok); }
+.step-run-mark.step-run-reused { background: var(--info); } /* data taken from the last run (plan 19) */
+.step-run-mark.step-run-changed { background: var(--warn); } /* changed since the run */
+.step-run-times { position: absolute; top: -9px; left: -9px; min-width: 18px; height: 18px; padding: 0 5px;
+  border-radius: 999px; display: grid; place-items: center; font-size: 11px; font-weight: 700;
+  background: var(--panel); color: var(--text); border: 1px solid var(--line-strong); } /* a loop's batches (plan 20) */
+.vue-flow__edge.step-edge-ran .vue-flow__edge-path { stroke: var(--ok); stroke-width: 2.5; }
+.vue-flow__edge.step-edge-idle .vue-flow__edge-path { opacity: .35; }
+.edge-count { position: absolute; pointer-events: none; padding: 1px 7px; border-radius: 999px; white-space: nowrap;
+  background: var(--surface); border: 1px solid var(--line); color: var(--text); font-size: 11px; font-weight: 600; }
+.edge-count-idle { color: var(--text-muted); }
+.editor-run { display: inline-flex; align-items: center; gap: 6px; }
+.editor-listening { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+/* One Save that drops down (plan 17). */
+.save-menu { position: relative; display: inline-flex; }
+.save-menu-list { position: absolute; top: calc(100% + 6px); right: 0; z-index: 20; display: flex; flex-direction: column;
+  gap: 6px; min-width: 200px; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius-card);
+  background: var(--surface); box-shadow: var(--shadow-float); }
+.save-menu-list .btn { justify-content: flex-start; white-space: nowrap; }
+/* On a touch screen two fingers zoom the page over the canvas too (FlowView, plan 17): the library and
+   its parts say touch-action: none, which would keep the pinch from the browser. */
+.flow-fingers, .flow-fingers * { touch-action: pinch-zoom !important; }
+/* The workflow page's preview moves nothing itself: a finger scrolls the page over it, two zoom it (the owner, 7. 12.,
+   a phone: the page stood still over the preview). After the rule above, so it wins. */
+.flow-still, .flow-still * { touch-action: pan-x pan-y pinch-zoom !important; }
+/* The canvas's controls on the canvas (plan 17): stacked at the top right, side by side at the bottom left. */
+.canvas-corner { position: absolute; z-index: 4; display: flex; gap: 6px; } /* under Steps (5) and a step's window (10) */
+.canvas-corner-top { top: 10px; right: 10px; flex-direction: column; }
+.canvas-corner-bottom { left: 10px; bottom: 10px; }
+.canvas-corner .btn { background: var(--surface); border: 1px solid var(--line); box-shadow: 0 1px 3px rgba(0, 0, 0, .2); }
+/* The tabs Editor | Runs and the tab Runs (plan 16, Task 4): the list on the left, the run's canvas
+   on the right; on a phone the list above the canvas. */
+.editor-tabs { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 999px; }
+.editor-tabs a { padding: 4px 12px; border-radius: 999px; color: var(--text-muted); font-size: 13.5px; font-weight: 600;
+  text-decoration: none; }
+.editor-tabs a[aria-current="page"] { background: var(--primary); color: var(--on-primary); }
+.editor-tabs a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.runs-tab { position: absolute; inset: 0; display: grid; grid-template-columns: minmax(220px, 300px) minmax(0, 1fr); }
+.runs-list { display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow: auto; padding: 10px;
+  border-right: 1px solid var(--line); background: var(--surface); }
+.runs-list-filters { display: flex; gap: 6px; }
+.runs-list-filters select { flex: 1; min-width: 0; }
+.runs-list-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.runs-list-row { width: 100%; display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; text-align: left;
+  border: 1px solid transparent; border-radius: var(--radius-control); background: none; color: var(--text); font: inherit;
+  cursor: pointer; }
+.runs-list-row:hover { background: var(--raised); }
+.runs-list-row[aria-current="true"] { border-color: var(--line-strong); background: var(--raised); }
+.runs-row-top { display: flex; align-items: baseline; gap: 6px; font-size: 13.5px; }
+.runs-row-number { font-weight: 600; }
+.runs-row-state { margin-left: auto; font-size: 12.5px; }
+.runs-row-sub { color: var(--text-muted); font-size: 12px; }
+/* Where a run ran, at a glance (the owner, 3. 12.): production green, UAT violet, as the workflow's page marks them. */
+.run-env { display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px; border: 1px solid currentColor;
+  border-radius: 999px; font-size: 11.5px; font-weight: 650;
+  line-height: 18px; white-space: nowrap; }
+.run-env::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.run-env-production { color: var(--ok); background: var(--ok-bg); }
+.run-env-uat { color: var(--uat); background: var(--uat-bg); }
+.run-env-other { color: var(--text-muted); }
+.runs-row-mark { width: 16px; text-align: center; font-weight: 700; }
+.runs-row-ok .runs-row-mark, .runs-row-ok .runs-row-state { color: var(--ok); }
+.runs-row-danger .runs-row-mark, .runs-row-danger .runs-row-state { color: var(--danger); }
+.runs-row-live .runs-row-mark, .runs-row-live .runs-row-state { color: var(--info); }
+.runs-row-muted .runs-row-mark, .runs-row-muted .runs-row-state { color: var(--text-muted); }
+.run-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.run-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin: 0; padding: 8px 14px;
+  border-bottom: 1px solid var(--line); font-size: 13.5px; }
+.run-line-sub { color: var(--text-muted); }
+.run-line-error { flex-basis: 100%; color: var(--danger); }
+.run-pane .run-canvas { position: relative; flex: 1; min-height: 0; }
+.runs-empty { padding: 16px; margin: 0; }
+.runs-list .editor-note { position: static; transform: none; max-width: none; padding: 12px 14px; text-align: left; }
+@media (max-width: 700px) {
+  .runs-tab { grid-template-columns: 1fr; grid-template-rows: minmax(0, 40%) minmax(0, 1fr); }
+  .runs-list { border-right: 0; border-bottom: 1px solid var(--line); }
+}
+.editor-run-choice { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.editor-run-link { margin-left: 8px; }
+.run-canvas { overflow: hidden; background: var(--canvas); }
+.items-view { margin-top: 10px; }
+.items-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.items-head h3 { margin: 0; font-size: 13px; }
+.items-count { color: var(--text-muted); font-size: 12.5px; }
+.items-switch { display: inline-flex; gap: 4px; margin-left: auto; }
+.items-table-wrap { max-height: 280px; margin-top: 8px; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-control); }
+.items-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+/* The schema of items (plan 16, Task 2): a field a line, nested ones indented, type and sample muted. */
+.items-schema { list-style: none; margin: 0; padding: 0; font-size: 12.5px; }
+.items-schema li { display: flex; gap: 8px; align-items: baseline; padding-top: 3px; padding-bottom: 3px;
+  border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.items-schema-name { font-weight: 600; font-family: var(--font-code); }
+/* A field of the input into a parameter (plan 18): Insert, and the source of the data. */
+.items-schema li[draggable="true"] { cursor: grab; }
+.items-insert { margin-left: auto; padding: 0 8px; min-height: 24px; font-size: 12px; }
+.step-data-source { display: flex; gap: 8px; align-items: center; margin: 0 0 8px; font-size: 13px; color: var(--text-muted); }
+.step-data-source select { flex: 1; min-width: 0; }
+.step-console { margin: 0 0 10px; }
+.step-console summary { cursor: pointer; font-size: 13px; color: var(--text-muted); }
+.step-console pre { max-height: 240px; margin: 6px 0 0; padding: 8px 10px; overflow: auto; border: 1px solid var(--line);
+  border-radius: 6px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.items-schema-type { flex: none; padding: 0 6px; border-radius: 999px; background: var(--raised); color: var(--text-muted);
+  font-size: 11.5px; }
+.items-schema-sample { color: var(--text-muted); min-width: 0; }
+.items-more { margin: 6px 0 0; }
+.items-table th, .items-table td { padding: 4px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top;
+  max-width: 240px; overflow-wrap: anywhere; }
+.items-json { max-height: 260px; margin: 8px 0 0; padding: 8px 10px; overflow: auto; border: 1px solid var(--line);
+  border-radius: var(--radius-control); background: var(--bg); font-family: var(--font-code); font-size: 12px;
+  white-space: pre-wrap; overflow-wrap: anywhere; }
+.items-file { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 8px; font-size: 12.5px; }
+.items-preview { max-width: 120px; max-height: 90px; border: 1px solid var(--line); border-radius: var(--radius-control); }
+.settings-failure { margin: 12px 0 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-card); }
+.settings-failure legend { padding: 0 4px; font-size: 13px; color: var(--text-muted); }
+.settings-failure .check-line { margin: 6px 0 0; }
+/* The result of an expression under its field (plan 18). */
+.settings-preview { margin: 4px 0 0; padding: 4px 8px; border-left: 3px solid var(--line-strong); color: var(--text-muted);
+  font-family: var(--font-mono, monospace); font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* The addresses of a Webhook step (plan 18). */
+.settings-addresses { margin: 12px 0 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-card); }
+.settings-addresses-title { margin: 0 0 6px; font-size: 13px; color: var(--text-muted); font-weight: 600; }
+.settings-address { display: grid; gap: 4px; margin: 0 0 10px; }
+.settings-token-confirm { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.settings-address-kind { display: inline-flex; gap: 6px; align-items: center; font-weight: 600; font-size: 13px; }
+.settings-address-line { display: flex; gap: 6px; }
+.settings-address-url { flex: 1; min-width: 0; font-family: var(--font-mono, monospace); font-size: 12.5px; }
+.settings-listen { display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.settings-workflow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } /* Run a workflow (plan 20) */
+.settings-workflow select { flex: 1 1 14rem; }
+.settings-failure-choice { margin: 4px 0 2px 26px; width: calc(100% - 26px); }
+/* A newer version of a custom step offered (plan 60) */
+.editor-update { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; padding: 6px 14px;
+  border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--warning, #e0b44c) 12%, var(--surface));
+  font-size: 13px; position: relative; z-index: 4; }
+/* the bar over two or more chosen steps (the owner, 7. 12.), above their box (.flow is its place: absolute) */
+.selection-bar { position: absolute; z-index: 6; transform: translate(-50%, calc(-100% - 22px)); margin: 0; }
+/* the canvas held to move it (right or middle button): a grabbing hand (the owner, 7. 12.). The library puts the
+   canvas's cursor on its pane's ::before (a pointer while the left button chooses): that one too. */
+.flow-panning, .flow-panning *, .flow-panning .vue-flow__pane::before,
+.editor-canvas .vue-flow__pane.dragging::before { cursor: grabbing !important; }
+.editor-canvas .vue-flow__pane.selection:not(.dragging)::before { cursor: default; }
+/* the map of the workflow in the canvas's corner (FlowMap.vue) */
+.flow-map { position: absolute; right: 12px; bottom: 12px; z-index: 5; width: 180px; height: 120px; overflow: hidden;
+  cursor: grab; touch-action: none; }
+.flow-map svg { display: block; }
+.flow-map-held { cursor: grabbing; }

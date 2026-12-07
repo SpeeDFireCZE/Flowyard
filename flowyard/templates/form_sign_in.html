@@ -1,0 +1,22 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- The sign-in of a form that asks a name and password (web/form_pages.py; plan 29): its title, then the two fields.
+    Right, the form; the public look, signed in to Flowyard or not. -#}
+{%- extends "base.html" %}
+{% block title %}{{ form.title or _("Form") }}{% endblock %}
+{% block content %}
+{%- from "_macros.html" import field %}
+<section class="card form-page">
+  <h1>{{ form.title or _("Form") }}</h1>
+  <p class="card-text">{{ _("This form asks for a name and password.") }}</p>
+  {% include "_problems.html" %}
+  <form method="post" action="{{ action }}" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="form_step" value="sign_in">
+    {{- field("username", _("Name"), problems=problems, required=true, autocomplete="username", autofocus=true,
+              spellcheck="false", autocapitalize="none") }}
+    {{- field("password", _("Password"), type="password", problems=problems, required=true,
+              autocomplete="current-password") }}
+    <div class="form-actions"><button type="submit" class="btn primary">{{ _("Continue") }}</button></div>
+  </form>
+</section>
+{% endblock %}

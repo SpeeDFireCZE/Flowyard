@@ -1,0 +1,409 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Look C "Calm": the elements of the look spec (§7) that came with Settings → Users, Groups, API
+   and the API keys of My account: the table (on a narrow screen each row a block of its own), the
+   badge, cards of choices with tick boxes, a key shown once with Copy, the sample of a request,
+   the cards of the groups and the actions of a row without JavaScript; and with the members of a
+   project, the button that looks like the words around it and the dialog Members. Every colour
+   from tokens.css. */
+
+/* --- a card's head with a note next to its heading, and its text ------------------------------ */
+.card-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; }
+.card-title h2 { margin: 0; }
+.card-text { max-width: 78ch; margin: 0 0 14px; color: var(--text-muted); font-size: 14px; }
+.card-text a { overflow-wrap: anywhere; }
+
+/* --- the table: 13.5 px, lines only between the rows, the row under the pointer raised --------- */
+.table { width: 100%; border-collapse: collapse; font-size: 13.5px; line-height: 1.45; }
+.table th {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-muted);
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+}
+.table td { padding: 10px; border-bottom: 1px solid var(--line); vertical-align: middle; overflow-wrap: anywhere; }
+.table tbody tr:last-child td { border-bottom: 0; }
+.table tbody tr:hover { background: var(--raised); }
+.table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.table .nowrap { white-space: nowrap; }
+.cell-strong, .user-name { font-weight: 600; }
+.cell-sub { display: block; color: var(--text-muted); font-size: 12.5px; }
+.cell-actions { width: 1%; text-align: right; white-space: nowrap; }
+.cell-actions .more { display: inline-block; max-width: 100%; } /* its actions without JavaScript wrap inside the cell */
+.key-preview, .request { font-family: var(--font-code); font-size: 12.5px; }
+.request { overflow-wrap: anywhere; }
+
+/* On a narrow screen each row is a block: the main cell on top, the others under it with their
+   heading before them (data-label), the menu of the row in its top right corner. */
+@media (max-width: 1080px) {
+  .table-stack thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+  .table-stack, .table-stack tbody, .table-stack tr, .table-stack td { display: block; width: auto; }
+  .table-stack tr { position: relative; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .table-stack tbody tr:last-child { border-bottom: 0; }
+  .table-stack tbody tr:hover { background: transparent; }
+  .table-stack td { padding: 3px 0; border: 0; }
+  .table-stack .num { text-align: left; }
+  .table-stack td[data-label] { position: relative; padding-left: calc(min(36%, 150px) + 12px); }
+  .table-stack td[data-label]::before {
+    content: attr(data-label);
+    position: absolute;
+    top: 50%;
+    left: 0;
+    width: min(36%, 150px);
+    color: var(--text-muted);
+    transform: translateY(-50%);
+  }
+  .table-stack td.cell-main { padding: 0 48px 6px 0; font-size: 14px; }
+  .table-stack td.cell-actions { position: absolute; top: 6px; right: 0; width: auto; padding: 0; }
+  /* The log is long: each request on three short lines (when and which key; what; the answer, where
+     from and how long), without the headings, which the words make plain. */
+  .log-table tr { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+  .log-table td, .log-table td[data-label], .log-table td.cell-main { padding: 0; }
+  .log-table td[data-label]::before { content: none; }
+  .log-table td.cell-main { font-size: 13.5px; font-weight: 600; }
+  .log-table td.cell-request { flex-basis: 100%; }
+  .log-table td.cell-empty { display: none; }
+}
+
+/* --- the badge: a pill with a dot of its colour; the words always say it ----------------------- */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.badge-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); }
+.badge-ok .badge-dot { background: var(--ok); }
+.badge-warn .badge-dot { background: var(--warn); }
+.badge-danger .badge-dot { background: var(--danger); }
+.badge-info .badge-dot, .badge-role-admin .badge-dot, .badge-role-editor .badge-dot { background: var(--info); }
+.badge-role-owner .badge-dot { background: var(--uat); }
+.badge-role-runner .badge-dot { background: var(--ok); }
+
+/* --- choices: a card that cannot change, and the areas of a key -------------------------------- */
+.radio-card:has(input:disabled) { cursor: not-allowed; opacity: 0.6; }
+.radio-card:has(input:disabled):hover { border-color: var(--line); }
+/* "Everything (read)" chosen: the areas say nothing, so they go (without :has() they stay, and the
+   server reads only the choice). */
+.key-form:has(input[name="mode"][value="all"]:checked) .key-scopes { display: none; }
+.dialog-note { margin: -4px 0 16px; color: var(--text-muted); font-size: 14px; }
+
+/* --- a key shown once ------------------------------------------------------------------------- */
+.secret-card { border-color: var(--line-strong); }
+.secret-warning { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; font-weight: 600; }
+.secret-warning > svg.icon { color: var(--warn); }
+.secret-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.secret-row .secret-value { flex: 1 1 320px; min-width: 0; font-family: var(--font-code); font-size: 13px; }
+.notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0 0 18px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 14px;
+}
+.notice > svg.icon { margin-top: 1px; color: var(--info); }
+.card .notice { margin-bottom: 14px; }
+.notice.dialog-takeover { margin: -4px 0 16px; color: var(--text); }
+
+/* --- the sample of a request ------------------------------------------------------------------ */
+.code-sample {
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--field);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* --- the usage of the API ----------------------------------------------------------------------- */
+#own-keys input[type="number"], #rotation input[type="number"], #api-retention input[type="number"] { max-width: 200px; }
+.table-card > .pager { margin-top: 14px; }
+
+/* --- the groups ------------------------------------------------------------------------------ */
+.group-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 12px; }
+.group-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.group-card h3 { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
+.group-description { margin: 0; color: var(--text-muted); font-size: 14px; overflow-wrap: anywhere; }
+.group-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0; color: var(--text-muted);
+              font-size: 13px; }
+.group-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 4px; }
+.member-list { margin: 0 0 16px; padding: 0; list-style: none; }
+.member-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.member-row:first-child { padding-top: 0; }
+.member-row form { margin: 0; }
+.member-text { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.member-name { font-weight: 600; }
+.member-add { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin: 0 0 16px; }
+.member-add .field { flex: 1 1 240px; margin: 0; }
+
+/* --- the members of a project ----------------------------------------------------------------- */
+/* The number of members in the head of a project's page: a button (a link without JavaScript)
+   that reads as the words around it, underlined so it shows it can be pressed. */
+.link-button {
+  display: inline;
+  height: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.link-button:hover { color: var(--text); text-decoration-color: currentColor; }
+/* A row: who (an icon, the name, person or group) on the left, the role on the right; on a narrow
+   dialog the role and its buttons go under the name. */
+.project-members .member-row { flex-wrap: wrap; gap: 8px 12px; padding: 10px 0; }
+.project-members .member-row:first-child { padding-top: 0; }
+.member-who { display: flex; flex: 1 1 200px; align-items: center; gap: 10px; min-width: 0; }
+.member-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--raised);
+  color: var(--text-muted);
+}
+.member-kind { color: var(--text-muted); font-size: 12.5px; }
+/* "Disabled" beside the name (only the owner and admins of the instance see such a member). */
+.member-who .badge { flex: none; }
+.member-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
+.member-kept { align-items: center; }
+.member-note { color: var(--text-muted); font-size: 12.5px; }
+.member-role { display: flex; align-items: flex-start; gap: 8px; margin: 0; }
+.member-role .field { width: 140px; margin: 0; }
+.member-role select { height: 30px; padding: 0 8px; font-size: 13px; }
+/* The problem of a role (the last owner) under the choice and its buttons, not squeezed into the
+   width of the choice. */
+.member-role .field-error { width: max-content; max-width: min(340px, 70vw); }
+/* Without a form after it (who only reads, a personal project) the list ends without its line:
+   the foot of the dialog draws one. */
+.project-members:has(+ .dialog-foot) .member-row:last-child { padding-bottom: 0; border-bottom: 0; }
+.member-new h3, .member-new h4 { margin: 0 0 10px; font-size: 14px; }
+/* A workflow's Permissions (_workflow_members.html): its project's members, then its own. */
+.permissions-part h3 { margin: 0 0 8px; font-size: 14.5px; }
+.permissions-part + .permissions-part { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
+/* The choices keep their place when one shows a problem under it; the button stands level with
+   the fields (under the height of a label), or under them on a narrow dialog. */
+.member-new .member-add { align-items: flex-start; margin: 0; }
+.member-new .member-add > .btn { margin-top: 24px; }
+.member-new .member-add .field + .field { flex: 0 1 170px; }
+.member-new .member-roles { margin: 10px 0 16px; }
+.member-new .dialog-note { margin: 0 0 16px; }
+@media (max-width: 640px) {
+  /* The role and its buttons go under the name: they start where the name does. */
+  .project-members .member-actions { padding-left: 42px; }
+  .member-new .member-add > .btn { margin-top: 0; }
+}
+/* The details a viewer reads: the lines of a description as written. */
+.facts-text dd { white-space: pre-line; }
+/* A form's description and Form ending's text keep their lines (plan 29) */
+.form-description, .form-ending-text { white-space: pre-line; overflow-wrap: anywhere; }
+/* A form's pages and conditions (plan 44; static/js/form.js) */
+.form-part { min-width: 0; margin: 0; padding: 0; border: 0; display: grid; gap: 14px; }
+.form-part + .form-part { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--line); }
+.form-part[hidden], .form-field[hidden], .form-pager[hidden], .form-actions[hidden] { display: none; }
+.form-part-title { padding: 0; margin-bottom: 4px; font-size: 17px; font-weight: 600; }
+.form-part-title:focus { outline: none; }
+.form-pager { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.form-pager-count { margin-left: auto; font-size: 13px; }
+
+/* --- the actions of a row without JavaScript (in <noscript>, or row_menu_light's) ---------------- */
+/* A fixed width, so the column of a wide table takes 360 px rather than all the buttons in one line
+   (which squeezed the names); on a narrow screen no wider than the row (.cell-actions .more). */
+.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  width: 360px;
+  max-width: 100%;
+  margin-left: auto;
+  white-space: normal;
+}
+/* row_menu_light: app.js makes them the row's menu; without JavaScript noscript.css shows them. */
+.row-actions[data-menu-from] { display: none; }
+
+/* --- Settings → Log ---------------------------------------------------------------------------- */
+.log-path { font-family: var(--font-code); font-size: 12.5px; color: var(--text-muted); overflow-wrap: anywhere; }
+.log-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; margin: 0 0 14px; }
+.log-controls .field { margin: 0; }
+.log-controls select { width: auto; min-width: 0; max-width: 100%; }
+.log-controls .form-actions { margin: 0; }
+.log-view {
+  max-height: 60vh;
+  margin: 0 0 12px;
+  padding: 8px 0;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--field);
+}
+.log-line {
+  padding: 1px 12px 1px 10px;
+  border-left: 3px solid transparent;
+  font-family: var(--font-code);
+  font-size: 12.5px;
+  line-height: 1.55;
+  /* A line stays whole, as in Jellyscope: a wrapped time and level are hard to scan. The box
+     scrolls sideways instead, and a line is as wide as its text (its colour reaches its end). */
+  white-space: pre;
+  width: max-content;
+  min-width: 100%;
+}
+/* The level is in the line's text; the bar only helps the eye find it. */
+.log-line.error, .log-line.critical { border-left-color: var(--danger); background: var(--danger-bg); }
+.log-line.warning { border-left-color: var(--warn); }
+@media (max-width: 860px) {
+  .log-controls .field, .log-controls select { width: 100%; }
+}
+
+/* --- Updates: the button of a new release at the foot of the side panel, its window ------------ */
+.version-new {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--info-bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.version-new::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--info); flex: none; }
+.version-new:hover { background: var(--raised); }
+.release-notes { max-height: 55vh; overflow: auto; margin: 0 0 14px; }
+.release-title { margin: 14px 0 6px; font-size: 16px; }
+.release-title:first-child { margin-top: 0; }
+.release-link { margin-left: 6px; font-size: 13px; font-weight: 400; }
+.notes h4, .notes h5 { margin: 12px 0 4px; font-size: 14.5px; }
+.notes ul, .notes ol { margin: 4px 0 8px; padding-left: 22px; }
+.notes p { margin: 4px 0 8px; }
+.notes code { font-family: var(--font-code); font-size: 12.5px; }
+.release-notes hr { margin: 14px 0; border: 0; border-top: 1px solid var(--line); }
+#update-source .daily-form { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
+#update-source input[name="repository"] { max-width: 420px; }
+
+/* --- Settings → Log: which log ---------------------------------------------------------------- */
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 16px; }
+.chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 6px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.chip:hover { background: var(--raised); }
+.chip[aria-current="page"] { border-color: transparent; background: var(--primary); color: var(--on-primary); }
+
+/* --- the projects and workflows a key reads (design of the key selection, K5) ------------------- */
+.key-selection { margin: 0 0 14px; padding: 0; border: 0; min-width: 0; }
+.key-selection legend { margin-bottom: 4px; padding: 0; font-size: 13.5px; font-weight: 600; }
+.selection-filter { margin: 8px 0; }
+.selection-list {
+  max-height: 280px;
+  margin: 0;
+  padding: 6px 10px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--field);
+  list-style: none;
+}
+.selection-workflows { margin: 0 0 4px; padding-left: 26px; list-style: none; }
+/* A row of its own, as wide as its box and words: the hand over them, the arrow beside them (the
+   owner, 28. 11.); a tick box that cannot change keeps the arrow. */
+.check-line { display: flex; width: fit-content; max-width: 100%; align-items: center; gap: 8px; min-height: 32px;
+  font-size: 14px; cursor: pointer; }
+.check-line input { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--primary); cursor: pointer; }
+.check-line:has(> input:disabled), .check-line > input:disabled { cursor: default; }
+/* A check line in a field (a switch of a step's window) stays one: .field > label would make it a bold block whose box
+   sits on the text's baseline (the owner, 3. 12.) */
+.field > .check-line { display: flex; margin: 0; font-size: 14px; font-weight: 400; line-height: 1.4; }
+.selection-project > .check-line { font-weight: 600; }
+.selection-list [hidden] { display: none; }
+.cell-actions .inline-form { display: inline-flex; margin: 0 6px 0 0; }
+
+/* A credential's values for one environment (plan 21): a framed group in New and Edit. */
+.credential-environment { border: 1px solid var(--line); border-radius: var(--radius-control); padding: 12px 14px 4px;
+  margin: 0 0 14px; display: flex; flex-direction: column; gap: 4px; }
+.credential-environment legend { padding: 0 6px; font-weight: 600; }
+.facts dd p { margin: 0; }
+
+/* Choose the database (plan 27): the two kinds as plain lines, not a boxed fieldset; the problem's lines apart. */
+.choose-database-kinds { display: grid; gap: 8px; margin: 0 0 16px; padding: 0; border: 0; }
+.choose-database-kinds .check-line { width: auto; align-items: flex-start; }
+.choose-database-kinds .check-line input { margin-top: 2px; }
+/* PostgreSQL's fields only once PostgreSQL is chosen (the owner, 3. 12.); a browser without :has() shows them, and the
+   server refuses them with SQLite chosen. */
+.choose-database-form:has(input[name="kind"][value="sqlite"]:checked) .choose-database-postgres { display: none; }
+/* An SSO provider's internal address shows when its box is ticked (the owner, 3. 12.) */
+form:has(input[name="use_internal"]:not(:checked)) .field:has(> input[name="internal_url"]) { display: none; }
+.choose-database .problems p { margin: 0; }
+.choose-database .problems p + p { margin-top: 6px; }
+/* The first account's page: its database, and the way back to the choice under it (plan 27). */
+.notice.setup-database { flex-direction: column; align-items: flex-start; gap: 10px; }
+.setup-database p { margin: 0; overflow-wrap: anywhere; }
+
+/* The bar while the database moves (plan 48): above every page's own content */
+.maintenance-bar { display: flex; gap: 10px; align-items: center; margin: 0 0 16px; padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--warn) 60%, var(--line)); border-radius: var(--radius-control);
+  background: var(--warn-bg); color: var(--text); font-size: 14px; }
+.maintenance-bar .muted { margin-left: 6px; }

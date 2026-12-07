@@ -1,0 +1,102 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- Settings → Notifications (web/settings/notifications.py; plan 31): a card for each channel the instance's
+    notifications go through, with Send a test. A secret is never shown: its field says whether one is kept, and left
+    empty keeps it. A refused form shows what was typed (never a secret) with the problem at its field
+    (field-<channel>-<field>). -#}
+{%- from "_macros.html" import field, select_field, check_cards, textarea_field %}
+{%- set titles = {"email": _("E-mail"), "telegram": _("Telegram"), "discord": _("Discord"), "ntfy": _("ntfy")} %}
+{%- set hints = {"email": _("Through the instance's mail server (Settings → Email)."),
+                 "telegram": _("A bot of yours (BotFather gives its token) and the chat it writes to."),
+                 "discord": _("A webhook of a channel (its settings → Integrations → Webhooks)."),
+                 "ntfy": _("Push messages to a phone: ntfy.sh or a server of your own; anyone who knows the topic on ntfy.sh can read it.")} %}
+<header class="settings-part" data-part="channels">
+  <h2>{{ _("Channels") }}</h2>
+  <p class="hint">{{ _("Where the notifications go. Switch on the ones you want, and send a test.") }}</p>
+</header>
+<div class="settings-grid">
+{%- for channel, kept in channels.items() %}
+{%- set values = form if form and form.channel == channel else kept %}
+<section class="card form-card" data-channel="{{ channel }}">
+  <div class="card-head"><h3>{{ titles[channel] }}</h3></div>
+  <p class="hint">{{ hints[channel] }}</p>
+  <form method="post" action="/settings/notifications/{{ channel }}" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- check_cards("on", _("Notifications"), [("1", _("Send through this channel"), None)],
+                    ["1"] if values.on in (true, "1") else [], problems=problems, key=channel ~ "-on") }}
+    {%- if channel == "email" %}
+    {{- field("to", _("To"), value=values.to, problems=problems, key="email-to", hint=_("Addresses separated by commas.")) }}
+    {%- elif channel == "telegram" %}
+    {{- field("token", _("Bot token"), type="password", problems=problems, key="telegram-token", autocomplete="new-password",
+              hint=_("Kept; leave it empty to keep it.") if kept.token_set else None) }}
+    {{- field("chat_id", _("Chat ID"), value=values.chat_id, problems=problems, key="telegram-chat_id") }}
+    {%- elif channel == "discord" %}
+    {{- field("webhook_url", _("Webhook address"), type="password", problems=problems, key="discord-webhook_url",
+              autocomplete="new-password", hint=_("Kept; leave it empty to keep it.") if kept.webhook_url_set else None) }}
+    {%- else %}
+    {{- field("server", _("Server"), value=values.server, problems=problems, key="ntfy-server", placeholder="https://ntfy.sh",
+              hint=_("Empty: https://ntfy.sh.")) }}
+    {{- field("topic", _("Topic"), value=values.topic, problems=problems, key="ntfy-topic") }}
+    {{- field("token", _("Access token (optional)"), type="password", problems=problems, key="ntfy-token",
+              autocomplete="new-password", hint=_("Kept; leave it empty to keep it.") if kept.token_set else None) }}
+    {{- select_field("priority", _("Priority"), [("min", _("Lowest")), ("low", _("Low")), ("default", _("Normal")),
+                                                  ("high", _("High")), ("max", _("Highest"))],
+                     value=values.priority or "default", problems=problems, key="ntfy-priority") }}
+    {%- endif %}
+    <div class="form-actions"><button type="submit" class="btn primary">{{ _("Save") }}</button>
+      <button type="submit" class="btn" form="notification-test-{{ channel }}" data-channel-test>{{ _("Send a test") }}</button></div>
+  </form>
+  {#- Send a test beside Save (the review of the GUI, 4. 12.): its own form, its button above through form= #}
+  <form id="notification-test-{{ channel }}" method="post" action="/settings/notifications/{{ channel }}/test" hidden>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  </form>
+</section>
+{%- endfor %}
+</div>
+<header class="settings-part" data-part="events">
+  <h2>{{ _("Events") }}</h2>
+  <p class="hint">{{ _("Only the instance's own troubles are told of here. A workflow tells of its own failures through a step Notify (its On error).") }}</p>
+</header>
+<div class="settings-grid">
+{%- for one in events %}
+{%- set name = one.name %}
+{%- set said = form if form and form.event == name else one.texts %}
+<section class="card form-card" data-event="{{ name }}">
+  <div class="card-head"><h3>{{ _(one.label) }}</h3></div>
+  <form method="post" action="/settings/notifications/events/{{ name }}" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- check_cards("on", _("Notifications"), [("1", _("Tell of it"), None)], ["1"] if one.on else [],
+                    problems=problems, key=name ~ "-on") }}
+    {#- the limits of a full disk and a slow database (plan 55) #}
+    {%- for field_name, label, hint, value in one.limits %}
+    {{- field(field_name, _(label), value=(form[field_name] if form and form.event == name else value),
+              hint=_(hint), problems=problems, key=name ~ "-" ~ field_name, inputmode="decimal", autocomplete="off") }}
+    {%- endfor %}
+    <p class="hint event-says">{{ said.failed_title }}</p>
+    {#- the texts folded until wanted (the review of the GUI, 4. 12.); open after a refused save of this event #}
+    <details class="event-texts"{% if form and form.event == name %} open{% endif %}>
+    <summary>{{ _("Edit the texts") }}</summary>
+    {{- field("failed_title", _("When it fails: title"), value=said.failed_title, problems=problems, key=name ~ "-failed_title") }}
+    {{- textarea_field("failed_text", _("When it fails: text"), value=said.failed_text, problems=problems,
+                       key=name ~ "-failed_text", rows=3) }}
+    {{- field("recovered_title", _("When it works again: title"), value=said.recovered_title, problems=problems,
+              key=name ~ "-recovered_title") }}
+    {{- textarea_field("recovered_text", _("When it works again: text"), value=said.recovered_text, problems=problems,
+                       key=name ~ "-recovered_text", rows=3, hint=_("An empty text is the default again.")) }}
+    <details class="variables">
+      <summary>{{ _("What the variables mean") }}</summary>
+      <dl class="facts">
+        {%- for variable, meaning, example in one.variables %}
+        <div><dt><code>{{ "{" ~ variable ~ "}" }}</code></dt><dd>{{ _(meaning) }} · <span class="hint">{{ example }}</span></dd></div>
+        {%- endfor %}
+      </dl>
+    </details>
+    <button type="submit" class="btn ghost small" form="notification-reset-{{ name }}">{{ _("Default texts") }}</button>
+    </details>
+    <div class="form-actions"><button type="submit" class="btn primary">{{ _("Save") }}</button></div>
+  </form>
+  <form id="notification-reset-{{ name }}" method="post" action="/settings/notifications/events/{{ name }}/reset" hidden>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  </form>
+</section>
+{%- endfor %}
+</div>

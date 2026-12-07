@@ -1,0 +1,27 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- A request of Approval (web/approval_pages.py; plan 35): its title and text as the step sent them (as text, lines
+    kept), the workflow it comes from, until when it is valid, the comment when the step asks for one, Approve and
+    Reject. The public look of the form pages. -#}
+{%- extends "base.html" %}
+{% block title %}{{ approval.title or _("Approval") }}{% endblock %}
+{% block content %}
+<section class="card form-page" data-approval>
+  <h1>{{ approval.title or _("Approval") }}</h1>
+  <p class="hint">{{ _("A request of the workflow {name}.", name=workflow_name) }}{% if until %} {{ _("Valid until {when}.", when=until) }}{% endif %}</p>
+  {%- if approval.text %}<p class="card-text form-ending-text">{{ approval.text }}</p>{% endif %}
+  {%- if problem %}<p class="notice" role="alert">{{ _(problem) }}</p>{% endif %}
+  <form method="post" action="{{ action }}" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {%- if approval.comment_on %}
+    <div class="field">
+      <label for="approval-comment">{{ _("Comment (optional)") }}</label>
+      <textarea id="approval-comment" name="comment" rows="3" maxlength="2000"></textarea>
+    </div>
+    {%- endif %}
+    <div class="form-actions">
+      <button type="submit" class="btn primary" name="answer" value="approved">{{ _("Approve") }}</button>
+      <button type="submit" class="btn" name="answer" value="rejected">{{ _("Reject") }}</button>
+    </div>
+  </form>
+</section>
+{% endblock %}

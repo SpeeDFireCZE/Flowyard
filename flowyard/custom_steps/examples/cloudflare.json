@@ -1,0 +1,37 @@
+{
+  "format": 1,
+  "id": "example.cloudflare",
+  "version": "1.0.0",
+  "name": "Cloudflare",
+  "description": "Lists the zones of a Cloudflare account, page by page, and purges the cache of one zone.",
+  "icon": "httpRequest",
+  "author": "Flowyard examples",
+  "license": "AGPL-3.0-or-later",
+  "homepage": "https://developers.cloudflare.com/api/",
+  "allowed": {"http": ["api.cloudflare.com"]},
+  "credential": {"kind": "bearer"},
+  "fields": [
+    {"name": "zone", "label": "Zone ID", "kind": "text", "required": true,
+     "hint": "In Cloudflare: the zone's Overview, API, Zone ID."}
+  ],
+  "operations": [
+    {"name": "zones", "label": "List the zones", "fields": [],
+     "blocks": [
+       {"use": "http", "method": "GET", "url": "https://api.cloudflare.com/client/v4/zones?page={{ page }}&per_page=50",
+        "sign_in": true},
+       {"use": "paginate", "start": 1, "more": "next_page", "collect": "{{ answer.body.result }}", "max": 20},
+       {"use": "items", "from": "{{ answer }}"}
+     ]},
+    {"name": "purge", "label": "Purge the cache", "fields": ["zone"],
+     "blocks": [
+       {"use": "http", "method": "POST", "sign_in": true,
+        "url": "https://api.cloudflare.com/client/v4/zones/{{ params.zone }}/purge_cache",
+        "body": {"purge_everything": true}},
+       {"use": "script", "name": "said"}
+     ]}
+  ],
+  "scripts": {
+    "next_page": "const info = answer.body.result_info || {};\nreturn info.page < info.total_pages ? info.page + 1 : null;",
+    "said": "return { purged: answer.body.success === true, id: answer.body.result ? answer.body.result.id : null };"
+  }
+}

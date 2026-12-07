@@ -1,0 +1,14 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- An error page: one card in the middle, in the shell for a signed-in user and on its own
+    before sign-in. The title, one sentence (the page's own `detail`, else the code's, see
+    web/base.py) and the way back to the start page. -#}
+{%- extends "base.html" %}
+{% block title %}{{ _(title) }}{% endblock %}
+{% block content %}
+<section class="card narrow error-card">
+  <p class="error-code">{{ _("Error {code}", code=status_code) }}</p>
+  <h1>{{ _(title) }}</h1>
+  <p class="error-text">{{ _(detail) if detail else _(error_sentence(status_code)) }}</p>
+  <p class="error-back"><a class="btn" href="/">{{ _("Back to the start page") }}</a></p>
+</section>
+{% endblock %}

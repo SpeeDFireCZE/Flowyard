@@ -1,0 +1,58 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- The runs of a workflow on its page for a browser without JavaScript (web/runs.py runs_context; design of runs,
+    B7; with JavaScript Runs opens a window with the editor's tab Runs, plan 28c): the filters (a form), the newest
+    run first and the pages; Run is in the page's head. -#}
+{%- from "_icons.html" import icon %}
+{%- from "_macros.html" import badge %}
+<section class="card runs-card" id="runs" aria-labelledby="runs-title">
+  <div class="card-head"><h2 id="runs-title">{{ _("Runs") }}</h2>
+    <a class="btn" href="{{ here }}#runs">{{ _("Refresh") }}</a>
+  </div>
+  {%- if runs.may_run %}
+  <p class="hint runs-hint">{{ _("Run starts the version in UAT; the editor runs what you see in it.") }}</p>
+  {%- endif %}
+  <form method="get" action="/workflows/{{ workflow.id }}#runs" class="runs-filters">
+    <label for="runs-status">{{ _("State") }}</label>
+    <select id="runs-status" name="runs_status">
+      <option value="">{{ _("Every state") }}</option>
+      {%- for value, label in runs.statuses %}
+      <option value="{{ value }}"{% if value == runs.status %} selected{% endif %}>{{ label }}</option>
+      {%- endfor %}
+    </select>
+    <label for="runs-environment">{{ _("Environment") }}</label>
+    <select id="runs-environment" name="runs_environment">
+      <option value="">{{ _("Both") }}</option>
+      {%- for value, label in runs.environments %}
+      <option value="{{ value }}"{% if value == runs.environment %} selected{% endif %}>{{ label }}</option>
+      {%- endfor %}
+    </select>
+    <button type="submit" class="btn">{{ _("Filter") }}</button>
+  </form>
+  {%- if runs.rows %}
+  <table class="table table-stack runs-table">
+    <thead><tr><th scope="col">{{ _("Run") }}</th><th scope="col">{{ _("State") }}</th><th scope="col">{{ _("Environment") }}</th>
+      <th scope="col">{{ _("Started by") }}</th><th scope="col">{{ _("Queued") }}</th><th scope="col">{{ _("Took") }}</th></tr></thead>
+    <tbody>
+      {%- for row in runs.rows %}
+      <tr{% if row.live %} data-live{% endif %}>
+        <td data-label="{{ _('Run') }}"><a href="{{ row.href }}">{{ row.title }}</a> <span class="muted">{{ row.version }}</span></td>
+        <td data-label="{{ _('State') }}">{{ badge(row.status_text, row.status_kind) }}{% if row.error %}<span class="run-row-error">{{ row.error }}</span>{% endif %}</td>
+        <td data-label="{{ _('Environment') }}">{{ row.environment }}</td>
+        <td data-label="{{ _('Started by') }}">{{ row.trigger }}</td>
+        <td data-label="{{ _('Queued') }}">{{ row.queued }}</td>
+        <td data-label="{{ _('Took') }}">{{ row.duration }}</td>
+      </tr>
+      {%- endfor %}
+    </tbody>
+  </table>
+  {%- if runs.pages > 1 %}
+  <nav class="pager" aria-label="{{ _('Pages') }}">
+    {%- if runs.previous %}<a class="btn" rel="prev" href="{{ runs.previous }}">{{ icon("chevron-left", 16) }}{{ _("Previous") }}</a>{% endif %}
+    <span class="pager-status">{{ _("Page {page} of {pages}", page=runs.page, pages=runs.pages) }}</span>
+    {%- if runs.next %}<a class="btn" rel="next" href="{{ runs.next }}">{{ _("Next") }}{{ icon("chevron-right", 16) }}</a>{% endif %}
+  </nav>
+  {%- endif %}
+  {%- else %}
+  <p class="runs-empty">{{ _("No runs yet.") if not (runs.status or runs.environment) else _("No run matches.") }}</p>
+  {%- endif %}
+</section>

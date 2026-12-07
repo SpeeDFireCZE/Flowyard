@@ -1,0 +1,82 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- A project's page (web/projects.py): its tile, its name, who sees it and the number of its
+    members, which opens the dialog Members (_project_members.html); the list of its workflows
+    with the filters (no project filter: it is this one). What else it offers follows the role in
+    the project (R4, R5): an editor gets "New workflow" with this project chosen and the actions
+    of the rows; an owner of a team project also "Edit project" and "Delete project" (a project
+    that still has workflows says what to do first). Each opens its dialog, whose form carries the
+    list's address (next: a refusal shows the list as it was); overview.js redraws the list in
+    place while one filters. -#}
+{%- extends "base.html" %}
+{%- from "_macros.html" import dialog, dialog_button %}
+{%- from "_list_parts.html" import cancel, filter_bar, import_workflow, new_workflow, project_fields, row_dialogs %}
+{% block title %}{{ label }}{% endblock %}
+{% block scripts %}<script src="{{ asset('/static/js/overview.js') }}" defer></script>{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div class="page-identity">
+    <span class="tile tile-large {{ project.color|color_class }}" aria-hidden="true"><span class="swatch"></span></span>
+    <div>
+      <h1>{{ label }}</h1>
+      <p class="subtitle">{{ subtitle }} · {{ dialog_button("members", _n("{count} member", members.count), "link-button") }}</p>
+    </div>
+  </div>
+  <div class="page-actions">
+    {{ dialog_button("members", _("Permissions")) }}
+    {{ dialog_button("variables", _("Variables")) }}
+    {%- if may_change %}
+    {{ dialog_button("edit", _("Edit project")) }}
+    {{ dialog_button("delete", _("Delete project…")) }}
+    {%- endif %}
+    {%- if may_edit %}
+    {{ dialog_button("secret-key", _("Vault key")) }}
+    {{ dialog_button("import", _("Import")) }}
+    {{ dialog_button("new", _("New workflow"), "btn primary", "plus") }}
+    {%- endif %}
+  </div>
+</div>
+{%- if members.ownerless %}
+<p class="notice project-ownerless" role="note">{{ icon("info", 18) }}<span>{{ _("Nobody owns this project. Add an owner in Permissions.") }}</span> {{ dialog_button("members", _("Permissions"), "link-button") }}</p>
+{%- endif %}
+{% include "_problems.html" %}
+{% include "_project_members.html" %}
+{% include "_project_variables.html" %}
+{%- if may_edit %}
+{%- from "_secret_key.html" import secret_key %}
+{#- a dialog from the head of the page, no longer above the search (the review of the GUI, 4. 12.) #}
+{% call dialog("secret-key", _("Key for secrets in a vault"), closedby="closerequest") %}
+{{ secret_key("project-secret-key", project_secret_key) }}
+  <div class="dialog-foot">{{ cancel(_("Close")) }}</div>
+{% endcall %}
+{{ new_workflow(new, here, problems, open_form, csrf_token) }}
+{{ import_workflow(new, here, problems, open_form, csrf_token) }}
+{%- endif %}
+{%- if may_change %}
+{% call dialog("edit", _("Edit project"), size="wide", open=open_form == "edit", closedby="closerequest") %}
+  <form method="post" action="/projects/{{ project.id }}" class="dialog-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="next" value="{{ here }}" data-list-next>
+    {{- project_fields(form, problems) }}
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn primary">{{ _("Save project") }}</button></div>
+  </form>
+{% endcall %}
+{%- if workflow_count %}
+{% call dialog("delete", _("Delete the project “{name}”?", name=project.name), open=open_form == "delete",
+               text=_("Move or delete its workflows first.") ~ " " ~ _n("It has {count} workflow.", workflow_count)) %}
+  <div class="dialog-foot">{{ cancel(_("Close")) }}</div>
+{% endcall %}
+{%- else %}
+{% call dialog("delete", _("Delete the project “{name}”?", name=project.name), open=open_form == "delete",
+               text=_("It goes to the trash with its list of members. An admin of the instance can restore it from there for a while.")) %}
+  <form method="post" action="/projects/{{ project.id }}/delete" class="dialog-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="next" value="{{ here }}" data-list-next>
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn danger">{{ _("Delete project") }}</button></div>
+  </form>
+{% endcall %}
+{%- endif %}
+{%- endif %}
+{{ filter_bar("/projects/" ~ project.id, filters, none, tags, sort_names) }}
+{% include "_workflow_list.html" %}
+{{ row_dialogs(move_options, here, csrf_token, actions=may_manage_rows) }}
+{% endblock %}

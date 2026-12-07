@@ -1,0 +1,407 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Look C "Calm": the overview of workflows, the project pages and the page of one workflow (and
+   the projects in the side panel). Linked after app.css, whose shell, cards, buttons and fields it
+   builds on; every colour from tokens.css, but the colours of projects: any colour, which the
+   class pc-<rrggbb> of /project-colors.css sets as --pc-fg (the square, the icon) and --pc-bg (the
+   tile) for the theme (flowyard.web.project_colors). Without the class (that sheet not loaded)
+   a square and a tile are the grey of muted text on --raised. Fields and bordered controls stand
+   on --bg or --surface, never on --raised. */
+
+/* --- the colours of projects: a square before a name, a tile behind an icon ---------------- */
+.swatch {
+  flex: none;
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: var(--pc-fg, var(--text-muted));
+}
+
+.tile {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  background: var(--pc-bg, var(--raised));
+  color: var(--pc-fg, var(--text-muted));
+}
+.tile.tile-large { width: 44px; height: 44px; border-radius: 12px; }
+.tile-large .swatch { width: 14px; height: 14px; border-radius: 4px; }
+
+/* --- the side panel: the projects under the overview ---------------------------------------- */
+.menu-group { margin-top: 12px; }
+.menu-group ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.menu-heading {
+  margin: 0;
+  padding: 2px 10px 6px;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 18px;
+}
+.menu-gap { margin-top: 12px; }
+.project-link { padding-top: 7px; padding-bottom: 7px; }
+.project-link .swatch { margin: 0 4px 0 4px; }
+.side-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-count { flex: none; color: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.side-link.side-quiet { font-size: 13.5px; }
+.side-link.side-quiet > svg.icon { margin: 0 1px; }
+
+/* --- the filters: one row, wrapping on a narrow screen ------------------------------------ */
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 10px;
+}
+/* A select is as wide as its longest option; a project's name of 100 characters would push the
+   tag and the order to a second row, so a filter stays at most 256 px (the list it opens is not
+   cut). */
+.filters select { width: auto; max-width: 256px; flex: 0 1 auto; padding-right: 32px; }
+.filter-search { position: relative; flex: 1 1 260px; max-width: 380px; }
+.filter-search > svg.icon {
+  position: absolute;
+  top: 11px;
+  left: 12px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+.filter-search input { padding-left: 36px; }
+/* With JavaScript the list follows the filters by itself (overview.js); without it noscript.css
+   shows the button, as tall as the fields beside it. Enter in the search still sends the form. */
+.filter-button { display: none; align-self: stretch; height: auto; }
+
+/* --- the list of workflows: one frame of rows ---------------------------------------------- */
+.list-count { margin: 0 0 8px; color: var(--text-muted); font-size: 13px; }
+/* While overview.js fetches the list for new filters: fainter, the same height. The box keeps
+   the margin under its last part inside (flow-root), so the height overview.js holds while the
+   rows change is the whole height the list takes and the page does not move up by that margin. */
+.workflow-list-box { display: flow-root; transition: opacity 0.15s ease-out; }
+.workflow-list-box.is-loading { opacity: 0.55; }
+/* A column of cards, one a workflow, with space between them (the owner, 5. 12.; plan 50). */
+.workflow-list {
+  list-style: none;
+  margin: 0 0 18px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.workflow-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 16px;
+  padding: 14px 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+.workflow-main { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.workflow-name {
+  align-self: flex-start;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workflow-name:hover { text-decoration: underline; }
+/* The whole row opens its workflow (the owner, 28. 11.; plan 17, Task 5): the name's link reaches over
+   its row (one link, one Tab stop, the name its words, the focus ring round the name); the project's
+   chip and the menu stay above it.
+   The name's overflow does not clip it: its box is the row's. */
+.workflow-row { position: relative; }
+.workflow-row:hover { background: var(--raised); }
+.workflow-row:hover .workflow-name { text-decoration: underline; }
+.workflow-name::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
+/* Positioned without a z-index: later in the row than the name, so above its reach, and the open menu
+   (z-index 10) above the next rows (review of plan 17, I-2). */
+.workflow-row a.project-chip, .workflow-row .more { position: relative; }
+.workflow-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+.project-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--text);
+  font-size: 12.5px;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.project-chip .swatch { width: 8px; height: 8px; border-radius: 2px; }
+.project-chip:hover { border-color: var(--line-strong); }
+.tag {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--raised);
+  overflow-wrap: anywhere;
+}
+/* Who changed it when: on the line of the tags while it fits, else on a line of its own, and
+   wrapped only when a long name is wider than the whole line. */
+.updated { min-width: 0; overflow-wrap: anywhere; }
+
+/* The versions in UAT and production: a pill with a dot of the environment's colour. */
+.env-pills { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.env-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+.env-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--uat); }
+.env-production .env-dot { background: var(--ok); }
+/* Switched off (W5): a ring in the environment's colour instead of the full dot. */
+.env-off .env-dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--uat); }
+.env-production.env-off .env-dot { box-shadow: inset 0 0 0 1.5px var(--ok); }
+.env-pill.env-none { border-style: dashed; border-color: var(--line-strong); color: var(--text-muted); font-weight: 500; }
+
+/* The menu of a row: a button with a small floating list (overview.js); without JavaScript a
+   link to the workflow's page in its place. */
+.more { position: relative; flex: none; }
+.more-button { color: var(--text-muted); }
+.more-button[aria-expanded="true"] { background: var(--raised); color: var(--text); }
+.more-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  width: 230px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+}
+.more-menu form { margin: 0; }
+.menu-item {
+  display: block;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  line-height: 20px;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+.menu-item:hover, .menu-item:focus-visible { background: var(--raised); }
+.menu-item:focus-visible { outline-offset: -2px; }
+.menu-item.menu-danger { color: var(--danger); }
+.menu-line { display: block; height: 1px; margin: 4px 0; background: var(--line); }
+
+/* The empty state inside the frame of the list, and the pages under it. */
+.workflow-list-box > .empty-state {
+  margin: 0 0 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+.pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px 14px; }
+.pager-status { color: var(--text-muted); font-size: 13.5px; font-variant-numeric: tabular-nums; }
+/* The size of the pages (plan 50): beside the pages; its button only without JavaScript (app.js marks html). */
+.pager-size { display: flex; align-items: center; gap: 8px; margin: 0; }
+.pager-size-label { color: var(--text-muted); font-size: 13.5px; }
+.pager-size select { width: auto; min-width: 0; }
+html[data-js] .pager-size-show { display: none; }
+
+/* --- the list of all projects --------------------------------------------------------------- */
+.project-list {
+  list-style: none;
+  margin: 0 0 24px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+.project-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--line);
+}
+.project-row:last-child { border-bottom: 0; }
+.project-main { flex: 1; min-width: 0; }
+.project-name { color: var(--text); font-weight: 600; text-decoration: none; overflow-wrap: anywhere; }
+.project-name:hover { text-decoration: underline; }
+.project-description { margin: 2px 0 0; color: var(--text-muted); font-size: 13px; overflow-wrap: anywhere; }
+.project-count { flex: none; color: var(--text-muted); font-size: 13px; white-space: nowrap; }
+.section-heading { margin: 8px 0 2px; font-size: 16px; font-weight: 600; letter-spacing: 0; }
+.section-note { margin: 0 0 12px; color: var(--text-muted); font-size: 13.5px; }
+
+/* --- the colour of a project: the browser's picker and the tile it gives -------------------- */
+/* The picker is a bordered control of 44 x 44 (a finger's size) showing its colour edge to edge;
+   the preview beside it is the project's tile and the colour's code (app.js). */
+.color-field { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.field input[type="color"] {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  padding: 3px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--field);
+  cursor: pointer;
+}
+.field input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
+.field input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 7px; }
+.field input[type="color"]::-moz-color-swatch { border: 0; border-radius: 7px; }
+.field input[type="color"]:focus-visible { border-color: var(--focus); }
+.field input[type="color"][aria-invalid="true"] { border-color: var(--danger); }
+.color-preview { display: inline-flex; align-items: center; gap: 10px; }
+.color-code { color: var(--text-muted); font-family: var(--font-code); font-size: 13px; }
+
+/* --- the page of a workflow ----------------------------------------------------------------- */
+.workflow-title { overflow-wrap: anywhere; }
+.page-head .workflow-where { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.page-actions form { margin: 0; }
+.workflow-cards > .card { max-width: none; }
+.canvas-card { padding-bottom: 20px; }
+.canvas {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 220px;
+  padding: 32px 24px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--canvas);
+  text-align: center;
+}
+.canvas .empty-icon { margin-bottom: 0; }
+.canvas-note { max-width: 56ch; margin: 0; color: var(--text-muted); font-size: 14px; }
+
+/* --- phone ---------------------------------------------------------------------------------- */
+@media (max-width: 860px) {
+  .menu-group, .menu-gap { margin-top: 8px; }
+  .filter-search { flex-basis: 100%; max-width: none; }
+  /* Two selects a row, the order sharing its row with the button. */
+  .filters select { flex: 1 1 200px; max-width: 100%; }
+  .filter-button { flex: 0 0 auto; }
+  .workflow-row { padding: 12px 14px; gap: 10px 12px; }
+  .workflow-main { flex-basis: calc(100% - 100px); }
+  .workflow-row > .env-pills { order: 3; flex-basis: 100%; padding-left: 50px; }
+  .more-menu { width: min(230px, calc(100vw - 48px)); }
+  .project-row { padding: 12px 14px; }
+}
+
+/* --- runs (design of runs, B7): the list on a workflow's page and the page of a run ---------------- */
+.runs-card { margin-top: 18px; }
+.runs-hint { margin: -4px 0 12px; }
+.run-start { margin: 0; }
+.run-start .btn svg.icon { margin-right: 6px; }
+.runs-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 0 0 12px; }
+.runs-filters label { color: var(--text-muted); font-size: 14px; }
+.runs-filters select { width: auto; min-width: 0; max-width: 100%; }  /* in a row, also in the Runs window (plan 28b) */
+/* All projects: search and kind in a row (the owner, 3. 12.) */
+.projects-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 0 0 16px; }
+.projects-filters label { color: var(--text-muted); font-size: 14px; }
+.projects-filters input[type="search"] { width: min(320px, 100%); }
+.projects-filters select { width: auto; min-width: 0; max-width: 100%; }
+.projects-none { color: var(--text-muted); }
+.runs-empty { margin: 8px 0 0; color: var(--text-muted); font-size: 14px; }
+.run-row-error { display: block; margin-top: 4px; color: var(--text-muted); font-size: 13px; }
+.run-facts { flex-direction: row; flex-wrap: wrap; gap: 10px 28px; margin: 0 0 18px; }
+.run-error { border-color: var(--danger); background: var(--danger-bg); color: var(--text); }
+.run-steps { display: flex; flex-direction: column; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.run-step { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--surface); }
+.run-step-error { border-color: var(--danger); }
+.run-step-skipped { border-style: dashed; }
+.run-step-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.run-step-head h3 { margin: 0; font-size: 15px; }
+.run-step-problem { margin: 8px 0 0; color: var(--text); }
+.run-data { margin-top: 10px; }
+.run-data summary { cursor: pointer; color: var(--text-muted); font-size: 14px; }
+.run-item { max-height: 320px; margin: 8px 0 0; padding: 10px 12px; overflow: auto; border: 1px solid var(--line);
+  border-radius: var(--radius-control); background: var(--bg); font-family: var(--font-code); font-size: 13px;
+  white-space: pre-wrap; overflow-wrap: anywhere; }
+.run-file { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 8px 0 0; font-size: 14px; }
+.run-file-preview { max-width: 160px; max-height: 120px; border: 1px solid var(--line); border-radius: var(--radius-control); }
+
+/* Insights (templates/insights.html; design of runs, B8): the chart wears the app's states, the
+   failed part hatched too (web/chart.py), the axis and the grid recessive. */
+.insights-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 16px; margin: 0 0 18px; }
+.insights-filters .field { margin: 0; min-width: 160px; }
+.insights-filters .form-actions { margin: 0; }
+.insights-filters-hint { flex-basis: 100%; margin: 0; }
+.insights-chart-scroll { overflow-x: auto; }
+.insights-summary { flex-direction: row; flex-wrap: wrap; gap: 10px 32px; }
+.insights-summary > div { display: flex; flex-direction: column; grid-template-columns: none; gap: 2px; }
+.insights-summary dd { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.insights-empty { margin: 4px 0 0; color: var(--text-muted); }
+.insights-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0 0 8px; padding: 0; list-style: none;
+  color: var(--text-muted); font-size: 13.5px; }
+.insights-legend li { display: inline-flex; align-items: center; gap: 8px; }
+.insights-swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px; }
+.insights-swatch.bar-ok { background: var(--ok); }
+.insights-swatch.bar-failed { background: repeating-linear-gradient(45deg, var(--danger) 0 3px, var(--surface) 3px 4.5px); }
+.insights-chart { display: block; width: 100%; min-width: 720px; height: auto; overflow: visible; }
+.insights-chart .bar-ok { fill: var(--ok); }
+.insights-chart .bar-failed { fill: url(#insights-hatch); }
+.insights-chart .hatch-base { fill: var(--danger); }
+.insights-chart .hatch-line { stroke: var(--surface); stroke-width: 1.5; }
+.insights-chart .chart-hit { fill: transparent; }
+.insights-chart .chart-bar:hover .chart-hit { fill: var(--raised); }
+.insights-chart .chart-grid { stroke: var(--line); stroke-width: 1; }
+.insights-chart .chart-axis { stroke: var(--line-strong); stroke-width: 1; }
+.insights-chart .chart-tick { fill: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.insights-chart-details { margin-top: 12px; }
+.insights-chart-details summary { cursor: pointer; color: var(--text-muted); font-size: 14px; }
+.insights-chart-details table { margin-top: 8px; }
+#insights-workflows th a { color: inherit; }
+/* The Runs window of the workflow's page (plan 28c): the editor's tab Runs framed, nearly the whole window. */
+#runs-window { width: min(1280px, 96vw); max-width: none; height: min(860px, 90vh); display: flex; flex-direction: column; }
+#runs-window:not([open]) { display: none; }
+#runs-window .dialog-foot { margin-top: 10px; }
+#runs-window .runs-frame { flex: 1; width: 100%; min-height: 0; border: 1px solid var(--line); border-radius: var(--radius-control);
+  background: var(--canvas); }
+#runs-window .runs-frame:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* The phone's Filters (the review of the GUI, 4. 12.): on a wide page all filters show and the toggle is gone; on a
+   phone the search shows, the rest after Filters is chosen. */
+.filters-more { display: none; }
+@media (max-width: 860px) {
+  .filters-more { display: inline-flex; flex: 0 0 auto; gap: 6px; cursor: pointer; }
+  .filters-more[data-chosen] { border-color: var(--line-strong); font-weight: 650; }
+  .filters-toggle:focus-visible + .filters-more { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .filters-toggle:not(:checked) ~ select, .filters-toggle:not(:checked) ~ .filter-button { display: none; }
+  .filter-search { flex-basis: 0; flex-grow: 1; }
+}
