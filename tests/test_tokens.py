@@ -26,6 +26,7 @@ COLOUR_VARIABLES = {"bg", "canvas", "rail", "rail-raised", "surface", "raised", 
                     # plan 50, Aurora: the glass of the panels, the lights of the page, the glow of a step's kind
                     "glass-panel", "glass-card", "glass-float", "glass-control", "glass-edge", "glass-blur", "glass-shine",
                     "aurora", "aurora-calm", "aurora-1", "aurora-2", "primary-glow",
+                    "note-bg", "note-fg", "note-line",  # a sticky note (plan 62)
                     *(f"glow-{kind}" for kind in ("trigger", "action", "logic", "data")),
                     *(f"cat-{kind}-{part}" for kind in ("trigger", "action", "logic", "data") for part in ("fg", "bg"))}
 SHARED = {"font-ui": '"Outfit", system-ui, sans-serif', "font-code": '"JetBrains Mono", ui-monospace, monospace',

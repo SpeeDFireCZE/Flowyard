@@ -149,3 +149,41 @@ describe("packages in Changes and merge (review of plan 38)", () => {
     expect(merged.nodes.find((node) => node.name === "Call").params.package).toBe("");
   });
 });
+
+describe("notes in Changes and a merge (plan 62)", () => {
+  const withNotes = (nodes, notes) => ({ ...definition(nodes), notes });
+  const base = [step("a", "Start", "manualTrigger"), step("b", "Call", "httpRequest", {}, 300)];
+
+  test("notes added, changed (text or place) and removed are told apart", () => {
+    const theirs = withNotes(base, [{ id: "n1", text: "same", position: [0, 0] }, { id: "n2", text: "old", step: "b", side: "top" },
+      { id: "n3", text: "moved", position: [0, 0] }, { id: "n4", text: "gone", position: [0, 0] }]);
+    const mine = withNotes(base, [{ id: "n1", text: "same", position: [0, 0] }, { id: "n2", text: "new", step: "b", side: "top" },
+      { id: "n3", text: "moved", position: [5, 5] }, { id: "n5", text: "fresh", step: "a", side: "left" }]);
+    const found = diff(mine, theirs);
+    expect(found.notesAdded.map((one) => one.id)).toEqual(["n5"]);
+    expect(found.notesChanged.map((one) => one.id)).toEqual(["n2", "n3"]);
+    expect(found.notesRemoved.map((one) => one.id)).toEqual(["n4"]);
+    const none = diff(definition(base), definition(base));
+    expect([none.notesAdded, none.notesChanged, none.notesRemoved]).toEqual([[], [], []]);
+  });
+
+  test("a merge brings my added and changed notes, stuck to the copies of my steps", () => {
+    const theirs = withNotes(base, []);
+    const mine = withNotes([...base, step("d", "Set fields", "set", {}, 300, 200)],
+      [{ id: "n1", text: "on my new step", step: "d", side: "right" }, { id: "n2", text: "free", position: [1, 2] },
+        { id: "n3", text: "on a step of theirs", step: "a", side: "top" }]);
+    const merged = merge(theirs, mine, diff(mine, theirs), " (yours)");
+    const copy = merged.nodes.find((node) => node.name === "Set fields");
+    expect(merged.notes.map((one) => [one.text, one.step ?? null])).toEqual([["on my new step", copy.id],
+      ["free", null], ["on a step of theirs", "a"]]);
+    expect(new Set(merged.notes.map((one) => one.id)).size).toBe(3);
+  });
+});
+
+describe("review of plan 62", () => {
+  test("a note in another key order is no change (M7)", () => {
+    const one = { ...definition([]), notes: [{ id: "n1", text: "x", step: "a", side: "top" }] };
+    const other = { ...definition([]), notes: [{ id: "n1", step: "a", side: "top", text: "x" }] };
+    expect(diff(one, other).notesChanged).toEqual([]);
+  });
+});

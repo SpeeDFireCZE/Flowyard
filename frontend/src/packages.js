@@ -2,7 +2,7 @@
 // Packages of steps in the editor (plan 38; engine/packages.py): a package is drawn once as a frame and called from the
 // flow by Run package. Pack makes one of a selection (its one way in and one way out go to a new Run package step, so
 // the flow runs as before); Unpack puts the steps back; a frame folds in place. Each change is one step of undo.
-import { PACKAGE_ENDS, STEP_SIZE, addNode, edgeKey, findNode, record } from "./graph.js";
+import { addNode, dropNotesOf, edgeKey, findNode, PACKAGE_ENDS, record, STEP_SIZE } from "./graph.js";
 
 export const BAD_NAME = "A package's name has 1 to 60 characters.";
 export const NAME_TAKEN = "Another package has this name.";
@@ -49,6 +49,7 @@ function newName(graph, word = "Package") {
 function dropSteps(graph, gone) {
   graph.definition.edges = graph.definition.edges.filter((edge) => !gone.has(edge.from) && !gone.has(edge.to));
   graph.definition.nodes = graph.definition.nodes.filter((node) => !gone.has(node.id));
+  dropNotesOf(graph, gone);  // their sticky notes too (review of plan 62: a save was refused after)
 }
 
 // The packages `packageIds` taken out of the list (no list left when it is empty).

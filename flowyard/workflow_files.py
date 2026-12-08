@@ -12,7 +12,7 @@ instance), anything outside the definition (runs, versions, members, tags, the p
   pair (header, query) named as a secret (key, token, password, …); a text under a key named as an address (host,
   server, path, to, …) is emptied, any other text loses its URLs, e-mail and IP addresses and host names (its words
   stay: Code's code). An expression {{ … }} is no address: what it names is data. Only the definition's known parts
-  go (no notes or anything else)."""
+  go; its sticky notes (plan 62) with their text cleaned as a field's, emptied when only the structure goes."""
 from __future__ import annotations
 
 import copy
@@ -34,7 +34,8 @@ UNKNOWN_STEPS = N_("This Flowyard does not know these steps: {types}")
 KEPT_KEYS = ("id", "name", "type", "type_version", "position", "params", "credentials", "settings", "package")
 NAMING_KINDS = ("workflow", "people")  # a field that names another workflow, or people of this instance
 NAMED_PLACES = {("webhookTrigger", "path"), ("formTrigger", "path"), ("emailTrigger", "move_to")}
-DEFINITION_KEYS = ("engine_version", "nodes", "edges", "settings", "packages")  # only the known parts (review, M7)
+# only the known parts (review, M7; notes: plan 62)
+DEFINITION_KEYS = ("engine_version", "nodes", "edges", "settings", "packages", "notes")
 # A name that holds a secret: a field's, a header's, a query parameter's (review of plans 55-59, I2)
 SECRET_NAME = re.compile(r"auth|token|key|secret|pass|cookie|signature|session|credential", re.IGNORECASE)
 # A host name without a scheme (db01.corp.local, api.example.com): by its top-level name, so a property chain in
@@ -120,9 +121,20 @@ def _node(node: dict[str, Any], structure_only: bool) -> dict[str, Any]:
 
 def exported(definition: dict[str, Any], *, structure_only: bool) -> dict[str, Any]:
     """The definition as a file carries it (see the module)."""
-    out = {key: copy.deepcopy(value) for key, value in definition.items() if key in DEFINITION_KEYS and key != "nodes"}
+    out = {key: copy.deepcopy(value) for key, value in definition.items()
+           if key in DEFINITION_KEYS and key not in ("nodes", "notes")}
     out["nodes"] = [_node(node, structure_only) for node in definition.get("nodes", [])]
+    if "notes" in definition:
+        out["notes"] = [_note(note, structure_only) for note in definition["notes"] if isinstance(note, dict)]
     return out
+
+
+def _note(note: dict[str, Any], structure_only: bool) -> dict[str, Any]:
+    """A note as a file carries it (plan 62): where it is, its text cleaned as a field's, none with the structure."""
+    kept = {key: copy.deepcopy(note[key]) for key in ("id", "step", "side", "position") if key in note}
+    text = note.get("text") if isinstance(note.get("text"), str) else ""
+    kept["text"] = "" if structure_only else _without_addresses(text)
+    return kept
 
 
 def to_file(name: str, definition: dict[str, Any], *, structure_only: bool, version: str) -> dict[str, Any]:

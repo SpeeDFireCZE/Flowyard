@@ -160,3 +160,19 @@ def test_an_import_asks_for_the_workflow_s_name(client, world):
         assert db.get(Workflow, api.json()["id"]).name == "By the API"
     script = (Path(__file__).resolve().parents[1] / "flowyard" / "static" / "js" / "app.js").read_text()
     assert "data-import-name" in script
+
+
+def test_an_imported_file_brings_its_notes(client, world):
+    """Plan 62: a workflow's notes go out with its file and come back with an import."""
+    from flowyard import workflow_files
+
+    people, ids = world
+    sign_in(client, people["mia"])
+    file = _export(client, ids["Invoices"], "false").json()
+    file["definition"]["notes"] = [{"id": "n1", "text": "Pavel's token", "step": "h", "side": "bottom"}]
+    made = client.post("/api/v1/workflows/import", json={"project_id": ids["finance"], "file": file}, headers=API)
+    assert made.status_code == 201, made.text
+    with client.app.state.database.session() as db:
+        kept = db.get(Workflow, made.json()["id"]).uat_version.definition
+        assert kept["notes"] == [{"id": "n1", "text": "Pavel's token", "step": "h", "side": "bottom"}]
+        assert workflow_files.exported(kept, structure_only=False)["notes"] == kept["notes"]

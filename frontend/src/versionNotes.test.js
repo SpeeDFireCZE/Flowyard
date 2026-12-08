@@ -27,3 +27,14 @@ describe("a version's notes (the owner, 7. 12.)", () => {
     expect(notesOf({ nodes: [node("a", "Webhook")], edges: [] }, undefined, words)).toBe("");
   });
 });
+
+describe("a version's notes tell the sticky notes (plan 62)", () => {
+  test("added, changed and removed notes in one line; none, no line", () => {
+    const theirs = { nodes: [], edges: [], notes: [{ id: "n1", text: "a", position: [0, 0] }, { id: "n2", text: "b", position: [0, 0] },
+      { id: "n3", text: "c", position: [0, 0] }, { id: "n4", text: "d", position: [0, 0] }] };
+    const mine = { nodes: [], edges: [], notes: [{ id: "n1", text: "A", position: [0, 0] }, { id: "n2", text: "b", position: [9, 0] },
+      { id: "n3", text: "c", position: [0, 0] }, { id: "n5", text: "e", position: [0, 0] }] };
+    expect(notesOf(mine, theirs, words)).toBe("Notes: 1 added, 2 changed, 1 removed");
+    expect(notesOf({ nodes: [], edges: [] }, { nodes: [], edges: [] }, words)).toBe("");
+  });
+});

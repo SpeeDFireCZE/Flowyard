@@ -58,6 +58,10 @@
   --cat-logic-bg: #2C2552;
   --cat-data-fg: #3EE6C4;
   --cat-data-bg: #113A3A;
+  /* a sticky note's paper (plan 62) */
+  --note-bg: #3A3322;
+  --note-fg: #F6EBC4;
+  --note-line: #7A6A38;
   /* the glass and the lights behind it */
   --glass-panel: rgba(12, 18, 42, 0.64);
   --glass-card: rgba(12, 18, 42, 0.56);
@@ -123,6 +127,9 @@
   --cat-logic-bg: #EEE6FF;
   --cat-data-fg: #127A5C;
   --cat-data-bg: #DDF4EC;
+  --note-bg: #FFF4C4;
+  --note-fg: #4A3B05;
+  --note-line: #E2CC72;
   --glass-panel: rgba(255, 255, 255, 0.64);
   --glass-card: rgba(255, 255, 255, 0.62);
   --glass-float: rgba(255, 255, 255, 0.82);

@@ -11,6 +11,10 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      # 1.46.0 breaks FastAPI's telemetry (every request failed; 7. 12.): constraints.txt keeps 1.45.2
+      - dependency-name: opentelemetry-api
+        versions: ["1.46.0"]
     commit-message:
       prefix: "deps"
     groups:

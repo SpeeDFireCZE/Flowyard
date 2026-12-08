@@ -13,15 +13,16 @@ annotated-doc==0.0.7
 annotated-types==0.8.0
 anyio==4.16.0
 argon2-cffi-bindings==26.2.0
-bcrypt==5.0.0
+bcrypt==5.1.0
 cffi==2.1.1
 click==8.5.1
 h11==0.16.0
-idna==3.20
+idna==3.21
 invoke==3.0.3
 Mako==1.4.3
 MarkupSafe==3.0.4
 mdurl==0.1.2
+# 1.46.0 breaks FastAPI's telemetry (get_logger takes other arguments: every request failed; 7. 12.)
 opentelemetry-api==1.45.2
 psycopg-binary==3.3.9
 pyasn1==0.6.5
@@ -29,7 +30,7 @@ pycparser==3.12
 pydantic==2.14.4
 pydantic_core==2.50.5
 pynacl==1.6.2
-pyspnego==0.12.4
+pyspnego==0.13.0
 typing-inspection==0.4.5
 typing_extensions==4.16.0
 

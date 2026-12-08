@@ -36,6 +36,7 @@ TEXT_PAIRS = [*((text, surface) for text in ("text", "text-muted")
 CONTROL_PAIRS = [("line-strong", "field"), ("line-strong", "surface")]
 LINK_PAIRS = [("focus", "bg"), ("focus", "rail"), ("focus", "surface")]
 TILE_PAIRS = [(f"cat-{kind}-fg", f"cat-{kind}-bg") for kind in STEP_KINDS]
+NOTE_PAIRS = [("note-fg", "note-bg")]  # a sticky note's text on its paper (plan 62)
 # The colours of projects are any #rrggbb, drawn per theme by flowyard.web.project_colors: the
 # tile of a workflow carries its icon in the square's colour on the tile's, and the small square
 # before a project's name (the side panel, the chip of a row) stands on the page, the panel and its
@@ -103,6 +104,10 @@ def weak_in_both_themes(pairs: list[tuple[str, str]], minimum: float) -> list[st
 
 def test_text_contrast():
     assert weak_in_both_themes(TEXT_PAIRS, TEXT) == []
+
+
+def test_sticky_note_contrast():
+    assert weak_in_both_themes(NOTE_PAIRS, TEXT) == []
 
 
 def test_control_and_focus_contrast():

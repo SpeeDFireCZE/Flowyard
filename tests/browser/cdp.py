@@ -235,14 +235,15 @@ class Browser:
         self.command("Input.dispatchMouseEvent", type=kind, x=x, y=y, button=button if kind != "mouseMoved" or buttons else "none",
                      buttons=buttons, clickCount=1 if kind in ("mousePressed", "mouseReleased") else 0, **extra)
 
-    def right_drag(self, start: tuple[float, float], end: tuple[float, float], steps: int = 12) -> None:
-        """A drag with the right button held (the editor's canvas moves by it; the owner, 7. 12.)."""
+    def middle_drag(self, start: tuple[float, float], end: tuple[float, float], steps: int = 12) -> None:
+        """A drag with the wheel (the middle button) held: the editor's canvas moves by it (the owner, 8. 12.; the
+        right button opens the editor's menu since)."""
         self.mouse("mouseMoved", *start)
-        self.mouse("mousePressed", *start, buttons=2, button="right")
+        self.mouse("mousePressed", *start, buttons=4, button="middle")
         for i in range(1, steps + 1):
             self.mouse("mouseMoved", start[0] + (end[0] - start[0]) * i / steps,
-                       start[1] + (end[1] - start[1]) * i / steps, buttons=2, button="right")
-        self.mouse("mouseReleased", *end, buttons=0, button="right")
+                       start[1] + (end[1] - start[1]) * i / steps, buttons=4, button="middle")
+        self.mouse("mouseReleased", *end, buttons=0, button="middle")
 
     def drag(self, start: tuple[float, float], end: tuple[float, float], steps: int = 12) -> None:
         self.mouse("mouseMoved", *start)

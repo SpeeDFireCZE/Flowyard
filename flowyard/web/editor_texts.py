@@ -90,6 +90,13 @@ EDITOR_TEXTS = (
     N_("You added"), N_("You changed"), N_("You removed"), N_("In version {number}"), N_("Added"), N_("Changed"),
     N_("Removed"), N_("What the merge did not take over"), N_("Your change"),
     N_("Connections turned off: {count}"), N_("Connections turned on: {count}"),
+    N_("Notes added: {count}"), N_("Notes changed: {count}"), N_("Notes removed: {count}"),  # plan 62
+    # the editor's menu (canvas/editorMenu.js, EditorMenu.vue; plan 62)
+    N_("Editor menu"), N_("Add a sticky note"), N_("Edit the note"), N_("Remove the note"),
+    # the note's window (notes/NoteWindow.vue, notes/noteForm.js; plan 62)
+    N_("Where"), N_("Stuck to a step"), N_("Free on the canvas"), N_("Step"), N_("Choose a step"), N_("Side"),
+    N_("Top"), N_("Right"), N_("Bottom"), N_("Left"), N_("Write the note."), N_("A note has at most 1000 characters."),
+    N_("Choose the step the note sticks to."),
     N_("Turn off the connection"), N_("Turn on the connection"), N_("Delete the connection"),
     # runs (design of runs, B2, B3, B7: App.vue, run/, settings/SettingsWindow.vue)
     N_("Run"), N_("Start with"), N_("Open the run"), N_("The run waits for a worker…"),
@@ -208,6 +215,7 @@ EDITOR_TEXTS = (
     N_("Nothing changed since version {number}: it goes there with its own name and notes."),  # review of 7. 12.
     N_("Added: {names}"), N_("Changed: {names}"), N_("Removed: {names}"), N_("Connections: {list}"),
     N_("{count} added"), N_("{count} removed"), N_("{count} turned off or on"),
+    N_("{count} changed"), N_("Notes: {list}"),  # sticky notes in a version's notes (plan 62)
     # back and forward in a step's window (the owner, 7. 12.)
     N_("Previous step"), N_("Next step"), N_("Previous step: {name}"), N_("Next step: {name}"),
     # the place an admin chose for new credentials (the owner, 7. 12.)

@@ -36,7 +36,8 @@ function credential(id) {
 
 function empty(found) {
   return !found.added.length && !found.removed.length && !found.changed.length && !found.edgesAdded.length
-    && !found.edgesRemoved.length && !found.edgesOff.length && !found.edgesOn.length && !found.packages?.length;
+    && !found.edgesRemoved.length && !found.edgesOff.length && !found.edgesOn.length && !found.packages?.length
+    && !found.notesAdded?.length && !found.notesChanged?.length && !found.notesRemoved?.length;
 }
 
 // A package added, removed or renamed, in words (plan 38)
@@ -118,6 +119,9 @@ function headings(section) {
       <p v-if="section.found.edgesRemoved.length" class="changes-detail">{{ t("Connections removed: {count}", { count: section.found.edgesRemoved.length }) }}</p>
       <p v-if="section.found.edgesOff.length" class="changes-detail">{{ t("Connections turned off: {count}", { count: section.found.edgesOff.length }) }}</p>
       <p v-if="section.found.edgesOn.length" class="changes-detail">{{ t("Connections turned on: {count}", { count: section.found.edgesOn.length }) }}</p>
+      <p v-if="section.found.notesAdded?.length" class="changes-detail" data-changed-notes>{{ t("Notes added: {count}", { count: section.found.notesAdded.length }) }}</p>
+      <p v-if="section.found.notesChanged?.length" class="changes-detail" data-changed-notes>{{ t("Notes changed: {count}", { count: section.found.notesChanged.length }) }}</p>
+      <p v-if="section.found.notesRemoved?.length" class="changes-detail" data-changed-notes>{{ t("Notes removed: {count}", { count: section.found.notesRemoved.length }) }}</p>
     </section>
     <div v-if="!readOnly && !view.merged" class="changes-actions">
       <button v-if="!empty(view.found)" type="button" class="btn small primary" data-merge @click="emit('merge')">{{ t("Merge") }}</button>

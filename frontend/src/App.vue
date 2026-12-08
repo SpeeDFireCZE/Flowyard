@@ -18,6 +18,8 @@ import { diff, merge } from "./changes.js";
 import ChangesPanel from "./changes/ChangesPanel.vue";
 import VersionsPanel from "./changes/VersionsPanel.vue";
 import SaveDialog from "./changes/SaveDialog.vue";
+import NoteWindow from "./notes/NoteWindow.vue";
+import * as notes from "./notes.js";
 import { notesOf } from "./versionNotes.js";
 import { createDraftKeeper, fitsLeaving } from "./draftKeeper.js";
 import Icon from "./canvas/Icon.vue";
@@ -156,6 +158,25 @@ const pills = computed(() => {
 
 function changed(done = true) {
   if (done) tick.value += 1;
+}
+
+// Sticky notes (plan 62; the owner, 8. 12.): the editor's menu adds, edits and removes them; a free one is dragged.
+const noting = ref(null);  // {note, step, at} while a note's window is open
+function onMenuAction({ action, step, note, at }) {
+  if (locked.value || !graph) return;
+  if (action === "add-note") noting.value = { note: null, step: step || "", at };
+  else if (action === "edit-note") noting.value = { note: notes.findNote(graph, note), at };
+  else if (action === "remove-note") changed(notes.removeNote(graph, note));
+}
+function saveNote(found) {
+  const { note } = noting.value;
+  noting.value = null;
+  changed(note ? notes.updateNote(graph, note.id, found) : Boolean(notes.addNote(graph, found)));
+}
+function removeNoting() {
+  const { note } = noting.value;
+  noting.value = null;
+  changed(notes.removeNote(graph, note.id));
 }
 
 function closeStore() {
@@ -1010,6 +1031,8 @@ function undo() {
 }
 
 function onKey(event) {
+  // a note's window or the editor's menu has the keys: nothing on the canvas behind it (review of plan 62)
+  if (noting.value || event.target?.closest?.("[data-editor-menu]")) return;
   if (props.preview || where.value.tab !== "edit") return;
   if (event.key === "Escape" && storeOpen.value) {
     storeOpen.value = false;
@@ -1268,6 +1291,9 @@ onBeforeUnmount(() => {
       <button type="button" class="btn small ghost" data-draft-discard @click="discardDraft">{{ t("Discard them") }}</button>
       <button type="button" class="btn small ghost" data-draft-keep @click="draftBack = null">{{ t("Keep them") }}</button>
     </div>
+    <NoteWindow v-if="noting" :steps="definition.nodes.map((one) => ({ id: one.id, name: one.name }))"
+                :note="noting.note" :step="noting.step" :at="noting.at" @save="saveNote" @remove="removeNoting"
+                @cancel="noting = null" />
     <SaveDialog v-if="saving" :target="saving.target" :same="saving.same" :title="saving.title" :note="saving.note"
                 :busy="busy"
                 @save="saveNamed" @cancel="cancelSave" />
@@ -1315,7 +1341,8 @@ onBeforeUnmount(() => {
                 @edge-remove="removeConnection" :run="runLayer"
                 @package-fold="({ id, folded }) => changed(packs.fold(graph, id, folded, canvas?.sizeOf, canvas?.headOf))" @package-rename="renamePackage"
                 @package-unpack="unpackPackage" @package-delete="deletePackage" @package-move="({ id, dx, dy }) => changed(packs.moveFrame(graph, id, dx, dy))"
-                @node-package="({ id, packageId }) => changed(packs.joinPackage(graph, id, packageId, { quiet: true }))" />
+                @node-package="({ id, packageId }) => changed(packs.joinPackage(graph, id, packageId, { quiet: true }))"
+                @menu-action="onMenuAction" @note-move="({ id, position }) => !locked && changed(notes.moveNote(graph, id, position))" />
         <!-- The canvas's controls on the canvas (the owner, 28. 11.; plan 17): Undo, Redo, Zoom in and out
              stacked at the top right, Tidy up and Fit to view side by side at the bottom left. -->
         <div class="canvas-corner canvas-corner-top" role="group" :aria-label="t('Canvas')">

@@ -6,6 +6,34 @@ Versions: a new feature raises the minor version, an improvement of an existing 
 
 ## Unreleased
 
+## 1.0.1
+
+Sticky notes come to the editor: stick one to a step or put it anywhere on the canvas. The workflow page scrolls on a
+phone, and a release waits for the whole test suite on both databases.
+
+### ✨ Features
+
+- Add sticky notes to steps or anywhere on the canvas
+
+### 🐛 Fixes
+
+- Fix scrolling the workflow page over its preview on a phone
+- Fix a test that expected a database host named `postgres`
+
+### 🔧 Changes
+
+- Move the canvas with the mouse wheel, open the menu with the right button
+- Wait for the tests on both databases before a release
+- Update FastAPI, Uvicorn, httpx, cryptography and other dependencies
+- Keep `opentelemetry-api` at 1.45.2, as 1.46.0 breaks FastAPI
+
+### 📚 Documentation
+
+- Drop the pre-release note from the README
+- Report security problems privately through GitHub
+
+**Full Changelog**: https://github.com/SpeeDFireCZE/Flowyard/compare/1.0.0...1.0.1
+
 ## 1.0.0
 
 The first release of Flowyard: workflow automation you host yourself, with everything included and nothing behind a

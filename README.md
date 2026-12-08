@@ -7,9 +7,6 @@ Everything other tools sell as "enterprise" is part of the one open-source editi
 permissions on individual workflows, complete user administration, LDAP and SSO,
 insights and an audit log. There is no paid edition and no license key.
 
-**Status: pre-release.** Flowyard is being built towards version 0.1. Nothing here is
-ready for production use yet.
-
 ## Quick start (development)
 
 Flowyard needs Python 3.12 or newer. SQLite works out of the box; PostgreSQL is supported too.
@@ -266,7 +263,9 @@ flow, opens the editor over the whole page.
 In the **editor** a click on the empty canvas opens *Steps* at the right: a click on a step adds it
 where the canvas was clicked, and a step dragged from *Steps* lands where it is let go. Steps move by
 dragging and connect from the dot of an output to the dot of an input; *Delete* removes what is
-selected, and Ctrl+Z / Ctrl+Shift+Z undo and redo. A click on a step opens its settings: *Input*,
+selected, and Ctrl+Z / Ctrl+Shift+Z undo and redo. The mouse wheel held down moves the canvas; the right
+button opens the editor's menu (a long press on a touch screen), where *Add a sticky note* sticks a note to a step's
+side or puts it anywhere on the canvas; notes are saved with the workflow. A click on a step opens its settings: *Input*,
 *Settings* and *Output* (the data of the editor's last run). The first steps are Manual
 trigger, Webhook, HTTP Request, IF and Set fields. *Save to UAT* keeps an unfinished workflow
 (warnings at its steps); *Save to production* wants it complete: a trigger, every required value,

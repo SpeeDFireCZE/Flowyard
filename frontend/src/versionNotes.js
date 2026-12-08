@@ -19,5 +19,11 @@ export function notesOf(mine, theirs, words) {
   const switched = found.edgesOff.length + found.edgesOn.length;
   if (switched) connections.push(words("{count} turned off or on", { count: switched }));
   if (theirs && connections.length) lines.push(words("Connections: {list}", { list: connections.join(", ") }));
+  // sticky notes (plan 62), said as connections are
+  const notes = [];
+  if (found.notesAdded.length) notes.push(words("{count} added", { count: found.notesAdded.length }));
+  if (found.notesChanged.length) notes.push(words("{count} changed", { count: found.notesChanged.length }));
+  if (found.notesRemoved.length) notes.push(words("{count} removed", { count: found.notesRemoved.length }));
+  if (notes.length) lines.push(words("Notes: {list}", { list: notes.join(", ") }));
   return lines.join("\n");
 }

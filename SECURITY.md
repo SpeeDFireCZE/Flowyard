@@ -1,6 +1,10 @@
 # Security policy
 
-Please report security problems privately to the maintainer, not in public issues.
-A public reporting channel (a private security advisory on the repository) will exist
-once the repository is published. Until then, Flowyard is pre-release software and is
-not meant to be exposed to untrusted networks.
+Please report a security problem privately, never in a public issue: on GitHub, open the repository's
+**Security** tab and choose **Report a vulnerability**. Say what is affected, how to reproduce it and which
+version you run (Settings → Updates shows it).
+
+## Supported versions
+
+Security fixes go into the newest release. Update with Settings → Updates, or pull the newest image
+(`speedfirecze/flowyard:latest`).

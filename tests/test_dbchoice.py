@@ -62,7 +62,8 @@ def test_a_password_with_any_characters_connects(tmp_path):
         with admin.connect() as conn:
             # a role's password takes no parameter; WEIRD has no quote of its own
             conn.execute(sqlalchemy.text(f"CREATE ROLE {role} LOGIN PASSWORD '{WEIRD}'"))
-        made = {"kind": "postgresql", "host": "postgres", "port": 5432, "database": "postgres", "user": role,
+        # the suite's server (FLOWYARD_TEST_PG_HOST), not a name of this machine's (GitHub's tests failed, 7. 12.)
+        made = {"kind": "postgresql", "host": _pg_host(), "port": 5432, "database": "postgres", "user": role,
                 "password": WEIRD}
         engine = sqlalchemy.create_engine(dbchoice.url_of(made, tmp_path))
         try:

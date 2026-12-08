@@ -85,7 +85,7 @@ def test_secrets_and_bare_hosts_never_go_out():
     code = node("k", "code", "Code", {"code": "const u = 'https://intranet.example.com/x';\\nreturn items;"})
     flow = definition([node("m", "manualTrigger", "Start"), crypto, call, sql, code],
                       [edge("m", "c"), edge("c", "h"), edge("h", "q"), edge("q", "k")])
-    flow["notes"] = [{"text": "ask ops@example.com"}]
+    flow["comments"] = [{"text": "ask ops@example.com"}]  # no part of a definition (notes are, plan 62)
     out = {one["id"]: one["params"] for one in workflow_files.exported(flow, structure_only=False)["nodes"]}
     assert out["c"]["secret"] == "" and out["c"]["value"] == "x"
     assert out["h"]["headers"] == [{"name": "Authorization", "value": ""}, {"name": "X-Api-Key", "value": ""},
@@ -94,7 +94,7 @@ def test_secrets_and_bare_hosts_never_go_out():
     assert out["h"]["url"] == "{{ vars.base }}/x"  # an expression is no address
     assert "db01.corp.local" not in out["q"]["query"] and out["q"]["query"].startswith("SELECT * FROM orders")
     assert "intranet.example.com" not in out["k"]["code"] and "return items;" in out["k"]["code"]
-    assert "notes" not in workflow_files.exported(flow, structure_only=False)  # Minor 7: only the known parts go
+    assert "comments" not in workflow_files.exported(flow, structure_only=False)  # Minor 7: only the known parts go
 
 
 def test_a_whole_address_goes_with_its_path_and_query_and_token_shaped_secrets_go_too():
@@ -119,3 +119,25 @@ def test_a_whole_address_goes_with_its_path_and_query_and_token_shaped_secrets_g
                    "hbGciOiJIUzI1NiJ9", "_ABCDEFGHIJ", "xb-1234"):
         assert secret not in out, secret
     assert "await fetch(" in out and "const apiKey = " in out and "return items;" in out  # the code's words stay
+
+
+def _with_notes():
+    flow = definition([node("m", "manualTrigger", "Start"), node("s", "set", "Set", x=200)], [edge("m", "s")])
+    secret = "see https://hooks.slack" + ".com/services/T0/B0/X and Bearer " + "eyJ" + "hbGciOiJIUzI1NiJ9.e30.c2lnbmF0dXJl"
+    flow["notes"] = [{"id": "n1", "text": secret, "step": "s", "side": "right"},
+                     {"id": "n2", "text": "Ask Pavel first", "position": [40, 300]}]
+    return flow
+
+
+def test_notes_go_with_the_steps_settings_cleaned():
+    """Plan 62: notes travel with the workflow; their text is cleaned as a field's (Review Focus 5)."""
+    out = workflow_files.exported(_with_notes(), structure_only=False)["notes"]
+    assert [one["id"] for one in out] == ["n1", "n2"]
+    assert (out[0]["step"], out[0]["side"], out[1]["position"]) == ("s", "right", [40, 300])
+    assert "hooks.slack" not in out[0]["text"] and "eyJ" not in out[0]["text"] and out[0]["text"].startswith("see")
+    assert out[1]["text"] == "Ask Pavel first"
+
+
+def test_a_structure_only_export_keeps_the_notes_without_their_text():
+    out = workflow_files.exported(_with_notes(), structure_only=True)["notes"]
+    assert [one["text"] for one in out] == ["", ""] and out[0]["side"] == "right" and out[1]["position"] == [40, 300]

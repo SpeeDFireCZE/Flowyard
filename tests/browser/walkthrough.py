@@ -2446,6 +2446,7 @@ def the_editor(b):
     b.click("[data-draft-discard]")
     loaded(b, f"{STEPS} === 2 && !{DRAFT_BACK}")
     the_canvas_moves(b, flow)
+    sticky_notes(b, flow)
     errors.fresh(b)
 
 
@@ -2505,6 +2506,158 @@ def _settled(b, expression, *, quiet=0.4, timeout=5.0):
     return seen
 
 
+NOTES = "document.querySelectorAll('.editor-canvas .vue-flow__node-note').length"
+ONLY_STEPS = "document.querySelectorAll('.editor-canvas .vue-flow__node-step').length"
+
+
+def _rect(b, selector):
+    return b.js(f"(r => [r.left, r.top, r.right, r.bottom])(document.querySelector({json.dumps(selector)})"
+                ".getBoundingClientRect())")
+
+
+def _right_click(b, x, y):
+    b.mouse("mouseMoved", x, y)
+    b.mouse("mousePressed", x, y, buttons=2, button="right")
+    b.mouse("mouseReleased", x, y, buttons=0, button="right")
+
+
+def sticky_notes(b, flow):
+    """Plan 62 (the owner, 8. 12.): the right button opens the editor's menu, Add a sticky note sticks one to a step's
+    side or puts it free on the canvas, a free one is dragged, a stuck one follows its step, Edit and Remove; a drag
+    of the right button no longer moves the canvas; on a phone a long press opens the menu."""
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{ONLY_STEPS} === 2 && {NOTES} === 0")
+    view = _settled(b, VIEW)
+    left, top, width, height = b.js(PANE)
+    b.mouse("mouseMoved", left + 40, top + height - 120)
+    b.mouse("mousePressed", left + 40, top + height - 120, buttons=2, button="right")
+    for i in range(1, 7):
+        b.mouse("mouseMoved", left + 40 + 20 * i, top + height - 120, buttons=2)
+    b.mouse("mouseReleased", left + 160, top + height - 120, buttons=0, button="right")
+    still = b.js(VIEW) == view
+    b.key("Escape", "Escape", 27)
+    step = _rect(b, ".editor-canvas .vue-flow__node-step:nth-of-type(2)")
+    _right_click(b, (step[0] + step[2]) / 2, (step[1] + step[3]) / 2)
+    loaded(b, "!!document.querySelector('[data-editor-menu]')")
+    items = b.js("[...document.querySelectorAll('[data-menu-action]')].map((one) => one.dataset.menuAction).join(',')")
+    press(b, "[data-menu-action=add-note]")
+    loaded(b, "!!document.querySelector('[data-note-window]')")
+    preselected = b.js("document.querySelector('[data-note-step]')?.value || ''")
+    b.type_text("Token je Pavlův")
+    b.click("[data-note-side=right]")
+    b.click("[data-note-save]")
+    loaded(b, f"{NOTES} === 1")
+    note = _rect(b, ".editor-canvas .vue-flow__node-note")
+    check(still and items == "add-note" and preselected and note[0] >= step[2],
+          "a right click on a step opens the editor's menu, Add a sticky note sticks one to the step's right side; a "
+          "drag of the right button does not move the canvas (plan 62)", json.dumps([still, items, preselected, note, step]))
+    # free on the canvas, where the menu opened, dragged by the mouse
+    _right_click(b, left + 60, top + height - 140)
+    press(b, "[data-menu-action=add-note]")
+    loaded(b, "document.querySelector('[data-note-where=free]')?.checked")
+    b.type_text("Volná poznámka")
+    b.click("[data-note-save]")
+    loaded(b, f"{NOTES} === 2")
+    free_js = ("(r => [r.left + 20, r.top + 12])([...document.querySelectorAll('.editor-canvas .vue-flow__node-note')]"
+               ".find((one) => one.textContent.includes('Volná')).getBoundingClientRect())")
+    free = b.js(free_js)
+    b.drag(free, (free[0] + 90, free[1] - 40))
+    until(b, f"{free_js}[0] > {free[0] + 40}", timeout=3)
+    moved = b.js(free_js)
+    # the stuck one follows its step when the step is moved
+    b.drag(((step[0] + step[2]) / 2, (step[1] + step[3]) / 2), ((step[0] + step[2]) / 2 + 60, (step[1] + step[3]) / 2 + 80))
+    until(b, "(r => r.left)(document.querySelector('.editor-canvas .vue-flow__node-step:nth-of-type(2)')"
+             f".getBoundingClientRect()) > {step[0] + 30}", timeout=3)
+    after = _rect(b, ".editor-canvas .vue-flow__node-step:nth-of-type(2)")
+    stuck = b.js("(r => [r.left, r.top])([...document.querySelectorAll('.editor-canvas .vue-flow__node-note')]"
+                 ".find((one) => one.textContent.includes('Token')).getBoundingClientRect())")
+    check(moved[0] - free[0] > 40 and abs(stuck[1] - after[1]) < 2 and stuck[0] >= after[2],
+          "a free note is dragged, a stuck one follows its step (plan 62)", json.dumps([free, moved, after, stuck]))
+    # review of plan 62: a double click on a note opens no step's window; Delete with the menu open removes no step
+    note_js = ("(r => [r.left + 20, r.top + 12])([...document.querySelectorAll('.editor-canvas .vue-flow__node-note')]"
+               ".find((one) => one.textContent.includes('Token')).getBoundingClientRect())")
+    b.js("[...document.querySelectorAll('.editor-canvas .vue-flow__node-note')].find((one) => one.textContent"
+         ".includes('Token')).dispatchEvent(new MouseEvent('dblclick', {bubbles: true}))")
+    time.sleep(0.4)
+    no_window = not b.js("!!document.querySelector('.settings-window')")
+    open_step(b, ".editor-canvas .vue-flow__node-step:nth-of-type(2)")
+    loaded(b, "!!document.querySelector('.settings-window')")
+    b.key("Escape", "Escape", 27)
+    loaded(b, "!document.querySelector('.settings-window')")
+    spot = b.js(note_js)
+    _right_click(b, *spot)
+    loaded(b, "!!document.querySelector('[data-editor-menu]')")
+    b.key("Delete", "Delete", 46)
+    time.sleep(0.3)
+    kept = b.js(ONLY_STEPS) == 2
+    b.key("Escape", "Escape", 27)
+    # a long note on the top grows upward, over nothing; made free it stays where it was drawn
+    _right_click(b, *b.js(note_js))
+    press(b, "[data-menu-action=edit-note]")
+    loaded(b, "!!document.querySelector('[data-note-window]')")
+    fill(b, "[data-note-text]", "Token\n" + "\n".join(f"line {n}" for n in range(9)))
+    b.js("document.querySelector('[data-note-text]').dispatchEvent(new Event('input'))")
+    b.click("[data-note-side=top]")
+    b.click("[data-note-save]")
+    until(b, "!document.querySelector('[data-note-window]')", timeout=3)
+    time.sleep(0.8)
+    overlap = b.js("""(() => { const s = document.querySelector('.editor-canvas .vue-flow__node-step:nth-of-type(2)')
+        .getBoundingClientRect(); return [...document.querySelectorAll('.editor-canvas .vue-flow__node-note')].some((n) => {
+        const r = n.getBoundingClientRect(); return r.left < s.right && s.left < r.right && r.top < s.bottom
+        && s.top < r.bottom; }); })()""")
+    drawn = b.js("(r => [r.left, r.top])([...document.querySelectorAll('.editor-canvas .vue-flow__node-note')]"
+                 ".find((one) => one.textContent.includes('Token')).getBoundingClientRect())")
+    _right_click(b, drawn[0] + 30, drawn[1] + 30)
+    press(b, "[data-menu-action=edit-note]")
+    loaded(b, "!!document.querySelector('[data-note-window]')")
+    b.click("[data-note-where=free]")
+    b.click("[data-note-save]")
+    until(b, "!document.querySelector('[data-note-window]')", timeout=3)
+    time.sleep(0.6)
+    freed = b.js("(r => [r.left, r.top])([...document.querySelectorAll('.editor-canvas .vue-flow__node-note')]"
+                 ".find((one) => one.textContent.includes('Token')).getBoundingClientRect())")
+    # the menu by the window's corner stays inside it
+    _right_click(b, left + width - 6, top + height - 6)
+    loaded(b, "!!document.querySelector('[data-editor-menu]')")
+    inside = b.js("(r => r.right <= innerWidth && r.bottom <= innerHeight)(document.querySelector('[data-editor-menu]')"
+                  ".getBoundingClientRect())")
+    b.key("Escape", "Escape", 27)
+    check(no_window and kept and not overlap and abs(freed[0] - drawn[0]) < 3 and abs(freed[1] - drawn[1]) < 3
+          and inside, "a note: a double click opens no step, Delete in its menu removes no step, a long one on the "
+          "top covers no step, made free it stays where it was, the menu stays in the window (review of plan 62)",
+          json.dumps([no_window, kept, overlap, drawn, freed, inside]))
+    # Edit and Remove from the menu on a note; the step's move is dropped with the draft afterwards
+    _right_click(b, *b.js(note_js))
+    loaded(b, "!!document.querySelector('[data-menu-action=edit-note]')")
+    press(b, "[data-menu-action=edit-note]")
+    loaded(b, "document.querySelector('[data-note-text]')?.value.startsWith('Token')")
+    press(b, "[data-note-remove]")
+    loaded(b, f"{NOTES} === 1")
+    gone = b.js(f"{NOTES} === 1 && !document.querySelector('[data-note-window]')")
+    _right_click(b, *b.js(free_js))
+    press(b, "[data-menu-action=remove-note]")
+    loaded(b, f"{NOTES} === 0")
+    check(gone and b.js(f"{NOTES}") == 0, "Edit the note shows its text; Remove the note, from its window or the menu, "
+          "removes it alone (plan 62)", str(b.js(NOTES)))
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{ONLY_STEPS} === 2")
+    if b.js("!!document.querySelector('[data-draft-discard]')"):
+        b.click("[data-draft-discard]")
+        loaded(b, "!document.querySelector('[data-draft-discard]')")
+    # a phone: a long press opens the menu (no right button there)
+    b.phone(390, 844)
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{ONLY_STEPS} === 2")
+    spot = _rect(b, ".editor-canvas .vue-flow__node-step")
+    finger = [{"x": (spot[0] + spot[2]) / 2, "y": (spot[1] + spot[3]) / 2, "id": 0}]
+    b.command("Input.dispatchTouchEvent", type="touchStart", touchPoints=finger)
+    time.sleep(0.8)
+    b.command("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
+    opened = until(b, "!!document.querySelector('[data-editor-menu]')", timeout=3)
+    b.desktop(WIDE, HEIGHT)
+    check(opened, "on a phone a long press on a step opens the editor's menu (plan 62)")
+
+
 def the_canvas_moves(b, flow):
     """The editor opens with every step in view; the empty canvas pans by a drag of the mouse or of
     one finger and zooms by the wheel or a pinch, and a drag opens no Steps (found on a phone,
@@ -2517,13 +2670,13 @@ def the_canvas_moves(b, flow):
     corner = (left + 30, top + height - 80)  # beside the fitted steps, above Tidy up and Fit to view (plan 17)
     before = _settled(b, VIEW)  # the first fit done (on a slower start it came after the first read)
     b.mouse("mouseMoved", *corner)
-    b.mouse("mousePressed", *corner, buttons=2, button="right")
+    b.mouse("mousePressed", *corner, buttons=4, button="middle")
     # a hand that holds it: the cursor of what is under the pointer, the pane's ::before where the library puts it
     grabbing = b.js("(() => { const e = document.elementFromPoint(%f, %f);"
                     " return e.classList.contains('vue-flow__pane') ? getComputedStyle(e, '::before').cursor"
                     " : getComputedStyle(e).cursor; })()" % corner)
-    b.mouse("mouseReleased", *corner, buttons=0, button="right")
-    b.right_drag(corner, (corner[0] + 150, corner[1] - 100))
+    b.mouse("mouseReleased", *corner, buttons=0, button="middle")
+    b.middle_drag(corner, (corner[0] + 150, corner[1] - 100))
     loaded(b, f"{VIEW} !== {json.dumps(before)}")
     dragged = b.js(VIEW)
     menu_kept = b.js("!document.querySelector('.store')")
@@ -2531,8 +2684,8 @@ def the_canvas_moves(b, flow):
     loaded(b, f"{VIEW} !== {json.dumps(dragged)}")
     wheeled = b.js(VIEW)
     check(menu_kept and grabbing == "grabbing" and _scale(dragged) == _scale(before) and _scale(wheeled) > _scale(dragged),
-          "a drag of the right button on the empty canvas pans it (Steps stay closed), the wheel zooms (the owner, "
-          "7. 12.)", json.dumps([before, dragged, wheeled]))
+          "a drag of the wheel (the middle button) on the empty canvas pans it (Steps stay closed), the wheel zooms "
+          "(the owner, 7. 12.; 8. 12.: the wheel, not the right button)", json.dumps([before, dragged, wheeled]))
     # the owner, 7. 12.: held in the map, the view's middle stays under the pointer inside it, and at its edge the box
     # stops in the map (a margin past the flow) instead of leaping off
     m = b.js("(() => { const r = document.querySelector('[data-minimap]').getBoundingClientRect();"
@@ -3831,7 +3984,7 @@ def a_package_chosen_with_steps_outside_it(b):
     b.goto(base + f"/workflows/{flow}/editor")
     loaded(b, "document.querySelectorAll('.editor-canvas .vue-flow__node-step').length === 7")
     _settled(b, PANE_AT)
-    b.right_drag((40, 500), (40, 650))  # the steps above the package off the editor's bar
+    b.middle_drag((40, 500), (40, 650))  # the steps above the package off the editor's bar
     _settled(b, PANE_AT)
     frame = b.js("(() => { const r = document.querySelector('.vue-flow__node-package').getBoundingClientRect();"
                  " return [r.left, r.top, r.right, r.bottom]; })()")

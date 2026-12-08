@@ -9,6 +9,10 @@ import { VueFlow, setupVueFlow } from "@xyflow/vue";
 import FlowMap from "./FlowMap.vue";
 import StepNode from "./StepNode.vue";
 import PackageFrame from "./PackageFrame.vue";
+import NoteCard from "./NoteCard.vue";
+import EditorMenu from "./EditorMenu.vue";
+import { longPress, menuItems } from "./editorMenu.js";
+import { NOTE_HEIGHT, NOTE_WIDTH, notePlace } from "./notesLayout.js";
 import { PACKAGE_ACTIONS } from "./packageActions.js";
 import { frameOf, members, packageAt, wholeIn } from "../packages.js";
 import { STEP_SIZE, edgeKey, outputsOf } from "../graph.js";
@@ -43,7 +47,7 @@ const props = defineProps({
 });
 const emit = defineEmits(["node-remove", "node-switch", "node-unmark", "node-move", "nodes-move", "connect", "pane-click", "node-open", "selection", "drop", "edge-switch",
   "edge-remove", "node-run-to", "package-fold", "package-rename", "package-unpack", "package-move", "node-package",
-  "selection-pack", "selection-switch", "selection-remove", "package-delete"]);
+  "selection-pack", "selection-switch", "selection-remove", "package-delete", "note-move", "menu-action"]);
 // A package's frame (plan 38): its head folds, renames and unpacks it.
 // Read only (a run, a version, a viewer), a fold is how one looks at it: kept here, never a change (review of plan 38)
 const viewFolds = ref({});
@@ -72,6 +76,10 @@ const FRAME = "package:"; // a frame's id on the canvas: never a step's
 function isFrame(id) {
   return id.startsWith(FRAME);
 }
+const NOTE = "note:"; // a sticky note's id on the canvas (plan 62)
+function isNote(id) {
+  return id.startsWith(NOTE);
+}
 // The toolbar of a selected connection (StepEdge) reports here (design of the editor, E7).
 // The steps chosen now (a box, Ctrl or Shift and a click): over two or more a bar of their own, and a connection
 // chosen with them shows no bar of its own (the owner, 7. 12.: it hid half under the box).
@@ -89,7 +97,7 @@ provide(STEP_ACTIONS, { bar, hovered, readOnly: computed(() => props.readOnly), 
   runTo: (id) => emit("node-run-to", id), edit: (id) => emit("node-open", id), unmark: (id) => emit("node-unmark", id),
   switchOff: (id) => emit("node-switch", id), remove: (id) => { hovered.value = null; emit("node-remove", id); } });
 function onNodeClick(event) {
-  if (!bar.value && !isFrame(event.node.id)) emit("node-open", event.node.id);
+  if (!bar.value && !isFrame(event.node.id) && !isNote(event.node.id)) emit("node-open", event.node.id);
 }
 const { screenToFlowPosition, fitView, zoomIn, zoomOut, getInternalNode, viewport, setCenter, updateNodeInternals } =
   setupVueFlow();
@@ -116,9 +124,9 @@ const fitOnOpen = props.definition.nodes.length > 0;
 // a touch with two fingers or more never reaches the library: it would take it and stop the browser.
 // The end of a touch goes through, so the library ends what one finger began.
 const fingers = touchFirst();
-// The owner, 7. 12.: the canvas moves by the right (or middle) button, the left draws a box that chooses steps (to
-// pack or copy them); a finger still moves it.
-const PAN_BUTTONS = fingers ? true : [1, 2];
+// The owner, 7. 12.: the left button draws a box that chooses steps (to pack or copy them); 8. 12.: the wheel (the
+// middle button) moves the canvas, the right button opens the editor's menu (plan 62); a finger still moves it.
+const PAN_BUTTONS = fingers ? true : [1];
 let pinching = false;
 function onTouch(event) {
   if (!fingers) return;
@@ -186,6 +194,7 @@ function draw() {
         warn: props.warnings[node.id] || "", missing: props.missing[node.id] || "", run: props.run ? props.run.nodes[node.id] || null : null },
     });
   })];
+  nodes.value = [...nodes.value, ...noteNodes(definition, hidden, knownNodes)];
   edges.value = definition.edges.map((edge) => {
     const id = edgeKey(edge);
     const ran = props.run ? props.run.edges[id] ?? { count: 0, label: "" } : null;
@@ -198,6 +207,27 @@ function draw() {
       targetHandle: edge.input, selected: selected.has(id), hidden: hidden.has(edge.from) || hidden.has(edge.to),
       data: { disabled: Boolean(edge.disabled), count, label: ran && typeof ran === "object" ? ran.label : "" },
       class: classes.join(" ") });
+  });
+}
+
+// The sticky notes (plan 62): a stuck one against its step's side as the step is drawn now (not of a step a folded
+// package hides), a free one where it lies; only a free one is dragged, by one who may edit.
+function noteNodes(definition, hidden, knownNodes) {
+  const steps = new Map(definition.nodes.map((node) => [node.id, node]));
+  return (definition.notes || []).flatMap((note) => {
+    const id = `${NOTE}${note.id}`;
+    const size = sizeOf(id) || { width: NOTE_WIDTH, height: NOTE_HEIGHT };
+    let position;
+    if (note.step) {
+      const step = steps.get(note.step);
+      if (!step || hidden.has(step.id)) return [];
+      const box = { x: step.position[0], y: step.position[1], ...(sizeOf(step.id) || STEP_SIZE) };
+      position = notePlace(note.side, box, size);
+    } else {
+      position = { x: note.position[0], y: note.position[1] };
+    }
+    return [keep(knownNodes, { id, type: "note", position, zIndex: 1, selectable: false, connectable: false, focusable: false,
+      draggable: !props.readOnly && !note.step, data: { id: note.id, text: note.text, stuck: Boolean(note.step) } })];
   });
 }
 
@@ -328,6 +358,11 @@ function onDragStop(event) {
   carried = null;
   afterDrag();
   if (event.nodes.some((node) => isFrame(node.id))) return;  // never: a frame moves by its head (frameMoving)
+  const note = event.nodes.find((node) => isNote(node.id));
+  if (note) {  // a free sticky note let go (plan 62)
+    emit("note-move", { id: note.id.slice(NOTE.length), position: [Math.round(note.position.x), Math.round(note.position.y)] });
+    return;
+  }
   if (event.nodes.length === 1 && !Object.keys(along).length) {
     const [moved] = event.nodes;
     emit("node-move", { id: moved.id, position: moved.position });
@@ -413,19 +448,47 @@ function mapZoom(direction) {
 
 // Where the mouse is on the canvas (a paste goes there; the owner, 7. 12.), else the middle of what is seen.
 let aimed = null;
-// The canvas held by the right or middle button (it moves by them): a grabbing hand (the owner, 7. 12.).
+// The canvas held by the middle button (it moves by it): a grabbing hand (the owner, 7. 12.; 8. 12.: the wheel only).
 const panning = ref(false);
 function holdDown(event) {
   choiceAtDown = chosen.value.length + chosenEdges;
-  if (event.pointerType === "mouse" && (event.button === 1 || event.button === 2) && !event.target.closest?.(".vue-flow__node")) {
+  if (event.pointerType === "mouse" && event.button === 1 && !event.target.closest?.(".vue-flow__node")) {
     panning.value = true;
     window.addEventListener("pointerup", () => (panning.value = false), { once: true });
   }
+  if (event.pointerType === "touch") pressing.down(event);
 }
-// The right button moves the canvas, so its menu does not open there; in a field (a package's name) it does, to paste
-// (review of plan 61, M14).
+// The editor's menu (plan 62): what was under the pointer, the items for it, where it opened on the screen and on
+// the canvas. The browser's own menu stays in a field (a package's name), to paste (review of plan 61, M14).
+const menu = ref(null);
+function targetOf(element) {
+  const id = element?.closest?.(".vue-flow__node")?.getAttribute("data-id");
+  if (id && isNote(id)) return { kind: "note", id: id.slice(NOTE.length) };
+  if (id && !isFrame(id)) return { kind: "step", id };
+  return { kind: "canvas" };
+}
+function openMenu(event) {
+  if (props.still) return;
+  const target = targetOf(event.target);
+  const items = menuItems(target, props.readOnly);
+  if (!items.length) return;
+  // on a note: the place it is drawn at (Edit made free keeps it there; review of plan 62), else the pointer's
+  const drawn = target.kind === "note" ? nodes.value.find((node) => node.id === `${NOTE}${target.id}`)?.position : null;
+  const at = drawn || screenToFlowPosition({ x: event.clientX, y: event.clientY });
+  menu.value = { x: event.clientX, y: event.clientY, target, items, at: [Math.round(at.x), Math.round(at.y)] };
+}
 function onContextMenu(event) {
-  if (!event.target.closest?.("input, textarea, [contenteditable]")) event.preventDefault();
+  if (event.target.closest?.("input, textarea, [contenteditable]")) return;
+  event.preventDefault();
+  openMenu(event);
+}
+// on a touch screen a finger held still opens the menu (no right button there)
+const pressing = longPress(openMenu);
+function onMenuChoose(action) {
+  const { target, at } = menu.value;
+  menu.value = null;
+  emit("menu-action", { action, step: target.kind === "step" ? target.id : null,
+    note: target.kind === "note" ? target.id : null, at });
 }
 
 function aim() {
@@ -478,7 +541,8 @@ let fitted = false;
 let resizing = 0;
 // A step measured anew: the frames drawn around it, not while a step or a frame is dragged (dragging, framed above).
 function onNodesChange(changes) {
-  if (resizing || !(props.definition.packages || []).length) return;
+  // frames and sticky notes are placed from measured sizes (review of plan 62: a note grew over its step)
+  if (resizing || !((props.definition.packages || []).length || (props.definition.notes || []).length)) return;
   if (dragging || framed) {
     redrawAfterDrag = true;
     return;
@@ -489,7 +553,8 @@ function onNodesChange(changes) {
 }
 
 function onMeasured() {
-  if ((props.definition.packages || []).length) drawUnlessDragged();  // the frames around the steps as measured
+  // the frames around the steps, and the notes against them, as measured
+  if ((props.definition.packages || []).length || (props.definition.notes || []).length) drawUnlessDragged();
   if (fitted || !fitOnOpen) return;
   fitted = true;
   fitView(FIT);
@@ -503,6 +568,7 @@ let size = null;
 let moveStart = null;
 function onMoveStart(change) {
   moveStart = change;
+  menu.value = null;  // the canvas moves: the menu would point at nothing
 }
 function onMoveEnd(change) {
   if (readerMoved(moveStart, change)) moved = true;
@@ -574,7 +640,7 @@ defineExpose({ aim, fitView: fitAgain, zoomIn: zoomedIn, zoomOut: zoomedOut, cen
 <template>
   <div ref="wrapper" class="flow" :class="{ 'flow-fingers': fingers, 'flow-still': still, 'flow-panning': panning }" @contextmenu="onContextMenu"
        @pointermove="(event) => (aimed = event.pointerType === 'mouse' ? { x: event.clientX, y: event.clientY } : null)"
-       @pointerleave="aimed = null" @pointerdown.capture="holdDown" :style="{ '--flow-zoom': viewport.zoom }" @dragover="onDragOver" @drop="onDrop" @keydown.capture="onKey"
+       @pointerleave="aimed = null" @pointerdown.capture="holdDown" @pointermove.capture="pressing.move($event)" @pointerup.capture="pressing.up()" @pointercancel.capture="pressing.up()" :style="{ '--flow-zoom': viewport.zoom }" @dragover="onDragOver" @drop="onDrop" @keydown.capture="onKey"
        @touchstart.capture.passive="onTouch" @touchmove.capture.passive="onTouch" @touchend.capture.passive="onTouchEnd"
        @touchcancel.capture.passive="onTouchEnd">
     <VueFlow v-model:nodes="nodes" v-model:edges="edges" :nodes-draggable="!readOnly" :nodes-connectable="!readOnly"
@@ -587,7 +653,7 @@ defineExpose({ aim, fitView: fitAgain, zoomIn: zoomedIn, zoomOut: zoomedOut, cen
              :zoom-activation-key-code="null"
              @move-start="onMoveStart" @move-end="onMoveEnd" @node-drag-start="onDragStart" @node-drag="onDragging" @node-drag-stop="onDragStop" @connect="onConnect" @connect-end="onConnectEnd" @pane-click="onPaneClick"
              :select-nodes-on-drag="false" @node-click="onNodeClick"
-             @node-double-click="(event) => !still && !isFrame(event.node.id) && emit('node-open', event.node.id)"
+             @node-double-click="(event) => !still && !isFrame(event.node.id) && !isNote(event.node.id) && emit('node-open', event.node.id)"
              @selection-change="onSelection"
              @nodes-initialized="onMeasured" @nodes-change="onNodesChange" @selection-end="boxedAt = Date.now()">
       <template #node-step="step">
@@ -596,6 +662,9 @@ defineExpose({ aim, fitView: fitAgain, zoomIn: zoomedIn, zoomOut: zoomedOut, cen
       <template #node-package="frame">
         <PackageFrame :data="frame.data" />
       </template>
+      <template #node-note="note">
+        <NoteCard :data="note.data" />
+      </template>
       <template #edge-step="connection">
         <StepEdge v-bind="connection" />
       </template>
@@ -603,6 +672,7 @@ defineExpose({ aim, fitView: fitAgain, zoomIn: zoomedIn, zoomOut: zoomedOut, cen
     <!-- The whole workflow small in the corner (the owner, 4. 12.); a drag or a scroll in it moves the view -->
     <FlowMap v-if="!still" :steps="mapSteps" :view="mapView" :label="t('Map of the workflow')" @center="mapCentre"
              @zoom="mapZoom" />
+    <EditorMenu v-if="menu" :x="menu.x" :y="menu.y" :items="menu.items" @choose="onMenuChoose" @close="menu = null" />
     <!-- over two or more chosen steps (the owner, 7. 12.): Pack, Turn off or on, Remove -->
     <div v-if="selectionBar" class="edge-toolbar selection-bar nopan nodrag" :style="selectionBar.style" role="toolbar"
          :aria-label="t('The chosen steps')" data-selection-bar @pointerdown.stop @click.stop>

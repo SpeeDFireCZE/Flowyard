@@ -21,7 +21,15 @@ permissions:
   contents: write   # to create the release
 
 jobs:
+  # The whole suite first, as on every push: SQLite and PostgreSQL, the oldest and the image's Python (tests.yml).
+  # The release and the image wait for it (the owner, 7. 12.: 1.0.0 went out after SQLite alone).
+  tests:
+    uses: ./.github/workflows/tests.yml
+    permissions:
+      contents: read
+
   release:
+    needs: tests
     runs-on: ubuntu-latest
 
     steps:
@@ -59,9 +67,6 @@ jobs:
           bash frontend/install.sh
           npm --prefix frontend run build
           npm --prefix frontend test
-
-      - name: Run the test suite
-        run: .venv/bin/python -m pytest --db=sqlite -q
 
       - name: Create the release
         env:

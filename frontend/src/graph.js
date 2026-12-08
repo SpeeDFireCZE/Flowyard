@@ -245,6 +245,28 @@ export function switchSteps(graph, ids) {
   return true;
 }
 
+// A sticky note's sides and the length of its text (plan 62): here, as notes.js imports this module; the server
+// checks the same (engine/notes.py).
+export const NOTE_SIDES = ["top", "right", "bottom", "left"];
+export const MAX_NOTE_TEXT = 1000;
+export const MAX_NOTES = 200;  // the server's limit (engine/notes.py)
+// A note's text as the server keeps it: no control character but line breaks and tabs (review of plan 62).
+export function noteText(text) {
+  return String(text).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, "");
+}
+// The notes of the steps `gone` go with them, in the change being made (remove; packages.js dropSteps).
+export function dropNotesOf(graph, gone) {
+  if (graph.definition.notes) graph.definition.notes = graph.definition.notes.filter((note) => !gone.has(note.step));
+}
+
+// The lowest note id ("n" + a number) the definition does not have yet (plan 62).
+export function freeNoteId(definition) {
+  const taken = new Set((definition.notes || []).map((note) => note.id));
+  for (let number = 1; ; number += 1) {
+    if (!taken.has(`n${number}`)) return `n${number}`;
+  }
+}
+
 // Remove steps (with their connections) and connections by their keys.
 export function remove(graph, { nodes = [], edges = [] }) {
   // a package's ends go only with Unpack (plan 38)
@@ -258,6 +280,7 @@ export function remove(graph, { nodes = [], edges = [] }) {
   record(graph);
   graph.definition.nodes = graph.definition.nodes.filter((node) => !gone.has(node.id));
   graph.definition.edges = keep;
+  dropNotesOf(graph, gone);  // a step's notes go with it, in the same change (plan 62)
   return true;
 }
 
@@ -363,7 +386,8 @@ export function copySteps(graph, ids, origin = "") {
   const nodes = graph.definition.nodes.filter((node) => chosen.has(node.id));
   if (!nodes.length) return null;
   const edges = graph.definition.edges.filter((edge) => chosen.has(edge.from) && chosen.has(edge.to));
-  return JSON.stringify({ flowyard: COPY_MARK, origin, nodes, edges });
+  const notes = (graph.definition.notes || []).filter((note) => chosen.has(note.step));  // plan 62
+  return JSON.stringify({ flowyard: COPY_MARK, origin, nodes, edges, notes });
 }
 
 function readCopy(text, types) {
@@ -433,6 +457,13 @@ export function pasteSteps(graph, text, types, origin = "", at = null) {
       if (edge.disabled === true) copy.disabled = true;
       graph.definition.edges.push(copy);
     }
+  }
+  // the notes of the copied steps, stuck to the pasted ones (plan 62)
+  for (const note of Array.isArray(found.notes) ? found.notes : []) {
+    if (!note || !ids.has(note.step) || typeof note.text !== "string" || !NOTE_SIDES.includes(note.side)) continue;
+    if ((graph.definition.notes || []).length >= MAX_NOTES) break;  // the server's limit (review of plan 62)
+    graph.definition.notes = [...(graph.definition.notes || []), { id: freeNoteId(graph.definition),
+      text: noteText(note.text).slice(0, MAX_NOTE_TEXT), step: ids.get(note.step), side: note.side }];
   }
   return added;
 }

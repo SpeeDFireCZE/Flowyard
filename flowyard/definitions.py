@@ -15,7 +15,7 @@ import re
 from typing import Any
 
 from . import nodes, webhook_auth
-from .engine import loops, packages, pause
+from .engine import loops, notes, packages, pause
 from .i18n_keys import N_
 from .nodes import code, forms
 from .nodes.services import ai, akamai, approval
@@ -414,7 +414,8 @@ def _cycle(edges: list[tuple[str, str]]) -> str | None:
 
 
 def _structure(definition: dict[str, Any]) -> list[Problem]:
-    problems: list[Problem] = [Problem(step, field, sentence) for step, field, sentence in packages.check(definition)]
+    problems: list[Problem] = [Problem(step, field, sentence)
+                               for step, field, sentence in [*packages.check(definition), *notes.check(definition)]]
     by_id: dict[str, dict[str, Any]] = {}
     names: set[str] = set()
     for node in definition["nodes"]:

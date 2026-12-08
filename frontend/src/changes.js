@@ -5,7 +5,8 @@
 // connections added and removed. merge(theirs, mine, found, suffix): their version as it is, and beside it (right of its
 // steps, in the same layout as mine) copies of my added and changed steps with the connections
 // between them; a copy whose name their version has gets the suffix. My removals are not copied.
-import { PACKAGE_ENDS, edgeKey } from "./graph.js";
+import { MAX_NOTES, PACKAGE_ENDS, edgeKey, freeNoteId } from "./graph.js";
+import { sameNote } from "./notes.js";
 
 const SAME = (one, other) => JSON.stringify(one) === JSON.stringify(other);
 const STEP_WIDTH = 200;
@@ -62,7 +63,35 @@ export function diff(mine, theirs) {
     edgesRemoved: theirs.edges.filter((edge) => !mineEdges.has(edgeKey(edge))),
     edgesOff: switched.filter((edge) => edge.disabled),
     edgesOn: switched.filter((edge) => !edge.disabled),
+    ...noteChanges(mine, theirs),
   };
+}
+
+// The sticky notes added, changed (their text or place) and removed (plan 62).
+function noteChanges(mine, theirs) {
+  const before = new Map((theirs.notes || []).map((one) => [one.id, one]));
+  const now = new Map((mine.notes || []).map((one) => [one.id, one]));
+  return {
+    notesAdded: [...now.values()].filter((one) => !before.has(one.id)),
+    notesChanged: [...now.values()].filter((one) => before.has(one.id) && !sameNote(one, before.get(one.id))),
+    notesRemoved: [...before.values()].filter((one) => !now.has(one.id)),
+  };
+}
+
+// My added and changed notes beside their version's: stuck to a step their version has, or to the copy of mine (`ids`:
+// my step's id → its copy's); a note of a step that came over in neither way stays out (plan 62).
+function withNotes(result, found, ids) {
+  const steps = new Set(result.nodes.map((node) => node.id));
+  for (const note of [...(found.notesAdded || []), ...(found.notesChanged || [])]) {
+    if ((result.notes || []).length >= MAX_NOTES) break;  // the server's limit (review of plan 62)
+    const copy = { ...JSON.parse(JSON.stringify(note)), id: freeNoteId(result) };
+    if (note.step) {
+      copy.step = ids.get(note.step) || note.step;  // a copy of my step is among the result's steps too
+      if (!steps.has(copy.step)) continue;
+    }
+    result.notes = [...(result.notes || []), copy];
+  }
+  return result;
 }
 
 // The packages added, removed or renamed (folding is how one looks at it, no change; plan 38, review I6).
@@ -93,7 +122,7 @@ export function merge(theirs, mine, found, suffix) {
   // a package's ends never come over alone (review of plan 38, I6): its steps come as steps of no package
   const picked = [...found.added, ...found.changed.map((change) => change.node)]
     .filter((node) => !PACKAGE_ENDS.includes(node.type));
-  if (!picked.length) return result;
+  if (!picked.length) return withNotes(result, found, new Map());
   const right = theirs.nodes.length ? Math.max(...theirs.nodes.map((node) => node.position[0])) + STEP_WIDTH + GAP : 0;
   const top = theirs.nodes.length ? Math.min(...theirs.nodes.map((node) => node.position[1])) : 0;
   const left = Math.min(...picked.map((node) => node.position[0]));
@@ -125,5 +154,5 @@ export function merge(theirs, mine, found, suffix) {
       result.edges.push({ ...edge, from: ids.get(edge.from), to: ids.get(edge.to) });
     }
   }
-  return result;
+  return withNotes(result, found, ids);
 }
