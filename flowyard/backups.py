@@ -249,11 +249,13 @@ def make(settings: Any, database: Database, *, kind: str, folder: Path | None = 
 
 
 def read(path: Path) -> Backup:
+    if not NAME.fullmatch(path.name):  # the name first, nothing read before (CodeQL review of 7./8. 12.)
+        raise RestoreRefused(NOT_A_BACKUP)
     try:
         meta = json.loads(meta_path(path).read_text())
     except (OSError, ValueError):
         raise RestoreRefused(NOT_A_BACKUP) from None
-    if not NAME.fullmatch(path.name) or not path.is_file() or not isinstance(meta, dict):
+    if not path.is_file() or not isinstance(meta, dict):
         raise RestoreRefused(NOT_A_BACKUP)
     return Backup(path, meta)
 

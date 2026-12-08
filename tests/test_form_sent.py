@@ -148,3 +148,19 @@ def test_a_run_s_first_form_ending_is_its_answer(world, make_client):  # noqa: F
         time.sleep(0.1)
     page = running.get(address).text
     assert state(running, address) == "ending" and "first Ada" in page and "second" not in page
+
+
+@pytest.mark.parametrize("planted", ['x; Domain=evil.example', "a" * 200, "bad value", ""])
+def test_a_send_cookie_of_another_shape_is_replaced_not_sent_back(world, planted):  # noqa: F811
+    """CodeQL review of 7./8. 12.: the browser's send secret came back from its own cookie as it was; one of another
+    shape than Flowyard makes is replaced by a new one."""
+    client, people, ids = world
+    deploy(client, people, ids, flow())
+    if planted:
+        client.cookies.set("flowyard_form_send", planted)
+    sent = client.post("/form/orders", data={"csrf_token": token(client, "/form/orders"), "name": "Ada"},
+                       follow_redirects=False)
+    cookie = [value for name, value in sent.headers.multi_items() if name == "set-cookie"
+              and value.startswith("flowyard_form_send=")][0]
+    secret = cookie.split(";", 1)[0].split("=", 1)[1]
+    assert secret != planted and 32 <= len(secret) <= 64 and all(c.isalnum() or c in "-_" for c in secret)

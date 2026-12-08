@@ -738,7 +738,10 @@
     var opener = document.querySelector("[data-dialog='runs-window']");
     if (frame && opener) {  // Runs: the editor's tab Runs, loaded anew each time the window opens (plan 28c)
       opener.addEventListener("click", function () {
-        frame.src = frame.getAttribute("data-src");
+        var address = frame.getAttribute("data-src");
+        if (isPath(address)) {  // a path of this site only (CodeQL review of 7./8. 12.)
+          frame.src = address;
+        }
       }, true);
     }
     if (!document.getElementById("run-result")) {

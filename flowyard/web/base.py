@@ -447,7 +447,9 @@ def require_csrf(request: Request, csrf_token: str = Form("")) -> None:
 
 
 def safe_next(target: str | None) -> str:
-    """Only paths on this site: '/x' yes; '//host', 'https://host', '/\\host' no."""
-    if not target or not target.startswith("/") or target.startswith("//") or "\\" in target:
+    """Only paths on this site: '/x' yes; '//host', 'https://host', '/\\host' no, nor any whitespace or control
+    character (a browser drops a tab or a line break: '/\t/host' read '//host'; CodeQL review of 7./8. 12.)."""
+    if not target or not target.startswith("/") or target.startswith("//") or "\\" in target \
+            or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in target):
         return "/"
     return target

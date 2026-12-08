@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import secrets
 import time
 from typing import Any
@@ -44,6 +45,7 @@ router = APIRouter()
 
 PREFIXES = {"production": "/form", "uat": "/form-uat", "test": "/form-test"}
 SEND_COOKIE = "flowyard_form_send"  # the browser's secret: only it opens the waiting pages of its sends
+SEND_SECRET = re.compile(r"[A-Za-z0-9_-]{32,64}")  # as secrets.token_urlsafe(32) makes it
 TOO_BIG = N_("The form is too big.")
 TOO_MANY = N_("Too many sends at once, try again in a while.")
 NOT_THERE = N_("There is no such form here.")
@@ -376,7 +378,9 @@ async def _send(request: Request, environment: str, path: str) -> Response:
         for *_, readable in files:
             readable.close()
     request.app.state.workers.wake()
-    secret = request.cookies.get(SEND_COOKIE) or secrets.token_urlsafe(32)
+    # the browser's own secret again, only of the shape Flowyard makes (CodeQL review of 7./8. 12.)
+    kept = request.cookies.get(SEND_COOKIE) or ""
+    secret = kept if SEND_SECRET.fullmatch(kept) else secrets.token_urlsafe(32)
     with request.app.state.database.session() as db:
         send_id = form_sends.make(db, workflow_id=found["workflow_id"], node_id=found["node_id"],
                                   environment=environment, path=found["path"], execution_id=execution_id,
