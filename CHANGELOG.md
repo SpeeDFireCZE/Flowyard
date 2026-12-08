@@ -6,6 +6,10 @@ Versions: a new feature raises the minor version, an improvement of an existing 
 
 ## Unreleased
 
+### 📚 Documentation
+
+- Add screenshots and a Docker quick start to the README
+
 ## 1.0.1
 
 Sticky notes come to the editor: stick one to a step or put it anywhere on the canvas. The workflow page scrolls on a

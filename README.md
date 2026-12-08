@@ -7,6 +7,29 @@ Everything other tools sell as "enterprise" is part of the one open-source editi
 permissions on individual workflows, complete user administration, LDAP and SSO,
 insights and an audit log. There is no paid edition and no license key.
 
+To try it, the image from Docker Hub is the shortest way (more under [Docker](#docker)):
+
+```sh
+mkdir flowyard && cd flowyard
+curl -fsSL -o docker-compose.yml https://raw.githubusercontent.com/SpeeDFireCZE/Flowyard/main/docker-compose.hub.yml
+docker compose up -d                          # http://127.0.0.1:8460, the first visit sets up the owner
+```
+
+## Screenshots
+
+![The workflow editor: steps on a canvas, with sticky notes](screenshots/editor.webp)
+
+| | |
+|---|---|
+| ![The overview of every workflow you may see](screenshots/overview.webp) | ![A run: what every step received and gave on](screenshots/run.webp) |
+| **Overview**: every workflow from every project you may see. | **Runs**: each step shows how many items it gave on; a click shows them. |
+| ![A step's window with its input, parameters and output](screenshots/step-window.webp) | ![Insights: runs and failures by day](screenshots/insights.webp) |
+| **A step's window**: its input, its parameters and its output side by side. | **Insights**: runs, failures and average time by day. |
+| ![The custom step maker, five steps from a name to an installed step](screenshots/custom-step-maker.webp) | ![The editor in the light theme](screenshots/editor-light.webp) |
+| **Custom steps**: your own step for a service's API, made in a guide of five parts. | **Light theme**: one click in the side panel switches it. |
+
+The pictures come from a throwaway instance with made-up data.
+
 ## Quick start (development)
 
 Flowyard needs Python 3.12 or newer. SQLite works out of the box; PostgreSQL is supported too.

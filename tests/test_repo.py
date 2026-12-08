@@ -33,8 +33,8 @@ NAMED_HEADERS = {"Dockerfile": f"# {LICENSE}"}  # files known by their name, not
 # Files without a header: documents, data, settings and fonts (their licence is the OFL.txt beside
 # them; "" = no suffix, only the names below).
 # .tgz: the editor's dependencies as their authors packed them (frontend/vendor/, design 0.1, U6).
-# .example: .env.example, settings to copy (plan 27).
-EXEMPT = {".md", ".txt", ".json", ".ini", ".woff2", ".tgz", ".example", ""}
+# .example: .env.example, settings to copy (plan 27). .webp: the README's screenshots (tools/readme_screenshots.py).
+EXEMPT = {".md", ".txt", ".json", ".ini", ".woff2", ".tgz", ".example", ".webp", ""}
 EXEMPT_WITHOUT_SUFFIX = {"LICENSE", "NOTICE", ".gitignore", ".dockerignore",
                          "python-minimum"}  # python-minimum: one line, "3.12"
 
