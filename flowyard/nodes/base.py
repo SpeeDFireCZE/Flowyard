@@ -7,9 +7,11 @@ for the whole input, given a StepContext.
 A parameter is {"name", "label", "kind", "default", "required"?, "choices"?, "hint"?}; kind is one
 of KINDS: text, number, switch, choice (one of "choices"), pairs (a list of {"name", "value"}),
 json, conditions (a list of {"left", "operator", "right"}), workflow (the id of a workflow; plan 20), choices
-(several of "choices", kept as the text "mon, wed" in their order; the chosen days of Schedule, 3. 12.).
-"shown_when" ({"mode": ["at"], ...}): the editor shows the field only while each of those choices (or switches,
-plan 35) of the step holds one of the values (3. 12.); its value stays as it was.
+(several of "choices", kept as the text "mon, wed" in their order; the chosen days of Schedule, 3. 12.; with
+"choice_groups" [(label, values)] the editor picks them by groups, plan 73).
+"shown_when" ({"mode": ["at"], ...}, or a list of such, any of which shows it: plan 70): the editor shows the field
+only while each of those choices (or switches, plan 35) of the step holds one of the values (3. 12.); its value stays
+as it was.
 A text written over lines has "lines" (its field's rows, 4 to 12) and, when it is code, "code": true."""
 # Adapted from the prototype (spike/flowyard_spike/engine/registry.py, same author): a step as a
 # class with its parameters described for the editor's form.
@@ -45,6 +47,7 @@ class NodeType:
     label: ClassVar[str]  # translation key (N_)
     description: ClassVar[str] = ""  # translation key (N_)
     group: ClassVar[str] = "action"  # one of GROUPS; a trigger starts a workflow and takes no input
+    section: ClassVar[str | None] = None  # the store's section of its service (plan 69; nodes/sections.py)
     inputs: ClassVar[tuple[str, ...]] = ("main",)
     outputs: ClassVar[tuple[str, ...]] = ("main",)
     # What the canvas writes by an input or output of a step with several (translation keys; plan 18).

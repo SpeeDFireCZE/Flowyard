@@ -4,6 +4,7 @@
 // (several ticked, kept as the text "mon, wed" in the choices' order: Schedule's chosen days, 3. 12.).
 // fromField answers {value} or, when what was typed is no value of that kind, {value: the old
 // value, problem: a text key}; the window shows the problem at the field.
+import { usesPicker } from "./choicesPicker.js";
 export const NOT_JSON = "This is no valid JSON.";
 export const NOT_A_NUMBER = "This is no number.";
 
@@ -21,16 +22,25 @@ export function toField(param, value) {
   return value ?? "";
 }
 
-// The values of `ticked` that are choices of the parameter, in the choices' order.
+// The values of `ticked` that are choices of the parameter, in the choices' order. A long list picked from a panel
+// (plan 73) keeps one no longer a choice (an older or newer definition), after them: its chip shows it and a tick
+// never drops it (review of plans 69-73).
 function inChoiceOrder(param, ticked) {
   const chosen = new Set(ticked);
-  return (param.choices || []).map((choice) => choice.value).filter((one) => chosen.has(one));
+  const known = (param.choices || []).map((choice) => choice.value);
+  const kept = usesPicker(param) ? [...chosen].filter((one) => one && !known.includes(one)) : [];
+  return [...known.filter((one) => chosen.has(one)), ...kept];
 }
 
 // Whether a field applies (3. 12.): each choice its shown_when names holds one of the values; a choice not set
 // counts as its default, as the server takes it.
 export function shown(param, params, values) {
-  return Object.entries(param.shown_when || {}).every(([name, allowed]) => {
+  const when = param.shown_when;  // a list (plan 70): shown when any of its conditions holds
+  return Array.isArray(when) ? when.some((one) => holds(one, params, values)) : holds(when || {}, params, values);
+}
+
+function holds(when, params, values) {
+  return Object.entries(when).every(([name, allowed]) => {
     const choice = (params || []).find((one) => one.name === name);
     const value = values?.[name] === undefined ? choice?.default : values[name];
     if (choice?.kind === "choices") {  // one of several ticked (plan 30: Notify's channels)
@@ -38,6 +48,15 @@ export function shown(param, params, values) {
     }
     return allowed.includes(value);
   });
+}
+
+// The address a text field's value goes after (plan 71: Akamai's API host before a call's path): the host of the
+// credential chosen in the slot `address_of` names, as the usable credentials of that slot give it; "" without one.
+export function addressOf(param, node, usable) {
+  if (!param.address_of) return "";
+  const chosen = node?.credentials?.[param.address_of];
+  const host = (usable?.[param.address_of] || []).find((one) => one.id === chosen)?.host;
+  return host ? `https://${host}` : "";
 }
 
 export function fromField(param, typed, old) {

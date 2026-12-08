@@ -55,6 +55,7 @@ def _unc(pinned: str, share: str, path: str) -> str:
 
 class Smb(NodeType):
     type = "smb"
+    section = "servers"
     label = N_("SMB share")
     description = N_("Lists, downloads, uploads, renames and deletes files on a Windows share.")
     group = "action"

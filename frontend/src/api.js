@@ -42,6 +42,11 @@ export const api = {
   // The looks of an Email received step at its mailbox (TODO, 3. 12.): {looks: {environment: {...}}}.
   mailLooks: (workflow, node) => read(`/api/v1/workflows/${workflow}/mail-looks/${encodeURIComponent(node)}`),
   webhookTokens: (workflow, node) => read(`/api/v1/workflows/${workflow}/webhook-tokens/${encodeURIComponent(node)}`),
+  // a Jira: event step's webhook in each environment (plan 70): {production: {state, problem}, uat: …}
+  jiraHooks: (workflow, node) => read(`/api/v1/workflows/${workflow}/jira-hooks/${encodeURIComponent(node)}`),
+  // a webhook Flowyard could not remove from Jira, forgotten once removed there by hand (review of plans 69-73)
+  forgetJiraHook: (workflow, node, environment) =>
+    send("POST", `/api/v1/workflows/${workflow}/jira-hooks/${encodeURIComponent(node)}/forget`, { environment }),
   ensureWebhookTokens: (workflow, node) =>
     send("PUT", `/api/v1/workflows/${workflow}/webhook-tokens/${encodeURIComponent(node)}`, {}),
   renewWebhookToken: (workflow, node, environment) =>
@@ -53,6 +58,12 @@ export const api = {
   discardDraft: (workflow, keepalive = false) => send("DELETE", `/api/v1/workflows/${workflow}/draft`, undefined, keepalive),
   // what the content still misses, by step, as it is built (plan 57)
   check: (workflow, definition) => send("POST", `/api/v1/workflows/${workflow}/check`, { definition }),
+  // a Schedule's cron in words and its next five runs (plan 63): {zone, says, runs} or {error} (said in words);
+  // another answer is {error: ""}
+  async nextRuns(cron) {
+    const { status, body } = await send("POST", "/api/v1/schedule/next-runs", { cron });
+    return status === 200 || status === 422 ? body : { error: "" };
+  },
   // pinned data, kept with the workflow (plan 53)
   pins: (workflow) => read(`/api/v1/workflows/${workflow}/pins`),
   pin: (workflow, node, outputs) => send("PUT", `/api/v1/workflows/${workflow}/pins/${encodeURIComponent(node)}`,

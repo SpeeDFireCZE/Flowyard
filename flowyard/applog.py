@@ -9,7 +9,8 @@ from the end, secrets hidden when reading.
 - The file is {FLOWYARD_DATA_DIR}/logs/flowyard.log, UTF-8, the folder 700 and the files 600. It
   takes what the root logger gets (Flowyard's own messages at INFO, any library's warnings) and
   uvicorn's error log, which does not reach the root (attach_server_logs, once uvicorn has set
-  up its loggers). uvicorn's access log stays out: its lines carry query strings.
+  up its loggers). uvicorn's access log stays out: its lines carry query strings; on the console
+  they go without them (_NoQuery).
 - The HTTP clients are held at WARNING: at INFO they log whole addresses, tokens included.
 - When the file cannot be made the application runs on and says so on the console: the log is
   an aid, not a condition of running.
@@ -175,13 +176,26 @@ def setup(settings: Settings) -> Path | None:
     return path
 
 
+class _NoQuery(logging.Filter):
+    """uvicorn's access line without the address's query: a Jira webhook's token is there (?token=), and the console
+    goes to docker logs and the like (review of plans 69-73)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple) and len(record.args) >= 3 and isinstance(record.args[2], str):
+            record.args = (*record.args[:2], record.args[2].split("?", 1)[0], *record.args[3:])
+        return True
+
+
 def attach_server_logs() -> None:
-    """Add uvicorn's error log to the file. uvicorn sets up its loggers when the server starts
-    (removing handlers it did not configure) and keeps them from the root, so this runs from the
-    application's start-up, after that."""
+    """Add uvicorn's error log to the file, and keep queries out of its access log on the console. uvicorn sets up its
+    loggers when the server starts (removing handlers it did not configure) and keeps them from the root, so this runs
+    from the application's start-up, after that."""
     server = logging.getLogger(SERVER_LOGGER)
     if _handler is not None and _handler not in server.handlers:
         server.addHandler(_handler)
+    access = logging.getLogger("uvicorn.access")
+    if not any(isinstance(one, _NoQuery) for one in access.filters):
+        access.addFilter(_NoQuery())
 
 
 def shutdown() -> None:

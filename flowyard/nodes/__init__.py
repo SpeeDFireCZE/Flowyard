@@ -8,10 +8,11 @@ from typing import Any
 from .. import i18n
 from .base import GROUPS, KINDS, NodeType
 from . import data, files, flow, respond, steps
-from . import code, compare, forms, packages, variables
-from .services import ai, akamai, approval, chat, chattrigger, email, form_wait, ftp, graphql, mailtrigger, notify, smb, sql, ssh
+from . import code, compare, forms, packages, sections, variables
+from .services import (ai, akamai, approval, chat, chattrigger, email, form_wait, ftp, graphql, jira, jira_trigger,
+                       mailtrigger, notify, smb, sql, ssh)
 
-STEPS = steps.STEPS + flow.STEPS + respond.STEPS + data.STEPS + files.STEPS + email.STEPS + ftp.STEPS + ssh.STEPS + smb.STEPS + graphql.STEPS + sql.STEPS + mailtrigger.STEPS + chat.STEPS + forms.STEPS + notify.STEPS + ai.STEPS + compare.STEPS + approval.STEPS + chattrigger.STEPS + variables.STEPS + akamai.STEPS + code.STEPS + packages.STEPS + form_wait.STEPS
+STEPS = steps.STEPS + flow.STEPS + respond.STEPS + data.STEPS + files.STEPS + email.STEPS + ftp.STEPS + ssh.STEPS + smb.STEPS + graphql.STEPS + sql.STEPS + mailtrigger.STEPS + chat.STEPS + forms.STEPS + notify.STEPS + ai.STEPS + compare.STEPS + approval.STEPS + chattrigger.STEPS + variables.STEPS + akamai.STEPS + jira.STEPS + jira_trigger.STEPS + code.STEPS + packages.STEPS + form_wait.STEPS
 
 __all__ = ["GROUPS", "KINDS", "REGISTRY", "NodeType", "describe"]
 
@@ -21,7 +22,8 @@ BUILT_IN = frozenset(REGISTRY)  # the steps Flowyard has itself; custom steps jo
 
 def _param(param: dict[str, Any]) -> dict[str, Any]:
     """A parameter for the editor: texts translated; choices as [{"value", "label"}]."""
-    shown = {key: value for key, value in param.items() if key not in ("choice_labels", "label_values")}
+    shown = {key: value for key, value in param.items()
+             if key not in ("choice_labels", "label_values", "choice_groups")}
     shown.update(label=i18n.translate_with(param["label"], None, **param.get("label_values", {})),
                  required=bool(param.get("required")))
     if "hint" in param:
@@ -30,6 +32,9 @@ def _param(param: dict[str, Any]) -> dict[str, Any]:
         labels = param.get("choice_labels", {})
         shown["choices"] = [{"value": value, "label": i18n.translate(labels[value]) if value in labels else value}
                             for value in param["choices"]]
+    if "choice_groups" in param:  # the choices by groups, for the editor's picker (plan 73)
+        shown["choice_groups"] = [{"label": i18n.translate(label), "values": list(values)}
+                                  for label, values in param["choice_groups"]]
     return shown
 
 
@@ -43,8 +48,11 @@ def describe() -> list[dict[str, Any]]:
 def describe_one(step: Any) -> dict[str, Any]:
     """One step as the editor shows it (a draft's preview too, plan 60: a type not registered)."""
     custom = step.type not in BUILT_IN
+    section = sections.section_of(step, custom=custom)
     return {"type": step.type, "label": i18n.translate(step.label), "description": i18n.translate(step.description),
-            "group": step.group, "inputs": list(step.inputs), "outputs": list(step.outputs),
+            "group": step.group, "section": section, "section_label": i18n.translate(sections.LABELS[section]),
+            "section_order": sections.ORDER[section],  # the store's sections (plan 69)
+            "inputs": list(step.inputs), "outputs": list(step.outputs),
             "counted_outputs": step.counted_outputs,  # how many numbered outputs it uses (plan 53: Switch)
             "input_labels": {name: i18n.translate(label) for name, label in step.input_labels.items()},
             "output_labels": {name: i18n.translate(label) for name, label in step.output_labels.items()},

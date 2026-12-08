@@ -6,9 +6,36 @@ Versions: a new feature raises the minor version, an improvement of an existing 
 
 ## Unreleased
 
+## 1.1.0
+
+Jira steps for Cloud and Data Center, a cron mode for Schedule built by clicking, a connection test for SSO
+providers, and a store of steps folded into sections by service.
+
+### ✨ Features
+
+- Add a cron mode to Schedule, built by clicking
+- Add a connection test to SSO providers that saves one that works
+- Add finding an SSO issuer from an internal address
+- Add Jira steps for Cloud and Data Center, actions and events
+- Add a searchable picker for long lists of choices
+
+### 🐛 Fixes
+
+- Security: Harden redirects, form cookies, backup names and run addresses
+- Fix a stuck sticky note jumping instead of moving with its step
+
+### 🔧 Changes
+
+- Turn local sign-in on when no other way of signing in is left
+- Fold the store of steps into sections, one for each service
+- Gather Flowyard's own steps in one section of the store
+- Prefill Akamai's API address and offer its common paths
+
 ### 📚 Documentation
 
 - Add screenshots and a Docker quick start to the README
+
+**Full Changelog**: https://github.com/SpeeDFireCZE/Flowyard/compare/1.0.1...1.1.0
 
 ## 1.0.1
 

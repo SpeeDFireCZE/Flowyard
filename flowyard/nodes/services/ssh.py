@@ -23,6 +23,7 @@ MAX_OUTPUT = 2**20
 
 class Ssh(NodeType):
     type = "ssh"
+    section = "servers"
     label = N_("SSH command")
     description = N_("Runs a command over SSH and gives what it printed.")
     group = "action"

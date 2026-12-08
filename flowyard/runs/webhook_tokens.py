@@ -47,6 +47,13 @@ def _rows(db: Session, workflow_id: int, node_id: str) -> list[WebhookToken]:
                                                       WebhookToken.node_id == node_id)))
 
 
+def _row(db: Session, workflow_id: int, node_id: str, environment: str) -> WebhookToken | None:
+    """The step's token for the address called: production's for production, UAT's for UAT and the test address."""
+    return db.scalar(select(WebhookToken).where(
+        WebhookToken.workflow_id == workflow_id, WebhookToken.node_id == node_id,
+        WebhookToken.environment == ("production" if environment == "production" else "uat")))
+
+
 def tokens(db: Session, box: SecretBox, actor: User, workflow_id: int, node_id: Any) -> dict[str, str]:
     """The step's tokens by environment, for an editor of the workflow (none made yet: {})."""
     _editable(db, actor, workflow_id, node_id)
@@ -92,6 +99,30 @@ def ensure(db: Session, box: SecretBox, actor: User, workflow_id: int, node_id: 
     return tokens(db, box, actor, workflow.id, node_id)
 
 
+def token_for(db: Session, box: SecretBox, workflow_id: int, node_id: str, environment: str) -> str:
+    """The step's token of an environment, made when missing, for Flowyard itself (plan 70: the address it registers
+    in Jira); no person's rights are asked, so only Flowyard's own code calls it. Audited as made by nobody."""
+    which = "production" if environment == "production" else "uat"
+    row = _row(db, workflow_id, node_id, which)
+    if row is not None:
+        try:
+            return box.decrypt(row.token_encrypted)
+        except SecretBoxError:
+            db.delete(row)  # the key it was made with is gone: a new one below
+            db.flush()
+    _room(db, workflow_id, 1)
+    token, encrypted = _new_token(box)
+    try:
+        with savepoint(db):
+            db.add(WebhookToken(workflow_id=workflow_id, node_id=node_id, environment=which, token_encrypted=encrypted))
+            db.flush()
+    except IntegrityError:  # made meanwhile by another request: that one is kept
+        return token_for(db, box, workflow_id, node_id, environment)
+    audit.record(db, "webhook_token.made", actor=None, target_type="workflow", target_id=workflow_id,
+                 details={"step": node_id, "environment": which})
+    return token
+
+
 def renew(db: Session, box: SecretBox, actor: User, workflow_id: int, node_id: Any, environment: str, *,
           ip: str | None = None) -> str:
     """A new token of the step for `environment`, made or in place of the old one (which stops working)."""
@@ -120,16 +151,22 @@ def matches(db: Session, box: SecretBox, workflow_id: int, node_id: str, environ
     found = BEARER.fullmatch(header or "")
     if found is None or found.group(1).lower() != "bearer":
         return False
-    row = db.scalar(select(WebhookToken).where(
-        WebhookToken.workflow_id == workflow_id, WebhookToken.node_id == node_id,
-        WebhookToken.environment == ("production" if environment == "production" else "uat")))
+    return matches_token(db, box, workflow_id, node_id, environment, found.group(2))
+
+
+def matches_token(db: Session, box: SecretBox, workflow_id: int, node_id: str, environment: str, given: str) -> bool:
+    """Whether `given` is the step's token for the address called (production's for production, UAT's for UAT and
+    the test address): a Jira: event step's comes in the address's query (plan 70). No token made: False."""
+    if not given:
+        return False
+    row = _row(db, workflow_id, node_id, environment)
     if row is None:
         return False
     try:
         kept = box.decrypt(row.token_encrypted)
     except SecretBoxError:
         return False
-    return bool(kept) and hmac.compare_digest(found.group(2).encode(), kept.encode())
+    return bool(kept) and hmac.compare_digest(given.encode(), kept.encode())
 
 
 # A step's tokens stay a day at least: a colleague's step added but not saved yet keeps its own while others save

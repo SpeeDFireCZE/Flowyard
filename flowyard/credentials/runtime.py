@@ -27,9 +27,11 @@ NO_VALUES = N_("“{name}” has no values for production.")
 WRONG_KIND = N_("“{name}” is no credential of a kind this step takes.")
 MASK = "••••"
 SERVICE_KINDS = frozenset({"smtp", "ftp", "ssh", "smb", "postgres", "mysql", "imap"})
+JIRA_ADDRESS = {"jira_cloud": "site", "jira_dc": "address"}  # the value that says where Jira is (plan 70)
 SECRET_FIELDS = ("token", "password", "value", "secret", "private_key",  # never the name of a header or a user
                  "webhook_url", "api_key",  # a Discord webhook's address holds its secret (the owner, 3. 12.)
-                 "client_secret", "access_token", "client_token")  # Akamai's EdgeGrid (plan 37)
+                 "client_secret", "access_token", "client_token",  # Akamai's EdgeGrid (plan 37)
+                 "api_token")  # Jira Cloud's (plan 70)
 # The hosts a chat's values go to: the service's own, never a list of the credential (the owner, 3. 12.)
 FIXED_HOSTS = {"telegram": ["api.telegram.org"], "discord": ["discord.com", "discordapp.com"],
                "discord_bot": ["discord.com", "discordapp.com"],  # plan 36
@@ -83,6 +85,8 @@ def values_for(db: Session, box: SecretBox, person: Any, environment: str, crede
         listed = [str(found.get("host") or "").strip().lower()]
     elif credential.type == "ai_gateway":  # its address's host (plan 32)
         listed = [urlsplit(found.get("base_url") or "").hostname or ""]
+    elif credential.type in JIRA_ADDRESS:  # the site's or the address's host (plan 70)
+        listed = [urlsplit(found.get(JIRA_ADDRESS[credential.type]) or "").hostname or ""]
     elif credential.type in SERVICE_KINDS:  # a service's host is one of its values, where they go (plan 22), as
         listed = [found["host"]] if found.get("host") else []  # written: a list of hosts takes no IPv6 or "_"
     else:
@@ -105,6 +109,8 @@ def secrets_of(values: Values) -> list[str]:
     plain = [value for name, value in values.items() if name in SECRET_FIELDS and len(value) >= SHORTEST]
     if values.kind == "basic" and values.get("password"):
         plain.append(base64.b64encode(f"{values.get('user', '')}:{values['password']}".encode()).decode())
+    if values.kind == "jira_cloud" and values.get("api_token"):  # Basic auth of the e-mail and the token (plan 70)
+        plain.append(base64.b64encode(f"{values.get('email', '')}:{values['api_token']}".encode()).decode())
     for value in plain:
         for form in (value, json.dumps(value)[1:-1], json.dumps(value, ensure_ascii=False)[1:-1], quote(value, safe=""),
                      quote_plus(value)):

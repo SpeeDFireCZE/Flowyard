@@ -15,12 +15,13 @@ from pydantic import Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ... import definitions, i18n, nodes, projects, workflow_drafts, workflow_versions, workflows
+from ... import (cron, cron_words, definitions, i18n, instance_settings, nodes, projects, workflow_drafts,
+                 workflow_versions, workflows)
 from ...i18n_keys import N_
-from ...models import ProjectVariable, User, Workflow, WorkflowVersion
+from ...models import ProjectVariable, User, Workflow, WorkflowVersion, utcnow
 from ...models.workflows import MAX_VERSION_NOTE, MAX_VERSION_TITLE
 from ...principals import Viewer
-from ...runs import failure_actions, form_logins, mailboxes, preview, webhook_tests, webhook_tokens
+from ...runs import failure_actions, form_logins, jira_hooks, mailboxes, preview, webhook_tests, webhook_tokens
 from ...projects import FieldProblem, Invalid
 from ..base import client_ip, get_db, require_principal, require_user
 from ..members import _choices
@@ -317,6 +318,23 @@ def webhook_tokens_of(request: Request, workflow_id: int, node_id: str, user: Us
     return {"tokens": webhook_tokens.tokens(db, request.app.state.secret_box, user, workflow_id, node_id)}
 
 
+@router.get("/workflows/{workflow_id}/jira-hooks/{node_id}")
+def jira_webhook_states(workflow_id: int, node_id: str, user: User = Depends(require_user),
+                        db: Session = Depends(get_db)) -> dict[str, Any]:
+    """A Jira: event step's webhook in each environment (plan 70): registered by Flowyard, set up by hand, or why."""
+    return jira_hooks.states(db, user, workflow_id, node_id)
+
+
+@router.post("/workflows/{workflow_id}/jira-hooks/{node_id}/forget")
+def forget_jira_webhook(request: Request, workflow_id: int, node_id: str, body: TokenRenewal,
+                        user: User = Depends(require_user), db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Drop a webhook Flowyard could not remove from Jira, once an editor removed it there by hand (review of plans
+    69-73)."""
+    forgotten = jira_hooks.forget(db, user, workflow_id, node_id, body.environment, ip=client_ip(request))
+    db.commit()
+    return {"forgotten": forgotten}
+
+
 @router.put("/workflows/{workflow_id}/webhook-tokens/{node_id}")
 def make_missing_webhook_tokens(request: Request, workflow_id: int, node_id: str, user: User = Depends(require_user),
                                 db: Session = Depends(get_db)) -> dict[str, Any]:
@@ -378,6 +396,23 @@ def workflow_version(workflow_id: int, number: int, viewer: Viewer = Depends(req
 
 class CheckBody(Body):
     definition: Any
+
+
+class NextRunsBody(Body):
+    cron: str = Field(max_length=1000)  # cron.py says more than 200 characters in words
+
+
+@router.post("/schedule/next-runs")
+def schedule_next_runs(body: NextRunsBody, user: User = Depends(require_user), db: Session = Depends(get_db)) -> Any:
+    """A cron of the step Schedule in words and its next five runs in the instance's time zone (plan 63: the builder
+    in the step's window); nothing is written. 422 with the reason in words when it does not read or never runs."""
+    zone = instance_settings.time_zone(db)
+    try:
+        runs = cron.next_runs(body.cron, utcnow(), zone)
+    except cron.CronError as error:
+        return JSONResponse({"error": i18n.translate_with(error.message, None, **error.values)}, status_code=422)
+    return {"zone": str(zone), "says": cron_words.describe(cron.parse(body.cron)),
+            "runs": [run.astimezone(zone).isoformat() for run in runs]}
 
 
 @router.post("/workflows/{workflow_id}/check")

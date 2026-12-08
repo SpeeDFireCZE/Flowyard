@@ -108,6 +108,7 @@ def _public_over_http(base: str) -> bool:
 
 class Ai(NodeType):
     type = "ai"
+    section = "ai"
     label = N_("AI")
     description = N_("Asks a model (Claude, OpenAI, Gemini or an AI gateway) for each item: text, or data of a shape.")
     group = "action"

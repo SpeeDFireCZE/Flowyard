@@ -12,7 +12,7 @@ import PackageFrame from "./PackageFrame.vue";
 import NoteCard from "./NoteCard.vue";
 import EditorMenu from "./EditorMenu.vue";
 import { longPress, menuItems } from "./editorMenu.js";
-import { NOTE_HEIGHT, NOTE_WIDTH, notePlace } from "./notesLayout.js";
+import { NOTE_HEIGHT, NOTE_ID, NOTE_WIDTH, notePlace, stuckNotePlaces } from "./notesLayout.js";
 import { PACKAGE_ACTIONS } from "./packageActions.js";
 import { frameOf, members, packageAt, wholeIn } from "../packages.js";
 import { STEP_SIZE, edgeKey, outputsOf } from "../graph.js";
@@ -24,6 +24,7 @@ import { STEP_ACTIONS } from "./stepActions.js";
 import { iconOfType } from "./stepIcons.js";
 import { readerMoved, shouldRefit } from "./refit.js";
 import { t } from "../texts.js";
+import { scheduleLabel } from "../cron.js";
 import { touchFirst } from "../touch.js";
 import { moveFor } from "../motion.js";
 
@@ -76,7 +77,7 @@ const FRAME = "package:"; // a frame's id on the canvas: never a step's
 function isFrame(id) {
   return id.startsWith(FRAME);
 }
-const NOTE = "note:"; // a sticky note's id on the canvas (plan 62)
+const NOTE = NOTE_ID; // a sticky note's id on the canvas (plan 62)
 function isNote(id) {
   return id.startsWith(NOTE);
 }
@@ -186,7 +187,7 @@ function draw() {
     return keep(knownNodes, {
       id: node.id, type: "step", position: { x: node.position[0], y: node.position[1] }, selected: selected.has(node.id),
       hidden: hidden.has(node.id),
-      data: { name: node.name, label: type.label, group: type.group, inputs: type.inputs, outputs: outputsOf(node, type),
+      data: { name: node.name, label: scheduleLabel(node, type), group: type.group, inputs: type.inputs, outputs: outputsOf(node, type),
         outputLabels: { ...props.outputLabels, ...(type.output_labels || {}) }, inputLabels: type.input_labels || {},
         icon: iconOfType({ ...type, type: node.type }), mark: props.marks[node.id] || "",
         badge: props.markLabels[props.marks[node.id]] || "", badgeAction: props.markActions[props.marks[node.id]] || "",
@@ -276,8 +277,12 @@ function drawFrameMove() {
   if (!framed) return;
   const { dx, dy, frame, steps, id } = framed;
   const frameId = `${FRAME}${id}`;
+  // the notes stuck to its steps go along (the owner, 8. 12.: they jumped once it was let go)
+  const notes = stuckNotePlaces(props.definition.notes || [],
+    new Map(Object.entries(steps).map(([step, at]) => [step, { x: at[0] + dx, y: at[1] + dy }])), sizeOf, STEP_SIZE);
   nodes.value = nodes.value.map((node) => {
     if (node.id === frameId) return { ...node, position: { x: frame.x + dx, y: frame.y + dy } };
+    if (notes.has(node.id)) return { ...node, position: notes.get(node.id) };
     const at = steps[node.id];
     return at ? { ...node, position: { x: at[0] + dx, y: at[1] + dy } } : node;
   });
@@ -315,16 +320,19 @@ function carriedNow() {
 }
 
 // While steps are dragged (one, or the chosen ones together), the frames of their packages drawn around where they
-// are now, once a frame of the screen (the owner, 7. 12.: the frame stood still and jumped when they were let go).
+// are now, and the notes stuck to them against them, once a frame of the screen (the owner, 7. 12.: the frame stood
+// still and jumped when they were let go; 8. 12.: so did a stuck note).
 let liveStep = 0;
 function onDragging() {
   if (!liveStep) liveStep = window.requestAnimationFrame(drawLiveFrames);
 }
 function drawLiveFrames() {
   liveStep = 0;
-  if (!dragging || !(props.definition.packages || []).length) return;
+  if (!dragging) return;
   const at = new Map(nodes.value.filter((node) => !isFrame(node.id)).map((node) => [node.id, node.position]));
   for (const [id, place] of Object.entries(carriedNow())) at.set(id, place);
+  moveStuckNotes(at);
+  if (!(props.definition.packages || []).length) return;
   const definition = { ...props.definition, nodes: props.definition.nodes.map((node) => {
     const place = at.get(node.id);
     return place ? { ...node, position: [place.x, place.y] } : node;
@@ -339,6 +347,19 @@ function drawLiveFrames() {
         && node.style?.height === height) return node;
     moved = true;
     return { ...node, position: { x: box.x, y: box.y }, style: { ...node.style, width, height } };
+  });
+  if (moved) nodes.value = next;
+}
+
+// The notes stuck to the steps of `at` against where they are now; the canvas drawn again only when one moved.
+function moveStuckNotes(at) {
+  const placed = stuckNotePlaces(props.definition.notes || [], at, sizeOf, STEP_SIZE);
+  let moved = false;
+  const next = nodes.value.map((node) => {
+    const place = placed.get(node.id);
+    if (!place || (node.position.x === place.x && node.position.y === place.y)) return node;
+    moved = true;
+    return { ...node, position: place };
   });
   if (moved) nodes.value = next;
 }

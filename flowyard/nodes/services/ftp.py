@@ -99,6 +99,7 @@ def modified(text_or_seconds: Any) -> str:
 
 class Ftp(NodeType):
     type = "ftp"
+    section = "servers"
     label = N_("FTP")
     description = N_("Lists, downloads, uploads, renames and deletes files over FTP, FTPS or SFTP.")
     group = "action"

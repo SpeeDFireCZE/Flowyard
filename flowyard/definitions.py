@@ -12,9 +12,10 @@ from __future__ import annotations
 import dataclasses
 import math
 import re
+from datetime import UTC, datetime
 from typing import Any
 
-from . import nodes, webhook_auth
+from . import cron, nodes, webhook_auth
 from .engine import loops, notes, packages, pause
 from .i18n_keys import N_
 from .nodes import code, forms
@@ -278,7 +279,8 @@ def _node_shape(node: dict[str, Any]) -> list[Problem]:
                 problems.append(Problem(node["id"], name, UNKNOWN_PARAM))
         elif not _fits(known[name], value):
             problems.append(Problem(node["id"], name, BAD_VALUE))
-        elif node["type"] in ("webhookTrigger", "formTrigger") and name == "path" and value and value.strip() \
+        elif node["type"] in ("webhookTrigger", "formTrigger", "jiraTrigger") and name == "path" and value \
+                and value.strip() \
                 and not PATH.fullmatch(value.strip()):
             problems.append(Problem(node["id"], name, BAD_PATH))
         elif node["type"] == "formTrigger" and name == "path" and isinstance(value, str) \
@@ -312,7 +314,12 @@ def _schedule_shape(node_id: str, params: dict[str, Any]) -> list[Problem]:
     """A schedule's values in their ranges (design of runs, B3): checked for UAT as for production,
     as the scheduler cannot run what it cannot count."""
     problems = []
-    if params.get("mode") == "every":
+    if params.get("mode") == "cron":  # whether it ever runs does not depend on the zone (plan 63)
+        try:
+            cron.next_after(cron.parse(params.get("cron") or ""), datetime.now(UTC), UTC)
+        except cron.CronError as error:
+            problems.append(Problem(node_id, "cron", error.message, error.values))
+    elif params.get("mode") == "every":
         every, high = params.get("every"), 1440 if params.get("unit") != "hours" else 168
         if not (isinstance(every, (int, float)) and not isinstance(every, bool) and 1 <= every <= high):
             problems.append(Problem(node_id, "every", BAD_EVERY))
@@ -480,8 +487,11 @@ def _loops(definition: dict[str, Any], loop_ids: set[str]) -> list[Problem]:
     return problems
 
 
-def _shown(step: type[nodes.NodeType], params: dict[str, Any], when: dict[str, list[str]]) -> bool:
-    """Whether a field or slot with this shown_when is shown (as the editor's fields.shown decides)."""
+def _shown(step: type[nodes.NodeType], params: dict[str, Any], when: dict[str, list[str]] | list[Any]) -> bool:
+    """Whether a field or slot with this shown_when is shown (as the editor's fields.shown decides); a list of
+    conditions: when any holds (plan 70)."""
+    if isinstance(when, list):
+        return any(_shown(step, params, one) for one in when)
     kinds = {param["name"]: param.get("kind") for param in step.params}
     for name, allowed in when.items():
         value = params.get(name)

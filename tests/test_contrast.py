@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 import flowyard
+from flowyard.nodes.sections import SECTIONS
 from flowyard.web import project_colors
 
 pytestmark = pytest.mark.guard
@@ -119,6 +120,16 @@ def test_control_and_focus_contrast():
 def test_form_problem_and_toast_contrast():
     assert weak_in_both_themes(FORM_TEXT_PAIRS, TEXT) == []
     assert weak_in_both_themes(FORM_CONTROL_PAIRS, NON_TEXT) == []
+
+
+SERVICES = [key for key, _label in SECTIONS if key not in ("trigger", "action", "logic", "data", "custom")]
+SERVICE_TILE_PAIRS = [(f"svc-{kind}-fg", f"svc-{kind}-bg") for kind in SERVICES]
+
+
+def test_service_tiles_contrast():
+    """Plan 72: a service's drawing on its tile in the store, at least 3:1 in both themes (no brand's logo, its
+    colour)."""
+    assert weak_in_both_themes(SERVICE_TILE_PAIRS, NON_TEXT) == []
 
 
 def test_step_kind_tiles_contrast():

@@ -21,7 +21,8 @@ TYPE_NAMES = {"header": N_("Header"), "bearer": N_("Bearer token"), "basic": N_(
               "telegram": N_("Telegram bot"), "discord": N_("Discord webhook"), "ntfy": N_("ntfy (phone notifications)"),
               "anthropic": N_("Claude (Anthropic)"), "openai": N_("OpenAI"), "gemini": N_("Gemini (Google)"),
               "ai_gateway": N_("AI gateway (OpenAI-compatible: LiteLLM, Bifrost…)"), "discord_bot": N_("Discord bot"),
-              "akamai": N_("Akamai EdgeGrid"), "oauth2": N_("OAuth2")}
+              "akamai": N_("Akamai EdgeGrid"), "oauth2": N_("OAuth2"),
+              "jira_cloud": N_("Jira Cloud"), "jira_dc": N_("Jira Data Center or Server")}  # plan 70
 FIELD_NAMES = {"token": N_("Token"), "user": N_("User"), "password": N_("Password"), "name": N_("Name of it"),
                "value": N_("Value"), "secret": N_("Secret"), "host": N_("Host"), "port": N_("Port"),
                "security": N_("Security"), "from": N_("Sender address"), "private_key": N_("Private key"),
@@ -31,7 +32,10 @@ FIELD_NAMES = {"token": N_("Token"), "user": N_("User"), "password": N_("Passwor
                "client_secret": N_("Client secret"), "access_token": N_("Access token"),
                # OAuth2 (plan 45)
                "grant": N_("Grant"), "authorization_url": N_("Authorization address"), "token_url": N_("Token address"),
-               "client_id": N_("Client ID"), "scope": N_("Scopes")}
+               "client_id": N_("Client ID"), "scope": N_("Scopes"),
+               # Jira (plan 70)
+               "site": N_("Site"), "email": N_("E-mail of the account"), "api_token": N_("API token"),
+               "address": N_("Address")}
 # What a field of a service takes, under it (plan 22)
 FIELD_HINTS = {"port": N_("Empty: the service's own."), "private_key": N_("In PEM, instead of a password."),
                "host_key": N_("The SHA256 fingerprint of the server's ed25519 key (or of the key it offers first), as "
@@ -43,7 +47,12 @@ FIELD_HINTS = {"port": N_("Empty: the service's own."), "private_key": N_("In PE
                "base_url": N_("The gateway's address with its path, such as https://litellm.example.com/v1; an internal one only when an admin allows it (Settings → Runs)."),
                "authorization_url": N_("Where a person signs in to connect it; empty for Client credentials."),
                "token_url": N_("Where Flowyard gets and renews the tokens."),
-               "scope": N_("As the provider writes them, separated by spaces; empty: the provider's own.")}
+               "scope": N_("As the provider writes them, separated by spaces; empty: the provider's own."),
+               "site": N_("Such as https://acme.atlassian.net."),
+               "api_token": N_("Made at id.atlassian.com: Security, API tokens. "
+                               "Jira acts as the account it belongs to."),
+               "address": N_("Jira's address with its context path, if any, such as https://jira.example.com/jira. "
+                             "The token: a personal access token (your profile in Jira, Personal Access Tokens).")}
 # The choices of a field, chosen from a list (review of plan 22), in each kind's own words
 UNENCRYPTED = N_("None: not encrypted")
 OFFERED = N_("When the server offers it, its certificate not checked")
@@ -64,7 +73,8 @@ HOSTS_OF = service.HOST_KINDS  # the kinds sent to a list of hosts; a service's 
 # The fields of all kinds in one order that keeps each kind's own (the host first, the password before a key)
 VALUE_FIELDS = ("grant", "authorization_url", "token_url", "client_id",  # OAuth2's (plan 45), its secret below
                 "host", "port", "security", "database", "share", "domain", "server", "topic", "base_url", "name", "value",
-                "token", "api_key", "client_token", "client_secret", "access_token",  # Akamai's (plan 37)
+                "site", "email", "address",  # Jira's (plan 70)
+                "token", "api_key", "api_token", "client_token", "client_secret", "access_token",  # Akamai's (plan 37)
                 "user", "password",
                 "private_key", "host_key", "secret", "from", "ssl", "webhook_url", "scope")
 def choice_list(kind: str, name: str) -> list[tuple[str, str]]:
@@ -74,7 +84,8 @@ def choice_list(kind: str, name: str) -> list[tuple[str, str]]:
 # The values typed hidden, on the page (_credential_values.html reads it) and in the editor's window (review of
 # plan 25, M8)
 PASSWORD_FIELDS = ("token", "password", "secret", "value", "webhook_url", "api_key", "client_token", "client_secret",
-                   "access_token")  # Akamai's tokens (plan 37)
+                   "access_token",  # Akamai's tokens (plan 37)
+                   "api_token")  # Jira Cloud's (plan 70)
 templates.env.globals["password_fields"] = PASSWORD_FIELDS
 
 

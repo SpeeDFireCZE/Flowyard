@@ -29,7 +29,8 @@ def test_the_steps_are_described():
         "telegramSend": "action", "discordSend": "action", "formTrigger": "trigger", "formEnding": "action",
         "notify": "action", "ai": "action", "compare": "data", "approval": "logic", "telegramTrigger": "trigger",
         "discordTrigger": "trigger", "readVariables": "data", "writeVariable": "data",
-        "akamai": "action", "code": "data", "packageInput": "logic", "packageOutput": "logic",
+        "akamai": "action", "jira": "action", "jiraTrigger": "trigger",  # plan 70
+        "code": "data", "packageInput": "logic", "packageOutput": "logic",
         "runPackage": "logic", "formWait": "logic"}  # plans 30, 32, 35, 36, 37, 38, 49
     assert found["if"].outputs == ("true", "false") and found["httpRequest"].outputs == ("main",)
     assert found["manualTrigger"].inputs == () and found["httpRequest"].inputs == ("main",)
@@ -91,7 +92,8 @@ def test_a_field_shown_only_for_a_choice_names_a_choice_of_its_own_step():
     for step in nodes.REGISTRY.values():
         by_name = {param["name"]: param for param in step.params}
         for param in step.params:
-            for name, values in (param.get("shown_when") or {}).items():
+            when = param.get("shown_when") or {}
+            for name, values in [pair for one in (when if isinstance(when, list) else [when]) for pair in one.items()]:
                 kind = by_name[name]["kind"]  # or a switch, on or off (plan 35: Approval's Expires, Remind once)
                 assert (kind in ("choice", "choices") and set(values) <= set(by_name[name]["choices"])) \
                     or (kind == "switch" and set(values) <= {True, False}), (step.type, param["name"])

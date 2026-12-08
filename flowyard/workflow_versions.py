@@ -101,7 +101,8 @@ def _path(value: Any) -> str:
     return value.strip().strip("/").lower() if isinstance(value, str) else ""
 
 
-PATH_KINDS = {"webhookTrigger": "webhook", "formTrigger": "form"}  # a form's path beside a webhook's (plan 29)
+PATH_KINDS = {"webhookTrigger": "webhook", "formTrigger": "form",  # a form's path beside a webhook's (plan 29)
+              "jiraTrigger": "webhook"}  # Jira calls a webhook's address (plan 70)
 
 
 def _hooks(definition: dict[str, Any]) -> list[tuple[str, str, str]]:

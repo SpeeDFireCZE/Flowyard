@@ -23,6 +23,7 @@ CREDENTIAL_TYPES = ("header", "bearer", "basic", "query", "secret",
                     "anthropic", "openai", "gemini", "ai_gateway",  # the step AI (plan 32)
                     "discord_bot",  # the start Discord message (plan 36)
                     "akamai",  # the step Akamai's EdgeGrid (plan 37)
+                    "jira_cloud", "jira_dc",  # the steps of Jira (plan 70)
                     "oauth2")  # a generic OAuth2 client (plan 45)
 CREDENTIAL_ROLES = ("user", "owner")  # a grant: use without seeing, or manage too (0.1 design)
 CREDENTIAL_ENVIRONMENTS = ("production", "uat")

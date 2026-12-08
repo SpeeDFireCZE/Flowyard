@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterable
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 from ldap3.core.exceptions import LDAPException
 from ldap3.utils.dn import parse_dn
@@ -54,8 +54,15 @@ ISSUER_FORM = N_("Enter the issuer as an https:// address.")
 ISSUER_TAKEN = N_("Another provider has this issuer.")
 CLIENT_ID_MISSING = N_("Enter the client ID.")
 CLIENT_SECRET_MISSING = N_("Enter the client secret.")
-INTERNAL_FORM = N_("Enter the internal address as http:// or https:// with the server and its port only, such as "
-                   "http://keycloak.auth.svc:8080.")
+INTERNAL_FORM = N_("Enter the internal address as http:// or https:// with the server and its port, such as "
+                   "http://keycloak.auth.svc:8080, or with its path too, such as "
+                   "http://keycloak.auth.svc:8080/realms/acme.")
+# only the internal address given (plan 68; the owner, 8. 12.): the issuer found at the provider
+ISSUER_OR_INTERNAL = N_("Give the issuer, or an internal address with its path, such as "
+                        "http://keycloak:8080/realms/acme.")
+ISSUER_NOT_FOUND = N_("The provider did not say its issuer at the internal address: {reason}")
+ISSUER_FOUND_INTERNAL = N_("The provider names itself at the internal address ({issuer}), which people's browsers "
+                           "cannot reach: give it its public address (Keycloak: its hostname).")
 SECRET_AGAIN = N_("Enter the client secret again: the stored one goes only to the provider it was entered for.")
 SCOPES_FORM = N_("Separate the scopes with spaces, such as {example}.")
 SCOPES_OPENID = N_("The scopes must include openid.")
@@ -283,6 +290,10 @@ def ldap_values(db: Session, before: dict[str, Any], changes: dict[str, Any], *,
 
 # --- OpenID Connect providers -------------------------------------------------------------------------
 
+def _secure(parts: SplitResult) -> bool:
+    return parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in LOOPBACK)
+
+
 def _issuer_problem(db: Session, issuer: str, provider: OidcProvider | None) -> FieldProblem | None:
     if len(issuer) > MAX_ISSUER:
         return FieldProblem("issuer", TOO_LONG, {"max": MAX_ISSUER})
@@ -291,9 +302,8 @@ def _issuer_problem(db: Session, issuer: str, provider: OidcProvider | None) -> 
         parts.port  # noqa: B018 - checks the port
     except ValueError:
         return FieldProblem("issuer", ISSUER_FORM)
-    secure = parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in LOOPBACK)
     # "|" separates the issuer from the subject in an account's external_id.
-    if not secure or not parts.hostname or parts.username is not None or any(char in issuer for char in "?#|") \
+    if not _secure(parts) or not parts.hostname or parts.username is not None or any(char in issuer for char in "?#|") \
             or any(char.isspace() for char in issuer) or has_control_characters(issuer):
         return FieldProblem("issuer", ISSUER_FORM)
     other = select(OidcProvider.id).where(OidcProvider.issuer == issuer)
@@ -343,7 +353,8 @@ def _claim_value(text: Any) -> tuple[str | None, FieldProblem | None]:
 
 
 def _internal_problem(values: dict[str, Any]) -> FieldProblem | None:
-    """The internal address (the owner, 3. 12.): empty, or http(s)://host[:port], kept without a trailing slash."""
+    """The internal address (the owner, 3. 12.): empty, or http(s)://host[:port], kept without a trailing slash; a path
+    may follow (plan 68), which only finds the issuer (_found_issuer_problem) and is not kept."""
     text = values["internal_url"].rstrip("/")
     values["internal_url"] = text
     if not text:
@@ -353,11 +364,46 @@ def _internal_problem(values: dict[str, Any]) -> FieldProblem | None:
         parts.port  # noqa: B018 - checks the port
     except ValueError:
         return FieldProblem("internal_url", INTERNAL_FORM)
-    if len(text) > MAX_ISSUER or parts.scheme not in ("http", "https") or not parts.hostname or parts.path \
+    if len(text) > MAX_ISSUER or parts.scheme not in ("http", "https") or not parts.hostname \
             or parts.query or parts.fragment or "?" in text or "#" in text or parts.username is not None \
             or any(char.isspace() for char in text) or has_control_characters(text):
         return FieldProblem("internal_url", INTERNAL_FORM)
     values["internal_url"] = f"{parts.scheme}://{parts.netloc.lower()}"
+    return None
+
+
+# names only a network's inside resolves (a cluster, a home or an office network), never people's browsers
+INSIDE_SUFFIXES = (".svc", ".cluster.local", ".local", ".internal", ".lan", ".localdomain", ".home.arpa")
+DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _of_the_inside(found: SplitResult, internal: SplitResult) -> bool:
+    """Whether an issuer found at the internal address names the inside (review of plan 68, I2): the internal host and
+    port whatever the scheme (Keycloak turning the request's scheme into https), a name without a dot, or a name of a
+    network's inside. This computer (loopback) stays allowed, as for an issuer typed."""
+    host = (found.hostname or "").lower()
+    if host in LOOPBACK:
+        return False
+    port = found.port or DEFAULT_PORTS.get(found.scheme)
+    same = host == (internal.hostname or "").lower() and port == (internal.port or DEFAULT_PORTS.get(internal.scheme))
+    return same or "." not in host or host.endswith(INSIDE_SUFFIXES)
+
+
+def _found_issuer_problem(values: dict[str, Any], typed_internal: str) -> FieldProblem | None:
+    """With the issuer empty, the one the provider names at the internal address as typed, with its path, becomes it;
+    refused when there is no such path, the provider does not say, or it names an address of the inside (the owner,
+    8. 12.: the internal address as the only thing to fill in)."""
+    from . import oidc  # oidc reads LOOPBACK from here
+
+    if not urlsplit(typed_internal).path.strip("/"):
+        return FieldProblem("issuer", ISSUER_OR_INTERNAL)
+    try:
+        issuer = oidc.issuer_at(typed_internal)
+    except (oidc.Unavailable, oidc.Invalid) as error:
+        return FieldProblem("issuer", ISSUER_NOT_FOUND, {"reason": str(error)[:300]})
+    if _of_the_inside(urlsplit(issuer), urlsplit(values["internal_url"])) or not _secure(urlsplit(issuer)):
+        return FieldProblem("issuer", ISSUER_FOUND_INTERNAL, {"issuer": issuer[:MAX_ISSUER]})
+    values["issuer"] = issuer
     return None
 
 
@@ -366,8 +412,13 @@ def provider_problems(db: Session, provider: OidcProvider | None, values: dict[s
     """Check and clean `values`, the provider's fields after `changes`."""
     found: list[FieldProblem | None] = list(projects.name_problems(
         values["name"], max_length=MAX_PROVIDER_NAME, max_key_length=4 * MAX_PROVIDER_NAME, texts=NAME_TEXTS))
-    found.append(_issuer_problem(db, values["issuer"], provider))
-    found.append(_internal_problem(values))
+    typed_internal = values["internal_url"]  # the cleaning keeps only its server; its path finds an empty issuer
+    internal = _internal_problem(values)
+    found.append(internal)
+    if values["issuer"].strip() or internal is not None:
+        found.append(_issuer_problem(db, values["issuer"], provider))
+    else:  # only the internal address: the issuer found at the provider (plan 68)
+        found.append(_found_issuer_problem(values, typed_internal) or _issuer_problem(db, values["issuer"], provider))
     found.append(FieldProblem("client_id", CLIENT_ID_MISSING) if not values["client_id"] else
                  text_problem("client_id", values["client_id"], MAX_CLIENT_ID))
     found.append(_scopes(values))

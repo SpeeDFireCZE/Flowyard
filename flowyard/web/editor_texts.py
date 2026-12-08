@@ -121,6 +121,16 @@ EDITOR_TEXTS = (
     N_("Schema"), N_("text#a type"), N_("number#a type"), N_("yes/no#a type"), N_("list#a type"), N_("object#a type"),
     N_("empty#a type"), N_("The items have no fields."),
     N_("Runs"), N_("The runs could not be loaded. Try again."),
+    N_("Jira: event"),  # a run's start (plan 70)
+    # a Jira: event step's webhook (plan 70)
+    N_("Webhook in Jira"), N_("Off: nothing is registered."), N_("On: Flowyard registers it within half a minute."),
+    N_("Registered in Jira by Flowyard."), N_("To set up by hand in Jira."),
+    N_("Jira did not answer: Flowyard tries again."), N_("Being removed from Jira."),
+    N_("The state of the webhook could not be read."), N_("The address Jira calls"),
+    # the review of plans 69-73: a step not saved yet, a registration Jira refused, a webhook left in Jira
+    N_("On, but its version does not hold this step yet: save the workflow."),
+    N_("Jira refused it: change the step and save to try again."), N_("Forget"),
+    N_("In Jira: Settings, System, WebHooks, Create a WebHook. Paste the address and tick: {events}."),
     N_("By hand"), N_("Webhook"), N_("Schedule"), N_("On error"), N_("Email received"), N_("Waits"), N_("Running"),
     N_("Stopped"),
     N_("Run {when}"),
@@ -313,6 +323,24 @@ EDITOR_TEXTS = (
     N_("Say which hosts the step may reach, for each protocol its blocks use, such as api.cloudflare.com: it reaches nothing else. When the service wants a token or a password, choose the kind of credential: whoever uses the step chooses one of theirs, and the step never holds it."),
     N_("An operation is one thing the step can do, such as List the zones. It is a list of blocks that run in order for each item: call an address, read a file, run a script… What a block gives back is {answer} in the next one; an Items block says what goes out of the step."),
     N_("Run an operation once, now, with your own credential, and see what each block sent and got; nothing is kept. When it works, install it: the step then is in the list of steps of every workflow."),
+    N_("Trigger#a step in the store"),  # a service's trigger in its section of the store (plan 69)
+    N_("Services#a caption of the store"),  # before the services' sections of the store (plan 72)
+    # a long list of choices picked from a panel (plan 73)
+    N_("Choose…"), N_("Remove {name}"), N_("Nothing chosen."), N_("Search"), N_("All of {group}"),
+    N_("Chosen: {count}"), N_("Done"), N_("Nothing found."),
+    # the cron of a Schedule, built by clicking (plan 63)
+    N_("Minutes"), N_("Hours"), N_("Months"), N_("Days of the week"), N_("Days of the month"),
+    N_("All#of a cron's row"), N_("Every minute#of a cron"), N_("Every 5#minutes"), N_("Every 15#minutes"),
+    N_("Every 30#minutes"), N_("On the hour"), N_("Next runs"), N_("This cron cannot be read yet."),
+    N_("A day that fits either the days of the month or the days of the week runs."), N_("Mon#a short day"),
+    N_("Tue#a short day"), N_("Wed#a short day"), N_("Thu#a short day"), N_("Fri#a short day"), N_("Sat#a short day"),
+    N_("Sun#a short day"), N_("Jan#a short month"), N_("January#a month"), N_("Feb#a short month"),
+    N_("February#a month"), N_("Mar#a short month"), N_("March#a month"), N_("Apr#a short month"),
+    N_("April#a month"), N_("May#a short month"), N_("May#a month"), N_("Jun#a short month"), N_("June#a month"),
+    N_("Jul#a short month"), N_("July#a month"), N_("Aug#a short month"), N_("August#a month"),
+    N_("Sep#a short month"), N_("September#a month"), N_("Oct#a short month"), N_("October#a month"),
+    N_("Nov#a short month"), N_("November#a month"), N_("Dec#a short month"), N_("December#a month"), N_("Monday"),
+    N_("Tuesday"), N_("Wednesday"), N_("Thursday"), N_("Friday"), N_("Saturday"), N_("Sunday"),
 )
 
 # Texts with a count (tn() in the editor; plan 16, Task 1): /editor-texts.json gives each plural form

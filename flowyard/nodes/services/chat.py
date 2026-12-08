@@ -46,6 +46,7 @@ def _send(ctx: StepContext, index: int, service: str, url: str, body: dict[str, 
 
 class TelegramSend(NodeType):
     type = "telegramSend"
+    section = "telegram"
     label = N_("Telegram: send a message")
     description = N_("Sends a message to a Telegram chat through a bot.")
     group = "action"
@@ -83,6 +84,7 @@ class TelegramSend(NodeType):
 
 class DiscordSend(NodeType):
     type = "discordSend"
+    section = "discord"
     label = N_("Discord: send a message")
     description = N_("Sends a message to a Discord channel through its webhook.")
     group = "action"

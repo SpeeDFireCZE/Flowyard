@@ -34,10 +34,15 @@ from starlette.formparsers import MultiPartException, MultiPartParser
 from .. import instance_settings, webhook_auth
 from ..files import FileTooLarge, RunFilesFull
 from ..models import Execution, ExecutionStep, WebhookPath, WebhookTest, Workflow
-from ..runs import webhook_tests, webhook_tokens
+from ..nodes.services import jira_trigger
+from ..runs import jira_hooks, webhook_tests, webhook_tokens
 from ..runs.start import QueueFull, WorkflowGone, queue_run
 
 log = logging.getLogger(__name__)
+HOOK_TYPES = ("webhookTrigger", "jiraTrigger")  # the steps a webhook's address starts (Jira: event, plan 70)
+# Jira's calls (plan 70): the step's token in the query; Jira Cloud's signature, when there, by the same token
+JIRA_SIGNATURE = {"signature_header": "X-Hub-Signature", "signature_algorithm": "sha256",
+                  "signature_encoding": "hex", "signature_prefix": "sha256="}
 
 router = APIRouter()
 
@@ -115,7 +120,7 @@ def _find(database: Any, environment: str, path: str, method: str) -> dict[str, 
         if not on or version is None:
             return None
         hook = next((node for node in version.definition.get("nodes", [])
-                     if node.get("id") == held.node_id and node.get("type") == "webhookTrigger"), None)
+                     if node.get("id") == held.node_id and node.get("type") in HOOK_TYPES), None)
         if hook is None:
             return None
         params = hook.get("params") or {}
@@ -131,6 +136,8 @@ def _authorized(request: Request, found: dict[str, Any], environment: str, raw: 
     """Whether the caller proved itself as the step wants (plan 40): a token (plan 28) for the address called, the
     user and password of a credential, or the HMAC of the raw body; a refused test call leaves the listener listening
     (its run is never queued)."""
+    if _is_jira(found):
+        return _jira_authorized(request, found, environment, raw)
     params = found["hook"].get("params") or {}
     method = webhook_auth.method_of(params)
     if method == "none":
@@ -148,6 +155,34 @@ def _authorized(request: Request, found: dict[str, Any], environment: str, raw: 
                                          environment, request.headers.get("authorization"))
     if not allowed:
         log.debug("a call of a webhook of workflow %s came without its token", found["workflow_id"])  # never floods
+    return allowed
+
+
+def _is_jira(found: dict[str, Any]) -> bool:
+    """Whether the address called is a Jira: event step's (plan 70), not a Webhook's."""
+    return found["hook"].get("type") == "jiraTrigger"
+
+
+def _jira_authorized(request: Request, found: dict[str, Any], environment: str, raw: Any) -> bool:
+    """A Jira: event's call (plan 70): the step's token in the query; where Flowyard registered it through Jira Cloud,
+    Jira's signature by the registration's own secret (never the token, which logs and Jira's settings show: review
+    of plans 69-73), required once a signed call came. A step set up by hand has no secret to check a signature by."""
+    given = request.query_params.get("token") or ""
+    workflow_id, node_id = found["workflow_id"], found["node_id"]
+    with request.app.state.database.session() as db:
+        allowed = webhook_tokens.matches_token(db, request.app.state.secret_box, workflow_id, node_id, environment,
+                                               given)
+        secret, required = jira_hooks.signing(db, request.app.state.secret_box, workflow_id, node_id, environment)
+        if allowed and secret and request.headers.get(JIRA_SIGNATURE["signature_header"]):
+            allowed = webhook_auth.signature_ok({"secret": secret}, JIRA_SIGNATURE, request.headers,
+                                                b"" if raw is None else raw)
+            if allowed and not required:  # Jira signs: from now on an unsigned call is refused
+                jira_hooks.signature_came(db, workflow_id, node_id, environment)
+                db.commit()
+        elif allowed:
+            allowed = not required
+    if not allowed:
+        log.debug("a call of Jira for workflow %s did not prove itself", workflow_id)
     return allowed
 
 
@@ -343,15 +378,20 @@ async def _answered_call(request: Request, environment: str, path: str) -> Respo
         return _not_found()
     if found == "method":
         return JSONResponse({"error": "method_not_allowed"}, status_code=405)
-    method = webhook_auth.method_of(found["hook"].get("params"))
-    raw = None
-    if method == "hmac":
+    method = "jira" if _is_jira(found) else webhook_auth.method_of(found["hook"].get("params"))
+    cap = None  # how much of the body is read before the check, which needs it
+    if method == "jira":  # Jira Cloud signs the body
+        cap = MAX_BODY
+    elif method == "hmac":
         if not request.headers.get(webhook_auth.signature_header(found["hook"].get("params") or {})):
             return JSONResponse({"error": "unauthorized"}, status_code=401)  # no signature: its body is not read
+        multipart = request.headers.get("content-type", "").lower().startswith("multipart/form-data")
+        # before the check, a body that is no form with files is read up to MAX_BODY only (review of the night, I2)
+        cap = found["file_max"] + MAX_BODY if multipart else MAX_BODY
+    raw = None
+    if cap is not None:
         try:
-            multipart = request.headers.get("content-type", "").lower().startswith("multipart/form-data")
-            # before the check, a body that is no form with files is read up to MAX_BODY only (review of the night, I2)
-            raw, request = await _raw_body(request, found["file_max"] + MAX_BODY if multipart else MAX_BODY)
+            raw, request = await _raw_body(request, cap)
         except _TooLarge:
             return JSONResponse({"error": "too_large"}, status_code=413)
     try:
@@ -376,9 +416,12 @@ async def _checked_call(request: Request, environment: str, path: str, found: di
         return JSONResponse({"error": "the form is not valid"}, status_code=400)
     except (ValueError, RecursionError):
         return JSONResponse({"error": "the body is no JSON"}, status_code=400)
-    item = {"json": {"body": body, "query": _query(request),
-                     "headers": {name: value for name, value in request.headers.items() if name not in DROPPED},
-                     "method": request.method, "path": path.strip().strip("/").lower()}}
+    if _is_jira(found):  # Jira's event; never the query, which holds the token
+        item = jira_trigger.item_of(body)
+    else:
+        item = {"json": {"body": body, "query": _query(request),
+                         "headers": {name: value for name, value in request.headers.items() if name not in DROPPED},
+                         "method": request.method, "path": path.strip().strip("/").lower()}}
     try:
         execution_id = await run_in_threadpool(_queue, request, found, environment, item, files)
     except WorkflowGone:  # to the trash or switched off while the call came in

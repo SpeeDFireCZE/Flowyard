@@ -14,6 +14,7 @@ AFTER = ["read", "leave", "move"]
 
 class EmailTrigger(NodeType):
     type = "emailTrigger"
+    section = "email"
     label = N_("Email received")
     description = N_("Starts the workflow for each email that arrives in a mailbox.")
     group = "trigger"

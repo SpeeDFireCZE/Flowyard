@@ -21,12 +21,15 @@
 <section class="card" id="local-sign-in">
   <div class="card-head">
     <div class="card-title"><h2>{{ _("Local sign-in") }}</h2>{{ on_off(s.local_enabled) }}</div>
-    {%- if s.local_enabled %}
-    {{ dialog_button("local-off", _("Turn off…"), "btn") }}
-    {%- else %}
+    {%- if not s.local_enabled %}
     {{ switch_form("/settings/sign-in/local", false, "local-sign-in") }}
+    {%- elif not s.local_only %}
+    {{ dialog_button("local-off", _("Turn off…"), "btn") }}
     {%- endif %}
   </div>
+  {%- if s.local_enabled and s.local_only %}
+  <p class="card-text">{{ _("Local sign-in is the only way on, so it cannot be turned off: turn LDAP or a provider on first.") }}</p>
+  {%- endif %}
   <p class="card-text">{{ _("People sign in with the email and password of an account made here.") }}
     {{ _("While it is off, the admins still sign in with their password at /login?local=1, and manage.py enable-local-login turns it back on.") }}</p>
 </section>
@@ -138,17 +141,41 @@
 </section>
 </div>
 
+{#- The results of Test the connection in the dialog it was sent from, or in the dialog of the provider it saved
+    (plan 68; the owner, 8. 12.). #}
+{%- macro test_results(dialog_key) -%}
+{%- set test = s.provider_test %}
+{%- if test and test.dialog == dialog_key %}
+<div class="provider-test" aria-live="polite">
+  <h3>{{ _("Test of the connection") }}</h3>
+  {%- if not test.saved %}
+  <p class="card-text">{{ _("Nothing was saved: fix what the test found.") }}</p>
+  {%- elif test.new %}
+  <p class="card-text">{{ _("Saved, turned off: give the provider the redirect address above, test again, then turn it on.") }}</p>
+  {%- else %}
+  <p class="card-text">{{ _("The connection works; the provider is saved.") }}</p>
+  {%- endif %}
+  <ul class="test-results">
+  {%- for one in test.checks %}
+    <li data-test-result="{{ one.key }}" data-ok="{{ one.ok }}"><span class="test-mark" aria-hidden="true">{{ one.mark }}</span> {{ one.text }}</li>
+  {%- endfor %}
+  </ul>
+</div>
+{%- endif %}
+{%- endmacro %}
+
 {%- macro provider_fields(values, suffix, secret_set) -%}
 {{- field("name", _("Name#of a provider"), value=values.name, problems=problems, key="name" ~ suffix, required=true,
           hint=_("The sign-in page shows it when several providers take one domain: Sign in with …"), autocomplete="off") }}
-{{- field("issuer", _("Issuer"), value=values.issuer, problems=problems, key="issuer" ~ suffix, required=true, spellcheck="false",
-          hint=_("The provider's address; its discovery is <issuer>/.well-known/openid-configuration.")) }}
+{#- Not required: with an internal address with its path, the issuer is found at the provider (plan 68). #}
+{{- field("issuer", _("Issuer"), value=values.issuer, problems=problems, key="issuer" ~ suffix, spellcheck="false",
+          hint=_("The provider's public address: people's browsers go there and every token carries it. With an internal address you may leave it empty: it is found there.")) }}
 {#- An internal address (the owner, 3. 12.): ticked, its field shows (elements.css, without JavaScript too). #}
 {{- check_cards("use_internal", _("Internal address"), [("1", _("Reach the provider through an internal address"),
                 _("For a provider in the same network, such as Keycloak behind Traefik in one Kubernetes: Flowyard's own calls go there, http allowed; people's browsers still go to the issuer."))],
                 ["1"] if (values.internal_url or values.use_internal == "1") else [], problems=problems, label_hidden=true, key="use_internal" ~ suffix) }}
 {{- field("internal_url", _("Internal address"), value=values.internal_url, problems=problems, key="internal_url" ~ suffix, spellcheck="false",
-          autocomplete="off", hint=_("Such as http://keycloak.auth.svc:8080: the server and its port. Over http the client secret and the tokens travel unencrypted, and whoever can change what travels on that way can sign in here as anybody: use http only inside a network you trust.")) }}
+          autocomplete="off", hint=_("Such as http://keycloak.auth.svc:8080, or with its path, such as http://keycloak.auth.svc:8080/realms/acme, to find the issuer there. Over http the client secret and the tokens travel unencrypted, and whoever can change what travels on that way can sign in here as anybody: use http only inside a network you trust.")) }}
 {{- field("client_id", _("Client ID"), value=values.client_id, problems=problems, key="client_id" ~ suffix, required=true, spellcheck="false") }}
 {{- field("client_secret", _("Client secret"), type="password", problems=problems, key="client_secret" ~ suffix, autocomplete="new-password",
           hint=_("Stored. Leave it empty to keep it.") if secret_set else _("Not stored yet.")) }}
@@ -165,7 +192,7 @@
                 ["1"] if values.trust_email_without_verified else [], problems=problems, label_hidden=true, key="trust_email_without_verified" ~ suffix) }}
 {%- endmacro %}
 
-{%- if s.local_enabled %}
+{%- if s.local_enabled and not s.local_only %}
 {% call dialog("local-off", _("Turn local sign-in off?"),
                text=_n("{count} session ends: those of local accounts that are not admins.", s.local_sessions) ~ " " ~ _("The admins still sign in at /login?local=1.")) %}
   <form method="post" action="/settings/sign-in/local" class="dialog-form">
@@ -186,16 +213,21 @@
 {%- for provider in s.providers %}
 {%- set key = "provider-" ~ provider.id %}
 {%- set editing = open_form == key ~ "-edit" %}
-{%- set values = form if editing else provider %}
+{%- set values = form if (editing and form) else provider %}  {#- a test that saved opens it with what is stored #}
 {% call dialog(key ~ "-edit", _("Edit the provider “{name}”", name=slot), name=provider.name, size="wide", open=editing, closedby="closerequest") %}
   {%- if provider.callback %}
   {{ field("callback-" ~ provider.id, _("Callback address"), value=provider.callback, readonly=true,
            hint=_("Give it to the provider as the redirect URI.")) }}
+  {%- else %}
+  <p class="notice">{{ _("SSO needs the address people use: set FLOWYARD_PUBLIC_URL. The providers send people back to it.") }}</p>
   {%- endif %}
+  {{- test_results(key ~ "-edit") }}
   <form method="post" action="/settings/sign-in/providers/{{ provider.id }}" class="dialog-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     {{- provider_fields(values, "-" ~ provider.id, provider.client_secret_set) }}
-    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn primary">{{ _("Save provider") }}</button></div>
+    {#- Save first, so Enter saves (the first submit button of a form); the CSS shows it last (review of plan 68). #}
+    <div class="dialog-foot provider-foot">{{ cancel() }}<button type="submit" class="btn primary">{{ _("Save provider") }}</button><button
+      type="submit" class="btn" formaction="/settings/sign-in/providers/{{ provider.id }}/test" data-provider-test>{{ _("Test the connection") }}</button></div>
   </form>
 {% endcall %}
 {%- if provider.enabled %}
@@ -217,10 +249,12 @@
 {%- endfor %}
 {%- set creating = open_form == "new-provider" %}
 {% call dialog("new-provider", _("New provider"), size="wide", open=creating, closedby="closerequest",
-               text=_("It starts turned off: turn it on once the provider knows the callback address shown after saving.")) %}
+               text=_("It starts turned off. Test the connection: when it works, the provider is saved and its redirect address shows.")) %}
+  {{- test_results("new-provider") }}
   <form method="post" action="/settings/sign-in/providers" class="dialog-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     {{- provider_fields(form if creating else {"scopes": "openid email profile", "groups_claim": "groups"}, "-new", false) }}
-    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn primary">{{ _("Create provider") }}</button></div>
+    <div class="dialog-foot provider-foot">{{ cancel() }}<button type="submit" class="btn primary">{{ _("Create provider") }}</button><button
+      type="submit" class="btn" formaction="/settings/sign-in/providers/test" data-provider-test>{{ _("Test the connection") }}</button></div>
   </form>
 {% endcall %}

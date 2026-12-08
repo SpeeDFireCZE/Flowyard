@@ -14,12 +14,13 @@ the fake provider of tests/fake_idp.py:
 from __future__ import annotations
 
 import time
+from urllib.parse import urlsplit
 
 import pytest
 from sqlalchemy import select
 
 from flowyard import accounts, groups
-from flowyard.auth import oidc
+from flowyard.auth import checks, oidc
 from flowyard.models import AuditEvent, GroupMember, OidcProvider, User
 from tests.fake_idp import CLIENT_ID, CLIENT_SECRET, ISSUER, FakeIdP, query
 
@@ -323,8 +324,8 @@ def test_an_internal_address_lets_no_other_http_through(site, idp, monkeypatch, 
 
 @pytest.mark.parametrize(("internal", "ok"), [
     ("http://keycloak.auth.svc:8080", True), ("https://keycloak.auth.svc", True), ("http://10.0.0.7", True),
-    ("http://keycloak.auth.svc:8080/", True),
-    ("ftp://keycloak", False), ("http://keycloak/realms/staff", False), ("http://user@keycloak", False),
+    ("http://keycloak.auth.svc:8080/", True), ("http://keycloak.auth.svc:8080/realms/staff", True),  # a path (plan 68)
+    ("ftp://keycloak", False), ("http://user@keycloak", False),
     ("http://keycloak?x=1", False), ("keycloak:8080", False),
 ])
 def test_the_internal_address_is_a_server_and_its_port(database, internal, ok):
@@ -339,7 +340,8 @@ def test_the_internal_address_is_a_server_and_its_port(database, internal, ok):
                    "internal_url": internal}
         if ok:
             saved = sign_in.save_provider(db, admin, None, changes, box=BOX, public_origin=ORIGIN, ip=None)
-            assert saved.internal_url == internal.rstrip("/")
+            server = urlsplit(internal)
+            assert saved.internal_url == f"{server.scheme}://{server.netloc}"  # the server and its port; no path kept
             return
         with pytest.raises(Refused) as refused:
             sign_in.save_provider(db, admin, None, changes, box=BOX, public_origin=ORIGIN, ip=None)
@@ -394,3 +396,86 @@ def test_an_endpoint_with_the_scheme_s_own_port_is_the_issuer_s_too(site, idp, m
     monkeypatch.setattr(idp, "metadata", lambda: {**real(), "token_endpoint": "https://idp.example.test:443/realms/staff/token"})
     answer, _url = go(client, idp, found["provider"])
     assert answer.status_code == 303 and ("POST", INTERNAL, "idp.example.test", "https", "idp.example.test") in seen
+
+
+# --- only the internal address: the issuer found at the provider (plan 68; the owner, 8. 12.) -----------------------
+
+def _save_keycloak(db, **changes):
+    """A new provider saved by an admin with only the internal address with its path given (and `changes`)."""
+    from flowyard.auth import settings as sign_in
+    from tests.test_instance_mail import BOX
+
+    admin = accounts.create_first_admin(db, email="olivia@example.com", name="Olivia", password="password-of-olivia-1",
+                                        language=None)
+    changes = {"name": "Keycloak", "issuer": "", "client_id": CLIENT_ID, "client_secret": CLIENT_SECRET,
+               "internal_url": INTERNAL + "/realms/staff", **changes}
+    return sign_in.save_provider(db, admin, None, changes, box=BOX, public_origin=ORIGIN, ip=None)
+
+
+def test_with_only_an_internal_address_the_issuer_is_found(database, idp):
+    with database.session() as db:
+        saved = _save_keycloak(db)
+        assert (saved.issuer, saved.internal_url) == (ISSUER, INTERNAL)
+    assert idp.requests == ["GET /realms/staff/.well-known/openid-configuration"]
+
+
+def test_a_provider_that_names_itself_inside_is_refused_with_advice(database, monkeypatch):  # Review Focus 4
+    from flowyard.projects import Invalid as Refused
+
+    inside = FakeIdP(issuer=INTERNAL + "/realms/staff")
+    monkeypatch.setattr(oidc, "TRANSPORT", inside.transport())
+    with database.session() as db, pytest.raises(Refused) as refused:
+        _save_keycloak(db)
+    problem = refused.value.problems[0]
+    assert (problem.field, problem.message, problem.values) == ("issuer", checks.ISSUER_FOUND_INTERNAL,
+                                                                 {"issuer": INTERNAL + "/realms/staff"})
+
+
+@pytest.mark.parametrize("internal", ["", INTERNAL])
+def test_neither_an_issuer_nor_an_internal_address_with_a_path(database, idp, internal):
+    from flowyard.projects import Invalid as Refused
+
+    with database.session() as db, pytest.raises(Refused) as refused:
+        _save_keycloak(db, internal_url=internal)
+    assert [(one.field, one.message) for one in refused.value.problems] == [("issuer", checks.ISSUER_OR_INTERNAL)]
+    assert idp.requests == []
+
+
+def test_a_provider_that_does_not_answer_inside_says_so_at_the_issuer(database, idp):
+    from flowyard.projects import Invalid as Refused
+
+    idp.down = True
+    with database.session() as db, pytest.raises(Refused) as refused:
+        _save_keycloak(db)
+    problem = refused.value.problems[0]
+    assert (problem.field, problem.message) == ("issuer", checks.ISSUER_NOT_FOUND) and "ConnectError" in problem.values["reason"]
+
+
+
+@pytest.mark.parametrize(("internal", "found", "refused"), [
+    (INTERNAL, "https://keycloak.auth.svc:8080/realms/staff", True),   # its host and port, the scheme turned https
+    (INTERNAL, "https://keycloak.auth.svc/realms/staff", True),        # a cluster's own name
+    (INTERNAL, "https://keycloak/realms/staff", True),                 # a name without a dot
+    (INTERNAL, "https://keycloak:8443/realms/staff", True),
+    (INTERNAL, "https://sso.example.com/realms/staff", False),
+    ("http://sso.example.com:8080", "https://sso.example.com/realms/staff", False),  # one name inside and out
+])
+def test_an_issuer_of_the_inside_is_refused_whatever_its_scheme_or_port(database, monkeypatch, internal, found, refused):
+    """Review of plans 63 and 68, Important 2: only the same scheme, host and port was refused."""
+    from flowyard.auth import settings as sign_in
+    from flowyard.projects import Invalid as Refused
+    from tests.test_instance_mail import BOX
+
+    monkeypatch.setattr(oidc, "TRANSPORT", FakeIdP(issuer=found).transport())
+    oidc.forget_cache()
+    changes = {"name": "Keycloak", "issuer": "", "client_id": CLIENT_ID, "client_secret": CLIENT_SECRET,
+               "internal_url": internal + "/realms/staff"}
+    with database.session() as db:
+        admin = accounts.create_first_admin(db, email="olivia@example.com", name="Olivia",
+                                            password="password-of-olivia-1", language=None)
+        if refused:
+            with pytest.raises(Refused) as caught:
+                sign_in.save_provider(db, admin, None, changes, box=BOX, public_origin=ORIGIN, ip=None)
+            assert caught.value.problems[0].message == checks.ISSUER_FOUND_INTERNAL
+        else:
+            assert sign_in.save_provider(db, admin, None, changes, box=BOX, public_origin=ORIGIN, ip=None).issuer == found

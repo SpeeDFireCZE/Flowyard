@@ -48,6 +48,7 @@ FAILURE_LIFETIME = 30.0  # a provider that did not answer is not asked again for
 LOGIN_LIFETIME = 600.0
 LOGIN_MAX = 10_000
 LEEWAY = 60  # seconds of clock difference allowed for exp and iat
+DISCOVERY_PATH = "/.well-known/openid-configuration"
 ALGORITHMS = ("RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA")
 TRANSPORT: httpx.BaseTransport | None = None  # the tests put the fake provider here
 now = time.monotonic  # the clock of the memory (tests move it)
@@ -101,6 +102,16 @@ def _origin(url: str) -> tuple[str, str]:
     return scheme, host if port in (None, DEFAULT_PORTS.get(scheme)) else f"{host}:{port}"
 
 
+def issuer_at(internal: str) -> str:
+    """The issuer a provider names in its discovery at an internal address with its path (plan 68: only the internal
+    address given). Asked as it is, with no Host of a public address (none is known yet): a provider that knows its
+    public address names it. Unavailable when it does not answer, Invalid when it names none."""
+    issuer = _get(internal.rstrip("/") + DISCOVERY_PATH, "discovery", provider=None).get("issuer")
+    if not isinstance(issuer, str) or not issuer:
+        raise Invalid("the discovery names no issuer")
+    return issuer
+
+
 def _route(provider: OidcProvider, url: str) -> tuple[str, dict[str, str]]:
     """Where a call of the server to `url` goes, and the headers it adds: with an internal address, an address of
     the public issuer goes to the internal one (an address the provider names there already stays), with the public
@@ -119,8 +130,10 @@ def _route(provider: OidcProvider, url: str) -> tuple[str, dict[str, str]]:
     return url, {}
 
 
-def _get(url: str, what: str, *, provider: OidcProvider, headers: dict[str, str] | None = None) -> dict[str, Any]:
-    routed, added = _route(provider, url)
+def _get(url: str, what: str, *, provider: OidcProvider | None,
+         headers: dict[str, str] | None = None) -> dict[str, Any]:
+    """`provider` None: `url` is asked as it is (no provider is known yet, issuer_at)."""
+    routed, added = (url, {}) if provider is None else _route(provider, url)
     try:
         with _client() as client:
             return _json(client.get(routed, headers={**added, **(headers or {})}), what)
@@ -170,22 +183,34 @@ def _protected(url: str, provider: OidcProvider | None = None) -> bool:
         _origin(_route(provider, url)[0]) == _origin(provider.internal_url)
 
 
+def discovery_address(provider: OidcProvider) -> str:
+    return provider.issuer.rstrip("/") + DISCOVERY_PATH
+
+
+def endpoints_problem(provider: OidcProvider, found: dict[str, Any]) -> str | None:
+    """What is wrong with the endpoints a discovery names, or None: a missing one, or one not protected (the
+    browser's page always; the server's calls also to the internal address)."""
+    missing = [name for name in ("authorization_endpoint", "token_endpoint", "jwks_uri")
+               if not isinstance(found.get(name), str)]
+    if missing:
+        return f"the discovery has no {', '.join(missing)}"
+    plain = [name for name in ("authorization_endpoint", "token_endpoint", "jwks_uri", "userinfo_endpoint")
+             if isinstance(found.get(name), str)
+             and not _protected(found[name], None if name == "authorization_endpoint" else provider)]
+    if plain:  # the code, the client secret and the tokens travel only protected (review M7)
+        return f"the discovery names {', '.join(plain)} without https"
+    return None
+
+
 def metadata(provider: OidcProvider) -> dict[str, Any]:
     """The provider's discovery document; Invalid when it names another issuer or lacks an endpoint."""
     def fetch() -> dict[str, Any]:
-        found = _get(provider.issuer.rstrip("/") + "/.well-known/openid-configuration", "discovery", provider=provider)
+        found = _get(discovery_address(provider), "discovery", provider=provider)
         if found.get("issuer") != provider.issuer:
             raise Invalid(f"the discovery names the issuer {str(found.get('issuer'))[:200]!r}")
-        missing = [name for name in ("authorization_endpoint", "token_endpoint", "jwks_uri")
-                   if not isinstance(found.get(name), str)]
-        if missing:
-            raise Invalid(f"the discovery has no {', '.join(missing)}")
-        # the browser's page always protected; the server's calls also to the internal address
-        plain = [name for name in ("authorization_endpoint", "token_endpoint", "jwks_uri", "userinfo_endpoint")
-                 if isinstance(found.get(name), str)
-                 and not _protected(found[name], None if name == "authorization_endpoint" else provider)]
-        if plain:  # the code, the client secret and the tokens travel only protected (review M7)
-            raise Invalid(f"the discovery names {', '.join(plain)} without https")
+        problem = endpoints_problem(provider, found)
+        if problem:
+            raise Invalid(problem)
         return found
 
     return _cached(f"metadata {provider.issuer} {provider.internal_url or ''}", fetch)
@@ -226,17 +251,23 @@ def authorization_url(provider: OidcProvider, *, state: str, nonce: str, code_ve
 
 # --- the way back ---------------------------------------------------------------------------------------
 
+def client_authentication(provider: OidcProvider, found: dict[str, Any], client_secret: str | None,
+                          body: dict[str, str]) -> tuple[str, str] | None:
+    """How the client signs in at the token endpoint: HTTP Basic when the provider takes it (each part form-urlencoded
+    first, RFC 6749 2.3.1, review M8), else the secret in `body` (changed in place)."""
+    if not client_secret:
+        return None
+    if "client_secret_basic" in (found.get("token_endpoint_auth_methods_supported") or ["client_secret_basic"]):
+        return quote_plus(provider.client_id), quote_plus(client_secret)
+    body["client_secret"] = client_secret
+    return None
+
+
 def _exchange(provider: OidcProvider, found: dict[str, Any], *, code: str, code_verifier: str, redirect_uri: str,
               client_secret: str | None) -> dict[str, Any]:
     body = {"grant_type": "authorization_code", "code": code, "redirect_uri": redirect_uri,
             "code_verifier": code_verifier, "client_id": provider.client_id}
-    methods = found.get("token_endpoint_auth_methods_supported") or ["client_secret_basic"]
-    auth = None
-    if client_secret:
-        if "client_secret_basic" in methods:  # each part form-urlencoded first (RFC 6749 2.3.1, review M8)
-            auth = (quote_plus(provider.client_id), quote_plus(client_secret))
-        else:
-            body["client_secret"] = client_secret
+    auth = client_authentication(provider, found, client_secret, body)
     routed, added = _route(provider, found["token_endpoint"])
     try:
         with _client() as client:

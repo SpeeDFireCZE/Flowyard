@@ -13,12 +13,16 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { t, tn } from "../texts.js";
 import Icon from "../canvas/Icon.vue";
 import { iconOfType } from "../canvas/stepIcons.js";
-import { NOT_A_NUMBER, addRow, fromField, removeRow, setRow, shown, toField } from "./fields.js";
+import { NOT_A_NUMBER, addRow, addressOf, fromField, removeRow, setRow, shown, toField } from "./fields.js";
+import { usesPicker } from "./choicesPicker.js";
+import ChoicesPicker from "./ChoicesPicker.vue";
 import { stepKey } from "./stepNav.js";
 import StepData from "../run/StepData.vue";
 import NewCredential from "./NewCredential.vue";
 import WebhookTokens from "./WebhookTokens.vue";
+import JiraHook from "./JiraHook.vue";
 import MailLooks from "./MailLooks.vue";
+import CronField from "./CronField.vue";
 import InputBefore from "../run/InputBefore.vue";
 import { touchFirst } from "../touch.js";
 import { openingTab, outputLine } from "./tabs.js";
@@ -395,6 +399,14 @@ onBeforeUnmount(() => {
               <label class="check-line"><input type="checkbox" :checked="toField(param, node.params[param.name])"
                      :disabled="locked" @change="commit(param, $event.target.checked)"> <span>{{ param.label }}</span></label>
             </template>
+            <!-- a long list, or one by groups: chips and a panel to search and tick (plan 73) -->
+            <div v-else-if="usesPicker(param)" class="settings-picker" role="group" :data-choices="param.name"
+                 :aria-labelledby="`label-${param.name}`" :aria-invalid="problemsOf(param.name).length ? 'true' : null">
+              <span :id="`label-${param.name}`" class="field-label">{{ param.label }}<span v-if="param.required"
+                    aria-hidden="true"> *</span></span>
+              <ChoicesPicker :param="param" :value="toField(param, node.params[param.name])" :locked="locked"
+                             @change="commit(param, $event)" />
+            </div>
             <fieldset v-else-if="param.kind === 'choices'" class="settings-choices" :data-choices="param.name"
                       :aria-invalid="problemsOf(param.name).length ? 'true' : null">
               <legend class="field-label">{{ param.label }}<span v-if="param.required" aria-hidden="true"> *</span></legend>
@@ -535,6 +547,10 @@ onBeforeUnmount(() => {
                         class="code" :value="toField(param, node.params[param.name])" :readonly="locked"
                         :aria-invalid="problemsOf(param.name).length ? 'true' : null"
                         @change="commit(param, $event.target.value)"></textarea>
+              <!-- a Schedule's cron, built by clicking (plan 63) -->
+              <CronField v-else-if="param.kind === 'text' && param.cron" :id="`param-${param.name}`"
+                         :value="toField(param, node.params[param.name])" :locked="locked"
+                         @update="commit(param, $event)" />
               <textarea v-else-if="param.kind === 'text' && param.lines && param.code" :id="`param-${param.name}`"
                         :rows="param.lines" class="code" spellcheck="false"
                         :value="toField(param, node.params[param.name])" :readonly="locked" :required="param.required"
@@ -545,6 +561,20 @@ onBeforeUnmount(() => {
                          :value="toField(param, node.params[param.name])" :readonly="locked" :required="param.required"
                          :aria-invalid="problemsOf(param.name).length ? 'true' : null"
                          @change="commit(param, $event.target.value)" />
+              <!-- an address before the value (Akamai's API host before a call's path) and values offered (plan 71);
+                   only for a field that has them, the others as before (review of plans 69-73) -->
+              <span v-else-if="param.kind === 'text' && (param.address_of || param.suggestions)"
+                    class="settings-addressed">
+                <span v-if="addressOf(param, node, usable)" class="settings-address-before" data-address-before>{{
+                  addressOf(param, node, usable) }}</span>
+                <ExprField :id="`param-${param.name}`"
+                           :value="toField(param, node.params[param.name])" :readonly="locked" autocomplete="off"
+                           :list="param.suggestions ? `suggest-${param.name}` : null"
+                           :required="param.required" :aria-invalid="problemsOf(param.name).length ? 'true' : null"
+                           @change="commit(param, $event.target.value)" />
+                <datalist v-if="param.suggestions" :id="`suggest-${param.name}`" :data-suggestions="param.name">
+                  <option v-for="one in param.suggestions" :key="one" :value="one" /></datalist>
+              </span>
               <ExprField v-else-if="param.kind === 'text'" :id="`param-${param.name}`"
                          :value="toField(param, node.params[param.name])" :readonly="locked" autocomplete="off"
                          :required="param.required" :aria-invalid="problemsOf(param.name).length ? 'true' : null"
@@ -612,6 +642,8 @@ onBeforeUnmount(() => {
             </div>
           </section>
           <WebhookTokens v-if="type.type === 'webhookTrigger'" :node="node" :workflow="workflow" :locked="locked" />
+          <JiraHook v-if="type.type === 'jiraTrigger' && workflow" :node="node" :type="type" :workflow="workflow"
+                    :origin="origin" :locked="locked" />
           <FormLogin v-if="type.type === 'formTrigger' && node.params?.auth === 'password'" :node="node"
                      :workflow="workflow" :locked="locked" />
           <MailLooks v-if="type.type === 'emailTrigger'" :node="node" :workflow="workflow" />

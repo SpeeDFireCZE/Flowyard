@@ -2,7 +2,7 @@
 // What the settings window's fields read and write (design of the editor, E2): each kind of
 // parameter, and a JSON field with bad JSON keeping the old value.
 import { describe, expect, test } from "vitest";
-import { addRow, fromField, removeRow, setRow, shown, toField } from "./fields.js";
+import { addRow, addressOf, fromField, removeRow, setRow, shown, toField } from "./fields.js";
 
 describe("fields", () => {
   test("a parameter the step does not have yet shows its default, as the server takes it", () => {
@@ -85,3 +85,32 @@ describe("fields", () => {
   });
 });
 
+test("a field shown when any of several conditions holds (plan 70: shown_when as a list)", () => {
+  const params = [{ name: "what", kind: "choice", default: "issue" },
+    { name: "issue_operation", kind: "choice", default: "get" },
+    { name: "comment_operation", kind: "choice", default: "add" }];
+  const key = { name: "key", shown_when: [{ what: ["issue"], issue_operation: ["get", "update"] },
+    { what: ["comment"] }] };
+  expect(shown(key, params, {})).toBe(true);
+  expect(shown(key, params, { issue_operation: "search" })).toBe(false);
+  expect(shown(key, params, { what: "comment", issue_operation: "search" })).toBe(true);
+  expect(shown(key, params, { what: "user" })).toBe(false);
+});
+
+test("a path's address before it, from the credential chosen (plan 71)", () => {
+  const param = { name: "path", address_of: "edgegrid" };
+  const usable = { edgegrid: [{ id: 4, host: "akab-x.luna.akamaiapis.net" }, { id: 5, host: null }] };
+  expect(addressOf(param, { credentials: { edgegrid: 4 } }, usable)).toBe("https://akab-x.luna.akamaiapis.net");
+  expect(addressOf(param, { credentials: { edgegrid: 5 } }, usable)).toBe("");
+  expect(addressOf(param, { credentials: {} }, usable)).toBe("");  // Review Focus 3: none chosen yet
+  expect(addressOf({ name: "other" }, { credentials: { edgegrid: 4 } }, usable)).toBe("");
+});
+
+test("a long list keeps a value no longer a choice, shown and saved after the known ones (review of plans 69-73)", () => {
+  const param = { kind: "choices", default: "", choices: [{ value: "ic" }, { value: "iu" }],
+    choice_groups: [{ label: "Issues", values: ["ic", "iu"] }] };
+  expect(toField(param, "gone_event, ic")).toEqual(["ic", "gone_event"]);
+  expect(fromField(param, ["iu", "gone_event", "ic"]).value).toBe("ic, iu, gone_event");
+  const days = { kind: "choices", default: "", choices: [{ value: "mon" }] };  // a short list: as before
+  expect(toField(days, "sun, mon")).toEqual(["mon"]);
+});

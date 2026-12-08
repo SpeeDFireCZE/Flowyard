@@ -12,7 +12,7 @@ hand moves nothing. A schedule that fails (a stored value no check saw) is left 
 and the others run (review of plan 13, M5); only the workflows switched on are read.
 
 Next slots: every N minutes or hours from now; or at HH:MM on chosen days, in the instance's time
-zone (a summer-time change moves the slot with the clock of the zone)."""
+zone (a summer-time change moves the slot with the clock of the zone); or by a cron (flowyard/cron.py, plan 63)."""
 # Adapted from the prototype (spike/flowyard_spike/scheduler.py, same author): the claim of a slot
 # and one run for missed slots; the slot and its run in one transaction, environments, days and the
 # time zone are new.
@@ -29,7 +29,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
-from .. import instance_settings, maintenance, nodes
+from .. import cron, instance_settings, maintenance, nodes
 from ..db import savepoint
 from ..nodes.base import uat_too
 from ..models import ScheduleState, Workflow, WorkflowVersion, utcnow
@@ -54,6 +54,8 @@ def days_of(params: dict[str, Any]) -> set[int]:
 
 def next_slot(params: dict[str, Any], after: datetime, zone: ZoneInfo) -> datetime:
     """The first slot of the schedule after `after` (an aware time), in UTC."""
+    if params.get("mode") == "cron":
+        return cron.next_after(cron.parse(params.get("cron") or ""), after, zone)
     if (params.get("mode") or "every") == "every":
         every = float(params.get("every") or 15)
         return after + (timedelta(hours=every) if params.get("unit") == "hours" else timedelta(minutes=every))

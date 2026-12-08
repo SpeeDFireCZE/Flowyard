@@ -132,6 +132,7 @@ _PARAMS = [
 
 class Postgres(NodeType):
     type = "postgres"
+    section = "databases"
     label = N_("PostgreSQL")
     description = N_("Runs a query on PostgreSQL and gives its rows.")
     group = "action"
@@ -161,6 +162,7 @@ class Postgres(NodeType):
 
 class Mysql(NodeType):
     type = "mysql"
+    section = "databases"
     label = N_("MySQL")
     description = N_("Runs a query on MySQL or MariaDB and gives its rows.")
     group = "action"

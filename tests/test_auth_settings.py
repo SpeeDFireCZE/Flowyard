@@ -60,6 +60,7 @@ SECRET_AGAIN = "Enter the client secret again: the stored one goes only to the p
 NAME_MISSING = "Enter a name.#of an identity provider"
 NAME_TOO_LONG = "The name can have at most {max} characters.#of an identity provider"
 ISSUER_FORM = "Enter the issuer as an https:// address."
+ISSUER_OR_INTERNAL = "Give the issuer, or an internal address with its path, such as http://keycloak:8080/realms/acme."
 ISSUER_TAKEN = "Another provider has this issuer."
 CLIENT_ID_MISSING = "Enter the client ID."
 CLIENT_SECRET_MISSING = "Enter the client secret."
@@ -438,7 +439,7 @@ def test_provider_lists_are_cleaned(database, people):
 @pytest.mark.parametrize(("change", "field", "message", "values"), [
     ({"name": "  "}, "name", NAME_MISSING, {}),
     ({"name": "x" * 101}, "name", NAME_TOO_LONG, {"max": 100}),
-    ({"issuer": ""}, "issuer", ISSUER_FORM, {}),
+    ({"issuer": ""}, "issuer", ISSUER_OR_INTERNAL, {}),  # or an internal address with its path (plan 68)
     ({"issuer": "http://idp.example.com"}, "issuer", ISSUER_FORM, {}),
     ({"issuer": "https://user@idp.example.com"}, "issuer", ISSUER_FORM, {}),
     ({"issuer": "https://idp.example.com/?tenant=1"}, "issuer", ISSUER_FORM, {}),

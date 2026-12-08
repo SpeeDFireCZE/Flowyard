@@ -38,10 +38,10 @@ FIELDS = {"header": ("name", "value"), "bearer": ("token",), "basic": ("user", "
           "mysql": ("host", "port", "database", "user", "password", "ssl"),
           "imap": ("host", "port", "security", "user", "password"),  # the email trigger (plan 23)
           # chats (the owner, 3. 12.): a bot's token; a channel's webhook address (itself a secret)
-          "telegram": ("token",), "discord": ("webhook_url",),
-          "discord_bot": ("token",),  # a Discord bot's token, to read a channel (plan 36)
+          "telegram": ("token",), "discord": ("webhook_url",), "discord_bot": ("token",),  # reads a channel (plan 36)
           # Akamai's API client (plan 37), as its .edgerc gives it: the values go only to its host
           "akamai": ("host", "client_token", "client_secret", "access_token"),
+          "jira_cloud": ("site", "email", "api_token"), "jira_dc": ("address", "token"),  # Jira's (plan 70)
           # ntfy (plan 30): its server (empty: https://ntfy.sh), the topic, a token for a server that wants one
           "ntfy": ("server", "topic", "token"),
           # the step AI (plan 32): a provider's API key; a gateway's address (LiteLLM, Bifrost) and its key, if any
@@ -64,7 +64,7 @@ CHOICES = {("smtp", "security"): ("starttls", "tls", "none"), ("ftp", "security"
            ("postgres", "ssl"): ("prefer", "require", "verify-full", "disable"),
            ("mysql", "ssl"): ("preferred", "required", "verify_identity", "disabled"),
            ("oauth2", "grant"): ("authorization_code", "client_credentials")}
-UNTRIMMED = ("password", "private_key", "secret", "token", "value")  # an API key has no spaces (review of plan 32)  # taken as written
+UNTRIMMED = ("password", "private_key", "secret", "token", "value", "api_token")  # as typed; an API key has no spaces
 
 
 class _Clear:

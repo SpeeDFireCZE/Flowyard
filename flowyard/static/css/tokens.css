@@ -58,6 +58,23 @@
   --cat-logic-bg: #2C2552;
   --cat-data-fg: #3EE6C4;
   --cat-data-bg: #113A3A;
+  /* a service's tile in the store (plan 72): Flowyard's drawing in the service's colour, never its logo */
+  --svc-jira-fg: #7DB2FF;
+  --svc-jira-bg: #0E2A57;
+  --svc-akamai-fg: #FFA95C;
+  --svc-akamai-bg: #43290F;
+  --svc-discord-fg: #A3AAFF;
+  --svc-discord-bg: #262B63;
+  --svc-telegram-fg: #5CC8F5;
+  --svc-telegram-bg: #0B3448;
+  --svc-email-fg: #FF8FA3;
+  --svc-email-bg: #4A1E28;
+  --svc-ai-fg: #E79BFF;
+  --svc-ai-bg: #3E1F4D;
+  --svc-databases-fg: #8FE388;
+  --svc-databases-bg: #173A1C;
+  --svc-servers-fg: #C3CDDB;
+  --svc-servers-bg: #29313F;
   /* a sticky note's paper (plan 62) */
   --note-bg: #3A3322;
   --note-fg: #F6EBC4;
@@ -127,6 +144,22 @@
   --cat-logic-bg: #EEE6FF;
   --cat-data-fg: #127A5C;
   --cat-data-bg: #DDF4EC;
+  --svc-jira-fg: #0052CC;
+  --svc-jira-bg: #DEEBFF;
+  --svc-akamai-fg: #9A4D00;
+  --svc-akamai-bg: #FDEBD8;
+  --svc-discord-fg: #4752C4;
+  --svc-discord-bg: #E5E7FD;
+  --svc-telegram-fg: #0F6E9A;
+  --svc-telegram-bg: #DCF1FB;
+  --svc-email-fg: #B4233F;
+  --svc-email-bg: #FCE3E8;
+  --svc-ai-fg: #8E2FB0;
+  --svc-ai-bg: #F4E3FB;
+  --svc-databases-fg: #2E7A28;
+  --svc-databases-bg: #E0F4DE;
+  --svc-servers-fg: #44536B;
+  --svc-servers-bg: #E6EBF2;
   --note-bg: #FFF4C4;
   --note-fg: #4A3B05;
   --note-line: #E2CC72;

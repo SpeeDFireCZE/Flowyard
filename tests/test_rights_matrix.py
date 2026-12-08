@@ -53,7 +53,7 @@ from starlette.routing import Match
 from flowyard import api_keys, groups, key_selection, projects, roles, web_sessions, workflows
 from flowyard.config import load_settings
 from flowyard.models import (AuditEvent, Credential, Execution, FormLogin, Group, GroupMember, Project, ProjectMember, Tag, User, Workflow,
-                             WebhookTest, WebhookToken, WorkflowMember, WorkflowTag, WorkflowVersion, utcnow)
+                             JiraWebhook, WebhookTest, WebhookToken, WorkflowMember, WorkflowTag, WorkflowVersion, utcnow)
 from flowyard.runs import records
 from flowyard.text_keys import fold
 from flowyard.web import create_app
@@ -119,10 +119,12 @@ SESSIONS = [name for name, who in PRINCIPALS.items() if who.key is None]
 READS = ("overview", "projects", "list", "project", "workflow", "tags", "members", "wmembers", "definition", "version",
          "versions",
          "runs", "run", "run_step", "run_file", "failure_workflows", "callable_workflows", "test_webhook", "preview",
-         "credential", "usable_credentials", "credential_form", "credentials", "webhook_tokens", "mail_looks", "form_login")
+         "credential", "usable_credentials", "credential_form", "credentials", "webhook_tokens", "mail_looks", "form_login",
+         "jira_hooks")
 WRITES = ("new", "update", "duplicate", "move_out", "move_in", "delete", "member_add", "member_role", "member_remove",
           "project_update", "project_delete", "wmember_add", "wmember_role", "wmember_remove", "save_uat",
-          "save_production", "run_start", "run_cancel", "switch", "listen", "listen_stop", "token_renew", "token_ensure", "form_login_put")
+          "save_production", "run_start", "run_cancel", "switch", "listen", "listen_stop", "token_renew", "token_ensure", "form_login_put",
+          "jira_forget")
 ACTIONS = READS + WRITES
 
 # 200: allowed (a read shows the object; a write answers its success: the API's code, a page's 303);
@@ -138,73 +140,73 @@ ACTIONS = READS + WRITES
 # out and deleting it are an owner's (design of roles and workflow permissions, W2); a move in
 # needs the owner of the workflow (the actor's own) and an editor of the team project.
 TABLE = {
-    #    ovw   prjs  list  prj   flow  tags  memb  wmemb  defn  vers  vlist runs  run   step  file  onfl  call  tstw  prev  cred  ucrd  cform  creds  wtok  mlook flog  new   upd   dup   out   in    del   m+    mrol  m-    pupd  pdel  wm+   wmrol  wm-   suat  sprod  start  stop  swtch  lstn  lstop  wren  wmk  flog+
+    #    ovw   prjs  list  prj   flow  tags  memb  wmemb  defn  vers  vlist runs  run   step  file  onfl  call  tstw  prev  cred  ucrd  cform  creds  wtok  mlook flog  jira  new   upd   dup   out   in    del   m+    mrol  m-    pupd  pdel  wm+   wmrol  wm-   suat  sprod  start  stop  swtch  lstn  lstop  wren  wmk  flog+  jfgt
     "instance_owner": (
-        "200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200",
-        "hide   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   422   404   404   422   422   200   200   200   200   200   200   200   200   200   200   200   200   200"),
+        "200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200",
+        "hide   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   422   404   404   422   422   200   200   200   200   200   200   200   200   200   200   200   200   200   200"),
     "admin": (
-        "200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200",
-        "hide   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   422   404   404   422   422   200   200   200   200   200   200   200   200   200   200   200   200   200"),
+        "200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200",
+        "hide   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   422   404   404   422   422   200   200   200   200   200   200   200   200   200   200   200   200   200   200"),
     "project_owner": (
-        "200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200",
-        "hide   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404"),
+        "200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200",
+        "hide   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404"),
     "editor": (
-        "200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   403   200   403   403   403   403   403   403   403   403   403   200   200   200   200   200   200   200   200   200   200",
-        "hide   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404"),
+        "200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   403   200   403   403   403   403   403   403   403   403   403   200   200   200   200   200   200   200   200   200   200   200",
+        "hide   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404"),
     "runner": (
-        "200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   403   200   200   200   200   403   200   403   403   403   403   403   403   403   403   403   403   403   403   403   403   403   403   403   200   200   403   200   200   403   403   403",
-        "hide   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404"),
+        "200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   403   200   200   200   200   403   200   403   200   403   403   403   403   403   403   403   403   403   403   403   403   403   403   403   403   200   200   403   200   200   403   403   403   403",
+        "hide   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404"),
     "viewer": (
-        "200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   403   200   200   200   200   403   200   403   403   403   403   403   403   403   403   403   403   403   403   403   403   403   403   403   403   403   403   403   403   403   403   403",
-        "hide   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404"),
+        "200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   403   200   200   200   200   403   200   403   200   403   403   403   403   403   403   403   403   403   403   403   403   403   403   403   403   403   403   403   403   403   403   403   403   403",
+        "hide   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404"),
     "group_editor": (
-        "200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   403   200   403   403   403   403   403   403   403   403   403   200   200   200   200   200   200   200   200   200   200",
-        "hide   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404"),
+        "200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   403   200   403   403   403   403   403   403   403   403   403   200   200   200   200   200   200   200   200   200   200   200",
+        "hide   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404"),
     "non_member": (
-        "hide   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404",
-        "hide   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404"),
+        "hide   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404",
+        "hide   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404"),
     "personal_owner": (
-        "hide   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404",
-        "200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   422   404   404   422   422   200   200   200   200   200   200   200   200   200   200   200   200   200"),
+        "hide   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404",
+        "200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   200   422   404   404   422   422   200   200   200   200   200   200   200   200   200   200   200   200   200   200"),
     "stranger": (
-        "hide   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404",
-        "hide   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404"),
+        "hide   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404",
+        "hide   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   hide   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404   404"),
     "granted_owner": (
-        "200   hide   404   404   200   404   404   200   200   200   200   200   200   200   200   200   200   200   200   404   200   200   hide   200   200   200   404   200   403   200   404   200   404   404   404   404   404   200   200   200   200   200   200   200   200   200   200   200   200   200",
-        "200   hide   404   404   200   404   404   200   200   200   200   200   200   200   200   200   200   200   200   404   200   200   hide   200   200   200   404   200   403   200   404   200   404   404   404   404   404   200   200   200   200   200   200   200   200   200   200   200   200   200"),
+        "200   hide   404   404   200   404   404   200   200   200   200   200   200   200   200   200   200   200   200   404   200   200   hide   200   200   200   200   404   200   403   200   404   200   404   404   404   404   404   200   200   200   200   200   200   200   200   200   200   200   200   200   200",
+        "200   hide   404   404   200   404   404   200   200   200   200   200   200   200   200   200   200   200   200   404   200   200   hide   200   200   200   200   404   200   403   200   404   200   404   404   404   404   404   200   200   200   200   200   200   200   200   200   200   200   200   200   200"),
     "granted_viewer": (
-        "200   hide   404   404   200   404   404   200   200   200   200   200   200   200   200   200   200   200   403   404   200   200   hide   403   200   403   404   403   403   403   404   403   404   404   404   404   404   403   403   403   403   403   403   403   403   403   403   403   403   403",
-        "200   hide   404   404   200   404   404   200   200   200   200   200   200   200   200   200   200   200   403   404   200   200   hide   403   200   403   404   403   403   403   404   403   404   404   404   404   404   403   403   403   403   403   403   403   403   403   403   403   403   403"),
+        "200   hide   404   404   200   404   404   200   200   200   200   200   200   200   200   200   200   200   403   404   200   200   hide   403   200   403   200   404   403   403   403   404   403   404   404   404   404   404   403   403   403   403   403   403   403   403   403   403   403   403   403   403",
+        "200   hide   404   404   200   404   404   200   200   200   200   200   200   200   200   200   200   200   403   404   200   200   hide   403   200   403   200   404   403   403   403   404   403   404   404   404   404   404   403   403   403   403   403   403   403   403   403   403   403   403   403   403"),
     "own_key": (
-        "200   200   200   200   200   200   key   key   200   200   200   200   200   200   200   200   200   200   key   200   key   key   200   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key",
-        "hide   hide   404   404   404   404   key   key   404   404   404   404   404   404   404   404   404   404   key   404   key   key   hide   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key"),
+        "200   200   200   200   200   200   key   key   200   200   200   200   200   200   200   200   200   200   key   200   key   key   200   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key",
+        "hide   hide   404   404   404   404   key   key   404   404   404   404   404   404   404   404   404   404   key   404   key   key   hide   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key"),
     "personal_owner_key": (
-        "hide   hide   404   404   404   404   key   key   404   404   404   404   404   404   404   404   404   404   key   404   key   key   hide   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key",
-        "200   200   200   200   200   200   key   key   200   200   200   200   200   200   200   200   200   200   key   200   key   key   200   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key"),
+        "hide   hide   404   404   404   404   key   key   404   404   404   404   404   404   404   404   404   404   key   404   key   key   hide   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key",
+        "200   200   200   200   200   200   key   key   200   200   200   200   200   200   200   200   200   200   key   200   key   key   200   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key"),
     "service_all": (
-        "200   200   200   200   200   200   key   key   200   200   200   200   200   200   200   200   200   200   key   200   key   key   200   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key",
-        "hide   hide   404   404   404   404   key   key   404   404   404   404   404   404   404   404   404   404   key   404   key   key   hide   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key"),
+        "200   200   200   200   200   200   key   key   200   200   200   200   200   200   200   200   200   200   key   200   key   key   200   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key",
+        "hide   hide   404   404   404   404   key   key   404   404   404   404   404   404   404   404   404   404   key   404   key   key   hide   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key"),
     "service_workflows": (
-        "200   scope   200   scope   200   200   key   key   200   200   200   200   200   200   200   200   200   200   key   scope   key   key   scope   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key",
-        "hide   scope   404   scope   404   404   key   key   404   404   404   404   404   404   404   404   404   404   key   scope   key   key   scope   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key"),
+        "200   scope   200   scope   200   200   key   key   200   200   200   200   200   200   200   200   200   200   key   scope   key   key   scope   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key",
+        "hide   scope   404   scope   404   404   key   key   404   404   404   404   404   404   404   404   404   404   key   scope   key   key   scope   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key"),
     "service_ops": (
-        "hide   hide   404   404   404   404   key   key   404   404   404   404   404   404   404   404   404   404   key   404   key   key   hide   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key",
-        "hide   hide   404   404   404   404   key   key   404   404   404   404   404   404   404   404   404   404   key   404   key   key   hide   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key"),
+        "hide   hide   404   404   404   404   key   key   404   404   404   404   404   404   404   404   404   404   key   404   key   key   hide   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key",
+        "hide   hide   404   404   404   404   key   key   404   404   404   404   404   404   404   404   404   404   key   404   key   key   hide   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key"),
     "own_key_team": (
-        "200   200   200   200   200   200   key   key   200   200   200   200   200   200   200   200   200   200   key   200   key   key   200   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key",
-        "hide   hide   404   404   404   404   key   key   404   404   404   404   404   404   404   404   404   404   key   404   key   key   hide   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key"),
+        "200   200   200   200   200   200   key   key   200   200   200   200   200   200   200   200   200   200   key   200   key   key   200   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key",
+        "hide   hide   404   404   404   404   key   key   404   404   404   404   404   404   404   404   404   404   key   404   key   key   hide   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key"),
     "personal_owner_team_key": (
-        "hide   hide   404   404   404   404   key   key   404   404   404   404   404   404   404   404   404   404   key   404   key   key   hide   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key",
-        "hide   hide   404   404   404   404   key   key   404   404   404   404   404   404   404   404   404   404   key   404   key   key   hide   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key"),
+        "hide   hide   404   404   404   404   key   key   404   404   404   404   404   404   404   404   404   404   key   404   key   key   hide   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key",
+        "hide   hide   404   404   404   404   key   key   404   404   404   404   404   404   404   404   404   404   key   404   key   key   hide   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key"),
     "granted_editor": (
-        "200   hide   404   404   200   404   404   200   200   200   200   200   200   200   200   200   200   200   200   404   200   200   hide   200   200   200   404   200   403   403   404   403   404   404   404   404   404   403   403   403   200   200   200   200   200   200   200   200   200   200",
-        "200   hide   404   404   200   404   404   200   200   200   200   200   200   200   200   200   200   200   200   404   200   200   hide   200   200   200   404   200   403   403   404   403   404   404   404   404   404   403   403   403   200   200   200   200   200   200   200   200   200   200"),
+        "200   hide   404   404   200   404   404   200   200   200   200   200   200   200   200   200   200   200   200   404   200   200   hide   200   200   200   200   404   200   403   403   404   403   404   404   404   404   404   403   403   403   200   200   200   200   200   200   200   200   200   200   200",
+        "200   hide   404   404   200   404   404   200   200   200   200   200   200   200   200   200   200   200   200   404   200   200   hide   200   200   200   200   404   200   403   403   404   403   404   404   404   404   404   403   403   403   200   200   200   200   200   200   200   200   200   200   200"),
     "granted_key": (
-        "200   hide   404   404   200   404   key   key   200   200   200   200   200   200   200   200   200   200   key   404   key   key   hide   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key",
-        "200   hide   404   404   200   404   key   key   200   200   200   200   200   200   200   200   200   200   key   404   key   key   hide   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key"),
+        "200   hide   404   404   200   404   key   key   200   200   200   200   200   200   200   200   200   200   key   404   key   key   hide   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key",
+        "200   hide   404   404   200   404   key   key   200   200   200   200   200   200   200   200   200   200   key   404   key   key   hide   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key"),
     "granted_key_team": (
-        "200   hide   404   404   200   404   key   key   200   200   200   200   200   200   200   200   200   200   key   404   key   key   hide   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key",
-        "hide   hide   404   404   404   404   key   key   404   404   404   404   404   404   404   404   404   404   key   404   key   key   hide   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key"),
+        "200   hide   404   404   200   404   key   key   200   200   200   200   200   200   200   200   200   200   key   404   key   key   hide   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key",
+        "hide   hide   404   404   404   404   key   key   404   404   404   404   404   404   404   404   404   404   key   404   key   key   hide   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key"),
 }
 # Apart from any project: the directory (R16: names for everybody, e-mails only for owners and
 # admins; a group's members only for them) and a new team project (only an owner or admin of the
@@ -644,6 +646,11 @@ REQUESTS = {
     "token_renew": {"api": lambda s: _api("POST", f"/api/v1/workflows/{s.workflow}/webhook-tokens/h",
                                           {"environment": "uat"})},
     "token_ensure": {"api": lambda s: _api("PUT", f"/api/v1/workflows/{s.workflow}/webhook-tokens/h", {})},
+    # A Jira: event step's webhook (plan 70): its states for whoever sees the workflow; one Flowyard could not remove
+    # forgotten by an editor (review of plans 69-73). In a session only.
+    "jira_hooks": {"api": lambda s: _get(f"/api/v1/workflows/{s.workflow}/jira-hooks/j")},
+    "jira_forget": {"api": lambda s: _api("POST", f"/api/v1/workflows/{s.workflow}/jira-hooks/j/forget",
+                                          {"environment": "uat"})},
     "run_cancel": {"page": lambda s: _form(f"/workflows/{s.workflow}/runs/{s.run}/cancel"),
                    "api": lambda s: _api("POST", f"/api/v1/runs/{s.run}/cancel", {})},
     "save_uat": {"api": lambda s: _api("POST", f"/api/v1/workflows/{s.workflow}/save",
@@ -755,6 +762,8 @@ def shows(action: str, path: str, response, scene: Scene) -> bool:
         return set(response.json()) == {"tokens"}
     if action == "mail_looks":
         return set(response.json()) == {"looks"}
+    if action == "jira_hooks":
+        return set(response.json()) == {"production", "uat"}
     if action == "form_login":
         return set(response.json()) == {"username", "password_set"}
     if action == "credential_form":
@@ -892,6 +901,9 @@ def write_scene(world: World, principal: str, action: str, target: str | None) -
             scene.run = records.create(db, workflow=db.get(Workflow, scene.workflow), environment="uat",
                                        trigger_type="manualTrigger", start_node_id="t", definition=VALID_DEFINITION,
                                        version_number=None, triggered_by=None).id
+        if action == "jira_forget":  # a webhook Flowyard could not remove from Jira
+            db.add(JiraWebhook(workflow_id=scene.workflow, node_id="j", environment="uat", state="removing",
+                               fingerprint="matrix", jira_id="7"))
         if action in ("wmember_role", "wmember_remove"):
             grant = WorkflowMember(workflow_id=scene.workflow, group_id=world.auditors, role="viewer")
             db.add(grant)
@@ -956,6 +968,8 @@ def outcome(db, action: str, scene: Scene) -> bool:
             {"production", "uat"}
     if action == "token_renew":  # a token made for the step's UAT (plan 28)
         return db.scalar(select(WebhookToken.environment).where(WebhookToken.workflow_id == scene.workflow)) == "uat"
+    if action == "jira_forget":  # the webhook forgotten
+        return not db.scalar(select(exists().where(JiraWebhook.workflow_id == scene.workflow)))
     if action == "form_login_put":  # the step's name and password set (plan 29)
         return db.scalar(select(FormLogin.username).where(FormLogin.workflow_id == scene.workflow)) == "orders"
     raise AssertionError(f"no write {action}")
@@ -980,7 +994,9 @@ def state(world: World, scene: Scene) -> tuple:
                                   select(func.count()).select_from(WorkflowVersion)
                                   .where(WorkflowVersion.workflow_id == Workflow.id).scalar_subquery())
                            .where(Workflow.id == (scene.workflow or 0))).all()
-        return flows, members, project, named, granted, saved, db.scalar(select(func.max(AuditEvent.id)))
+        hooks = db.scalar(select(func.count()).select_from(JiraWebhook).where(
+            JiraWebhook.workflow_id == (scene.workflow or 0)))
+        return flows, members, project, named, granted, saved, hooks, db.scalar(select(func.max(AuditEvent.id)))
 
 
 def reset(world: World) -> None:

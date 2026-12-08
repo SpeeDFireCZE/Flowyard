@@ -173,6 +173,18 @@ def open_step(b, selector):
     press(b, "[data-step-edit]")
 
 
+def store_step(b, step_type):
+    """The selector of the store's step `step_type`, its section opened first when folded (plan 69: the store opens
+    folded)."""
+    selector = f".store [data-step-type='{step_type}']"
+    loaded(b, f"!!document.querySelector({json.dumps(selector)})")
+    if not b.js(f"!!document.querySelector({json.dumps(selector)}).offsetParent"):
+        b.js(f"document.querySelector({json.dumps(selector)}).closest('[data-store-section]')"
+             ".querySelector('[data-store-toggle]').click()")
+        loaded(b, f"!!document.querySelector({json.dumps(selector)}).offsetParent")
+    return selector
+
+
 def loaded(b, condition="true"):
     b.wait_for(f"document.readyState === 'complete' && ({condition})")
 
@@ -187,9 +199,11 @@ def expected(entry):
         ("422" in entry and entry.endswith("/runs") and "/api/v1/workflows/" in entry) or \
         ("410" in entry and "/password/set?token=" in entry) or \
         (("422" in entry or "401" in entry) and "/form/" in entry) or \
-        ("422" in entry and entry.endswith("/settings/database/test"))
+        ("422" in entry and entry.endswith("/settings/database/test")) or \
+        ("422" in entry and entry.endswith("/api/v1/schedule/next-runs"))
     # 422 of /form/…: a refused send shown with its problems; 401 of /form/…: a form's sign-in (plan 29)
     # 422 of /settings/database/test: a target refused in words (plan 48)
+    # 422 of /api/v1/schedule/next-runs: a cron that does not read, said under it (plan 63)
     # 410 of /password/set: a link that no longer works, said on its page (3. 12.)
     # 422 of /api/v1/workflows/…/runs: Run refused on the workflow's page, said in its window (plan 28b)
     # 409: the editor's save that met a newer version (E6); 422 of /api/v1/credentials: a name left empty in the
@@ -2219,6 +2233,8 @@ def the_editor(b):
     look(b, "the editor with Steps open", "editor-steps", theme, WIDE)
     # the owner, 4. 12.: the × stays at hand at the bottom of the list, and another click on the empty canvas
     # closes Steps (a third opens it again)
+    # every section opened (plan 69: it opens folded), so the list is long
+    b.js("[...document.querySelectorAll('.store [data-store-toggle]')].forEach(e => e.click())")
     reach = b.js("""(() => {
       const store = document.querySelector('.store'); store.scrollTop = store.scrollHeight;
       const box = store.getBoundingClientRect(), close = store.querySelector('.store-head button').getBoundingClientRect();
@@ -2231,7 +2247,48 @@ def the_editor(b):
     check(all(reach.values()), "Steps keeps its × in sight at the bottom of the list, and another click on the empty"
           " canvas closes it", json.dumps(reach))
     pane = b.centre(".editor-canvas .vue-flow__pane")
-    press(b, "[data-step-type=manualTrigger]")
+    # Plan 69 (the owner, 8. 12.): the store opens folded; a search opens what matches; clearing it folds them again;
+    # Enter on a heading opens it
+    toggles = "[...document.querySelectorAll('.store [data-store-toggle]')]"
+    seen = "[...document.querySelectorAll('.store [data-step-type]')].filter(e => e.offsetParent).map(e => e.dataset.stepType)"
+    folded = b.js(f"{toggles}.every(e => e.getAttribute('aria-expanded') === 'false') && {seen}.length === 0")
+    sections = b.js("[...document.querySelectorAll('.store [data-store-section]')].map(e => e.dataset.storeSection)")
+    look(b, "Steps folded: Flowyard, then the services with their tiles (plan 72)", "store-folded", theme, WIDE)
+    typed = ("(text) => { const e = document.querySelector('.store-search'); e.value = text; "
+             "e.dispatchEvent(new Event('input', {bubbles: true})); }")
+    b.js(f"({typed})('disc')")
+    loaded(b, f"{seen}.length > 0")
+    searched = b.js(seen)
+    # review of plans 69-73: a heading folds its section during a search too; a trigger's hidden word apart from its name
+    trigger_word = b.js("document.querySelector('.store [data-step-type=discordTrigger] .sr-only')?.textContent || ''")
+    b.js("document.querySelector('.store [data-store-section=discord] [data-store-toggle]').click()")
+    loaded(b, "!document.querySelector('.store [data-step-type=discordSend]').offsetParent")  # Notify names it too
+    folded_in_search = b.js("document.querySelector('.store [data-store-section=discord] [data-store-toggle]')"
+                            ".getAttribute('aria-expanded') === 'false'")
+    b.js(f"({typed})('')")
+    loaded(b, f"{seen}.length === 0")
+    b.js(f"{toggles}[0].focus()")
+    b.key(" ", "Space", 32)
+    loaded(b, f"{toggles}[0].getAttribute('aria-expanded') === 'true'")
+    opened = b.js(seen)
+    # Plan 72 (the owner, 8. 12.): Flowyard's own steps in one section under the headings of their groups, "Services"
+    # before the services, each section with its tile
+    built_in = b.js("[...document.querySelectorAll('.store [data-store-part]')].map(e => e.dataset.storePart)")
+    caption = b.js("(() => { const c = document.querySelector('.store .store-caption'); return !!c && "
+                   "c.nextElementSibling?.dataset.storeSection; })()")
+    tiles = b.js("[...document.querySelectorAll('.store [data-store-section]')].every(s => "
+                 "s.querySelector('[data-store-toggle] .section-tile svg'))")
+    check(folded and sections[0] == "flowyard" and "discord" in sections
+          and built_in == ["trigger", "action", "logic", "data"] and caption == sections[1] and tiles
+          and {"discordSend", "discordTrigger"} <= set(searched) and len(searched) <= 4  # Notify names Discord too
+          and opened and "discordTrigger" not in opened and folded_in_search and trigger_word.startswith(", "),
+          "the store opens folded: Flowyard's steps under the headings of their groups, then the services, each with "
+          "its tile; a search opens only what matches and clearing it folds them again; Space on a heading opens it "
+          "(plans 69, 72; a heading folds during a search too)",
+          json.dumps([folded, sections, built_in, caption, tiles, searched, opened, folded_in_search, trigger_word]))
+    _both_themes_and_a_phone(b, "store-sections")
+    b.js(f"{toggles}[0].click()")
+    press(b, store_step(b, "manualTrigger"))
     loaded(b, f"{STEPS} === 1 && !!document.querySelector('.settings-window')")
     first = b.js("(function () { const r = document.querySelector('.editor-canvas .vue-flow__node').getBoundingClientRect();"
                  " return [r.left + r.width / 2, r.top + r.height / 2]; })()")
@@ -2242,8 +2299,9 @@ def the_editor(b):
     press(b, "[data-add-step]")
     loaded(b, "!!document.querySelector('.store')")
     # in view first: the list grew (plan 36's starts) and HTTP Request may be below the window's edge
-    b.js("document.querySelector('[data-step-type=httpRequest]').scrollIntoView({block: 'center'})")
-    dropped = b.drag_and_drop(b.centre("[data-step-type=httpRequest]"), (pane[0] + 260, pane[1] + 120))
+    http_step = store_step(b, "httpRequest")
+    b.js(f"document.querySelector({json.dumps(http_step)}).scrollIntoView({{block: 'center'}})")
+    dropped = b.drag_and_drop(b.centre(http_step), (pane[0] + 260, pane[1] + 120))
     loaded(b, f"{STEPS} === 2")
     landed = b.js("(function () { const n = [...document.querySelectorAll('.editor-canvas .vue-flow__node')].pop()"
                   ".getBoundingClientRect(); return [n.left + n.width / 2, n.top + n.height / 2]; })()")
@@ -2278,7 +2336,7 @@ def the_editor(b):
     out = b.centre(".editor-canvas .vue-flow__node:nth-of-type(2) .step-out-dot")
     b.drag(out, (out[0] + 150, out[1] + 130))
     loaded(b, "!!document.querySelector('.store')")
-    press(b, "[data-step-type=httpRequest]")
+    press(b, store_step(b, "httpRequest"))
     loaded(b, f"{STEPS} === 3 && !!document.querySelector('.settings-window')")
     # the connection is drawn a moment after the step (it failed once with [1, 1] on a slow run, 3. 12.)
     until(b, "document.querySelectorAll('.editor-canvas .vue-flow__edge').length === 2", timeout=3)
@@ -2573,6 +2631,23 @@ def sticky_notes(b, flow):
                  ".find((one) => one.textContent.includes('Token')).getBoundingClientRect())")
     check(moved[0] - free[0] > 40 and abs(stuck[1] - after[1]) < 2 and stuck[0] >= after[2],
           "a free note is dragged, a stuck one follows its step (plan 62)", json.dumps([free, moved, after, stuck]))
+    # the owner, 8. 12.: the stuck note jumped once the step was let go; it moves with it while it is dragged
+    held = _rect(b, ".editor-canvas .vue-flow__node-step:nth-of-type(2)")
+    grip = ((held[0] + held[2]) / 2, (held[1] + held[3]) / 2)
+    b.mouse("mouseMoved", *grip)
+    b.mouse("mousePressed", *grip, buttons=1)
+    for i in range(1, 9):
+        b.mouse("mouseMoved", grip[0] + 8 * i, grip[1] + 5 * i, buttons=1)
+    stuck_js = ("(r => [r.left, r.top])([...document.querySelectorAll('.editor-canvas .vue-flow__node-note')]"
+                ".find((one) => one.textContent.includes('Token')).getBoundingClientRect())")
+    step_js = ("(r => [r.left, r.top, r.right])(document.querySelector('.editor-canvas .vue-flow__node-step:"
+               "nth-of-type(2)').getBoundingClientRect())")
+    until(b, f"{step_js}[0] > {held[0] + 40} && Math.abs({stuck_js}[1] - {step_js}[1]) < 2", timeout=2)
+    during = [b.js(step_js), b.js(stuck_js)]
+    b.mouse("mouseReleased", grip[0] + 64, grip[1] + 40, buttons=0)
+    check(during[0][0] > held[0] + 40 and abs(during[1][1] - during[0][1]) < 2 and during[1][0] >= during[0][2],
+          "a stuck note moves with its step while the step is dragged, not only once it is let go (the owner, 8. 12.)",
+          json.dumps(during))
     # review of plan 62: a double click on a note opens no step's window; Delete with the menu open removes no step
     note_js = ("(r => [r.left + 20, r.top + 12])([...document.querySelectorAll('.editor-canvas .vue-flow__node-note')]"
                ".find((one) => one.textContent.includes('Token')).getBoundingClientRect())")
@@ -3963,7 +4038,9 @@ def _a_flow_with_a_package(db):
              for one, two in (("m", "r"), ("r", "c"), ("pi", "a"), ("a", "b"), ("b", "po"))]
     workflow_versions.save(db, owner, made.id, target="uat", base_version=1, definition={
         "engine_version": 1, "settings": {}, "nodes": nodes, "edges": edges,
-        "packages": [{"id": "p1", "name": "Orders"}]})
+        "packages": [{"id": "p1", "name": "Orders"}],
+        # a note stuck to a step of the package: it goes along when the frame is dragged (the owner, 8. 12.)
+        "notes": [{"id": "n1", "text": "Mind the stock", "step": "a", "side": "bottom"}]})
     return made.id
 
 
@@ -4106,8 +4183,12 @@ def packages_on_a_phone(b):
         time.sleep(0.02)
     time.sleep(0.15)  # the canvas draws the move
     step_during, frame_during = b.js(step_at), b.js(FRAME_AT)  # the frame's steps go with it as it moves
+    # the note stuck to a step of it too, under the step as it goes (the owner, 8. 12.: it jumped once let go)
+    note_under = b.js("(() => { const s = document.querySelector('.vue-flow__node[data-id=a]').getBoundingClientRect();"
+                      " const n = document.querySelector('.vue-flow__node-note').getBoundingClientRect();"
+                      " return Math.abs(n.left - s.left) < 2 && n.top > s.bottom && n.top - s.bottom < 30; })()")
     b.mouse("mouseReleased", head[0] + 60, head[1] + 40, buttons=0)
-    by_head = until(b, f"{FRAME_AT} !== {json.dumps(before)}", timeout=5) and step_during != step_before
+    by_head = until(b, f"{FRAME_AT} !== {json.dumps(before)}", timeout=5) and step_during != step_before and note_under
     frame_after = b.js(FRAME_AT)
     b.key("z", "KeyZ", 90, modifiers=2)
     # a step of the package (its input) dragged twice: the second move goes with the mouse too (the owner, 7. 12.)
@@ -4137,7 +4218,7 @@ def packages_on_a_phone(b):
                ".getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()")
     b.drag(tuple(dot), (dot[0] + 40, dot[1] + 140))
     loaded(b, "!!document.querySelector('.store')")
-    press(b, ".store [data-step-type=set]")
+    press(b, store_step(b, "set"))
     joined = until(b, "parseInt(document.querySelector('.package-count')?.textContent || '0', 10) === 5"
                       " && !document.querySelector('.step-unfinished [data-missing]')?.textContent.includes('package')",
                    timeout=5)
@@ -5967,6 +6048,267 @@ def the_days_of_a_schedule_are_ticked(b):
     errors.fresh(b)
 
 
+def _a_flow_by_cron(db):
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions, workflows
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    made = workflows.create(db, owner, name="By a cron")
+    plan = {"id": "p", "name": "Plan", "type": "scheduleTrigger", "type_version": 1, "position": [0, 0],
+            "params": {"mode": "cron", "cron": "0 8 * * *"}, "credentials": {}, "settings": {}}
+    nothing = {"id": "n", "name": "Next", "type": "noOp", "type_version": 1, "position": [280, 0], "params": {},
+               "credentials": {}, "settings": {}}
+    workflow_versions.save(db, owner, made.id, target="uat", base_version=1, definition={
+        "engine_version": 1, "settings": {}, "nodes": [plan, nothing],
+        "edges": [{"from": "p", "output": "main", "to": "n", "input": "main"}]})
+    return made.id
+
+
+def a_schedule_is_built_by_clicking_a_cron(b):
+    """Plan 63 (the owner, 8. 12.): Schedule's cron built by clicking five rows of buttons kept in step with the text,
+    the rule in words right under it and the next five runs, both from the server."""
+    flow = _in_the_database(_a_flow_by_cron)
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 2")
+    open_step(b, ".editor-canvas .vue-flow__node:nth-of-type(1)")
+    loaded(b, "!!document.querySelector('[data-cron-text]')")
+    typed = ("(text) => { const e = document.querySelector('[data-cron-text]'); e.value = text; "
+             "e.dispatchEvent(new Event('input', {bubbles: true})); e.dispatchEvent(new Event('change', {bubbles: true})); }")
+    pressed = ("(row) => [...document.querySelectorAll(`[data-cron-row=${row}] [data-cron-value][aria-pressed=true]`)]"
+               ".map(e => e.dataset.cronValue)")
+    cron_text = "document.querySelector('[data-cron-text]').value"
+    said = "Každou minutu od 7:00 do 18:59, ve dnech pondělí až pátek."
+    b.js(f"({typed})('* 7-18 * * 1-5')")
+    loaded(b, f"document.querySelector('[data-cron-says]').textContent.trim() === {json.dumps(said)}")
+    hours, weekdays = b.js(f"({pressed})('hour')"), b.js(f"({pressed})('weekday')")
+    runs = b.js("document.querySelectorAll('[data-cron-runs] li').length")
+    under = b.js("(() => { const box = s => document.querySelector(s).getBoundingClientRect(); "
+                 "return box('[data-cron-says]').top >= box('[data-cron-text]').bottom "
+                 "&& box('[data-cron-says]').bottom <= box('[data-cron-row=minute]').top; })()")
+    check(hours == [str(hour) for hour in range(7, 19)] and weekdays == ["1", "2", "3", "4", "5"] and runs == 5 and under,
+          "a cron typed lights its buttons, its rule is said in words right under it, and five next runs follow "
+          "(plan 63)", json.dumps([hours, weekdays, runs, under]))
+    press(b, "[data-cron-quick='15']")
+    loaded(b, f"{cron_text} === '*/15 7-18 * * 1-5'")
+    press(b, "[data-cron-row=weekday] [data-cron-value='6']")
+    loaded(b, f"{cron_text} === '*/15 7-18 * * 1-6'")
+    clicked = b.js(cron_text)
+    b.js(f"({typed})('*/')")
+    loaded(b, "!!document.querySelector('[data-cron-error]')")
+    half = b.js(f"[{cron_text}, [...document.querySelectorAll('[data-cron-value]')].every(e => e.matches(':disabled')),"
+                " document.querySelector('[data-cron-says]').textContent.trim()]")
+    check(clicked == "*/15 7-18 * * 1-6" and half == ["*/", True, ""],
+          "a click writes the cron in its shortest form; a half-typed text stays as typed, said wrong, its buttons "
+          "wait (plan 63)", json.dumps([clicked, half]))
+    b.js(f"({typed})('0 8 1 * 1')")
+    loaded(b, "!!document.querySelector('[data-cron-either]')")
+    folds = b.js("['month', 'day'].map(row => document.querySelector(`[data-cron-row=${row}]`).closest('details').open)")
+    names = b.js("[...document.querySelectorAll('[data-cron-row=weekday] [data-cron-value]')].map(e => e.textContent.trim())")
+    b.js("document.querySelector('[data-cron-row=weekday] [data-cron-value=\"2\"]').focus()")
+    b.key(" ", "Space", 32)
+    loaded(b, f"{cron_text} === '0 8 1 * 1,2'")
+    check(folds == [False, True] and names == ["Po", "Út", "St", "Čt", "Pá", "So", "Ne"],
+          "both day parts chosen say that either runs; months stay folded while every; the days of the week read "
+          "Monday first and Space presses one (plan 63)", json.dumps([folds, names], ensure_ascii=False))
+    _both_themes_and_a_phone(b, "schedule-cron")
+    b.viewport(PHONE, HEIGHT)
+    phone = b.js("[Math.min(...[...document.querySelectorAll('[data-cron-value]')].filter(e => e.offsetParent)"
+                 ".map(e => e.getBoundingClientRect().height)), document.querySelector('[data-cron-row=minute]')"
+                 ".getBoundingClientRect().right <= window.innerWidth]")
+    b.viewport(WIDE, HEIGHT)
+    b.js(f"({typed})('0 8 * * *')")
+    loaded(b, f"{cron_text} === '0 8 * * *' && !document.querySelector('[data-cron-row=hour] [data-cron-value]:disabled')")
+    hour = "[data-cron-row=hour] [data-cron-value='{}']"
+    b.js(f"document.querySelector({json.dumps(hour.format(5))}).scrollIntoView({{block: 'center'}})")
+    b.drag(b.centre(hour.format(5)), b.centre(hour.format(7)))
+    loaded(b, f"{cron_text} === '0 5-8 * * *'")
+    # a drag that ends on another button must not swallow the next press of a key (review of plan 63, M2)
+    b.js("document.querySelector('[data-cron-row=weekday] [data-cron-value=\"1\"]').focus()")
+    b.key(" ", "Space", 32)
+    loaded(b, f"{cron_text} === '0 5-8 * * 1'")
+    b.key(" ", "Space", 32)
+    loaded(b, f"{cron_text} === '0 5-8 * * *'")
+    dragged = b.js(cron_text)
+    b.key("Escape", "Escape", 27)
+    loaded(b, "!document.querySelector('[data-cron-text]')")
+    card = b.js("document.querySelector('.editor-canvas .vue-flow__node:nth-of-type(1) .step-kind').textContent.trim()")
+    check(phone[0] >= 32 and phone[1] and dragged == "0 5-8 * * *" and card == "Plán: 0 5-8 * * *",
+          "on a phone the cron's buttons are 32 px high at least and the minutes fit the window; a mouse drag over hours "
+          "chooses them all; the canvas shows the cron on the step (plan 63)",
+          json.dumps([phone, dragged, card], ensure_ascii=False))
+    errors.fresh(b)
+
+
+def _a_flow_of_jira(db):
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions, workflows
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    made = workflows.create(db, owner, name="Jira's events")
+    event = {"id": "e", "name": "Jira", "type": "jiraTrigger", "type_version": 1, "position": [0, 0],
+             "params": {"path": "jira-walk", "events": "jira:issue_created, comment_created", "jql": "project = ACME"},
+             "credentials": {}, "settings": {}}
+    act = {"id": "j", "name": "Comment", "type": "jira", "type_version": 1, "position": [300, 0],
+           "params": {"what": "issue", "issue_operation": "create"}, "credentials": {}, "settings": {}}
+    workflow_versions.save(db, owner, made.id, target="uat", base_version=1, definition={
+        "engine_version": 1, "settings": {}, "nodes": [event, act],
+        "edges": [{"from": "e", "output": "main", "to": "j", "input": "main"}]})
+    workflows.switch(db, owner, made.id, uat=True)
+    return made.id
+
+
+def _reconcile_jira_once():
+    """One pass of Jira's webhooks on the server's database, as its thread would (every 30 s)."""
+    from flowyard.config import load_settings
+    from flowyard.db import Database
+    from flowyard.runs import jira_hooks
+    from flowyard.secret_box import SecretBox
+
+    settings = load_settings()
+    database = Database(settings.database_url)
+    try:
+        jira_hooks.reconcile(database, box=SecretBox([settings.encryption_key]), public_origin=base)
+    finally:
+        database.dispose()
+
+
+def jira_steps_in_the_editor(b):
+    """Plan 70 (the owner, 8. 12.): the step Jira: event's window says how its webhook stands in each environment and,
+    to set it up by hand, the address Jira calls with the step's token and the events to tick; the step Jira's window
+    shows only the fields of the operation chosen."""
+    flow = _in_the_database(_a_flow_of_jira)
+    _reconcile_jira_once()
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 2")
+    open_step(b, ".editor-canvas .vue-flow__node[data-id=e]")
+    loaded(b, "!!document.querySelector('[data-jira-hook-row=uat][data-state=manual] input')")
+    rows = b.js("Object.fromEntries([...document.querySelectorAll('[data-jira-hook-row]')]"
+                ".map(e => [e.dataset.jiraHookRow, e.dataset.state]))")
+    address = b.js("document.querySelector('[data-jira-hook-row=uat] input').value")
+    told = b.js("document.querySelector('[data-jira-hook-row=uat]').innerText")
+    _both_themes_and_a_phone(b, "jira-event")
+    b.key("Escape", "Escape", 27)
+    loaded(b, "!document.querySelector('[data-jira-hook]')")
+    check(rows == {"production": "off", "uat": "manual"} and address.startswith(f"{base}/webhook-uat/jira-walk?token=fy_wh_")
+          and "Úkol vytvořen, Komentář vytvořen" in told,
+          "Jira: event's window says its webhook is to set up by hand, with the address and its token and the events "
+          "to tick (plan 70)", json.dumps([rows, address[:60], told[-200:]], ensure_ascii=False))
+    _jira_events_picked_from_a_panel(b)
+    open_step(b, ".editor-canvas .vue-flow__node[data-id=j]")
+    loaded(b, "!!document.querySelector('#param-what')")
+    visible = ("['key', 'project', 'summary', 'text', 'jql', 'comment_id'].filter(name => "
+               "document.querySelector(`.settings-window [data-param=${name}]`)?.offsetParent)")
+    creating = b.js(visible)
+    b.js("(() => { const s = document.querySelector('#param-what'); s.value = 'comment'; "
+         "s.dispatchEvent(new Event('change', {bubbles: true})); })()")
+    loaded(b, "!!document.querySelector('.settings-window [data-param=text]')?.offsetParent")
+    commenting = b.js(visible)
+    b.key("Escape", "Escape", 27)
+    check(creating == ["project", "summary"] and commenting == ["key", "text"],
+          "the step Jira's window shows only the fields of the operation chosen (plan 70)",
+          json.dumps([creating, commenting]))
+    errors.fresh(b)
+
+
+def _jira_events_picked_from_a_panel(b):
+    """Plan 73 (the owner, 8. 12.: the list of checkboxes was ugly, make it modern): the events are chips;
+    Choose… opens a panel with a search and the events by groups; a group's box ticks all of it; Escape closes the
+    panel, not the window, and gives the focus back; a chip's × removes it."""
+    picker = "[data-picker=events]"
+    chips = f"[...document.querySelectorAll('{picker} [data-chip]')].map(e => e.dataset.chip)"
+    open_step(b, ".editor-canvas .vue-flow__node[data-id=e]")
+    loaded(b, f"!!document.querySelector('{picker} [data-picker-open]')")
+    before = b.js(chips)
+    press(b, f"{picker} [data-picker-open]")
+    loaded(b, "!!document.activeElement?.matches('[data-picker-search]')")
+    _both_themes_and_a_phone(b, "jira-events-picker")
+    b.js("(() => { const e = document.querySelector('[data-picker-search]'); e.value = 'sprint'; "
+         "e.dispatchEvent(new Event('input', {bubbles: true})); })()")
+    loaded(b, f"document.querySelectorAll('{picker} [data-picker-group]').length === 1")
+    groups = b.js(f"[...document.querySelectorAll('{picker} [data-picker-group]')].map(e => e.dataset.pickerGroup)")
+    press(b, f"{picker} [data-picker-all]")
+    loaded(b, f"{chips}.length === {len(before) + 5}")
+    b.key("Escape", "Escape", 27)
+    loaded(b, f"!document.querySelector('{picker} .picker-panel')")
+    kept = b.js("!!document.querySelector('.settings-window') && !!document.activeElement?.matches('[data-picker-open]')")
+    # review of plans 69-73: Escape with the focus on Choose… (the panel open) closes the panel, not the window
+    press(b, f"{picker} [data-picker-open]")
+    loaded(b, f"!!document.querySelector('{picker} .picker-panel')")
+    b.js(f"document.querySelector('{picker} [data-picker-open]').focus()")
+    b.key("Escape", "Escape", 27)
+    loaded(b, f"!document.querySelector('{picker} .picker-panel')")
+    kept = kept and b.js("!!document.querySelector('.settings-window')")
+    press(b, f"{picker} [data-chip='sprint_deleted'] button")
+    loaded(b, f"!{chips}.includes('sprint_deleted')")
+    after = b.js(chips)
+    b.key("Escape", "Escape", 27)
+    loaded(b, "!document.querySelector('.settings-window')")
+    check(before == ["jira:issue_created", "comment_created"] and groups == ["Sprinty"] and kept
+          and after == ["jira:issue_created", "comment_created", "sprint_created", "sprint_started", "sprint_closed",
+                        "sprint_updated"],
+          "Jira's events are chips, picked from a panel with a search and by groups; Escape closes only the panel; a "
+          "chip's × removes it (plan 73)", json.dumps([before, groups, kept, after], ensure_ascii=False))
+
+
+def _a_flow_of_akamai(db):
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions, workflows
+    from flowyard.config import load_settings
+    from flowyard.credentials import service
+    from flowyard.models import User
+    from flowyard.secret_box import SecretBox
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    credential = service.create(db, owner, SecretBox([load_settings().encryption_key]),
+                                project_id=_personal_project_of_the_owner(db), name="Akamai walk", type="akamai",
+                                production={"host": "akab-walk.luna.akamaiapis.net", "client_token": "akab-ct-walk",
+                                            "client_secret": "walk-secret-of-the-client=", "access_token": "akab-at-walk"},
+                                uat_uses_production=True)
+    made = workflows.create(db, owner, name="Akamai's calls")
+    start = {"id": "m", "name": "Start", "type": "manualTrigger", "type_version": 1, "position": [0, 0], "params": {},
+             "credentials": {}, "settings": {}}
+    called = {"id": "a", "name": "Call", "type": "akamai", "type_version": 1, "position": [300, 0],
+              "params": {"action": "call", "path": ""}, "credentials": {"edgegrid": credential.id}, "settings": {}}
+    bare = {**called, "id": "b", "name": "Bare", "position": [300, 200], "credentials": {}}
+    workflow_versions.save(db, owner, made.id, target="uat", base_version=1, definition={
+        "engine_version": 1, "settings": {}, "nodes": [start, called, bare],
+        "edges": [{"from": "m", "output": "main", "to": "a", "input": "main"},
+                  {"from": "m", "output": "main", "to": "b", "input": "main"}]})
+    return made.id
+
+
+def akamai_s_address_before_its_path(b):
+    """Plan 71 (the owner, 8. 12.): an Akamai call's window shows the credential's API address before the path and
+    offers common paths; without a credential chosen, no address (Review Focus 3)."""
+    flow = _in_the_database(_a_flow_of_akamai)
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 3")
+    open_step(b, ".editor-canvas .vue-flow__node[data-id=a]")
+    loaded(b, "!!document.querySelector('[data-address-before]')")
+    shown = b.js("[document.querySelector('[data-address-before]').textContent.trim(), [...document.querySelectorAll("
+                 "'[data-suggestions=path] option')].map(e => e.value).includes('/papi/v1/groups'), "
+                 "document.querySelector('#param-path').getAttribute('list')]")
+    _both_themes_and_a_phone(b, "akamai-address")
+    b.key("Escape", "Escape", 27)
+    loaded(b, "!document.querySelector('[data-address-before]')")
+    open_step(b, ".editor-canvas .vue-flow__node[data-id=b]")
+    loaded(b, "!!document.querySelector('#param-path')")
+    bare = b.js("!!document.querySelector('[data-address-before]')")
+    b.key("Escape", "Escape", 27)
+    check(shown == ["https://akab-walk.luna.akamaiapis.net", True, "suggest-path"] and bare is False,
+          "an Akamai call shows its credential's address before the path and offers common paths; none without a "
+          "credential (plan 71)", json.dumps([shown, bare]))
+    errors.fresh(b)
+
+
 LDAP_FORM = "form[action='/settings/sign-in/ldap']"
 DEMO_OPS = "cn=ops,ou=groups,dc=demo,dc=flowyard"
 
@@ -6027,12 +6369,20 @@ def ldap_and_sso_from_the_settings(b):
                             ("client_secret", "client-secret-1"), ("allowed_domains", "example.com"),
                             ("mappings", f"ops → {GROUP}")):
             fill(b, f"#new-provider [name={name}]", value)
-        submitted(b, "#new-provider form[action='/settings/sign-in/providers'] button[type=submit]",
-                  "location.hash.startsWith('#provider-') && location.hash.endsWith('-edit')")
-        provider = b.js("location.hash.split('-')[1]")
+        # Test the connection (plan 68; the owner, 8. 12.): it saves a provider that works and opens its dialog with
+        # the redirect address and the results
+        press(b, "#new-provider [data-provider-test]")
+        loaded(b, "!!document.querySelector('.provider-test [data-test-result=client]')")
+        provider = b.js("document.querySelector('.provider-test').closest('dialog').id.split('-')[1]")
         callback = b.js(f"document.querySelector('#provider-{provider}-edit input[readonly]').value")
-        check(callback == f"{base}/auth/oidc/{provider}/callback",
-              "a new provider's dialog shows the callback address to give the provider", callback)
+        results = b.js("Object.fromEntries([...document.querySelectorAll('.provider-test [data-test-result]')]"
+                       ".map(e => [e.dataset.testResult, e.dataset.ok]))")
+        shown = b.js(f"document.getElementById('provider-{provider}-edit').matches('[open], .is-open')")
+        check(callback == f"{base}/auth/oidc/{provider}/callback" and shown
+              and results == {"discovery": "true", "issuer": "true", "keys": "true", "client": "true"},
+              "Test the connection saves a new provider that works and opens its dialog with the redirect address and "
+              "the results (plan 68)", json.dumps([callback, shown, results]))
+        _both_themes_and_a_phone(b, "sso-test")
         b.goto(base + "/settings?section=sign-in")
         submitted(b, f"#provider-{provider} form button", TOAST_ANNOUNCED)
         for width in (WIDE, PHONE):
@@ -6135,6 +6485,9 @@ try:
     services_in_a_run(b)
     a_mailbox_starts_a_workflow(b)
     the_days_of_a_schedule_are_ticked(b)
+    a_schedule_is_built_by_clicking_a_cron(b)
+    jira_steps_in_the_editor(b)
+    akamai_s_address_before_its_path(b)
     steps_are_copied_and_pasted(b)
     versions_in_the_editor(b)
     tasks_and_backups(b)

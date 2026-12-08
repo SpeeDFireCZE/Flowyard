@@ -19,20 +19,53 @@ body.editor-page { margin: 0; min-height: 0; height: 100vh; height: 100dvh; over
 .store { position: absolute; top: 0; right: 0; bottom: 0; width: min(340px, 100%); overflow-y: auto; padding: 14px;
   background: var(--surface); border-left: 1px solid var(--line); box-shadow: var(--shadow-float); z-index: 5; }
 /* The head stays at the top of the panel while the list scrolls (the owner, 4. 12.: the × scrolled away). */
-.store-head { display: flex; align-items: center; justify-content: space-between; position: sticky; top: -14px; z-index: 1;
-  margin: -14px -14px 0; padding: 14px 14px 6px; background: var(--surface); }
+.store-head { display: flex; align-items: center; justify-content: space-between; position: sticky; top: -14px;
+  z-index: 1; margin: -14px -14px 0; padding: 14px 14px 6px; background: var(--surface); }
 .store-head h2 { margin: 0; font-size: 15px; }
 .store-search { width: 100%; margin: 10px 0 4px; }
 .store-hint { margin: 4px 0 10px; color: var(--text-muted); font-size: 12.5px; }
-.store-group h3 { margin: 14px 0 6px; font-size: 13px; font-weight: 600; color: var(--text-muted); }
-.store-step { display: flex; width: 100%; gap: 10px; align-items: center; padding: 8px; margin: 0 0 4px; text-align: left;
-  border: 1px solid transparent; border-radius: var(--radius-control); background: transparent; color: var(--text);
-  cursor: grab; font: inherit; }
+.store-group h3 { margin: 4px 0; font-size: 13px; font-weight: 600; color: var(--text-muted); }
+/* A section's heading folds it (plan 69): a full-width row, the arrow turning when open, the count at the end. */
+.store-toggle { display: flex; width: 100%; align-items: center; gap: 8px; min-height: 36px; padding: 6px 8px;
+  border: 0; border-radius: var(--radius-control); background: none; color: var(--text); font: inherit;
+  font-size: 13.5px; font-weight: 600; text-align: left; cursor: pointer; }
+.store-toggle:hover { background: var(--raised); }
+.store-arrow { display: inline-block; width: 1em; color: var(--text-muted); transition: transform 0.15s ease-out; }
+.store-toggle[aria-expanded="true"] .store-arrow { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .store-arrow { transition: none; } }
+.store-toggle-name { flex: 1; font-size: 14px; }
+.store-count { color: var(--text-muted); font-weight: 500; font-variant-numeric: tabular-nums; }
+.store-steps { padding: 2px 0 6px; }
+/* Plan 72 (the owner, 8. 12.: every section looked the same): each section's tile, Flowyard's own drawing in the
+   service's colour; "Services" a small caption before them; Flowyard's groups under bigger headings inside its
+   section. */
+.section-tile { display: inline-grid; place-items: center; flex: none; width: 26px; height: 26px; border-radius: 8px;
+  background: var(--raised); color: var(--text-muted); }
+.svc-flowyard { background: var(--primary); color: var(--on-primary); }
+.svc-jira { background: var(--svc-jira-bg); color: var(--svc-jira-fg); }
+.svc-akamai { background: var(--svc-akamai-bg); color: var(--svc-akamai-fg); }
+.svc-discord { background: var(--svc-discord-bg); color: var(--svc-discord-fg); }
+.svc-telegram { background: var(--svc-telegram-bg); color: var(--svc-telegram-fg); }
+.svc-email { background: var(--svc-email-bg); color: var(--svc-email-fg); }
+.svc-ai { background: var(--svc-ai-bg); color: var(--svc-ai-fg); }
+.svc-databases { background: var(--svc-databases-bg); color: var(--svc-databases-fg); }
+.svc-servers { background: var(--svc-servers-bg); color: var(--svc-servers-fg); }
+.svc-custom { background: var(--cat-logic-bg); color: var(--cat-logic-fg); }
+.store-caption { margin: 14px 8px 4px; color: var(--text-muted); font-size: 11.5px; font-weight: 700;
+  letter-spacing: 0.06em; text-transform: uppercase; }
+.store-part { margin: 10px 8px 6px; padding-top: 8px; border-top: 1px solid var(--line); color: var(--text);
+  font-size: 14px; font-weight: 700; }
+.store-part:first-child { margin-top: 2px; padding-top: 0; border-top: 0; }
+.store-step-trigger { margin-left: 6px; color: var(--warn); font-size: 12px; }
+.store-step { display: flex; width: 100%; gap: 10px; align-items: center; padding: 8px; margin: 0 0 4px;
+  text-align: left; border: 1px solid transparent; border-radius: var(--radius-control); background: transparent;
+  color: var(--text); cursor: grab; font: inherit; }
 .store-step:hover, .store-step:focus-visible { border-color: var(--line-strong); background: var(--raised); }
 .store-step-text { display: flex; flex-direction: column; min-width: 0; }
 .store-step-name { font-weight: 600; }
 .store-step-about { color: var(--text-muted); font-size: 12.5px; }
-.step-tile, .tile-trigger, .tile-action, .tile-logic, .tile-data { display: inline-grid; place-items: center; flex: none;
+.step-tile, .tile-trigger, .tile-action, .tile-logic, .tile-data { display: inline-grid; place-items: center;
+  flex: none;
   width: 30px; height: 30px; border-radius: 9px; font-size: 15px; }
 .tile-trigger, .step-trigger .step-tile { background: var(--cat-trigger-bg); color: var(--cat-trigger-fg); }
 .tile-action, .step-action .step-tile { background: var(--cat-action-bg); color: var(--cat-action-fg); }
@@ -219,6 +252,29 @@ body.editor-page { margin: 0; min-height: 0; height: 100vh; height: 100dvh; over
 .settings-choices legend { width: 100%; padding: 0; }
 .settings-row input, .settings-row select, .settings-row .expr-field { flex: 1; min-width: 0; }
 .settings-problem { margin: 4px 0 0; color: var(--danger); font-size: 12.5px; }
+/* A long list of choices (plan 73): chips of the chosen ones and a panel under them, raised as a dropdown, with a
+   search and the choices by groups; inline, so the window's scroll never cuts it. */
+.settings-picker { display: grid; gap: 6px; }
+.picker-field { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
+.picker-chips { display: flex; flex: 1; flex-wrap: wrap; gap: 6px; min-width: 0; margin: 0; padding: 0; list-style: none; }
+.picker-chip { display: inline-flex; align-items: center; gap: 2px; padding: 3px 4px 3px 10px; border: 1px solid var(--line);
+  border-radius: 999px; background: var(--raised); font-size: 12.5px; }
+.picker-chip-x { display: inline-grid; place-items: center; width: 24px; height: 24px; border: 0; border-radius: 50%;
+  background: none; color: var(--text-muted); font: inherit; font-size: 15px; cursor: pointer; }
+.picker-chip-x:hover, .picker-chip-x:focus-visible { background: var(--surface); color: var(--text); }
+.picker-none { color: var(--text-muted); font-size: 12.5px; padding: 4px 0; }
+.picker-panel { display: grid; gap: 8px; padding: 10px; border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control); background: var(--surface); box-shadow: var(--shadow-float); }
+.picker-search { width: 100%; }
+.picker-list { max-height: 300px; overflow-y: auto; overscroll-behavior: contain; padding-right: 4px; }
+.picker-group { margin: 0 0 8px; padding: 0; border: 0; min-width: 0; }
+.picker-group-name { padding: 0; font-weight: 700; }
+.picker-group-name .check-line { padding: 4px 0; }
+.picker-item { padding: 3px 0 3px 24px; }
+.picker-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+/* A field whose value goes after an address (plan 71: Akamai's API host before a call's path): the address above. */
+.settings-addressed { display: grid; gap: 4px; min-width: 0; }
+.settings-address-before { color: var(--text-muted); font-size: 12.5px; overflow-wrap: anywhere; }
 @media (max-width: 900px) {
   .settings-window { overflow: auto; }
   .settings-panes { flex: none; grid-template-columns: 1fr; }

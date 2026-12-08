@@ -385,6 +385,7 @@ def test_saved_message_reads_only_known_codes():
                                          "credential_saved_left_in_vault", "secret_store_created", "secret_store_saved",
                                          "secret_store_deleted", "credential_moved", "credential_moved_left_in_vault",
                                          "credential_place_saved", "credential_place_gone",  # the owner, 7. 12.
+                                         "sign_in_saved_local_on", "provider_deleted_local_on",  # plan 68
                                          "credential_shared", "credential_unshared",
                                          "project_member_removed", "project_left", "workflow_member_added",
                                          "workflow_member_role_changed", "workflow_member_removed",

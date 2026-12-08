@@ -105,15 +105,17 @@ DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 
 class ScheduleTrigger(NodeType):
-    """Starts the workflow on a schedule (design of runs, B3), in the instance's time zone."""
+    """Starts the workflow on a schedule (design of runs, B3), in the instance's time zone: every while, at a time on
+    chosen days, or by a cron (plan 63; flowyard/cron.py)."""
     type = "scheduleTrigger"
     label = N_("Schedule")
-    description = N_("Starts the workflow every while, or at a time on chosen days.")
+    description = N_("Starts the workflow every while, at a time on chosen days, or by a cron.")
     group = "trigger"
     inputs = ()
     params = [
-        {"name": "mode", "label": N_("When"), "kind": "choice", "choices": ["every", "at"],
-         "choice_labels": {"every": N_("Every while"), "at": N_("At a time")}, "default": "every"},
+        {"name": "mode", "label": N_("When"), "kind": "choice", "choices": ["every", "at", "cron"],
+         "choice_labels": {"every": N_("Every while"), "at": N_("At a time"), "cron": N_("By a cron")},
+         "default": "every"},
         {"name": "every", "label": N_("Every"), "kind": "number", "default": 15, "shown_when": {"mode": ["every"]},
          "hint": N_("1 to 1440 minutes, or 1 to 168 hours.")},
         {"name": "unit", "label": N_("Unit"), "kind": "choice", "choices": ["minutes", "hours"],
@@ -130,6 +132,10 @@ class ScheduleTrigger(NodeType):
          "choice_labels": {"mon": N_("Monday"), "tue": N_("Tuesday"), "wed": N_("Wednesday"), "thu": N_("Thursday"),
                            "fri": N_("Friday"), "sat": N_("Saturday"), "sun": N_("Sunday")},
          "default": "", "shown_when": {"mode": ["at"], "days": ["custom"]}},
+        # built by clicking in the step's window ("cron": the editor's CronField; plan 63)
+        {"name": "cron", "label": N_("Cron"), "kind": "text", "cron": True, "default": "0 8 * * *",
+         "shown_when": {"mode": ["cron"]},
+         "hint": N_("Minute, hour, day of the month, month, day of the week; in the time zone of the instance.")},
         # Run in UAT too: at the step, saved with the version (plan 28b; the owner, 30. 11.)
         {"name": "uat_too", "label": N_("Run in UAT too"), "kind": "switch", "default": False,
          "hint": N_("Production runs it always while it is on; UAT only with this.")},

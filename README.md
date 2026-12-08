@@ -193,7 +193,13 @@ instance then adds an owner in the project's Permissions.
   *Test connection* shows what the saved directory says about a name, without signing anybody in.
   A *provider* takes its issuer, client ID and secret, the allowed e-mail domains and required
   groups (who gets an account at the first sign-in) and mappings of its groups claim; its dialog
-  shows the callback address to give the provider, which needs `FLOWYARD_PUBLIC_URL`. At every
+  shows the callback address to give the provider, which needs `FLOWYARD_PUBLIC_URL`. *Test the
+  connection* checks the form's values (the discovery, the issuer, the signing keys, the client ID and
+  secret, and for a saved provider whether it accepts the callback address); when they work it saves
+  the provider (a new one turned off) and shows its callback address. With *Reach the provider
+  through an internal address* (a provider in the same network, http allowed), the issuer may be left
+  empty and the internal address given with its path (`http://keycloak:8080/realms/acme`): the issuer
+  is the one the provider names there, which must be its public address. At every
   sign-in the mapped groups and an admin role follow the source; an account from a source has no
   password here and its sign-in lasts at most `FLOWYARD_EXTERNAL_SESSION_HOURS`. *Users* can add an
   SSO account beforehand (e-mail and provider), which the person's first sign-in there links.
@@ -203,7 +209,8 @@ instance then adds an owner in the project's Permissions.
   a password signs in here only (its password never goes to the directory), anything else through
   LDAP. With a provider on, the name comes first: an account of a provider, or an address of a domain
   a provider allows, goes straight to that provider (with the address as a hint); everybody else
-  gets the password. The last way that is on cannot be turned off. With local sign-in off, an admin still signs in with a password at
+  gets the password. Local sign-in alone cannot be turned off, and turning off or deleting the last
+  other way that is on turns local sign-in back on. With local sign-in off, an admin still signs in with a password at
   `/login?local=1`, and `manage.py enable-local-login` turns it back on (when the provider is down).
 - **API** lists every key with its kind and rights, makes service keys (everything, or only the
   chosen read areas), sets the limit of keys of their own, and shows how to call the API. A key's
@@ -284,7 +291,9 @@ description (up to 2000 characters) and tags, and shows its flow; *Open editor*,
 flow, opens the editor over the whole page.
 
 In the **editor** a click on the empty canvas opens *Steps* at the right: a click on a step adds it
-where the canvas was clicked, and a step dragged from *Steps* lands where it is let go. Steps move by
+where the canvas was clicked, and a step dragged from *Steps* lands where it is let go. *Steps* opens folded:
+*Flowyard* holds Flowyard's own steps under Triggers, Actions, Logic and Data; under *Services* each service has
+its section, its triggers inside (plans 69, 72); the search opens what matches. Steps move by
 dragging and connect from the dot of an output to the dot of an input; *Delete* removes what is
 selected, and Ctrl+Z / Ctrl+Shift+Z undo and redo. The mouse wheel held down moves the canvas; the right
 button opens the editor's menu (a long press on a touch screen), where *Add a sticky note* sticks a note to a step's
@@ -372,8 +381,10 @@ sums older than two years go.
   edit the workflow (with *Copy* and *New token*, which stops the old one at once). They are kept
   encrypted, never in the workflow (its versions, an export or a copy). A call without the right one
   gets `401` and runs nothing; the switch takes effect with the version saved to that environment.
-- **Schedule**: every N minutes (1-1440) or hours (1-168), or at HH:MM every day, Monday to Friday,
-  at the weekend or on chosen days, in the instance's time zone (*Settings → Interface*, UTC by
+- **Schedule**: every N minutes (1-1440) or hours (1-168); at HH:MM every day, Monday to Friday,
+  at the weekend or on chosen days; or by a cron (minute, hour, day of the month, month, day of the week, such as
+  `* 7-18 * * 1-5`; built by clicking in the step's window, which says the rule in words and shows the next five
+  runs). All in the instance's time zone (*Settings → Interface*, UTC by
   default; Python's zone data come from the system, so a slim container without `tzdata` knows UTC
   only). It runs in production while production is on, in UAT only with the step's *Run in UAT too*. A
   server that was down runs a missed slot once and counts the next one from then; two servers never
@@ -382,8 +393,20 @@ sums older than two years go.
   (in the start step's window: none, a step On error of the same workflow, or another workflow with
   one), with the workflow, the run, its error and its step. Another workflow runs only while the one
   who chose it may still run it; a run of On error that fails runs no action.
+- **Jira: event** (plan 70): starts when something happens in Jira Cloud or Data Center (issues,
+  comments, links, worklogs, projects, versions, sprints, boards, users, Jira's settings), optionally
+  only for issues of a JQL. Jira calls `/webhook/<path>?token=<the step's token>` (UAT: `/webhook-uat/…`);
+  with a credential of a Jira administrator, Flowyard registers the webhook in Jira itself while the
+  environment is on and removes it when it goes off (within half a minute); without one, the step's
+  window shows the address and the events to tick in Jira. Jira Cloud signs its calls with a secret of
+  the registration's own; once a signed call came, an unsigned one is refused. A webhook Flowyard can no
+  longer remove (its credential gone) is said in the step's window: remove it in Jira, then *Forget*.
 
-**Steps.** *HTTP Request*, *IF* and *Set fields*; *Filter* (keeps the items that meet IF's
+**Steps.** *Jira* (plan 70: issues, comments, attachments and users of Jira Cloud or Data Center,
+the API chosen by the credential's kind; text written plainly, Cloud's rich text read back as
+`<field>_text`); *Akamai* (purge the cache, an activation's state, or any call of Akamai's API, signed with
+EdgeGrid: the path after the credential's address, common paths offered, Property Manager's IDs with their prefixes,
+the answer's headers when asked; plan 71); *HTTP Request*, *IF* and *Set fields*; *Filter* (keeps the items that meet IF's
 conditions); *Switch* (an item to the first of four cases equal to its value, else to *Other*);
 *Merge* (inputs A and B: A then B, by position, or by a field; optionally only when both give items);
 *Compare two inputs* (A and B paired by key fields or by their order, out by *Same*, *Different* - both, and the

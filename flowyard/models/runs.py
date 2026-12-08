@@ -293,3 +293,36 @@ class Approval(Base):
     comment: Mapped[str | None] = mapped_column(Text, default=None)
     wake_reason: Mapped[str | None] = mapped_column(String(12), default=None)  # answered | expired | remind
     snapshot: Mapped[bytes | None] = mapped_column(LargeBinary, default=None, deferred=True)
+
+
+class JiraWebhook(Base):
+    """A webhook Flowyard registered in Jira, or means to, for a Jira: event step of a workflow in an environment
+    (plan 70; runs/jira_hooks.py). Kept until Jira has removed it. `state`: registered; manual (set up by hand: no
+    credential, no public address, or Jira refused the rights); pending (Jira did not answer: tried again); removing
+    (its step changed or went and Jira did not take the removal yet). `fingerprint`: what was registered, hashed;
+    `signed`: Jira Cloud signs its calls (a call without the signature is refused); `problem`: Jira's last refusal,
+    as a message key and its values; `user_id`: who saved the version, whose rights read the credential. One row a
+    step and environment, claimed by the server that calls Jira for it until `claimed_until`; `signing_secret`: Jira
+    Cloud's signing secret of this registration, encrypted; `signature_seen`: a signed call came, so an unsigned one is
+    refused (review of plans 69-73). `state` may also be refused (Jira refused it as wrong: waits for the step to
+    change)."""
+    __tablename__ = "jira_webhooks"
+    __table_args__ = (UniqueConstraint("workflow_id", "node_id", "environment",
+                                       name="uq_jira_webhooks_workflow_id_node_id_environment"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workflow_id: Mapped[int | None] = mapped_column(ForeignKey("workflows.id", ondelete="SET NULL"), index=True,
+                                                    default=None)
+    node_id: Mapped[str] = mapped_column(String(MAX_NODE_ID))
+    environment: Mapped[str] = mapped_column(String(12))
+    credential_id: Mapped[int | None] = mapped_column(ForeignKey("credentials.id", ondelete="SET NULL"), default=None)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), default=None)
+    jira_id: Mapped[str | None] = mapped_column(String(64), default=None)
+    signed: Mapped[bool] = mapped_column(Boolean, default=False)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    state: Mapped[str] = mapped_column(String(12))
+    problem: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True), default=None)
+    claimed_until: Mapped[datetime | None] = mapped_column(UTCDateTime, default=None)
+    signing_secret: Mapped[str | None] = mapped_column(Text, default=None)
+    signature_seen: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)

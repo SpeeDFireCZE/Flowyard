@@ -6,7 +6,8 @@ httpx.Request (httpx.MockTransport).
 
 What a test may change: `claims` (more claims of the ID token), `userinfo` (what userinfo says),
 `token_changes` (claims to change; with "_forged" the token is signed by `forger`, a key of the same
-kid), `down` (no answer at all), `rotate()` (a new key, the old one gone from JWKS)."""
+kid), `down` (no answer at all), `rotate()` (a new key, the old one gone from JWKS), `registered` (the redirect
+addresses its page of sign-in accepts)."""
 from __future__ import annotations
 
 import base64
@@ -37,6 +38,7 @@ class FakeIdP:
         self.requests: list[str] = []  # "METHOD path" of every request
         self.codes: dict[str, dict[str, Any]] = {}
         self.token_bodies: list[dict[str, list[str]]] = []
+        self.registered: set[str] | None = None  # the redirect addresses it accepts; None: any (plan 68)
 
     # --- what the test does ------------------------------------------------------------------------
 
@@ -106,6 +108,11 @@ class FakeIdP:
             return httpx.Response(200, json=KeySet([self.key]).as_dict(private=False))
         if path == "/token" and request.method == "POST":
             return self._token(parse_qs(request.content.decode()), request.headers.get("authorization"))
+        if path == "/authorize" and request.method == "GET":  # its page of sign-in (the test of a connection)
+            redirect_uri = query(str(request.url)).get("redirect_uri", "")
+            if self.registered is not None and redirect_uri not in self.registered:
+                return httpx.Response(400, text="Invalid parameter: redirect_uri")
+            return httpx.Response(200, text="<html><body>Sign in</body></html>")
         if path == "/userinfo":
             if self.userinfo is None:
                 return httpx.Response(404)

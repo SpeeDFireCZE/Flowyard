@@ -33,7 +33,8 @@ UNKNOWN_STEPS = N_("This Flowyard does not know these steps: {types}")
 
 KEPT_KEYS = ("id", "name", "type", "type_version", "position", "params", "credentials", "settings", "package")
 NAMING_KINDS = ("workflow", "people")  # a field that names another workflow, or people of this instance
-NAMED_PLACES = {("webhookTrigger", "path"), ("formTrigger", "path"), ("emailTrigger", "move_to")}
+NAMED_PLACES = {("webhookTrigger", "path"), ("formTrigger", "path"), ("emailTrigger", "move_to"),
+                ("jiraTrigger", "path")}  # plan 70
 # only the known parts (review, M7; notes: plan 62)
 DEFINITION_KEYS = ("engine_version", "nodes", "edges", "settings", "packages", "notes")
 # A name that holds a secret: a field's, a header's, a query parameter's (review of plans 55-59, I2)

@@ -40,6 +40,9 @@ def plan(**params):
      datetime(2026, 11, 30, 7, 0, tzinfo=UTC)),
     ({"mode": "at", "at": "23:30", "days": "custom", "custom_days": "wed, fri"}, datetime(2026, 11, 26, 23, 0, tzinfo=UTC),
      datetime(2026, 11, 27, 22, 30, tzinfo=UTC)),
+    # a cron (plan 63): Friday 11 Dec 18:59 in Prague -> Monday 14 Dec 07:00
+    ({"mode": "cron", "cron": "* 7-18 * * 1-5"}, datetime(2026, 12, 11, 17, 59, tzinfo=UTC),
+     datetime(2026, 12, 14, 6, 0, tzinfo=UTC)),
 ])
 def test_the_next_slot(params, after, expected):
     assert scheduler.next_slot(params, after, PRAGUE) == expected
@@ -50,10 +53,23 @@ def test_the_next_slot(params, after, expected):
     ({"mode": "every", "every": 169, "unit": "hours"}, "every"), ({"mode": "at", "at": "25:00"}, "at"),
     ({"mode": "at", "at": "8"}, "at"), ({"mode": "at", "at": "08:00", "days": "custom", "custom_days": "mon, funday"},
                                        "custom_days"),
+    ({"mode": "cron", "cron": "60 * * * *"}, "cron"), ({"mode": "cron", "cron": "0 0 30 2 *"}, "cron"),
+    ({"mode": "cron", "cron": ""}, "cron"),
 ])
 def test_a_schedule_out_of_its_ranges_is_refused(params, field):
     errors, _warnings = definitions.check(plan(**params), full=True)
     assert [(problem.node_id, problem.field) for problem in errors] == [("p", field)]
+
+
+def test_a_cron_problem_names_its_part():
+    errors, _warnings = definitions.check(plan(mode="cron", cron="* 24 * * *"), full=True)
+    assert [(problem.field, problem.message, problem.values) for problem in errors] == [
+        ("cron", "{part_label}: {value} is not from {low} to {high}.", {"part_label": "Hour", "value": "24", "low": 0, "high": 23})]
+
+
+def test_a_cron_that_reads_is_no_problem():
+    errors, _warnings = definitions.check(plan(mode="cron", cron="* 7-18 * * 1-5"), full=True)
+    assert errors == []
 
 
 @pytest.fixture

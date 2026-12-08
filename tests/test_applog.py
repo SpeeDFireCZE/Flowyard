@@ -293,3 +293,16 @@ def test_one_secret_that_cannot_be_read_leaves_the_others(settings, database):
         found = applog.known_secrets(db, settings, box)
         assert "Directory-Pass-2" in found
         assert instance_settings.log_max_mb(db) == 10  # the session still works afterwards
+
+
+def test_the_access_log_never_says_a_query_string():  # review of plans 69-73, I4: a webhook's ?token=
+    """uvicorn's access lines go to the console (docker logs): an address's query, where a Jira webhook's token is,
+    is left out of them."""
+    import logging
+
+    applog.attach_server_logs()
+    record = logging.LogRecord("uvicorn.access", logging.INFO, __file__, 1, '%s - "%s %s HTTP/%s" %d', (
+        "10.0.0.1:5000", "POST", "/webhook/jira-acme?token=fy_wh_secret-of-the-step", "1.1", 202), None)
+    for one in logging.getLogger("uvicorn.access").filters:
+        one.filter(record)
+    assert record.getMessage() == '10.0.0.1:5000 - "POST /webhook/jira-acme HTTP/1.1" 202'

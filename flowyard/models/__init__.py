@@ -11,7 +11,8 @@ from .groups import MANUAL_MEMBERSHIP, MAX_GROUP_DESCRIPTION, MAX_GROUP_NAME, Gr
 from .oidc import OidcProvider
 from .projects import (MAX_PROJECT_DESCRIPTION, MAX_PROJECT_NAME, PERSONAL_COLOR, PROJECT_KINDS, PROJECT_ROLES,
                        Project, ProjectMember, ProjectVariable)
-from .runs import (FORM_SEND_ENVIRONMENTS, Approval, ChatPlace, FormLogin, FormSend, RUN_ENVIRONMENTS, RUN_STATUSES, STEP_STATUSES, Execution, ExecutionStep, MailState, RunFile, ScheduleState,
+from .runs import (FORM_SEND_ENVIRONMENTS, Approval, ChatPlace, FormLogin, FormSend, RUN_ENVIRONMENTS, RUN_STATUSES, STEP_STATUSES, Execution, ExecutionStep, JiraWebhook, MailState, RunFile,
+                   ScheduleState,
                    WebhookTest, WebhookToken)
 from .settings import Setting
 from .tasks import MaintenanceTask, NotificationState
@@ -30,6 +31,6 @@ __all__ = ["CustomStep", "CustomStepDraft", "MaintenanceTask", "NotificationStat
            "MAX_GROUP_DESCRIPTION", "MAX_GROUP_NAME", "MAX_PROJECT_DESCRIPTION", "MAX_PROJECT_NAME", "MAX_TAG_NAME",
            "MAX_WORKFLOW_DESCRIPTION", "MAX_WORKFLOW_NAME", "PERSONAL_COLOR", "PROJECT_KINDS", "PROJECT_ROLES",
            "ROLLUP_SPANS", "RUN_ENVIRONMENTS", "RUN_STATUSES", "STEP_STATUSES", "THEMES", "ApiKey", "ApiKeyProject", "Approval", "ChatPlace", "ApiKeyWorkflow", "ApiRequest", "AuditEvent", "Base", "Execution", "ExecutionStep", "Group",
-           "GroupMember", "InsightsRollup", "OidcProvider", "Project", "ProjectMember", "ProjectVariable", "MailState", "RunFile", "ScheduleState", "Setting", "Tag", "UTCDateTime", "User",
+           "GroupMember", "InsightsRollup", "OidcProvider", "Project", "ProjectMember", "ProjectVariable", "JiraWebhook", "MailState", "RunFile", "ScheduleState", "Setting", "Tag", "UTCDateTime", "User",
            "DirectoryGone", "UserPreference", "UserSession", "PinnedStep", "WebhookPath", "WebhookTest", "WebhookToken", "Workflow", "WorkflowDraft", "WorkflowMember", "WorkflowTag", "WorkflowVersion", "WorkflowVersionNote",
            "code_point_string", "utcnow"]

@@ -8,6 +8,7 @@ left empty in PATCH keeps the value it had. GET /api/v1/workflows/{id}/credentia
 editor the credentials the person may use for a step (by type)."""
 from __future__ import annotations
 
+import logging
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -15,7 +16,8 @@ from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from ... import i18n, projects, roles, workflows
-from ...credentials import access, service
+from ...credentials import access, runtime, service
+from ...engine import StepFailed
 from ...models import Credential, CredentialMember, Project, User
 from ...secrets import connections
 from ..credential_form import describe_kinds
@@ -23,6 +25,8 @@ from ..credentials import store_place
 from ...principals import Viewer
 from ..base import client_ip, get_db, require_principal, require_user
 from . import Body, listing
+
+log = logging.getLogger("flowyard.web")
 
 router = APIRouter(prefix="/api/v1")
 
@@ -164,14 +168,32 @@ def credential_form(workflow_id: int, types: str = Query("", max_length=200), us
 
 
 @router.get("/workflows/{workflow_id}/credentials")
-def usable_credentials(workflow_id: int, types: str = Query("", max_length=200), user: User = Depends(require_user),
-                       db: Session = Depends(get_db)) -> dict[str, Any]:
-    """For the editor's choice of a step's credential: what the person may use, of the types asked."""
+def usable_credentials(request: Request, workflow_id: int, types: str = Query("", max_length=200),
+                       user: User = Depends(require_user), db: Session = Depends(get_db)) -> dict[str, Any]:
+    """For the editor's choice of a step's credential: what the person may use, of the types asked; an Akamai one
+    with its API host, shown before a call's path (plan 71: an address, no secret)."""
     workflows.get_visible(db, user, workflow_id)
     wanted = {kind for kind in types.split(",") if kind}
     found = [one for one in service.list_visible(db, user)
              if access.may_use(db, user, one) and (not wanted or one.type in wanted)
              and one.workflow_id in (None, workflow_id)]  # one of another workflow is not offered (plan 24)
     names = {project_id: service.project_label(db, user, project_id) for project_id in {one.project_id for one in found}}
-    return {"choices": [{"id": one.id, "name": one.name, "type": one.type, "project": names[one.project_id]}
-                        for one in found]}
+    choices = []
+    for one in found:
+        choice = {"id": one.id, "name": one.name, "type": one.type, "project": names[one.project_id]}
+        if one.type == "akamai":
+            choice["host"] = _api_host(db, request.app.state.secret_box, user, one.id, workflow_id)
+        choices.append(choice)
+    return {"choices": choices}
+
+
+def _api_host(db: Session, box: Any, user: User, credential_id: int, workflow_id: int) -> str | None:
+    """An Akamai credential's API host as a run in UAT (the editor's) would read it; None when it cannot be read (gone,
+    a box or a vault that fails: the list still answers, review of plans 69-73)."""
+    try:
+        return str(runtime.values_for(db, box, user, "uat", credential_id, workflow_id).get("host") or "") or None
+    except StepFailed:
+        return None
+    except Exception:  # noqa: BLE001 - the host is a help, never a reason to offer no credential
+        log.warning("the host of Akamai credential %s could not be read", credential_id, exc_info=True)
+        return None

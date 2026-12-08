@@ -16,6 +16,7 @@ UAT_TOO = {"name": "uat_too", "label": N_("Run in UAT too"), "kind": "switch", "
 
 class TelegramTrigger(NodeType):
     type = "telegramTrigger"
+    section = "telegram"
     label = N_("Telegram message")
     description = N_("Starts the workflow for each message a Telegram bot gets.")
     group = "trigger"
@@ -39,6 +40,7 @@ class TelegramTrigger(NodeType):
 
 class DiscordTrigger(NodeType):
     type = "discordTrigger"
+    section = "discord"
     label = N_("Discord message")
     description = N_("Starts the workflow for each new message in a Discord channel.")
     group = "trigger"

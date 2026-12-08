@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Each kind of step's icon (the review of the GUI, 4. 12.: a step told apart at a glance, not by its group's character):
-// Flowyard's own drawings, 24 × 24 by a stroke (canvas/Icon.vue), as the canvas's other icons. A step without one of
-// its own gets its group's. tests/test_step_icons.py keeps a step of the server without one from slipping in.
+// Each kind of step's icon (the review of the GUI, 4. 12.: a step told apart at a glance, not by its group's
+// character): Flowyard's own drawings, 24 × 24 by a stroke (canvas/Icon.vue), as the canvas's other icons. A step
+// without one of its own gets its group's. tests/test_step_icons.py keeps a step of the server without one from
+// slipping in.
 import { PENCIL } from "./icons.js";
 
 const CIRCLE = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18z";
@@ -40,6 +41,10 @@ export const STEP_ICONS = {
   notify: "M6 16v-5a6 6 0 0 1 12 0v5l2 2H4zM10 20h4",
   ai: "M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4",
   akamai: "M4 15a8 8 0 0 1 14-7M7 19a8 8 0 0 0 13-6M12 9a3 3 0 1 1 0 6",
+  // Jira (plan 70): a ticket of a task, with its notch and its lines (Flowyard's own, not Atlassian's mark)
+  jira: "M4 6h16v4a2 2 0 0 0 0 4v4H4v-4a2 2 0 0 0 0-4zM9 10h6M9 14h4",
+  // Jira: event: the ticket with a spark of a start
+  jiraTrigger: "M4 6h12v4a2 2 0 0 0 0 4v4H4v-4a2 2 0 0 0 0-4zM20 4l-2 4h3l-3 5",
   // logic
   if: "M12 4l8 8-8 8-8-8z",
   switch: "M4 12h6M10 12l8-6M10 12h8M10 12l8 6",
@@ -80,6 +85,18 @@ export const STEP_ICONS = {
 
 const BY_GROUP = { trigger: STEP_ICONS.manualTrigger, action: "M7 17L17 7M9 7h8v8", logic: STEP_ICONS.if,
   data: STEP_ICONS.set };
+
+// Each section of the store (plan 72; the owner, 8. 12.: a service found by its picture too): Flowyard's own drawings,
+// never a brand's logo (the owner chose none); Flowyard's section its mark, as the pages draw it (_icons.html).
+const SECTION_ICONS = {
+  flowyard: "M3 8h18M3 16h18M7 8l10 8", jira: STEP_ICONS.jira, akamai: STEP_ICONS.akamai,
+  discord: STEP_ICONS.discordSend, telegram: STEP_ICONS.telegramSend, email: STEP_ICONS.sendEmail, ai: STEP_ICONS.ai,
+  databases: DATABASE, servers: STEP_ICONS.smb, custom: STEP_ICONS.custom,
+};
+
+export function sectionIcon(key) {
+  return SECTION_ICONS[key] || BY_GROUP.action;
+}
 
 export function iconOf(type, group) {
   return STEP_ICONS[type] || BY_GROUP[group] || BY_GROUP.action;

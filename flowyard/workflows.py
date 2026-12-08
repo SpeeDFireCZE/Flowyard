@@ -294,7 +294,7 @@ def _without_webhook_paths(definition: dict[str, Any]) -> dict[str, Any]:
     copied = copy.deepcopy(definition)
     for node in copied.get("nodes", []):
         # a Form start's path too (review of plan 29, 2): a copy's form is no other workflow's address
-        if isinstance(node, dict) and node.get("type") in ("webhookTrigger", "formTrigger") \
+        if isinstance(node, dict) and node.get("type") in ("webhookTrigger", "formTrigger", "jiraTrigger") \
                 and isinstance(node.get("params"), dict):
             node["params"]["path"] = ""
     return copied

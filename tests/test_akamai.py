@@ -88,6 +88,7 @@ class _Akamai(BaseHTTPRequestHandler):
     def _any(self):
         size = int(self.headers.get("Content-Length") or 0)
         _Akamai.seen.append({"method": self.command, "path": self.path, "auth": self.headers.get("Authorization"),
+                             "prefixes": self.headers.get("PAPI-Use-Prefixes"),
                              "body": self.rfile.read(size).decode() if size else ""})
         data = json.dumps(_Akamai.answer).encode()
         self.send_response(_Akamai.status)
@@ -231,3 +232,76 @@ def test_an_answer_that_is_a_file_goes_on_with_the_item(akamai, monkeypatch):
     monkeypatch.setattr(step.http, "send", lambda *_a, **_k: http.Answer(200, {}, None, ref))
     _outcome, record = run_step(akamai, {"action": "call", "path": "/reporting/v1/x"})
     assert record.outputs["main"][0]["binary"] == {"file": {"id": "f9", "name": "report.csv"}}
+
+
+# --- plan 71 (the owner, 8. 12.): the address before the path, PAPI's prefixes, the answer's headers ---------------
+
+def test_a_property_manager_call_asks_for_prefixed_ids_and_others_do_not(akamai):
+    _Akamai.status, _Akamai.answer = 200, {"ok": True}
+    run_step(akamai, {"action": "call", "method": "GET", "path": "/papi/v1/properties?contractId=ctr_1"})
+    run_step(akamai, {"action": "call", "method": "GET", "path": "/config-dns/v2/zones"})
+    assert [(one["path"], one["prefixes"]) for one in _Akamai.seen] == [
+        ("/papi/v1/properties?contractId=ctr_1", "true"), ("/config-dns/v2/zones", None)]  # Review Focus 2
+
+
+def test_the_answer_with_its_headers_when_asked(akamai):
+    _Akamai.status, _Akamai.answer = 200, {"ok": True}
+    _outcome, plain = run_step(akamai, {"action": "call", "method": "GET", "path": "/papi/v1/groups"})
+    _outcome, whole = run_step(akamai, {"action": "call", "method": "GET", "path": "/papi/v1/groups",
+                                        "answer": "with_headers"})
+    assert set(plain.outputs["main"][0]["json"]["akamai"]) == {"status", "body"}
+    headers = whole.outputs["main"][0]["json"]["akamai"]["headers"]
+    assert headers["content-type"] == "application/json" and "set-cookie" not in headers
+
+
+def test_a_path_typed_with_the_credential_s_address_is_taken_as_its_path(akamai):  # Review Focus 1
+    from flowyard.nodes.services import akamai as step
+
+    _Akamai.status, _Akamai.answer = 200, {"ok": True}
+    outcome, _record = run_step(akamai, {"action": "call", "method": "GET",
+                                         "path": f"http://{akamai}/papi/v1/groups?contractId=ctr_1"})
+    assert outcome.status == "success" and _Akamai.seen[-1]["path"] == "/papi/v1/groups?contractId=ctr_1"
+    outcome, record = run_step(akamai, {"action": "call", "method": "GET",
+                                        "path": "https://akab-other.luna.akamaiapis.net/papi/v1/groups"})
+    assert outcome.status == "error" and record.error["message"] == step.OTHER_HOST
+    assert len(_Akamai.seen) == 1  # nothing went to another host
+
+
+def test_the_path_offers_common_paths_and_takes_its_address_from_the_credential():
+    from flowyard import nodes
+
+    path = next(param for param in next(one for one in nodes.describe() if one["type"] == "akamai")["params"]
+                if param["name"] == "path")
+    assert "/papi/v1/groups" in path["suggestions"] and "/ccu/v3/invalidate/url/production" in path["suggestions"]
+    assert path["address_of"] == "edgegrid"
+
+
+def test_the_credentials_offered_for_akamai_name_their_host(client):
+    from tests._world import API, sign_in
+
+    people, ids = build(client.app.state.database)
+    with client.app.state.database.session() as db:
+        service.create(db, people["mia"], client.app.state.secret_box, project_id=ids["finance"], name="Akamai",
+                       type="akamai", production=VALUES, uat_uses_production=True)
+    sign_in(client, people["mia"])
+    found = client.get(f"/api/v1/workflows/{ids['Invoices']}/credentials?types=akamai", headers=API).json()["choices"]
+    assert [(one["name"], one.get("host")) for one in found] == [("Akamai", HOST)]
+
+
+def test_a_credential_whose_values_cannot_be_read_is_still_offered(client, monkeypatch):  # review of plans 69-73, m11
+    """A broken box or an unreachable vault: the list of credentials answers, the host is just not said."""
+    from flowyard.credentials import runtime
+    from tests._world import API, sign_in
+
+    people, ids = build(client.app.state.database)
+    with client.app.state.database.session() as db:
+        service.create(db, people["mia"], client.app.state.secret_box, project_id=ids["finance"], name="Akamai",
+                       type="akamai", production=VALUES, uat_uses_production=True)
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("the vault does not answer")
+
+    monkeypatch.setattr(runtime, "values_for", broken)
+    sign_in(client, people["mia"])
+    answer = client.get(f"/api/v1/workflows/{ids['Invoices']}/credentials?types=akamai", headers=API)
+    assert answer.status_code == 200 and [(one["name"], one["host"]) for one in answer.json()["choices"]] == [("Akamai", None)]

@@ -109,6 +109,9 @@ SAVED_MESSAGES: dict[str, str] = {
     "secret_store_deleted": N_("Connection deleted."),
     "provider_saved": N_("Provider saved."),
     "provider_deleted": N_("Provider deleted."),
+    # a change that left no way of signing in on turned local sign-in on (the owner, 8. 12.)
+    "sign_in_saved_local_on": N_("Saved. Local sign-in is on again: no other way of signing in was left."),
+    "provider_deleted_local_on": N_("Provider deleted. Local sign-in is on again: no other way of signing in was left."),
     "trash_retention_saved": N_("Days in the trash saved."),
     "update_checked": N_("Checked."),
     "update_repository_saved": N_("Repository saved."),

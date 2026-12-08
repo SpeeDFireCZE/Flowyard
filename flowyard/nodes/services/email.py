@@ -83,6 +83,7 @@ def deliver(ctx: StepContext, values: Any, message: EmailMessage, recipients: li
 
 class SendEmail(NodeType):
     type = "sendEmail"
+    section = "email"
     label = N_("Send email")
     description = N_("Sends an email for each item over SMTP.")
     group = "action"

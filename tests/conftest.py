@@ -176,7 +176,8 @@ DATABASE_MODULES = frozenset({
     "test_insights", "test_insights_rollups", "test_text_keys", "test_overview_pages", "test_run_queue",
     "test_run_records", "test_scheduler", "test_trash", "test_vanished_rows", "test_saving", "test_custom_step_drafts",
     "test_webhooks", "test_login_throttle", "test_sql_steps", "test_api_log", "test_look_choices",
-    "test_workflow_drafts"})  # look_choices, drafts: audit targets as text, the savepoint (7. 12.)
+    "test_workflow_drafts",  # look_choices, drafts: audit targets as text, the savepoint (7. 12.)
+    "test_jira_hooks"})  # rows of webhooks kept until Jira removed them, JSON problems (plan 70)
 
 
 def pytest_collection_modifyitems(config, items):

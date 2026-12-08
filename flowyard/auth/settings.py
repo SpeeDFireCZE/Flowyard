@@ -228,11 +228,23 @@ def _change_details(before: dict[str, Any], after: dict[str, Any], changed: list
 NO_WAY_LEFT = N_("Keep one way of signing in on: turn another on first.")
 
 
-def _another_way_on(db: Session, *, local: bool = True, ldap: bool = True, provider_id: int | None = None) -> bool:
-    """Whether a way of signing in stays on besides the one being turned off (review of plan 05, M4):
-    local passwords (local), LDAP (ldap), an enabled provider other than provider_id."""
-    return (local and instance_settings.local_sign_in_enabled(db)) or (ldap and load_ldap(db).enabled) or any(
-        provider.enabled and provider.id != provider_id for provider in providers(db))
+def _another_way_on(db: Session, *, local: bool = True) -> bool:
+    """Whether a way of signing in is on (review of plan 05, M4): local passwords (unless `local` is False: the one
+    being turned off), LDAP, a provider."""
+    return (local and instance_settings.local_sign_in_enabled(db)) or load_ldap(db).enabled or any(
+        provider.enabled for provider in providers(db))
+
+
+def _keep_a_way(db: Session, actor: Actor, *, ip: str | None, cause: str) -> None:
+    """A change that left no way of signing in on turns local sign-in on with it (the owner, 8. 12., variant A: when
+    local sign-in would be the only way that works); audited as Flowyard's, with what caused it ("ldap",
+    "provider:<id>")."""
+    if _another_way_on(db):
+        return
+    instance_settings.set(db, LOCAL_SIGN_IN_KEY, _encode(True))
+    _record(db, "auth.settings_changed", actor, target_type="settings", target_id=LOCAL_SIGN_IN_KEY, ip=ip,
+            details={**_change_details({"local_enabled": False}, {"local_enabled": True}, ["local_enabled"]),
+                     "automatic": True, "because": cause})
 
 
 def set_local_enabled(db: Session, actor: Actor, enabled: bool, *, ip: str | None) -> bool:
@@ -272,8 +284,6 @@ def save_ldap(db: Session, actor: Actor, changes: dict[str, Any], *, box: Secret
     elif not password and not forget and before.bind_password_set and \
             any(values[field] != getattr(before, field) for field in LDAP_TARGET):
         found.append(FieldProblem("bind_password", PASSWORD_AGAIN))
-    if before.enabled and not values["enabled"] and not _another_way_on(db, ldap=False):
-        found.append(FieldProblem("enabled", NO_WAY_LEFT))
     problems = in_order(found, (*LDAP_FIELDS, "bind_password"))
     if problems:
         raise Invalid(problems)
@@ -287,9 +297,12 @@ def save_ldap(db: Session, actor: Actor, changes: dict[str, Any], *, box: Secret
         changed.append("bind_password")
     if not changed:
         return before
-    ended = _end_sessions(db, ldap=True) if before.enabled and not values["enabled"] else 0
+    turned_off = before.enabled and not values["enabled"]
+    ended = _end_sessions(db, ldap=True) if turned_off else 0
     _record(db, "auth.settings_changed", actor, target_type="settings", target_id="ldap", ip=ip,
             details={**_change_details(dataclasses.asdict(before), values, changed), "sessions_ended": ended})
+    if turned_off:
+        _keep_a_way(db, actor, ip=ip, cause="ldap")
     return load_ldap(db)
 
 
@@ -314,13 +327,10 @@ def _write(db: Session, provider: OidcProvider | None, values: dict[str, Any], c
     return provider
 
 
-def save_provider(db: Session, actor: Actor, provider_id: int | None, changes: dict[str, Any], *, box: SecretBox,
-                  public_origin: str | None, ip: str | None) -> OidcProvider:
-    """Create a provider (provider_id None) or change one: the fields of PROVIDER_FIELDS and
-    client_secret (empty: keep the stored one). A provider is turned on only with a public address
-    (public_origin, FLOWYARD_PUBLIC_URL), to which it sends people back. Turning one off ends the
-    sessions of its accounts (S16)."""
-    require_admin(actor)
+def _checked_provider(db: Session, provider_id: int | None, changes: dict[str, Any], *, public_origin: str | None
+                      ) -> tuple[OidcProvider | None, dict[str, Any], dict[str, Any], str]:
+    """(the provider or None, its values before, the cleaned values after `changes`, the secret typed); Invalid with
+    the problems of the fields. With only an internal address, the issuer is found here (plan 68)."""
     check_fields(changes, (*PROVIDER_FIELDS, "client_secret"))
     provider = None if provider_id is None else get_provider(db, provider_id)
     before = _provider_values(provider)
@@ -328,12 +338,33 @@ def save_provider(db: Session, actor: Actor, provider_id: int | None, changes: d
     secret = secret_of(changes, "client_secret")
     found = provider_problems(db, provider, values, changes, public_origin=public_origin)
     found.append(client_secret_problem(provider, before, values, secret))
-    if provider is not None and before["enabled"] and not values["enabled"] and \
-            not _another_way_on(db, provider_id=provider.id):
-        found.append(FieldProblem("enabled", NO_WAY_LEFT))
     problems = in_order(found, (*PROVIDER_FIELDS[:2], "internal_url", "client_id", "client_secret", *PROVIDER_FIELDS[3:-1]))
     if problems:
         raise Invalid(problems)
+    return provider, before, values, secret
+
+
+def provider_for_test(db: Session, actor: Actor, provider_id: int | None, changes: dict[str, Any], *, box: SecretBox,
+                      public_origin: str | None) -> tuple[OidcProvider, str | None]:
+    """What Test the connection tries (plan 68): the form's cleaned values (with an issuer found) as a provider that
+    is not stored, and the secret to send: the one typed, else the stored one, which comes only past the checks of a
+    save (never to a new issuer or internal address). Invalid as save_provider; nothing is written."""
+    require_admin(actor)
+    provider, _before, values, secret = _checked_provider(db, provider_id, changes, public_origin=public_origin)
+    tried = OidcProvider(**{**values, "internal_url": values["internal_url"] or None})
+    if not secret and provider is not None:
+        return tried, provider_secret(provider, box)
+    return tried, secret or None
+
+
+def save_provider(db: Session, actor: Actor, provider_id: int | None, changes: dict[str, Any], *, box: SecretBox,
+                  public_origin: str | None, ip: str | None) -> OidcProvider:
+    """Create a provider (provider_id None) or change one: the fields of PROVIDER_FIELDS and
+    client_secret (empty: keep the stored one). A provider is turned on only with a public address
+    (public_origin, FLOWYARD_PUBLIC_URL), to which it sends people back. Turning one off ends the
+    sessions of its accounts (S16)."""
+    require_admin(actor)
+    provider, before, values, secret = _checked_provider(db, provider_id, changes, public_origin=public_origin)
     changed = [field for field in PROVIDER_FIELDS if provider is None or values[field] != before[field]]
     if provider is not None and not changed and not secret:
         return provider
@@ -348,6 +379,8 @@ def save_provider(db: Session, actor: Actor, provider_id: int | None, changes: d
     else:
         _record(db, "oidc.provider_updated", actor, target_type="oidc_provider", target_id=saved.id, ip=ip,
                 details={**_change_details(before, values, changed), "sessions_ended": ended})
+        if turned_off:
+            _keep_a_way(db, actor, ip=ip, cause=f"provider:{saved.id}")
     return saved
 
 
@@ -357,8 +390,7 @@ def delete_provider(db: Session, actor: Actor, provider_id: int, *, ip: str | No
     issuer later finds them again by "<issuer>|<subject>"."""
     require_admin(actor)
     provider = get_provider(db, provider_id)
-    if provider.enabled and not _another_way_on(db, provider_id=provider.id):
-        raise Invalid([FieldProblem("enabled", NO_WAY_LEFT)])
+    was_on = provider.enabled
     ended = _end_sessions(db, provider_id=provider.id)
     details = {"name": provider.name, "issuer": provider.issuer, "sessions_ended": ended}
     if not db.execute(delete(OidcProvider).where(OidcProvider.id == provider.id)).rowcount:
@@ -368,3 +400,5 @@ def delete_provider(db: Session, actor: Actor, provider_id: int, *, ip: str | No
     events.forget(db, f"signin:oidc:{provider.id}")  # a new provider with this id starts from nothing (review I6)
     _record(db, "oidc.provider_deleted", actor, target_type="oidc_provider", target_id=provider_id, ip=ip,
             details=details)
+    if was_on:
+        _keep_a_way(db, actor, ip=ip, cause=f"provider:{provider_id}")

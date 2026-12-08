@@ -5,7 +5,7 @@ import { language } from "../texts.js";
 // the date and time it started (the owner asked for it, not its number), how it ended
 // (a mark and a word), how it started (by whom, when by hand), where and how long it took.
 const STARTS = { manualTrigger: "By hand", webhookTrigger: "Webhook", scheduleTrigger: "Schedule", errorTrigger: "On error",
-  emailTrigger: "Email received", formTrigger: "Form start" };
+  emailTrigger: "Email received", formTrigger: "Form start", jiraTrigger: "Jira: event" };
 const ENDS = { queued: "Waits", running: "Running", success: "Done", error: "Failed", canceled: "Stopped",
   waiting: "Waits for an answer" };
 

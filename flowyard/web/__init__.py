@@ -46,7 +46,7 @@ from ..config import Settings
 from ..custom_steps import registry as custom_registry
 from ..db import Database, describe_database_error
 from ..files import DiskFileStore
-from ..runs import chats, mailboxes, scheduler, workers
+from ..runs import chats, jira_hooks, mailboxes, scheduler, workers
 from ..login_throttle import LoginThrottle
 from ..models import User, utcnow
 from ..secret_box import SecretBox
@@ -535,6 +535,7 @@ def create_app(settings: Settings, *, database: Database | None = None) -> FastA
     box = SecretBox([settings.encryption_key])
     mail = mailboxes.MailPoller(database, files, box, wake=runners.wake)  # plan 23
     talks = chats.ChatPoller(database, files, box, wake=runners.wake)  # plan 36
+    hooks = jira_hooks.JiraHooks(database, box, settings.public_origin)  # Jira's webhooks (plan 70)
     # Settings → Tasks (plans 30, 31): Backup, the upkeep of runs (B9), the trash, the API log, the log's rotation
     maintenance = tasks.TaskRunner(database, settings, Tools(files, box))
     shipper = logship.Shipper(database, settings, box)  # Settings → Log: the log sent on (plan 42)
@@ -553,14 +554,14 @@ def create_app(settings: Settings, *, database: Database | None = None) -> FastA
         runners.start()
         if settings.workers:  # no workers: nothing would run what it queues (the tests' default)
             schedules.start()
-            mail.start()
-            talks.start()
+            for poller in (mail, talks, hooks):  # the mailboxes, the chats, Jira's webhooks
+                poller.start()
         yield
         notification_events.stop()  # what waits is sent before the stop (review M15)
         maintenance.stop()
         watcher.stop()
-        mail.stop()
-        talks.stop()
+        for poller in (mail, talks, hooks):
+            poller.stop()
         schedules.stop()
         runners.stop(grace=30)  # what does not finish by then ends as interrupted
         shipper.stop()

@@ -97,8 +97,10 @@ def _run_choices(workflow: Workflow) -> dict[str, Any]:
 
     uat, production = starts(workflow.uat_version), starts(workflow.production_version)
     # a Form start as a Webhook (review of plan 29, 9): its test address is listened for, its address starts it
-    by_address_types = ("webhookTrigger", "formTrigger")
-    listen = uat[0]["id"] if len(uat) == 1 and uat[0]["type"] in by_address_types else None
+    by_address_types = ("webhookTrigger", "formTrigger", "jiraTrigger")
+    # the editor listens on a Webhook's or a Form's test address, never on Jira's: its UAT runs its sample (review of
+    # plans 69-73)
+    listen = uat[0]["id"] if len(uat) == 1 and uat[0]["type"] in ("webhookTrigger", "formTrigger") else None
     by_hand = any(node["type"] in runs_service.HAND_STARTS for node in production)  # never a made-up item there
     by_address = not by_hand and any(node["type"] in by_address_types for node in production)
     return {"uat": bool(uat) and listen is None, "listen": listen, "production": by_hand, "by_address": by_address}

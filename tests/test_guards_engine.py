@@ -16,6 +16,7 @@ WITHOUT_WEB = ("engine", "nodes", "files", "net")
 # call fixed addresses an admin set, not what a workflow names:
 HTTPX_ELSEWHERE = {
     "auth/oidc.py": "the OpenID Connect provider an admin configured (https or loopback only)",
+    "auth/oidc_check.py": "the test of a connection to that provider, through oidc.py's client and routes (plan 68)",
     "updates.py": "GitHub's list of releases, a fixed address",
 }
 HTTPX_IMPORT = re.compile(r"^\s*(import\s+httpx|from\s+httpx\b)", re.MULTILINE)

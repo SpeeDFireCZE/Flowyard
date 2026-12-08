@@ -691,6 +691,15 @@ html:not([data-js]) .toast-success, html:not([data-js]) .toast-info {
 .sign-in-test { padding-top: 14px; border-top: 1px solid var(--line); }
 .test-report { margin-top: 12px; padding: 12px 14px; border-radius: var(--radius-card); background: var(--bg); }
 .test-groups { margin: 6px 0 0; padding-left: 18px; }
+/* Test the connection of a provider (plan 68): a line a check, its mark coloured by the result. */
+.provider-test { margin: 0 0 14px; }
+.provider-foot .btn.primary { order: 1; }  /* first in the form (Enter saves), last on the screen */
+.provider-test h3 { margin: 0 0 6px; font-size: 15px; }
+.test-results { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.test-results li { display: flex; gap: 8px; align-items: baseline; overflow-wrap: anywhere; }
+.test-mark { flex: none; width: 1.2em; font-weight: 700; color: var(--text-muted); }
+.test-results [data-ok="true"] .test-mark { color: var(--ok); }
+.test-results [data-ok="false"] .test-mark { color: var(--danger); }
 .provider-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px;
   padding: 12px 0; border-top: 1px solid var(--line); }
 .provider-text { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }
