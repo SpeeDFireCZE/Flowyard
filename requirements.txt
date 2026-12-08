@@ -12,7 +12,7 @@ fastapi==0.165.1            # web framework (routes, request parsing)
 starlette==1.10.0           # the toolkit under FastAPI (middleware, sessions of requests)
 uvicorn==0.55.0             # the server that runs the application
 httpx==0.29.0               # outgoing HTTP: the steps, sign-in through OpenID Connect, Settings → Updates
-sqlalchemy==2.1.9           # database access for SQLite and PostgreSQL
+sqlalchemy==2.1.10           # database access for SQLite and PostgreSQL
 alembic==1.20.1             # database migrations
 psycopg[binary]==3.3.9      # PostgreSQL driver
 jinja2==3.1.6               # HTML templates
