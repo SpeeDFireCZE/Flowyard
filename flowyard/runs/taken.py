@@ -16,6 +16,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .. import step_versions
 from ..engine import loops, walk
 from ..models import Execution, ExecutionStep, RunFile, Workflow
 
@@ -59,8 +60,9 @@ def taken(db: Session, workflow: Workflow, definition: dict[str, Any], start: st
     run = db.get(Execution, run_id) if isinstance(run_id, int) and 0 < run_id < 2**63 else None
     if run is None or run.workflow_id != workflow.id or run.environment != "uat" or not run.definition:
         return {}
-    old_nodes = {node["id"]: node for node in run.definition.get("nodes", [])}
-    old_into, new_into = _into(run.definition), _into(definition)
+    before_now = step_versions.upgrade(run.definition)  # a run of before the update, its steps as they are now (66)
+    old_nodes = {node["id"]: node for node in before_now.get("nodes", [])}
+    old_into, new_into = _into(before_now), _into(step_versions.upgrade(definition))
     records = {step.node_id: step for step in db.scalars(select(ExecutionStep).where(
         ExecutionStep.execution_id == run.id, ExecutionStep.status.in_(("success", "skipped"))))}
     kept = set(db.scalars(select(RunFile.id).where(RunFile.execution_id == run.id)))

@@ -13,7 +13,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import roles, workflows
+from . import roles, step_versions, workflows
 from .db import savepoint
 from .i18n_keys import N_
 from .models import User, WorkflowDraft, utcnow
@@ -42,6 +42,7 @@ def get(db: Session, actor: User, workflow_id: int) -> WorkflowDraft | None:
 def put(db: Session, actor: User, workflow_id: int, *, base_version: int, definition: Any) -> WorkflowDraft:
     """The actor's draft, made or replaced: Forbidden unless they may save the workflow; Invalid for no workflow's
     content or one over a file's limit. Not checked as a save is: a draft may be unfinished."""
+    definition = step_versions.upgrade(definition)  # a draft kept from before the update (plan 66)
     workflow = workflows.get_visible(db, actor, workflow_id)
     roles.require_workflow(db, actor, workflow, "editor")
     if not isinstance(definition, dict) or not isinstance(definition.get("nodes", []), list):

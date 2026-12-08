@@ -23,7 +23,7 @@ from sqlalchemy import update as update_rows
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import audit, definitions, roles, workflows
+from . import audit, definitions, roles, step_versions, workflows
 from .i18n_keys import N_
 from .db import savepoint
 from .models import User, WebhookPath, Workflow, WorkflowDraft, WorkflowVersion, WorkflowVersionNote, utcnow
@@ -197,6 +197,7 @@ def save(db: Session, actor: User, workflow_id: int, *, target: Literal["uat", "
     The saver's draft of the workflow ends with it (workflow_drafts)."""
     if target not in TARGETS:
         raise ValueError(f"unknown environment {target!r}")
+    definition = step_versions.upgrade(definition)  # steps of an older version kept as they are now (plan 66)
     workflow = workflows.get_visible(db, actor, workflow_id)
     roles.require_workflow(db, actor, workflow, "editor")
     errors, warnings = definitions.check(definition, full=target == "production")

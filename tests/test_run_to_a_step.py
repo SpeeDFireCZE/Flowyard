@@ -308,3 +308,19 @@ def test_a_package_s_call_and_what_follows_are_never_taken(world):
     after["nodes"][4]["params"] = fields(("twice", "3"))
     _first, _second, (status, steps) = first_then(client, people, ids, before, "after", after, "after")
     assert status == "success" and steps["m"][0] and not steps["c"][0] and not steps["after"][0]
+
+
+def test_a_run_of_before_the_update_is_taken_as_its_steps_are_now(world):  # review of plans 64-67, minor 13
+    """The last run's copy holds a Sort of version 1; the editor's is version 2 of the same: taken, not run again."""
+    client, people, ids = world
+    sort = node("s", "sort", "Sort", {"field1": "x"}, 400)
+    flow = definition([node("m", "manualTrigger", "Start"), node("a", "set", "One", fields(("x", "1")), 200), sort,
+                       node("b", "set", "Two", fields(("y", "2")), 600)], [edge("m", "a"), edge("a", "s"), edge("s", "b")])
+    first = start(client, people["mia"], ids["Invoices"], flow, stop_at="s")
+    run_now(client, first)
+    with client.app.state.database.session() as db:  # a copy of before the update: version 1, as 1.1.0 kept it
+        db.get(Execution, first).definition = copy.deepcopy(flow)
+        db.commit()
+    second = start(client, people["mia"], ids["Invoices"], flow, stop_at="b", reuse_run=first)
+    _status, steps = run_now(client, second)
+    assert (steps["a"][0], steps["s"][0], steps["b"][0]) == (True, True, False)

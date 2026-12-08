@@ -15,7 +15,7 @@ export function toField(param, value) {
   if (param.kind === "number" || param.kind === "workflow") return value === null || value === undefined ? "" : String(value);
   if (param.kind === "json") return value === null || value === undefined ? "" : JSON.stringify(value, null, 2);
   if (param.kind === "switch") return Boolean(value);
-  if (param.kind === "pairs" || param.kind === "conditions") return Array.isArray(value) ? value : [];
+  if (param.kind === "pairs" || param.kind === "conditions" || param.kind === "rows") return Array.isArray(value) ? value : [];
   if (param.kind === "choices") {
     return inChoiceOrder(param, String(value ?? "").split(",").map((one) => one.trim().toLowerCase()));
   }
@@ -102,4 +102,13 @@ export function setRow(rows, index, key, value) {
 
 export function removeRow(rows, index) {
   return rows.filter((_row, at) => at !== index);
+}
+
+// The step's "Fill in for" menus (plan 64) shown at the field `name`: those whose first field, in the step's order, it is.
+export function fillInsAt(type, name) {
+  const order = (type.params || []).map((param) => param.name);
+  return (type.fill_ins || []).filter((fill) => {
+    const first = Object.keys(fill.values).sort((one, other) => order.indexOf(one) - order.indexOf(other))[0];
+    return first === name;
+  });
 }

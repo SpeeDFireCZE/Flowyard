@@ -325,6 +325,13 @@ EDITOR_TEXTS = (
     N_("Run an operation once, now, with your own credential, and see what each block sent and got; nothing is kept. When it works, install it: the step then is in the list of steps of every workflow."),
     N_("Trigger#a step in the store"),  # a service's trigger in its section of the store (plan 69)
     N_("Services#a caption of the store"),  # before the services' sections of the store (plan 72)
+    N_("And {count} more: type to narrow them."), N_("Now: {sample}"),  # offered values, a pattern's sample (64)
+    N_("Fill in for"),  # a step's buttons that fill several fields (plan 64)
+    N_("Output {id}"), N_("At most {count} rows."), N_("Move row {number} up"), N_("Move row {number} down"),
+    N_("Remove row {number}"),  # rows (plan 66; a row said by its number: review of plans 64-67)
+    # a field's choices loaded from the service (plan 67)
+    N_("Load from the service"), N_("Loading…"), N_("Loaded: {count}"), N_("The service gave no choice."),
+    N_("Choose the step's credential first."), N_("Choose {field} first."),
     # a long list of choices picked from a panel (plan 73)
     N_("Choose…"), N_("Remove {name}"), N_("Nothing chosen."), N_("Search"), N_("All of {group}"),
     N_("Chosen: {count}"), N_("Done"), N_("Nothing found."),

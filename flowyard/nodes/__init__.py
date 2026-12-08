@@ -23,7 +23,7 @@ BUILT_IN = frozenset(REGISTRY)  # the steps Flowyard has itself; custom steps jo
 def _param(param: dict[str, Any]) -> dict[str, Any]:
     """A parameter for the editor: texts translated; choices as [{"value", "label"}]."""
     shown = {key: value for key, value in param.items()
-             if key not in ("choice_labels", "label_values", "choice_groups")}
+             if key not in ("choice_labels", "label_values", "choice_groups", "suggestion_labels")}
     shown.update(label=i18n.translate_with(param["label"], None, **param.get("label_values", {})),
                  required=bool(param.get("required")))
     if "hint" in param:
@@ -32,6 +32,12 @@ def _param(param: dict[str, Any]) -> dict[str, Any]:
         labels = param.get("choice_labels", {})
         shown["choices"] = [{"value": value, "label": i18n.translate(labels[value]) if value in labels else value}
                             for value in param["choices"]]
+    if "suggestions" in param:  # values offered to pick, anything else typed too (plan 64)
+        named = param.get("suggestion_labels", {})
+        shown["suggestions"] = [{"value": value, "label": i18n.translate(named[value]) if value in named
+                                 else str(value)} for value in param["suggestions"]]
+    if "columns" in param:  # a rows param's columns (plan 66), each as a param is given
+        shown["columns"] = [_param({"default": "", **column}) for column in param["columns"]]
     if "choice_groups" in param:  # the choices by groups, for the editor's picker (plan 73)
         shown["choice_groups"] = [{"label": i18n.translate(label), "values": list(values)}
                                   for label, values in param["choice_groups"]]
@@ -52,6 +58,9 @@ def describe_one(step: Any) -> dict[str, Any]:
     return {"type": step.type, "label": i18n.translate(step.label), "description": i18n.translate(step.description),
             "group": step.group, "section": section, "section_label": i18n.translate(sections.LABELS[section]),
             "section_order": sections.ORDER[section],  # the store's sections (plan 69)
+            "type_version": step.type_version,  # a new step is made in it (plan 66)
+            # several fields filled at once by a menu of the window (plan 64: the Webhook's signature)
+            "fill_ins": [{"label": fill["label"], "values": dict(fill["values"])} for fill in step.fill_ins],
             "inputs": list(step.inputs), "outputs": list(step.outputs),
             "counted_outputs": step.counted_outputs,  # how many numbered outputs it uses (plan 53: Switch)
             "input_labels": {name: i18n.translate(label) for name, label in step.input_labels.items()},

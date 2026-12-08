@@ -72,6 +72,7 @@ from .api import workflows as api_workflows
 from .api import runs as api_runs
 from .api import insights as api_insights
 from .api import pins as api_pins
+from .api import lookups as api_lookups
 from .api import workflow_files as api_workflow_files
 from .api_log_middleware import ApiLogMiddleware
 from .base import SESSION_COOKIE, STATIC_DIR
@@ -588,8 +589,8 @@ def create_app(settings: Settings, *, database: Database | None = None) -> FastA
     for module in (status, overview, project_pages, workflow_pages, run_pages, webhooks, insights_pages, editor, login,
                    oauth2_pages, credential_pages, groups_page, password_pages, form_pages, approval_pages, fill_pages,
                    variable_pages, auth_oidc, my_account, settings_pages, custom_steps_pages, speculation, api_projects,
-                   api_members, api_workflows, api_runs, api_insights, api_pins, api_workflow_files, api_users, api_groups,
-                   api_keys_routes, api_credentials, api):
+                   api_members, api_workflows, api_runs, api_insights, api_pins, api_lookups, api_workflow_files,
+                   api_users, api_groups, api_keys_routes, api_credentials, api):
         app.include_router(module.router)
     app.add_middleware(GuardMiddleware, settings=settings)
     app.add_middleware(SessionMiddleware, database=database)

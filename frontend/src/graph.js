@@ -3,6 +3,8 @@
 // design 0.1, 6.4), the changes the reader makes to it, undo and redo, and whether it differs from
 // what was last saved. Pure JavaScript: the canvas only draws it and reports what was done.
 
+import { upgradeNode } from "./stepVersions.js";
+
 const HISTORY = 200; // undo steps kept
 // A package's ends (plan 38): they come and go only with their package
 export const PACKAGE_ENDS = ["packageInput", "packageOutput"];
@@ -37,6 +39,8 @@ function clean(definition) {
 
 // A Webhook saved with plan 28's switch Require a token reads as Caller proves itself: Token (plan 40).
 function upgraded(definition) {
+  // steps of version 1 in version 2 (plan 66): a draft kept from before the update, a run's copy
+  if (Array.isArray(definition.nodes)) definition.nodes = definition.nodes.map(upgradeNode);
   for (const node of definition.nodes || []) {
     if (node.type === "webhookTrigger" && node.params && "require_token" in node.params) {
       if (!node.params.auth) node.params.auth = node.params.require_token === true ? "token" : "none";
@@ -90,7 +94,7 @@ export function addNode(graph, type, position, link = null, types = null) {
     params[param.name] = param.default === undefined ? null : JSON.parse(JSON.stringify(param.default));
   }
   const node = {
-    id: newId(), name: uniqueName(graph, type.label), type: type.type, type_version: 1,
+    id: newId(), name: uniqueName(graph, type.label), type: type.type, type_version: type.type_version ?? 1,
     position: [Math.round(position.x), Math.round(position.y)], params, credentials: {}, settings: {},
   };
   graph.definition.nodes.push(node);
@@ -183,8 +187,14 @@ export function connect(graph, from, output, to, input, types) {
 // up to the count and the others; as the server's NodeType.outputs_of, a value that is no number counts as the default.
 export function outputsOf(node, type) {
   if (!type?.counted_outputs) return type?.outputs || [];
-  const fallback = Number((type.params || []).find((param) => param.name === type.counted_outputs)?.default);
+  const counted = (type.params || []).find((param) => param.name === type.counted_outputs);
   const value = node?.params?.[type.counted_outputs];
+  if (counted?.kind === "rows") {  // rows with ids (plan 66: Switch's cases): their ids, then the step's own outputs
+    const rows = Array.isArray(value) ? value : counted.default || [];
+    const ids = rows.map((row) => String(row?.id ?? "")).filter((id) => /^[1-9]\d{0,3}$/.test(id));  // param_rows
+    return [...new Set(ids), ...type.outputs];
+  }
+  const fallback = Number(counted?.default);
   const count = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : fallback;
   return type.outputs.filter((name) => !/^\d+$/.test(name) || Number(name) <= count);
 }
@@ -284,14 +294,20 @@ export function remove(graph, { nodes = [], edges = [] }) {
   return true;
 }
 
-export function setParam(graph, id, name, value, types = null) {
+// Several params at once (plan 64: a step's "Fill in for"), one step of Undo; false when nothing changes.
+export function setParams(graph, id, values, types = null) {
   const node = findNode(graph, id);
-  if (!node || JSON.stringify(node.params[name]) === JSON.stringify(value)) return false;
+  const unchanged = ([name, value]) => JSON.stringify(node.params[name]) === JSON.stringify(value);
+  if (!node || Object.entries(values).every(unchanged)) return false;
   record(graph);
-  node.params[name] = JSON.parse(JSON.stringify(value));
+  for (const [name, value] of Object.entries(values)) node.params[name] = JSON.parse(JSON.stringify(value));
   // Fewer of the outputs it counts (Switch's cases; plan 53): the connections of those gone go with them.
-  if (types?.[node.type]?.counted_outputs === name) dropLostEdges(graph, types);
+  if (types?.[node.type]?.counted_outputs in values) dropLostEdges(graph, types);
   return true;
+}
+
+export function setParam(graph, id, name, value, types = null) {
+  return setParams(graph, id, { [name]: value }, types);
 }
 
 // The connections from outputs their steps do not have (fewer cases; a merge or a restored version that brought
@@ -434,7 +450,7 @@ export function pasteSteps(graph, text, types, origin = "", at = null) {
   const ids = new Map(pasted.map((node) => [node.id, newId()]));
   const added = [];
   for (const node of pasted) {
-    const copy = JSON.parse(JSON.stringify(node));
+    const copy = upgradeNode(JSON.parse(JSON.stringify(node)));  // from an editor of before (plan 66)
     delete copy.package;  // a pasted step joins no package (its ends are not pasted; plan 38)
     copy.id = ids.get(node.id);
     copy.name = uniqueName(graph, node.name);

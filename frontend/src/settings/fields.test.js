@@ -2,7 +2,7 @@
 // What the settings window's fields read and write (design of the editor, E2): each kind of
 // parameter, and a JSON field with bad JSON keeping the old value.
 import { describe, expect, test } from "vitest";
-import { addRow, addressOf, fromField, removeRow, setRow, shown, toField } from "./fields.js";
+import { addRow, addressOf, fillInsAt, fromField, removeRow, setRow, shown, toField } from "./fields.js";
 
 describe("fields", () => {
   test("a parameter the step does not have yet shows its default, as the server takes it", () => {
@@ -113,4 +113,12 @@ test("a long list keeps a value no longer a choice, shown and saved after the kn
   expect(fromField(param, ["iu", "gone_event", "ic"]).value).toBe("ic, iu, gone_event");
   const days = { kind: "choices", default: "", choices: [{ value: "mon" }] };  // a short list: as before
   expect(toField(days, "sun, mon")).toEqual(["mon"]);
+});
+
+test("a step's Fill in for shows at the first field it fills, in the step's order (plan 64)", () => {
+  const type = { params: [{ name: "auth" }, { name: "signature_header" }, { name: "signature_prefix" }],
+    fill_ins: [{ label: "GitHub", values: { signature_prefix: "sha256=", signature_header: "X-Hub-Signature-256" } }] };
+  expect(fillInsAt(type, "signature_header").map((one) => one.label)).toEqual(["GitHub"]);
+  expect(fillInsAt(type, "signature_prefix")).toEqual([]);
+  expect(fillInsAt({ params: [{ name: "x" }] }, "x")).toEqual([]);
 });

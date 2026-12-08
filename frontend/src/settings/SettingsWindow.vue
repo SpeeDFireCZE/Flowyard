@@ -13,9 +13,14 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { t, tn } from "../texts.js";
 import Icon from "../canvas/Icon.vue";
 import { iconOfType } from "../canvas/stepIcons.js";
-import { NOT_A_NUMBER, addRow, addressOf, fromField, removeRow, setRow, shown, toField } from "./fields.js";
+import { NOT_A_NUMBER, addRow, addressOf, fillInsAt, fromField, removeRow, setRow, shown, toField } from "./fields.js";
 import { usesPicker } from "./choicesPicker.js";
 import ChoicesPicker from "./ChoicesPicker.vue";
+import OfferedField from "./OfferedField.vue";
+import RowsField from "./RowsField.vue";
+import { patternSample } from "./datePattern.js";
+import { fieldNames } from "./inputFields.js";
+import { loadKey, missingFor, neededValues, slotOf } from "./loaded.js";
 import { stepKey } from "./stepNav.js";
 import StepData from "../run/StepData.vue";
 import NewCredential from "./NewCredential.vue";
@@ -236,6 +241,75 @@ function commit(param, typed, bad = false) {
   if (!result.problem) emit("change", { name: param.name, value: result.value });
 }
 
+// A "Fill in for" chosen: its fields at once, one Undo (plan 64); buttons, not a select, whose arrows would fill in
+// as they move (review of plans 64-67).
+function fillIn(fill) {
+  emit("change", { values: fill.values });
+}
+
+// The items the Input panel shows (plan 65): a field of the input offers the names of their fields.
+const inputItems = ref([]);
+// Each param that offers values (plan 64), with the names of the input for a field of the input (plan 65) and the
+// choices loaded from the service (plan 67): by name, the param as the offered field takes it; none when there is
+// nothing to offer (a plain field then).
+const offered = computed(() => Object.fromEntries(props.type.params.flatMap((param) => {
+  const names = (param.from_input ? fieldNames(inputItems.value, param.from_input) : [])
+    .map((name) => ({ value: name, label: name }));
+  const suggestions = [...(param.suggestions || []), ...names, ...(loadedFor(param) || [])];
+  return suggestions.length ? [[param.name, { ...param, suggestions }]] : [];
+})));
+
+// A rows param's columns that name a field of the input (plan 66 with plan 65): their names, by column.
+function columnNames(param) {
+  return Object.fromEntries((param.columns || []).filter((column) => column.from_input)
+    .map((column) => [column.name, fieldNames(inputItems.value, column.from_input)]));
+}
+
+// Choices loaded from the service (plan 67): by key (the field, the credential, what it needs), while the window
+// is open; a failure by field, said under it.
+const loaded = ref({});
+const loading = ref({});
+const loadProblems = ref({});
+// Another step in the window: the input's items and the lists loaded were the last one's.
+watch(() => props.node.id, () => {
+  inputItems.value = [];
+  loaded.value = {};
+  loadProblems.value = {};
+});
+function loadedFor(param) {
+  return param.load ? loaded.value[loadKey(param, props.node, props.type)] || null : null;
+}
+function loadMissing(param) {
+  const missing = missingFor(param, props.node, props.type);
+  if (!missing) return "";
+  return missing.what === "credential" ? t("Choose the step's credential first.")
+    : t("Choose {field} first.", { field: missing.field });
+}
+async function loadChoices(param) {
+  const key = loadKey(param, props.node, props.type);
+  loading.value = { ...loading.value, [param.name]: true };
+  loadProblems.value = { ...loadProblems.value, [key]: "" };
+  try {
+    const found = await api.lookup(props.workflow, props.type.type, param.name,
+      props.node.credentials[slotOf(props.type)], neededValues(param, props.node));
+    loaded.value = { ...loaded.value, [key]: found };
+    if (!found.length) loadProblems.value = { ...loadProblems.value, [key]: t("The service gave no choice.") };
+    await nextTick();
+    box.value?.querySelector(`#param-${param.name}`)?.focus();  // its list opens on the field
+  } catch (error) {
+    loadProblems.value = { ...loadProblems.value, [key]: t(error.message) };
+  } finally {
+    loading.value = { ...loading.value, [param.name]: false };
+  }
+}
+
+// Now written in a date pattern, in the step's time zone (its param "zone"; plan 64).
+function sampleOf(param) {
+  const zone = props.type.params.find((one) => one.name === "zone");
+  return patternSample(toField(param, props.node.params[param.name]),
+    new Date(), zone ? toField(zone, props.node.params.zone) : "UTC");
+}
+
 function rows(param) {
   return toField(param, props.node.params[param.name]);
 }
@@ -371,12 +445,12 @@ onBeforeUnmount(() => {
           <h3 id="settings-input-title">{{ t("Input") }}</h3>
           <StepData v-if="ran" :key="`in-${run.id}-${run.status}-${run.steps.length}`" :run="run.id" :node="node.id"
                     :steps="run.steps" :files="files" compact part="input" :insertable="!locked" :names="stepNames"
-                    @insert="insertExpression" />
+                    @insert="insertExpression" @items="(items) => (inputItems = items)" />
           <!-- not run yet: what the steps before it gave in the last run (plan 26) -->
           <InputBefore v-else-if="mode === 'edit' && type.group !== 'trigger' && workflow" :run="run" :node="node.id"
                        :edges="edges" :inputs="type.inputs?.length ? type.inputs : ['main']" :input-labels="type.input_labels || {}"
                        :files="files" :insertable="!locked" :may-run="mayListen" @insert="insertExpression"
-                       @run-before="emit('run-before')" />
+                       @run-before="emit('run-before')" @items="(items) => (inputItems = items)" />
           <p v-else class="settings-note">{{ notRun }}</p>
         </section>
         <section class="settings-pane settings-form" aria-labelledby="settings-form-title">
@@ -395,6 +469,13 @@ onBeforeUnmount(() => {
           <p v-if="!type.params.length" class="settings-note">{{ t("This step has nothing to set.") }}</p>
           <div v-for="param in type.params" v-show="shown(param, type.params, node.params)" :key="param.name"
                class="field settings-field" :data-param="param.name">
+            <!-- a step's menu that fills several fields at once, at the first of them (plan 64); not stored -->
+            <div v-if="fillInsAt(type, param.name).length && !locked" class="settings-fill-in" role="group"
+                 :aria-labelledby="`fill-in-${param.name}`">
+              <span :id="`fill-in-${param.name}`">{{ t("Fill in for") }}</span>
+              <button v-for="fill in fillInsAt(type, param.name)" :key="fill.label" type="button" class="btn small"
+                      :data-fill-in="fill.label" @click="fillIn(fill)">{{ fill.label }}</button>
+            </div>
             <template v-if="param.kind === 'switch'">
               <label class="check-line"><input type="checkbox" :checked="toField(param, node.params[param.name])"
                      :disabled="locked" @change="commit(param, $event.target.checked)"> <span>{{ param.label }}</span></label>
@@ -497,6 +578,12 @@ onBeforeUnmount(() => {
                              :value="node.params[param.name]" :workflow="String(workflow || '')" :locked="locked"
                              :invalid="problemsOf(param.name).length > 0"
                              @change="(chosen) => emit('change', { name: param.name, value: chosen })" />
+            <!-- rows of the step's own columns (plan 66: Sort, Summarize, Switch, the SQL steps) -->
+            <template v-else-if="param.kind === 'rows'">
+              <span class="field-label">{{ param.label }}<span v-if="param.required" aria-hidden="true"> *</span></span>
+              <RowsField :param="param" :rows="rows(param)" :locked="locked" :names="columnNames(param)"
+                         @change="(value) => changeRows(param, value)" />
+            </template>
             <template v-else-if="param.kind === 'pairs' || param.kind === 'conditions'">
               <span class="field-label">{{ param.label }}<span v-if="param.required" aria-hidden="true"> *</span></span>
               <div v-for="(row, index) in rows(param)" :key="index" class="settings-row">
@@ -561,19 +648,27 @@ onBeforeUnmount(() => {
                          :value="toField(param, node.params[param.name])" :readonly="locked" :required="param.required"
                          :aria-invalid="problemsOf(param.name).length ? 'true' : null"
                          @change="commit(param, $event.target.value)" />
-              <!-- an address before the value (Akamai's API host before a call's path) and values offered (plan 71);
-                   only for a field that has them, the others as before (review of plans 69-73) -->
-              <span v-else-if="param.kind === 'text' && (param.address_of || param.suggestions)"
-                    class="settings-addressed">
+              <!-- a time picked with the browser's own picker, kept as HH:MM (plan 64: Schedule's At) -->
+              <input v-else-if="param.widget === 'time'" :id="`param-${param.name}`" type="time" step="60"
+                     :value="toField(param, node.params[param.name])" :readonly="locked" :required="param.required"
+                     :aria-invalid="problemsOf(param.name).length ? 'true' : null"
+                     @change="commit(param, $event.target.value)">
+              <!-- an address before the value (Akamai's API host before a call's path; plan 71) and values offered in a
+                   list under the field (plan 64); only for a field that has them, the others as before -->
+              <span v-else-if="(param.kind === 'text' || param.kind === 'number')
+                      && (param.address_of || offered[param.name])" class="settings-addressed">
                 <span v-if="addressOf(param, node, usable)" class="settings-address-before" data-address-before>{{
                   addressOf(param, node, usable) }}</span>
-                <ExprField :id="`param-${param.name}`"
-                           :value="toField(param, node.params[param.name])" :readonly="locked" autocomplete="off"
-                           :list="param.suggestions ? `suggest-${param.name}` : null"
-                           :required="param.required" :aria-invalid="problemsOf(param.name).length ? 'true' : null"
+                <OfferedField v-if="offered[param.name]" :id="`param-${param.name}`" :param="offered[param.name]"
+                              :several="Boolean(param.several)"
+                              :value="toField(param, node.params[param.name])" :locked="locked"
+                              :numeric="param.kind === 'number'" autocomplete="off" :required="param.required"
+                              :aria-invalid="problemsOf(param.name).length ? 'true' : null"
+                              @change="commit(param, $event)" />
+                <ExprField v-else :id="`param-${param.name}`" :value="toField(param, node.params[param.name])"
+                           :readonly="locked" autocomplete="off" :required="param.required"
+                           :aria-invalid="problemsOf(param.name).length ? 'true' : null"
                            @change="commit(param, $event.target.value)" />
-                <datalist v-if="param.suggestions" :id="`suggest-${param.name}`" :data-suggestions="param.name">
-                  <option v-for="one in param.suggestions" :key="one" :value="one" /></datalist>
               </span>
               <ExprField v-else-if="param.kind === 'text'" :id="`param-${param.name}`"
                          :value="toField(param, node.params[param.name])" :readonly="locked" autocomplete="off"
@@ -585,6 +680,20 @@ onBeforeUnmount(() => {
                      @change="commit(param, $event.target.value, Boolean($event.target.validity?.badInput))">
             </template>
             <p v-if="param.hint" class="hint">{{ param.hint }}</p>
+            <!-- its choices loaded from the service with the step's credential (plan 67) -->
+            <div v-if="param.load && !locked && workflow" class="settings-load" :data-load="param.name">
+              <button type="button" class="btn small" :disabled="Boolean(loadMissing(param)) || loading[param.name]"
+                      :aria-describedby="loadMissing(param) ? `load-why-${param.name}` : null"
+                      @click="loadChoices(param)">{{ loading[param.name] ? t("Loading…") : t("Load from the service") }}</button>
+              <span v-if="loadMissing(param)" :id="`load-why-${param.name}`" class="hint">{{ loadMissing(param) }}</span>
+              <span v-else-if="loadedFor(param)" class="hint" data-loaded>{{
+                t("Loaded: {count}", { count: loadedFor(param).length }) }}</span>
+            </div>
+            <p v-if="loadProblems[loadKey(param, node, type)]" class="settings-problem" role="alert" data-load-problem>{{
+              loadProblems[loadKey(param, node, type)] }}</p>
+            <!-- a date pattern written now, as a run would write it (plan 64) -->
+            <p v-if="param.sample === 'date_pattern' && sampleOf(param)" class="hint" data-pattern-sample>{{
+              t("Now: {sample}", { sample: sampleOf(param) }) }}</p>
             <p v-if="previews[param.name]" class="settings-preview" :data-preview="param.name">
               <template v-if="previews[param.name].text !== undefined">{{ t("Result: {value}", { value: previews[param.name].text }) }}</template>
               <span v-else-if="previews[param.name].error" class="settings-problem">{{ previews[param.name].error }}</span>

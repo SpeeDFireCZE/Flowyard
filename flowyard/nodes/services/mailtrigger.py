@@ -21,13 +21,15 @@ class EmailTrigger(NodeType):
     inputs = ()
     credential_slots = [{"name": "mailbox", "label": N_("Mailbox"), "types": ["imap"]}]
     params = [
-        {"name": "folder", "label": N_("Folder"), "kind": "text", "default": "INBOX", "required": True},
+        {"name": "folder", "label": N_("Folder"), "kind": "text", "default": "INBOX", "required": True,
+         "load": {}},  # the mailbox's folders, loaded (plan 67)
         {"name": "every", "label": N_("Look every (minutes)"), "kind": "number", "default": 5,
          "hint": N_("1 to 1440 minutes. Only mail that arrives after its first look at the mailbox runs.")},
         {"name": "after", "label": N_("Then the email"), "kind": "choice", "choices": AFTER,
          "choice_labels": {"read": N_("Is marked as read"), "leave": N_("Is left as it is"),
                            "move": N_("Is moved to a folder")}, "default": "read"},
         {"name": "move_to", "label": N_("Move to"), "kind": "text", "default": "", "hint": N_("A folder, e.g. Done."),
+         "load": {},
          "shown_when": {"after": ["move"]}},
         {"name": "attachments", "label": N_("Attachments as files"), "kind": "switch", "default": True},
         # Run in UAT too: at the step, saved with the version (plan 28b; the owner, 30. 11.)

@@ -13,7 +13,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .. import audit, definitions, nodes, roles, workflows
+from .. import audit, definitions, nodes, roles, step_versions, workflows
 from ..engine import StepFailed, walk
 from ..engine import items as item_tools
 from ..i18n_keys import N_
@@ -153,6 +153,7 @@ def start_by_hand(db: Session, actor: User, workflow_id: int, *, definition: dic
     (plan 19). A Webhook start with nothing to take waits for a call, never runs a made-up one.
     `environment` "production": the production version as a run in production, while production is on
     (plan 28), never content, a step to stop at or data taken from a run."""
+    definition = step_versions.upgrade(definition)  # an editor of before sends steps of version 1 (plan 66)
     workflow = workflows.get_visible(db, actor, workflow_id)
     role = roles.require_workflow(db, actor, workflow, "runner")
     if environment == "production":

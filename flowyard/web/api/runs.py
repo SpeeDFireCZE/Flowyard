@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ... import i18n, principals
+from ... import i18n, principals, step_versions
 from ...files import CHUNK
 from ...models import Execution, ExecutionStep, RunFile, User, Workflow, utcnow
 from ...principals import Viewer
@@ -146,7 +146,7 @@ def editor_run(workflow_id: int, user: User = Depends(require_user), db: Session
     if execution is None:
         return Response(status_code=204)
     workflow_name = db.scalar(select(Workflow.name).where(Workflow.id == workflow_id))
-    return {**run_json(db, execution, workflow_name or ""), "definition": execution.definition,
+    return {**run_json(db, execution, workflow_name or ""), "definition": step_versions.upgrade(execution.definition),
             "steps": [step_json(step) for step in service.steps(db, execution.id)],
             "approval": approval_json(db, user, execution)}
 
@@ -156,7 +156,7 @@ def one_run(run_id: int, viewer: Viewer = Depends(require_principal("workflows:r
             db: Session = Depends(get_db)) -> dict[str, Any]:
     execution, workflow = service.get_run(db, viewer, run_id)
     user_id = principals.user_id_of(viewer)
-    return {**run_json(db, execution, workflow.name), "definition": execution.definition,
+    return {**run_json(db, execution, workflow.name), "definition": step_versions.upgrade(execution.definition),
             "steps": [step_json(step) for step in service.steps(db, execution.id)],
             "approval": approval_json(db, db.get(User, user_id) if user_id else None, execution)}
 

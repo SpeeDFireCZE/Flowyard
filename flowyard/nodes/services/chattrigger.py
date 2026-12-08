@@ -47,7 +47,7 @@ class DiscordTrigger(NodeType):
     inputs = ()
     credential_slots = [{"name": "bot", "label": N_("Discord bot"), "types": ["discord_bot"]}]
     params = [
-        {"name": "channel", "label": N_("Channel ID"), "kind": "text", "default": "", "required": True,
+        {"name": "channel", "load": {}, "label": N_("Channel ID"), "kind": "text", "default": "", "required": True,
          "hint": N_("In Discord with Developer Mode on: the channel's menu, Copy Channel ID. The bot needs the "
                     "Message Content intent (Developer Portal, Bot), else the text comes empty.")},
         {"name": "every", "label": N_("Look every (seconds)"), "kind": "number", "default": 10,

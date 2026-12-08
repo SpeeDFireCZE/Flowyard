@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""A small IMAP server for the tests (plan 23): LOGIN, AUTHENTICATE PLAIN, SELECT and EXAMINE, UID SEARCH,
+"""A small IMAP server for the tests (plan 23): LOGIN, AUTHENTICATE PLAIN, LIST (plan 67), SELECT and EXAMINE, UID SEARCH,
 UID FETCH (UID, RFC822.SIZE, FLAGS, BODY.PEEK[]), UID STORE, UID MOVE, UID COPY, EXPUNGE and UID EXPUNGE,
 STARTTLS or TLS from the start (a context of tests/fakes/tls.py), NOOP, LOGOUT. Mail lives in
 `Mailbox.folders`: a folder's UIDVALIDITY and its mails (uid, flags, bytes). Like real servers it names MOVE
@@ -187,6 +187,12 @@ class _Handler(socketserver.StreamRequestHandler):
                 chosen = set(_uids(args.strip(), selected))
                 selected.mails[:] = [m for m in selected.mails if not (m[0] in chosen and "\\Deleted" in m[1])]
                 self.say(f"{tag} OK expunged")
+            elif verb == "LIST":  # plan 67: the folders, as a server names them (modified UTF-7, "/" between levels)
+                from flowyard.runs.mailboxes import mailbox_name  # a name beyond ASCII in modified UTF-7
+
+                for name in self.mailbox.folders:
+                    self.say(f'* LIST (\\HasNoChildren) "/" {mailbox_name(name)}')
+                self.say(f"{tag} OK done")
             elif verb == "LOGOUT":
                 self.say("* BYE see you")
                 self.say(f"{tag} OK bye")

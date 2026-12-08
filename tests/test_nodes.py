@@ -8,7 +8,7 @@ from flowyard import nodes
 from tests._world import API, build, sign_in
 from tests.test_overview_pages import use_language
 
-KINDS = {"text", "number", "switch", "choice", "pairs", "json", "conditions", "workflow", "choices", "form_fields",
+KINDS = {"text", "number", "switch", "choice", "pairs", "json", "conditions", "workflow", "choices", "form_fields", "rows",
          "data_fields", "people", "variables", "variable", "package"}  # plans 32, 35, 36, 38
 
 

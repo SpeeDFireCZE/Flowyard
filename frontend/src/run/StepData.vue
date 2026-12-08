@@ -18,7 +18,8 @@ const props = defineProps({
   insertable: { type: Boolean, default: false }, // the input's fields go into a parameter (plan 18)
   names: { type: Object, default: () => ({}) }, // the steps' names now, by id (a step renamed since the run)
 });
-const emit = defineEmits(["insert"]);
+// `items`: the input it shows, for the window to offer the names of its fields (plan 65)
+const emit = defineEmits(["insert", "items"]);
 const data = ref(null);
 const failed = ref(false);
 const step = computed(() => props.steps.find((found) => found.node_id === props.node) || null);
@@ -53,6 +54,7 @@ onMounted(async () => {
   if (!step.value) return;
   try {
     data.value = await runs.step(props.run, props.node);
+    if (props.part === "input") emit("items", data.value.input || []);
   } catch {
     failed.value = true;
   }

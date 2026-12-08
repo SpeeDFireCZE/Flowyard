@@ -17,7 +17,7 @@ import string
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
 from ..engine import StepFailed
 from ..i18n_keys import N_
@@ -66,26 +66,31 @@ def _order_of(value: Any) -> tuple[int, Any]:
 
 
 class Sort(NodeType):
-    """Sorts the items by up to three fields; an item without the field goes last either way."""
+    """Sorts the items by its rows of fields (plan 66: up to ten, the first row first); an item without the field goes
+    last either way."""
     type = "sort"
+    type_version = 2  # version 1 had three fixed pairs field1/direction1… (step_versions.py)
     label = N_("Sort")
     description = N_("Puts the items in the order of their fields.")
     group = "data"
-    params = [param for index in (1, 2, 3) for param in (
-        {"name": f"field{index}", "label": N_("Field {number}"), "label_values": {"number": index}, "kind": "text",
-         "default": "", "required": index == 1, "hint": N_("A dot for depth, e.g. customer.name.") if index == 1 else None},
-        {"name": f"direction{index}", "label": N_("Order {number}"), "label_values": {"number": index}, "kind": "choice",
-         "choices": DIRECTIONS, "choice_labels": DIRECTION_LABELS, "default": "asc"})]
-    params = [{key: value for key, value in param.items() if value is not None} for param in params]
+    params = [
+        {"name": "order", "label": N_("Sort by"), "kind": "rows", "max": 10, "required": True, "required_column": "field",
+         "default": [{"field": "", "direction": "asc"}],
+         "hint": N_("A dot for depth, e.g. customer.name; the first row first."),
+         "columns": [{"name": "field", "label": N_("Field"), "kind": "text", "from_input": "field"},
+                     {"name": "direction", "label": N_("Order#of a sort"), "kind": "choice", "choices": DIRECTIONS,
+                      "choice_labels": DIRECTION_LABELS, "default": "asc"}]},
+    ]
 
     @staticmethod
     def run_batch(ctx: StepContext) -> Any:
         items = list(ctx.items)
-        for index in (3, 2, 1):  # the last key first: stable sorts keep the earlier keys' order
-            field = str(ctx.param(f"field{index}", 0) or "").strip()
+        rows = [row for row in (ctx.param("order", 0) or []) if isinstance(row, dict)]
+        for row in reversed(rows):  # the last key first: stable sorts keep the earlier keys' order
+            field = str(row.get("field") or "").strip()
             if not field:
                 continue
-            descending = ctx.param(f"direction{index}", 0) == "desc"
+            descending = row.get("direction") == "desc"
             present = [one for one in items if not _empty(at(one.get("json", {}), field))]  # empties last (I5)
             absent = [one for one in items if _empty(at(one.get("json", {}), field))]
             present.sort(key=lambda one: _order_of(at(one.get("json", {}), field)), reverse=descending)
@@ -123,7 +128,7 @@ class RemoveDuplicates(NodeType):
     params = [
         {"name": "compare", "label": N_("Compare"), "kind": "choice", "choices": ["all", "fields"],
          "choice_labels": {"all": N_("All fields"), "fields": N_("The fields named")}, "default": "all"},
-        {"name": "fields", "label": N_("Fields"), "kind": "text", "default": "",
+        {"name": "fields", "from_input": "field", "several": True, "label": N_("Fields"), "kind": "text", "default": "",
          "hint": N_("Separated by commas, a dot for depth, e.g. email, customer.id.")},
     ]
 
@@ -173,7 +178,8 @@ class SplitOut(NodeType):
     description = N_("Makes an item of each element of a list.")
     group = "data"
     params = [
-        {"name": "field", "label": N_("Field with the list"), "kind": "text", "default": "", "required": True,
+        {"name": "field", "from_input": "list",
+         "label": N_("Field with the list"), "kind": "text", "default": "", "required": True,
          "hint": N_("A dot for depth, e.g. order.lines.")},
         {"name": "keep_other", "label": N_("Keep the other fields"), "kind": "switch", "default": True},
     ]
@@ -211,7 +217,7 @@ class Aggregate(NodeType):
          "choice_labels": {"items": N_("Whole items as a list"), "fields": N_("Values of the fields named")},
          "default": "items"},
         {"name": "name", "label": N_("Name of the list"), "kind": "text", "default": "items"},
-        {"name": "fields", "label": N_("Fields"), "kind": "text", "default": "",
+        {"name": "fields", "from_input": "field", "several": True, "label": N_("Fields"), "kind": "text", "default": "",
          "hint": N_("Separated by commas, a dot for depth, e.g. email, customer.id.")},
     ]
 
@@ -248,27 +254,29 @@ def _summed(operation: str, values: list[Any]) -> Any:
 
 
 class Summarize(NodeType):
-    """Groups the items by up to three fields and gives one item for each group: the group's values and
-    up to three sums (count, sum, average, minimum, maximum, or the joined texts of a field)."""
+    """Groups the items by up to three fields and gives one item for each group: the group's values and its sums
+    (plan 66: rows, up to ten: count, sum, average, minimum, maximum, or the joined texts of a field)."""
     type = "summarize"
+    type_version = 2  # version 1 had three fixed pairs operation1/field1… (step_versions.py)
     label = N_("Summarize")
     description = N_("Counts and sums the items by groups.")
     group = "data"
     params = [
-        {"name": "group_by", "label": N_("Group by"), "kind": "text", "default": "",
+        {"name": "group_by", "from_input": "field", "several": True,
+         "label": N_("Group by"), "kind": "text", "default": "",
          "hint": N_("Up to three fields separated by commas; empty: all items are one group.")},
-        *[param for index in (1, 2, 3) for param in (
-            {"name": f"operation{index}", "label": N_("Calculation {number}"), "label_values": {"number": index},
-             "kind": "choice", "choices": ["", *OPERATIONS], "choice_labels": {"": N_("None#a calculation"), **OPERATION_LABELS},
-             "default": "count" if index == 1 else ""},
-            {"name": f"field{index}", "label": N_("Of the field {number}"), "label_values": {"number": index},
-             "kind": "text", "default": ""})],
+        {"name": "sums", "label": N_("Calculations"), "kind": "rows", "max": 10,
+         "default": [{"operation": "count", "field": ""}],
+         "columns": [{"name": "operation", "label": N_("Calculation"), "kind": "choice", "choices": OPERATIONS,
+                      "choice_labels": OPERATION_LABELS, "default": "count"},
+                     {"name": "field", "label": N_("Of the field"), "kind": "text", "from_input": "field"}]},
     ]
 
     @staticmethod
     def run_batch(ctx: StepContext) -> Any:
         by = _names(ctx.param("group_by", 0))[:3]
-        sums = [(ctx.param(f"operation{index}", 0), str(ctx.param(f"field{index}", 0) or "").strip()) for index in (1, 2, 3)]
+        sums = [(row.get("operation"), str(row.get("field") or "").strip()) for row in (ctx.param("sums", 0) or [])
+                if isinstance(row, dict)]
         sums = [(operation, field) for operation, field in sums if operation in OPERATIONS]
         groups: dict[str, tuple[dict[str, Any], list[dict[str, Any]]]] = {}
         for one in ctx.items:
@@ -297,6 +305,10 @@ UNITS = ["seconds", "minutes", "hours", "days", "weeks", "months", "years"]
 UNIT_LABELS = {"seconds": N_("Seconds"), "minutes": N_("Minutes"), "hours": N_("Hours"), "days": N_("Days"),
                "weeks": N_("Weeks"), "months": N_("Months"), "years": N_("Years")}
 SECONDS_OF = {"seconds": 1, "minutes": 60, "hours": 3600, "days": 86400, "weeks": 604800}
+# Offered to pick (plan 64): every zone the server knows, UTC first; the common patterns
+ZONES = ["UTC", *sorted(available_timezones() - {"UTC"})]
+PATTERNS = ["DD.MM.YYYY", "DD.MM.YYYY HH:mm", "DD.MM.YYYY HH:mm:ss", "YYYY-MM-DD", "YYYY-MM-DD HH:mm:ss",
+            "MM/DD/YYYY", "DD/MM/YYYY", "HH:mm", "HH:mm:ss", "YYYYMMDD"]
 # Flowyard's own tokens of a pattern, as strftime's directives.
 TOKENS = (("YYYY", "%Y"), ("MM", "%m"), ("DD", "%d"), ("HH", "%H"), ("mm", "%M"), ("ss", "%S"))
 
@@ -363,8 +375,10 @@ class DateTime(NodeType):
         {"name": "unit", "label": N_("Unit"), "kind": "choice", "choices": UNITS, "choice_labels": UNIT_LABELS,
          "default": "days"},
         {"name": "pattern", "label": N_("Pattern"), "kind": "text", "default": "",
-         "hint": N_("YYYY MM DD HH mm ss, e.g. DD.MM.YYYY HH:mm; empty: ISO.")},
-        {"name": "zone", "label": N_("Time zone"), "kind": "text", "default": "UTC", "hint": N_("E.g. Europe/Prague.")},
+         "hint": N_("YYYY MM DD HH mm ss, e.g. DD.MM.YYYY HH:mm; empty: ISO."), "suggestions": PATTERNS,
+         "sample": "date_pattern"},  # the window writes now in it (plan 64)
+        {"name": "zone", "label": N_("Time zone"), "kind": "text", "default": "UTC", "hint": N_("E.g. Europe/Prague."),
+         "suggestions": ZONES},
         {"name": "into", "label": N_("Into the field"), "kind": "text", "default": "date"},
     ]
 

@@ -215,6 +215,12 @@ body.editor-page { margin: 0; min-height: 0; height: 100vh; height: 100dvh; over
 .expr-on > input, .expr-on > textarea { position: relative; color: transparent; caret-color: var(--text);
   background: transparent; }
 .settings-row { display: flex; gap: 6px; margin-bottom: 6px; }
+/* A row of a rows param (plan 66): a Switch case's id first, the buttons at the end; wraps on a phone. */
+.settings-rows .settings-row { flex-wrap: wrap; align-items: center; }
+.settings-rows .settings-row .offered { flex: 1; min-width: 0; }
+.settings-row-id { min-width: 2.2em; padding: 2px 6px; border-radius: 6px; background: var(--raised); color: var(--text-muted);
+  font-size: 12.5px; font-variant-numeric: tabular-nums; text-align: center; }
+.settings-rows .btn.icon { min-width: 32px; min-height: 32px; }
 /* The saved versions (plan 30) */
 /* Versions (the owner, 7. 12.: what is in UAT and in production was hard to tell): production green, UAT blue, told
    first in two cards and carried by their rows as a stripe and a badge. */
@@ -274,6 +280,22 @@ body.editor-page { margin: 0; min-height: 0; height: 100vh; height: 100dvh; over
 .picker-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 /* A field whose value goes after an address (plan 71: Akamai's API host before a call's path): the address above. */
 .settings-addressed { display: grid; gap: 4px; min-width: 0; }
+/* A field that offers values (plan 64): the list under it, over what follows, scrolled when long. */
+.offered { position: relative; min-width: 0; }
+.offered-list { position: absolute; z-index: 6; top: calc(100% + 4px); left: 0; right: 0; max-height: 260px; margin: 0;
+  padding: 4px; overflow-y: auto; overscroll-behavior: contain; list-style: none; border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control); background: var(--surface); box-shadow: var(--shadow-float); }
+.offered-option { min-height: 32px; padding: 7px 10px; border-radius: 6px; cursor: pointer; overflow-wrap: anywhere; }
+.offered-option:hover, .offered-active { background: var(--raised); }
+.offered-active { outline: 2px solid var(--focus); outline-offset: -2px; }
+.offered-more { padding: 6px 10px; color: var(--text-muted); font-size: 12.5px; }
+/* A field's "Load from the service" (plan 67): the button, and why it waits or how many came. */
+.settings-load { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
+/* A step's "Fill in for" (plan 64): a small menu above the fields it fills. */
+.settings-fill-in { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 13px;
+  color: var(--text-muted); }
+/* the new buttons at least 32 px (the spec; review of plans 64-67) */
+.settings-fill-in .btn, .settings-load .btn, .settings-rows [data-rows-add] { min-height: 32px; }
 .settings-address-before { color: var(--text-muted); font-size: 12.5px; overflow-wrap: anywhere; }
 @media (max-width: 900px) {
   .settings-window { overflow: auto; }

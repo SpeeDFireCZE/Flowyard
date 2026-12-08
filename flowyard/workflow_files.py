@@ -19,7 +19,7 @@ import copy
 import re
 from typing import Any
 
-from . import definitions, nodes
+from . import definitions, nodes, step_versions
 from .i18n_keys import N_
 from .projects import FieldProblem, Invalid
 
@@ -158,4 +158,4 @@ def read_file(data: Any) -> tuple[str, dict[str, Any]]:
     unknown = sorted({node["type"] for node in definition["nodes"] if node["type"] not in nodes.REGISTRY})
     if unknown:
         raise Invalid([FieldProblem("file", UNKNOWN_STEPS, {"types": ", ".join(unknown)})])
-    return name.strip(), definition
+    return name.strip(), step_versions.upgrade(definition)  # a file of an older Flowyard (plan 66)

@@ -15,7 +15,7 @@ from sqlalchemy import delete, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .. import definitions, roles, workflows
+from .. import definitions, roles, step_versions, workflows
 from ..db import savepoint
 from ..i18n_keys import N_
 from ..models import User, WebhookPath, WebhookTest, Workflow, utcnow
@@ -53,6 +53,7 @@ def listen(db: Session, actor: User, workflow_id: int, *, node_id: Any, definiti
            stop_at: str | None = None, stop_before: bool = False) -> WebhookTest:
     """Listen for one call of the test address of the Webhook step `node_id` of `definition`; the call
     runs to the step `stop_at` only, when given (plan 19)."""
+    definition = step_versions.upgrade(definition)  # an editor of before (plan 66)
     workflow = workflows.get_visible(db, actor, workflow_id)
     role = roles.require_workflow(db, actor, workflow, "runner")
     version_number = None

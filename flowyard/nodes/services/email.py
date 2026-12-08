@@ -97,7 +97,8 @@ class SendEmail(NodeType):
         {"name": "text", "label": N_("Text"), "kind": "text", "default": "", "lines": 8},
         {"name": "html", "label": N_("HTML"), "kind": "text", "default": "", "lines": 8, "code": True,
          "hint": N_("Optional: the same in HTML.")},
-        {"name": "attachments", "label": N_("Files of the item"), "kind": "text", "default": "",
+        {"name": "attachments", "from_input": "file", "several": True,
+         "label": N_("Files of the item"), "kind": "text", "default": "",
          "hint": N_("Their names in the item, separated by commas.")},
     ]
 

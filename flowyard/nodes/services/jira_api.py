@@ -21,7 +21,6 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 from ...credentials.runtime import JIRA_ADDRESS, Values, mask, secrets_of
 from ...engine import StepFailed
-from ...engine.walk import MAX_ITEMS
 from ...i18n_keys import N_
 from ...net import client as http
 from ..steps import REQUEST_MESSAGES
@@ -130,6 +129,10 @@ class JiraApi:
         answer = self._call(method, path, **given)
         return answer.body if answer.status != 204 else {}
 
+    def read(self, path: str, params: list[tuple[str, str]] | None = None) -> Any:
+        """A GET of Jira's API: its JSON (the lists a field loads, plan 67)."""
+        return self._json("GET", path, params=params)
+
     def _text_in(self, value: Any) -> Any:
         return adf_from_text(value) if self.cloud and isinstance(value, str) else value
 
@@ -183,7 +186,10 @@ class JiraApi:
         pages followed."""
         found: list[dict[str, Any]] = []
         token: str | None = None
-        limit = MAX_ISSUES if limit is None else min(limit, MAX_ISSUES)
+        from ...engine.walk import MAX_ITEMS  # here: the engine imports the steps (a circle at import)
+
+        cap = MAX_ISSUES or MAX_ITEMS
+        limit = cap if limit is None else min(limit, cap)
         while len(found) < limit:
             size = min(PAGE, limit - len(found))
             body: dict[str, Any] = {"jql": jql, "maxResults": size, "fields": fields or ["*navigable"]}
@@ -342,7 +348,7 @@ class JiraApi:
         self._json("DELETE", f"/rest/webhooks/1.0/webhook/{_part(webhook_id)}")
 
 
-MAX_ISSUES = MAX_ITEMS  # a search's issues: no more than a run carries between two steps
+MAX_ISSUES: int | None = None  # a search's issues; None: as many as a run carries between two steps (walk)
 
 
 def _webhook_id(found: Any) -> str:

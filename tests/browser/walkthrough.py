@@ -200,7 +200,8 @@ def expected(entry):
         ("410" in entry and "/password/set?token=" in entry) or \
         (("422" in entry or "401" in entry) and "/form/" in entry) or \
         ("422" in entry and entry.endswith("/settings/database/test")) or \
-        ("422" in entry and entry.endswith("/api/v1/schedule/next-runs"))
+        ("422" in entry and entry.endswith("/api/v1/schedule/next-runs")) or \
+        ("422" in entry and "/api/v1/lookups?" in entry)  # a service's refusal said under its field (plan 67)
     # 422 of /form/…: a refused send shown with its problems; 401 of /form/…: a form's sign-in (plan 29)
     # 422 of /settings/database/test: a target refused in words (plan 48)
     # 422 of /api/v1/schedule/next-runs: a cron that does not read, said under it (plan 63)
@@ -5323,6 +5324,8 @@ def web_forms(b):
 
 
 def _a_switch(db):
+    """A Switch, a Sort and a PostgreSQL step saved as an editor of 1.1.0 sent them (version 1: a count of cases,
+    fixed boxes, a JSON list); the save converts them (plan 66)."""
     from sqlalchemy import select
 
     from flowyard import workflow_versions, workflows
@@ -5330,38 +5333,70 @@ def _a_switch(db):
 
     owner = db.scalar(select(User).where(User.email == EMAIL))
     made = workflows.create(db, owner, name="Sorted by kind")
-    start = {"id": "m", "name": "Start", "type": "manualTrigger", "type_version": 1, "position": [0, 0], "params": {},
-             "credentials": {}, "settings": {}}
-    sort = {"id": "s", "name": "Sort", "type": "switch", "type_version": 1, "position": [280, 0],
-            "params": {"value": "{{ json.kind }}"}, "credentials": {}, "settings": {}}
+
+    def step(node_id, kind, name, params, x, y=0):
+        return {"id": node_id, "name": name, "type": kind, "type_version": 1, "position": [x, y], "params": params,
+                "credentials": {}, "settings": {}}
+
+    nodes = [step("m", "manualTrigger", "Start", {}, 0),
+             step("s", "switch", "Kind", {"value": "{{ json.kind }}", "case3": "c"}, 280),
+             step("n", "noOp", "Third", {}, 600, 0),
+             step("o", "sort", "Sort", {"field1": "total", "direction1": "desc", "field2": "name"}, 280, 260),
+             step("q", "postgres", "Query", {"query": "SELECT %s", "parameters": [41]}, 600, 260)]
+    edges = [{"from": "m", "output": "main", "to": "s", "input": "main"},
+             {"from": "s", "output": "3", "to": "n", "input": "main"},
+             {"from": "m", "output": "main", "to": "o", "input": "main"}]
     workflow_versions.save(db, owner, made.id, target="uat", base_version=1, definition={
-        "engine_version": 1, "settings": {}, "nodes": [start, sort],
-        "edges": [{"from": "m", "output": "main", "to": "s", "input": "main"}]})
+        "engine_version": 1, "settings": {}, "nodes": nodes, "edges": edges})
     return made.id
 
 
 def switch_with_its_cases(b):
-    """Plan 53: a Switch saved without the number keeps four cases and Other; six cases draw seven outputs and the
-    fields of cases 5 and 6."""
+    """Plan 53, plan 66 (the owner, 8. 12.: rows instead of fixed boxes): a Switch of 1.1.0 keeps its four cases and
+    Other; cases added draw their outputs; the second removed, the third keeps its output and its connection; Sort's
+    two fields are rows, moved; PostgreSQL's parameters are rows, its number kept as an expression."""
     flow = _in_the_database(_a_switch)
     b.viewport(WIDE, HEIGHT)
     b.goto(base + f"/workflows/{flow}/editor")
-    loaded(b, f"{STEPS} === 2")
+    loaded(b, f"{STEPS} === 5")
     outs = "document.querySelectorAll('.editor-canvas [data-step=s] .step-out').length"
-    before = b.js(outs)
+    edges = "document.querySelectorAll('.editor-canvas .vue-flow__edge').length"
+    before = [b.js(outs), b.js(edges)]
     open_step(b, ".editor-canvas [data-step=s]")
-    loaded(b, "!!document.querySelector('#param-cases')")
-    fields = ("[...document.querySelectorAll('.settings-window [data-param^=case]:not([data-param=cases])')]"
-              ".filter((field) => field.checkVisibility()).length")  # the window hides the others (v-show)
-    shown_before = b.js(fields)
-    b.js("(() => { const s = document.querySelector('#param-cases'); s.value = '6';"
-         " s.dispatchEvent(new Event('change', {bubbles: true})); })()")
+    loaded(b, "!!document.querySelector('[data-rows=cases]')")
+    ids = "[...document.querySelectorAll('[data-rows=cases] [data-row]')].map((row) => row.dataset.row)"
+    press(b, "[data-rows=cases] [data-rows-add]")
+    press(b, "[data-rows=cases] [data-rows-add]")
     grown = until(b, f"{outs} === 7", timeout=5)
-    shown_after = b.js(fields)
-    b.key("Escape", "Escape", 27)
-    check(before == 5 and grown and (shown_before, shown_after) == (4, 6),
-          "Switch draws the cases it uses and Other, and six cases give seven outputs and their fields (plan 53)",
-          json.dumps([before, grown, shown_before, shown_after]))
+    added = b.js(ids)
+    press(b, "[data-rows=cases] [data-row='2'] [data-row-remove]")
+    loaded(b, f"{outs} === 6")
+    # the focus on the × of the case that took the removed one's place (review of plans 64-67)
+    focus_after_remove = b.js("document.activeElement?.closest('[data-row]')?.dataset.row")
+    _both_themes_and_a_phone(b, "switch-rows")
+    after = [b.js(ids), b.js(edges)]
+    _escape_window(b)
+    open_step(b, ".editor-canvas [data-step=o]")
+    loaded(b, "!!document.querySelector('[data-rows=order]')")
+    cells = "[...document.querySelectorAll('[data-rows=order] input[data-cell=field]')].map((cell) => cell.value)"
+    sort_before = b.js(cells)
+    press(b, "[data-rows=order] [data-row='1'] [data-row-up]")
+    loaded(b, f"{cells}.join() === 'name,total'")
+    # moved to the top: the focus on its Down (its Up is disabled), never lost to the page
+    focus_after_move = b.js("!!document.activeElement?.matches(\"[data-row-at='0'] [data-row-down]\")")
+    _escape_window(b)
+    open_step(b, ".editor-canvas [data-step=q]")
+    loaded(b, "!!document.querySelector('[data-rows=parameters]')")
+    parameter = b.js("[...document.querySelectorAll('[data-rows=parameters] input[data-cell=value]')].map((cell) => cell.value)")
+    _escape_window(b)
+    check(before == [5, 3] and grown and added == ["1", "2", "3", "4", "5", "6"]
+          and after[0] == ["1", "3", "4", "5", "6"] and after[1] == 3  # the third case's connection kept
+          and sort_before == ["total", "name"] and parameter == ["{{ 41 }}"]
+          and focus_after_remove == "3" and focus_after_move,
+          "a Switch of 1.1.0 keeps its cases; cases added draw their outputs, the second removed leaves the third its "
+          "output and connection; Sort's fields are rows that move; PostgreSQL's parameters rows (plans 53, 66)",
+          json.dumps([before, grown, added, after, sort_before, parameter, focus_after_remove, focus_after_move]))
+    errors.fresh(b)
 
 
 def _rest_on(b, selector):
@@ -6293,9 +6328,10 @@ def akamai_s_address_before_its_path(b):
     loaded(b, f"{STEPS} === 3")
     open_step(b, ".editor-canvas .vue-flow__node[data-id=a]")
     loaded(b, "!!document.querySelector('[data-address-before]')")
+    # the paths offered in the field's list (plan 64 in place of plan 71's datalist)
     shown = b.js("[document.querySelector('[data-address-before]').textContent.trim(), [...document.querySelectorAll("
-                 "'[data-suggestions=path] option')].map(e => e.value).includes('/papi/v1/groups'), "
-                 "document.querySelector('#param-path').getAttribute('list')]")
+                 "'[data-offered=path] [role=option]')].map(e => e.dataset.offeredValue).includes('/papi/v1/groups'), "
+                 "document.querySelector('#param-path').getAttribute('role')]")
     _both_themes_and_a_phone(b, "akamai-address")
     b.key("Escape", "Escape", 27)
     loaded(b, "!document.querySelector('[data-address-before]')")
@@ -6303,10 +6339,320 @@ def akamai_s_address_before_its_path(b):
     loaded(b, "!!document.querySelector('#param-path')")
     bare = b.js("!!document.querySelector('[data-address-before]')")
     b.key("Escape", "Escape", 27)
-    check(shown == ["https://akab-walk.luna.akamaiapis.net", True, "suggest-path"] and bare is False,
+    check(shown == ["https://akab-walk.luna.akamaiapis.net", True, "combobox"] and bare is False,
           "an Akamai call shows its credential's address before the path and offers common paths; none without a "
           "credential (plan 71)", json.dumps([shown, bare]))
     errors.fresh(b)
+
+
+def _a_flow_of_offered_fields(db):
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions, workflows
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    made = workflows.create(db, owner, name="Offered values")
+
+    def step(node_id, kind, name, params, x, y=0):
+        return {"id": node_id, "name": name, "type": kind, "type_version": 1, "position": [x, y], "params": params,
+                "credentials": {}, "settings": {}}
+
+    nodes = [step("w", "webhookTrigger", "Hook", {"path": "offered-walk", "method": "POST", "auth": "hmac",
+                                                    "respond": "respond_step"}, 0),
+             step("f", "fromFile", "Read", {"format": "csv"}, 260),
+             step("d", "dateTime", "When", {"operation": "format", "pattern": "", "zone": "UTC"}, 520),
+             step("r", "respondToWebhook", "Answer", {"code": 200}, 780),
+             step("s", "scheduleTrigger", "Every morning", {"mode": "at", "at": "08:00"}, 0, 220)]
+    edges = [{"from": one, "output": "main", "to": two, "input": "main"}
+             for one, two in (("w", "f"), ("f", "d"), ("d", "r"), ("s", "f"))]
+    workflow_versions.save(db, owner, made.id, target="uat", base_version=1, definition={
+        "engine_version": 1, "settings": {}, "nodes": nodes, "edges": edges})
+    return made.id
+
+
+def _newest_params(flow):
+    def read(db):
+        from sqlalchemy import select
+
+        from flowyard.models import WorkflowVersion
+
+        newest = db.scalar(select(WorkflowVersion).where(WorkflowVersion.workflow_id == flow)
+                           .order_by(WorkflowVersion.number.desc()).limit(1))
+        return {node["id"]: node["params"] for node in newest.definition["nodes"]}
+    return _in_the_database(read)
+
+
+def _retype(b, selector, text):
+    """Select a field's text and type over it as a person does (real input: its change comes when it is left)."""
+    b.js(f"document.querySelector({json.dumps(selector)}).focus(); document.querySelector({json.dumps(selector)}).select()")
+    b.type_text(text)
+
+
+def _escape_window(b):
+    """Close the step's window by Escape: a field's list open closes first (plan 64), so up to three times."""
+    for _attempt in range(3):
+        b.key("Escape", "Escape", 27)
+        if until(b, "!document.querySelector('.settings-window')", timeout=2):
+            return
+    loaded(b, "!document.querySelector('.settings-window')")
+
+
+def fields_offer_values(b):
+    """Plan 64 (the owner, 8. 12.): a field offers values in a list under it and takes anything typed: the CSV's
+    separator by name (Tab), the time zone narrowed by typing, an expression kept, the date pattern's sample, Respond
+    to webhook's codes with their names, the Webhook's Fill in for (one Undo), Schedule's time picker."""
+    flow = _in_the_database(_a_flow_of_offered_fields)
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 5")
+    options = "(name) => [...document.querySelectorAll(`[data-offered=${name}] [role=option]`)]"
+    # the separator: a tab picked from the list, shown by its name
+    open_step(b, ".editor-canvas .vue-flow__node[data-id=f]")
+    loaded(b, "!!document.querySelector('#param-delimiter')")
+    b.js("document.querySelector('#param-delimiter').focus()")
+    loaded(b, "document.querySelector('#param-delimiter').getAttribute('aria-expanded') === 'true'")
+    b.js(f"({options})('delimiter').find((e) => e.dataset.offeredValue === '\\t').click()")
+    loaded(b, "document.querySelector('#param-delimiter').value === 'Tabulátor'")  # the walk-through is in Czech
+    closed_after_pick = b.js("document.querySelector('#param-delimiter').getAttribute('aria-expanded') === 'false'")
+    _escape_window(b)
+    loaded(b, "!document.querySelector('.settings-window')")
+    # the time zone narrowed by typing, picked by the arrow and Enter; Escape with the list open keeps the window
+    open_step(b, ".editor-canvas .vue-flow__node[data-id=d]")
+    loaded(b, "!!document.querySelector('#param-zone')")
+    _retype(b, "#param-zone", "prag")
+    loaded(b, f"({options})('zone').filter((e) => e.offsetParent).map((e) => e.dataset.offeredValue).join() === 'Europe/Prague'")
+    _both_themes_and_a_phone(b, "offered-values")
+    b.key("ArrowDown", "ArrowDown", 40)
+    b.key("Enter", "Enter", 13)
+    loaded(b, "document.querySelector('#param-zone').value === 'Europe/Prague'")
+    picked = b.js("document.querySelector('#param-zone').value")
+    _retype(b, "#param-zone", "{{ json.zone }}")
+    b.key("Enter", "Enter", 13)  # no option moved to: what was typed stays (review focus 1)
+    kept = b.js("document.querySelector('#param-zone').value")
+    b.js("document.querySelector('#param-zone').focus()")
+    b.key("ArrowDown", "ArrowDown", 40)  # nothing matched the expression: the arrow opens the whole list
+    loaded(b, "document.querySelector('#param-zone').getAttribute('aria-expanded') === 'true'")
+    b.key("Escape", "Escape", 27)  # the list closes, the window stays (review focus 2)
+    loaded(b, "document.querySelector('#param-zone').getAttribute('aria-expanded') === 'false'")
+    window_kept = b.js("!!document.querySelector('.settings-window')")
+    _retype(b, "#param-pattern", "DD.MM.YYYY")
+    b.key("Tab", "Tab", 9)
+    loaded(b, "!!document.querySelector('[data-pattern-sample]')")
+    sample = b.js("document.querySelector('[data-pattern-sample]').textContent.trim()")
+    _escape_window(b)
+    # Respond to webhook's code: 404 picked by its name; letters refused in words
+    open_step(b, ".editor-canvas .vue-flow__node[data-id=r]")
+    loaded(b, "!!document.querySelector('#param-code')")
+    b.js("document.querySelector('#param-code').focus()")
+    b.js(f"({options})('code').find((e) => e.dataset.offeredValue === '404').click()")
+    loaded(b, "document.querySelector('#param-code').value === '404'")
+    _retype(b, "#param-code", "abc")
+    b.key("Tab", "Tab", 9)
+    loaded(b, "!!document.querySelector('[data-param=code] .settings-problem')")
+    _escape_window(b)
+    # the Webhook's Fill in for: GitHub's four fields at once, one Undo takes them back
+    open_step(b, ".editor-canvas .vue-flow__node[data-id=w]")
+    loaded(b, "!!document.querySelector('[data-fill-in=GitHub]')")
+    press(b, "[data-fill-in=GitHub]")  # buttons: arrows never fill in (review of plans 64-67)
+    loaded(b, "document.querySelector('#param-signature_prefix').value === 'sha256='")
+    filled = [b.js("document.querySelector('#param-signature_header').value"), ""]
+    _escape_window(b)
+    b.key("z", "KeyZ", 90, modifiers=2)
+    open_step(b, ".editor-canvas .vue-flow__node[data-id=w]")
+    loaded(b, "!!document.querySelector('#param-signature_prefix')")
+    undone = b.js("document.querySelector('#param-signature_prefix').value")
+    _escape_window(b)
+    # Schedule's time: the browser's time picker
+    open_step(b, ".editor-canvas .vue-flow__node[data-id=s]")
+    loaded(b, "!!document.querySelector('#param-at')")
+    picker = b.js("document.querySelector('#param-at').type")
+    _escape_window(b)
+    save_to(b, "uat")
+    loaded(b, f"{STATUS}.includes('3')")  # saved to UAT as version 3 (1: made, 2: the flow above)
+    saved = _newest_params(flow)
+    check(closed_after_pick and picked == "Europe/Prague" and kept == "{{ json.zone }}" and window_kept
+          and sample.startswith("Teď: ")
+          and filled == ["X-Hub-Signature-256", ""] and undone == "" and picker == "time"
+          and saved["f"]["delimiter"] == "\t" and saved["d"]["zone"] == "{{ json.zone }}"
+          and saved["d"]["pattern"] == "DD.MM.YYYY" and saved["r"]["code"] == 404
+          and not saved["w"].get("signature_prefix"),
+          "a field offers values in a list and takes anything typed: Tab by its name, a zone narrowed and picked by the "
+          "keyboard, an expression kept, Escape closes only the list, the pattern's sample, a code picked by its name and "
+          "letters refused, Fill in for GitHub undone at once, a time picker (plan 64)",
+          json.dumps([picked, kept, window_kept, sample, filled, undone, picker,
+                      {key: saved[key] for key in ("f", "d", "r")}, saved["w"].get("signature_prefix")],
+                     ensure_ascii=False))
+    errors.fresh(b)
+
+
+def _a_flow_with_fields(db):
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions, workflows
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    made = workflows.create(db, owner, name="Fields of the input")
+
+    def step(node_id, kind, name, params, x, y=0):
+        return {"id": node_id, "name": name, "type": kind, "type_version": 1, "position": [x, y], "params": params,
+                "credentials": {}, "settings": {}}
+
+    data = [{"name": "customer.email", "value": "a@example.com"}, {"name": "total", "value": "{{ 5 }}"},
+            {"name": "tags", "value": "{{ ['a', 'b'] }}"}]
+    nodes = [step("m", "manualTrigger", "Start", {}, 0), step("s", "set", "Data", {"fields": data}, 260),
+             step("o", "sort", "Sort", {"field1": "total"}, 520, -200), step("p", "splitOut", "Split", {"field": "tags"},
+                                                                               520, 0),
+             step("r", "removeDuplicates", "Once", {"fields": ""}, 520, 200),
+             step("x", "set", "Copy", {"fields": [{"name": "copy", "value": ""}]}, 520, 400),
+             step("z", "sort", "Not run", {"field1": ""}, 800, 400)]
+    edges = [{"from": one, "output": "main", "to": two, "input": "main"}
+             for one, two in (("m", "s"), ("s", "o"), ("s", "p"), ("s", "r"), ("s", "x"))]
+    workflow_versions.save(db, owner, made.id, target="uat", base_version=1, definition={
+        "engine_version": 1, "settings": {}, "nodes": nodes, "edges": edges})
+    return made.id
+
+
+def fields_of_the_input_offered(b):
+    """Plan 65 (the owner, 8. 12.): a field that names a field of the input offers the names the input has (a list's
+    fields for Split out), several names one after another, a field dragged from the Input panel writes its plain name
+    (an expression into a plain field, as before), a step not run has a plain field."""
+    flow = _in_the_database(_a_flow_with_fields)
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 7")
+    press(b, "[data-run-button]")
+    until(b, f"{STATUS}.includes('hotový') || {STATUS}.includes('selhal')", timeout=30)
+    offered = "(name) => [...document.querySelectorAll(`[data-offered=${name}] [role=option]`)].map((e) => e.dataset.offeredValue)"
+    # Sort: the fields' names, never through the list
+    open_step(b, ".editor-canvas .vue-flow__node[data-id=o]")
+    sort_field = "#row-order-0-field"  # Sort's field: a cell of its rows (plan 66)
+    loaded(b, f"document.querySelector('{sort_field}')?.getAttribute('role') === 'combobox'")
+    sort_names = b.js("[...document.querySelectorAll('[data-rows=order] [role=option]')].map((e) => e.dataset.offeredValue)")
+    press(b, ".settings-window [data-items-view=schema]")  # the fields to drag are the schema's
+    # a field dragged from the Input panel: its plain name
+    loaded(b, "!!document.querySelector('.settings-window [data-field-path=\"customer.email\"]')")
+    b.js("document.querySelector('.settings-window [data-field-path=\"customer.email\"]').scrollIntoView({block: 'center'})")
+    b.drag_and_drop(b.centre('.settings-window [data-field-path="customer.email"]'), b.centre(sort_field))
+    until(b, f"document.querySelector('{sort_field}').value === 'customer.email'", timeout=5)
+    dropped = b.js(f"document.querySelector('{sort_field}').value")
+    _escape_window(b)
+    # Split out: only the fields that hold a list
+    open_step(b, ".editor-canvas .vue-flow__node[data-id=p]")
+    loaded(b, "document.querySelector('#param-field')?.getAttribute('role') === 'combobox'")
+    split_names = b.js(f"({offered})('field')")
+    _escape_window(b)
+    # Remove duplicates: two names, one after another; one chosen is not offered again
+    open_step(b, ".editor-canvas .vue-flow__node[data-id=r]")
+    loaded(b, "document.querySelector('#param-fields')?.getAttribute('role') === 'combobox'")
+    b.js("document.querySelector('#param-fields').focus()")
+    b.js("[...document.querySelectorAll('[data-offered=fields] [role=option]')].find((e) => e.dataset.offeredValue === 'total').click()")
+    loaded(b, "document.querySelector('#param-fields').value === 'total'")
+    b.js("document.querySelector('#param-fields').blur(); document.querySelector('#param-fields').focus()")
+    loaded(b, "document.querySelector('#param-fields').getAttribute('aria-expanded') === 'true'")
+    again = b.js(f"({offered})('fields').filter((one) => [...document.querySelectorAll('[data-offered=fields] "
+                 "[role=option]')].length)")
+    _both_themes_and_a_phone(b, "input-fields")
+    b.js("[...document.querySelectorAll('[data-offered=fields] [role=option]')].find((e) => e.dataset.offeredValue === 'customer.email').click()")
+    loaded(b, "document.querySelector('#param-fields').value === 'total, customer.email'")
+    several = b.js("document.querySelector('#param-fields').value")
+    _escape_window(b)
+    # a plain text field (Set's value): the expression, as before
+    open_step(b, ".editor-canvas .vue-flow__node[data-id=x]")
+    loaded(b, "!!document.querySelector('.settings-window [data-items-view=schema]')")
+    if not b.js("!!document.querySelector('.settings-window [data-field-path=total]')"):
+        press(b, ".settings-window [data-items-view=schema]")
+    loaded(b, "!!document.querySelector('.settings-window [data-field-path=total]')")
+    value = "[data-param=fields] .expr-field input"
+    b.drag_and_drop(b.centre(".settings-window [data-field-path=total]"), b.centre(value))
+    until(b, f"document.querySelector('{value}').value.includes('total')", timeout=5)
+    plain = b.js(f"document.querySelector('{value}').value")
+    _escape_window(b)
+    # a step not run: a plain field
+    open_step(b, ".editor-canvas .vue-flow__node[data-id=z]")
+    loaded(b, "!!document.querySelector('[data-rows=order] input[data-cell=field]')")
+    not_run = b.js("document.querySelector('[data-rows=order] input[data-cell=field]').getAttribute('role')")
+    _escape_window(b)
+    check({"customer.email", "total", "tags"} <= set(sort_names) and not any("[" in one or one.startswith("tags.")
+                                                                             for one in sort_names)
+          and dropped == "customer.email" and split_names == ["tags"] and "total" not in again
+          and several == "total, customer.email" and "{{" in plain and not_run is None,
+          "a field of the input offers the names the input has (a list's for Split out), several one after another, a "
+          "field dragged in writes its plain name (an expression into a plain field), a step not run a plain field "
+          "(plan 65)", json.dumps([sort_names, dropped, split_names, again, several, plain, not_run]))
+    errors.fresh(b)
+
+
+def _a_flow_with_two_mailboxes(db, port):
+    """Email received with a mailbox on the walk-through's fake IMAP server, and a second credential with the wrong
+    password; the fake server is an internal host the administrator allowed."""
+    from sqlalchemy import select
+
+    from flowyard import instance_settings, workflow_versions, workflows
+    from flowyard.credentials import service
+    from flowyard.models import User
+    from tests.fakes import imap
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    allowed = instance_settings.http_allowed_hosts(db)
+    if "127.0.0.1" not in allowed:
+        instance_settings.set(db, "runs.http_allowed_hosts", "\n".join([*allowed, "127.0.0.1"]))
+    home = _personal_project_of_the_owner(db)
+    made = [service.create(db, owner, _secret_box(), project_id=home, name=name, type="imap", uat_uses_production=True,
+                           production={"host": "127.0.0.1", "port": str(port), "security": "none", "user": imap.USER,
+                                       "password": password}).id
+            for name, password in (("Folders right", imap.PASSWORD), ("Folders wrong", "not-the-password-1"))]
+    flow = workflows.create(db, owner, name="Mail by folder")
+    start = {"id": "e", "name": "Mail", "type": "emailTrigger", "type_version": 1, "position": [0, 0],
+             "params": {"folder": "INBOX"}, "credentials": {"mailbox": made[0]}, "settings": {}}
+    workflow_versions.save(db, owner, flow.id, target="uat", base_version=1, definition={
+        "engine_version": 1, "settings": {}, "nodes": [start], "edges": []})
+    return flow.id, made
+
+
+def choices_loaded_from_the_service(b):
+    """Plan 67 (the owner, 8. 12.): Load from the service fills a field's list with the service's own (the mailbox's
+    folders); one is picked; another credential drops the list, and its refusal is said under the field."""
+    from tests.fakes import imap
+
+    box = imap.Mailbox()
+    server, port = imap.start(box)
+    try:
+        flow, (right, wrong) = _in_the_database(lambda db: _a_flow_with_two_mailboxes(db, port))
+        b.viewport(WIDE, HEIGHT)
+        b.goto(base + f"/workflows/{flow}/editor")
+        loaded(b, f"{STEPS} === 1")
+        open_step(b, ".editor-canvas .vue-flow__node[data-id=e]")
+        loaded(b, "!!document.querySelector('[data-load=folder] button:not([disabled])')")
+        press(b, "[data-load=folder] button")
+        loaded(b, "!!document.querySelector('[data-load=folder] [data-loaded]')")
+        loaded(b, "document.querySelector('#param-folder')?.getAttribute('role') === 'combobox'")
+        b.js("document.querySelector('#param-folder').focus()")
+        folders = b.js("[...document.querySelectorAll('[data-offered=folder] [role=option]')].map((e) => e.dataset.offeredValue)")
+        _both_themes_and_a_phone(b, "loaded-folders")
+        b.js("[...document.querySelectorAll('[data-offered=folder] [role=option]')].find((e) => e.dataset.offeredValue === 'Done').click()")
+        loaded(b, "document.querySelector('#param-folder').value === 'Done'")
+        # another credential: the list loaded with the first is gone; its refusal said under the field
+        b.js(f"(() => {{ const s = document.querySelector('#credential-mailbox'); s.value = '{wrong}';"
+             " s.dispatchEvent(new Event('change', {bubbles: true})); })()")
+        loaded(b, "!document.querySelector('[data-load=folder] [data-loaded]')")
+        gone = b.js("document.querySelector('#param-folder')?.getAttribute('role') !== 'combobox'")
+        press(b, "[data-load=folder] button")
+        loaded(b, "!!document.querySelector('[data-load-problem]')")
+        refused = b.js("document.querySelector('[data-load-problem]').textContent.trim()")
+        b.js(f"(() => {{ const s = document.querySelector('#credential-mailbox'); s.value = '{right}';"
+             " s.dispatchEvent(new Event('change', {bubbles: true})); })()")
+        loaded(b, "!document.querySelector('[data-load-problem]')")  # the other credential's failure is not this one's
+        _escape_window(b)
+        check({"INBOX", "Done"} <= set(folders) and gone and refused and "not-the-password-1" not in refused,
+              "Load from the service lists the mailbox's folders, one is picked; another credential drops the list "
+              "and its refusal is said under the field, without the password (plan 67)",
+              json.dumps([folders, gone, refused], ensure_ascii=False))
+        errors.fresh(b)
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 LDAP_FORM = "form[action='/settings/sign-in/ldap']"
@@ -6488,6 +6834,9 @@ try:
     a_schedule_is_built_by_clicking_a_cron(b)
     jira_steps_in_the_editor(b)
     akamai_s_address_before_its_path(b)
+    fields_offer_values(b)
+    fields_of_the_input_offered(b)
+    choices_loaded_from_the_service(b)
     steps_are_copied_and_pasted(b)
     versions_in_the_editor(b)
     tasks_and_backups(b)

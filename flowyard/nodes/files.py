@@ -97,6 +97,12 @@ def _csv_rows(text: str, delimiter: str, header: bool) -> list[dict[str, str]]:
 
 
 # -- Task 7 -------------------------------------------------------------------------------------------------
+# A CSV's separators offered by name (plan 64): a tab is never shown as an invisible character
+SEPARATORS = {"suggestions": [",", ";", "\t", "|"],
+              "suggestion_labels": {",": N_("Comma (,)"), ";": N_("Semicolon (;)"), "\t": N_("Tab"),
+                                    "|": N_("Vertical bar (|)")}}
+
+
 class ToFile(NodeType):
     """Writes the items into one file: CSV (the fields of the first items as columns), JSON (a list, or
     one item a line), or text (a field of each item, a line each)."""
@@ -109,8 +115,10 @@ class ToFile(NodeType):
          "choice_labels": {"csv": N_("CSV"), "json": N_("JSON list"), "json_lines": N_("JSON, an item a line"),
                            "text": N_("Text")}, "default": "csv"},
         {"name": "file_name", "label": N_("File name"), "kind": "text", "default": "data.csv"},
-        {"name": "delimiter", "label": N_("Separator"), "kind": "text", "default": ",", "shown_when": {"format": ["csv"]}},
-        {"name": "field", "label": N_("Field"), "kind": "text", "default": "", "shown_when": {"format": ["text"]},
+        {"name": "delimiter", "label": N_("Separator"), "kind": "text", "default": ",", "shown_when": {"format": ["csv"]},
+         **SEPARATORS},
+        {"name": "field", "from_input": "field",
+         "label": N_("Field"), "kind": "text", "default": "", "shown_when": {"format": ["text"]},
          "hint": N_("Its value, a line an item.")},
         {"name": "into", "label": N_("Name of the file in the item"), "kind": "text", "default": "data"},
     ]
@@ -150,12 +158,14 @@ class FromFile(NodeType):
     description = N_("Reads the items of a CSV, JSON or text file.")
     group = "data"
     params = [
-        {"name": "file", "label": N_("Name of the file in the item"), "kind": "text", "default": "data"},
+        {"name": "file", "from_input": "file",
+         "label": N_("Name of the file in the item"), "kind": "text", "default": "data"},
         {"name": "format", "label": N_("Format"), "kind": "choice", "choices": ["csv", "json", "text"],
          "choice_labels": {"csv": N_("CSV"), "json": N_("JSON"), "text": N_("Text")}, "default": "csv"},
         {"name": "header", "label": N_("The first row names the columns"), "kind": "switch", "default": True,
          "shown_when": {"format": ["csv"]}},
-        {"name": "delimiter", "label": N_("Separator"), "kind": "text", "default": ",", "shown_when": {"format": ["csv"]}},
+        {"name": "delimiter", "label": N_("Separator"), "kind": "text", "default": ",", "shown_when": {"format": ["csv"]},
+         **SEPARATORS},
         {"name": "into", "label": N_("Into the field"), "kind": "text", "default": "text", "shown_when": {"format": ["text"]}},
         {"name": "encoding", "label": N_("Encoding"), "kind": "choice", "choices": ENCODINGS, "default": "utf-8",
          "hint": N_("Of the file's text, e.g. windows-1250 for a CSV from a Czech Excel.")},
@@ -248,7 +258,7 @@ class Xml(NodeType):
     params = [
         {"name": "mode", "label": N_("Turn"), "kind": "choice", "choices": ["to_json", "to_xml"],
          "choice_labels": {"to_json": N_("XML into JSON"), "to_xml": N_("JSON into XML")}, "default": "to_json"},
-        {"name": "field", "label": N_("From the field"), "kind": "text", "default": "data"},
+        {"name": "field", "from_input": "field", "label": N_("From the field"), "kind": "text", "default": "data"},
         {"name": "into", "label": N_("Into the field"), "kind": "text", "default": "data"},
     ]
 
@@ -291,7 +301,7 @@ class Html(NodeType):
     description = N_("Reads values from HTML by CSS selectors.")
     group = "data"
     params = [
-        {"name": "field", "label": N_("From the field"), "kind": "text", "default": "data"},
+        {"name": "field", "from_input": "field", "label": N_("From the field"), "kind": "text", "default": "data"},
         {"name": "pairs", "label": N_("Field → CSS selector"), "kind": "pairs", "default": [], "required": True},
         {"name": "return", "label": N_("Give"), "kind": "choice", "choices": ["text", "attribute", "html"],
          "choice_labels": {"text": N_("The text"), "attribute": N_("An attribute"), "html": N_("The HTML")},
@@ -342,7 +352,7 @@ class Markdown(NodeType):
         {"name": "mode", "label": N_("Turn"), "kind": "choice", "choices": ["to_html", "to_markdown"],
          "choice_labels": {"to_html": N_("Markdown into HTML"), "to_markdown": N_("HTML into Markdown")},
          "default": "to_html"},
-        {"name": "field", "label": N_("From the field"), "kind": "text", "default": "data"},
+        {"name": "field", "from_input": "field", "label": N_("From the field"), "kind": "text", "default": "data"},
         {"name": "into", "label": N_("Into the field"), "kind": "text", "default": "data"},
     ]
 
@@ -414,7 +424,8 @@ class Compression(NodeType):
         {"name": "operation", "label": N_("Operation"), "kind": "choice", "choices": ["zip", "unzip", "gzip", "gunzip"],
          "choice_labels": {"zip": N_("Pack into a zip"), "unzip": N_("Unpack a zip"), "gzip": N_("Gzip a file"),
                            "gunzip": N_("Gunzip a file")}, "default": "zip"},
-        {"name": "files", "label": N_("Files of the item"), "kind": "text", "default": "",
+        {"name": "files", "from_input": "file", "several": True,
+         "label": N_("Files of the item"), "kind": "text", "default": "",
          "hint": N_("Their names in the item, separated by commas; empty: all (pack) or data (the others).")},
         {"name": "file_name", "label": N_("Name of the zip"), "kind": "text", "default": "files.zip"},
         {"name": "into", "label": N_("Name of the file in the item"), "kind": "text", "default": "data"},

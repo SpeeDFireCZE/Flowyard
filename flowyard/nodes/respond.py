@@ -65,6 +65,13 @@ def _code(value: Any) -> int:
     return int(value)
 
 
+# The common codes offered with their names (plan 64): HTTP's own reason phrases, the same in every language
+CODES = {200: "200 OK", 201: "201 Created", 204: "204 No Content", 301: "301 Moved Permanently", 302: "302 Found",
+         400: "400 Bad Request", 401: "401 Unauthorized", 403: "403 Forbidden", 404: "404 Not Found",
+         409: "409 Conflict", 422: "422 Unprocessable Content", 429: "429 Too Many Requests",
+         500: "500 Internal Server Error", 503: "503 Service Unavailable"}
+
+
 class RespondToWebhook(NodeType):
     type = "respondToWebhook"
     label = N_("Respond to webhook")
@@ -72,7 +79,7 @@ class RespondToWebhook(NodeType):
     group = "action"
     params = [
         {"name": "code", "label": N_("Code"), "kind": "number", "default": 200, "required": True,
-         "hint": N_("An HTTP status, 200 to 599.")},
+         "hint": N_("An HTTP status, 200 to 599."), "suggestions": list(CODES), "suggestion_labels": CODES},
         {"name": "body", "label": N_("Body"), "kind": "choice",
          "choices": ["first_item", "all_items", "text", "json", "empty"],
          "choice_labels": {"first_item": N_("The first item as JSON"), "all_items": N_("All items as a JSON list"),

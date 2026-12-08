@@ -89,6 +89,15 @@ class WebhookTrigger(NodeType):
          "shown_when": {"auth": ["hmac"]}, "hint": N_("Text before the signature, such as sha256=; empty: none.")},
     ]
     former_params = {"require_token": bool}  # plan 28's switch: True means Token (webhook_auth.method_of)
+    # how the services that send signed webhooks sign them (plan 64; their public documentation): the four fields at once
+    fill_ins = (
+        {"label": "GitHub", "values": {"signature_header": "X-Hub-Signature-256", "signature_algorithm": "sha256",
+                                       "signature_encoding": "hex", "signature_prefix": "sha256="}},
+        {"label": "Gitea", "values": {"signature_header": "X-Gitea-Signature", "signature_algorithm": "sha256",
+                                      "signature_encoding": "hex", "signature_prefix": ""}},
+        {"label": "Shopify", "values": {"signature_header": "X-Shopify-Hmac-Sha256", "signature_algorithm": "sha256",
+                                        "signature_encoding": "base64", "signature_prefix": ""}},
+    )
     credential_slots = [
         {"name": "basic", "label": N_("Caller's user and password"), "types": ["basic"], "shown_when": {"auth": ["basic"]}},
         {"name": "signature", "label": N_("Shared secret"), "types": ["secret"], "shown_when": {"auth": ["hmac"]}},
@@ -122,7 +131,7 @@ class ScheduleTrigger(NodeType):
          "choice_labels": {"minutes": N_("Minutes"), "hours": N_("Hours")}, "default": "minutes",
          "shown_when": {"mode": ["every"]}},
         {"name": "at", "label": N_("At (HH:MM)"), "kind": "text", "default": "08:00", "shown_when": {"mode": ["at"]},
-         "hint": N_("In the time zone of the instance (Settings → Interface).")},
+         "hint": N_("In the time zone of the instance (Settings → Interface)."), "widget": "time"},  # plan 64
         {"name": "days", "label": N_("Days"), "kind": "choice", "choices": ["every_day", "weekdays", "weekend", "custom"],
          "choice_labels": {"every_day": N_("Every day"), "weekdays": N_("Monday to Friday"),
                            "weekend": N_("Saturday and Sunday"), "custom": N_("Chosen days")},
@@ -226,7 +235,8 @@ class HttpRequest(NodeType):
         {"name": "response", "label": N_("Answer"), "kind": "choice", "choices": list(http.ANSWER_FORMS),
          "choice_labels": {"auto": N_("Automatically"), "json": N_("JSON"), "text": N_("Text"), "file": N_("File")},
          "default": "auto", "hint": N_("Automatically: a file when the answer is neither JSON nor text.")},
-        {"name": "send_file", "label": N_("Send a file of the item"), "kind": "text", "default": "",
+        {"name": "send_file", "from_input": "file",
+         "label": N_("Send a file of the item"), "kind": "text", "default": "",
          "hint": N_("The name of the item's file, e.g. file; empty sends none.")},
         {"name": "send_as", "label": N_("Send the file as"), "kind": "choice", "choices": ["body", "form"],
          "choice_labels": {"body": N_("The body"), "form": N_("A part of a form")}, "default": "body"},

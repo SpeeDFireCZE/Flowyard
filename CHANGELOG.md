@@ -6,6 +6,23 @@ Versions: a new feature raises the minor version, an improvement of an existing 
 
 ## Unreleased
 
+## 1.1.1
+
+The step's fields that belonged to 1.1.0: values to pick instead of typing, the input's field names, rows instead of
+fixed boxes, and lists loaded from the service.
+
+**Before you upgrade:** Sort, Summarize, Switch and the SQL steps are kept in a new shape, converted on the way in;
+going back to 1.1.0 afterwards is not supported, as 1.1.0 cannot run them.
+
+### ✨ Features
+
+- Add values to pick in the step's fields
+- Add the input's field names to pick in the step's fields
+- Add rows to Sort, Summarize, Switch and the SQL steps
+- Add loading a field's choices from the service
+
+**Full Changelog**: https://github.com/SpeeDFireCZE/Flowyard/compare/1.1.0...1.1.1
+
 ## 1.1.0
 
 Jira steps for Cloud and Data Center, a cron mode for Schedule built by clicking, a connection test for SSO

@@ -109,7 +109,8 @@ class Ftp(NodeType):
          "choice_labels": OPERATION_LABELS, "default": "list"},
         {"name": "path", "label": N_("Path"), "kind": "text", "default": "", "required": True},
         {"name": "new_path", "label": N_("New path"), "kind": "text", "default": "", "hint": N_("For Rename or move.")},
-        {"name": "file", "label": N_("File of the item"), "kind": "text", "default": "data", "hint": N_("For Upload.")},
+        {"name": "file", "from_input": "file",
+         "label": N_("File of the item"), "kind": "text", "default": "data", "hint": N_("For Upload.")},
         {"name": "into", "label": N_("Name of the file in the item"), "kind": "text", "default": "data",
          "hint": N_("For Download.")},
     ]

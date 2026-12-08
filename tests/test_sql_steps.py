@@ -198,3 +198,24 @@ def test_mysql_s_choices_of_tls_and_a_lone_percent_sign(monkeypatch):
     outcome, record = run("mysql", {**values, "ssl": "disabled"}, {"query": "SELECT 'a % b'"})
     assert record.error["message"] == "The parameters are a list of values, one for each %s of the query."
     listener.close()
+
+
+def test_the_parameters_may_be_one_expression_giving_the_list():  # review of plans 64-67, I3
+    """Version 1 took the whole list from one expression ({{ json.ids }}); version 2 keeps that beside the rows."""
+    from flowyard.engine import StepFailed
+    from flowyard.nodes.services import sql
+
+    class Given:
+        def __init__(self, **params):
+            self.params = params
+
+        def param(self, name, _index):
+            return self.params.get(name)
+
+    assert sql._query(Given(query="select %s, %s", parameters=[{"value": "x"}], parameters_list=[1, 2]), 0) == \
+        ("select %s, %s", [1, 2])
+    assert sql._query(Given(query="select %s", parameters=[{"value": "x"}], parameters_list=""), 0) == \
+        ("select %s", ["x"])
+    with pytest.raises(StepFailed):
+        sql._query(Given(query="select %s", parameters=[], parameters_list="not a list"), 0)
+    assert "parameters_list" in [param["name"] for param in sql.Postgres.params]

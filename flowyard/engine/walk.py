@@ -27,7 +27,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from .. import nodes
+from .. import nodes, step_versions
 from ..i18n_keys import N_
 from ..nodes.base import StepContext, take_log
 from . import StepFailed, WaitForAnswer
@@ -211,11 +211,11 @@ def _attempts(settings: dict[str, Any]) -> tuple[int, float]:
 class _Walk:
     def __init__(self, definition: dict[str, Any], context: RunContext, on_step: Callable[[StepRecord], None],
                  reuse: dict[str, dict[str, Any]] | None = None, resume: dict[str, Any] | None = None):
-        self.definition, self.context, self.on_step = definition, context, on_step
+        self.definition, self.context, self.on_step = step_versions.upgrade(definition), context, on_step  # plan 66
         self.reuse = reuse or {}  # node id -> {input, outputs}: data taken from the last run (plan 19)
         self.position = 0
         self.by_name: dict[str, list[dict[str, Any]]] = {}
-        self.forward = loops.forward(definition)
+        self.forward = loops.forward(self.definition)
         # The records of the steps of the loops being walked, innermost last: {node id: entry} (plan 20)
         self.collectors: list[tuple[set[str], dict[str, dict[str, Any]]]] = []
         self.last: list[Any] = []
@@ -299,7 +299,7 @@ class _Walk:
                     raise
                 first_error = first_error or _error_of(failed)
                 if on_error == "continue":
-                    outputs[step.outputs[0]].append(one)
+                    outputs[next(iter(outputs))].append(one)  # its first output as it has them (Switch: case 1)
                     made.add([one])
                 else:
                     gone = {**one, "json": {**one.get("json", {}), "error": {"message": failed.message,

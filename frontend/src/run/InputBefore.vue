@@ -20,7 +20,8 @@ const props = defineProps({
   insertable: { type: Boolean, default: false },
   mayRun: { type: Boolean, default: false },
 });
-const emit = defineEmits(["insert", "run-before"]);
+// `items`: what the steps before gave, all inputs together, for the window to offer their fields' names (plan 65)
+const emit = defineEmits(["insert", "run-before", "items"]);
 const GAVE = ["success", "skipped"];
 const LIVE = ["queued", "running"];
 const found = ref(null);
@@ -46,6 +47,7 @@ async function load() {
   if (mine !== asked) return;
   failed.value = false;
   found.value = inputBefore({ edges: into.value }, props.node, props.inputs, records);
+  emit("items", found.value.inputs.flatMap((one) => one.items));
 }
 watch(() => [props.run?.id, props.run?.status, props.run?.steps?.length, JSON.stringify(into.value)], load,
   { immediate: true });

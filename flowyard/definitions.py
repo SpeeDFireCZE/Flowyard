@@ -15,7 +15,7 @@ import re
 from datetime import UTC, datetime
 from typing import Any
 
-from . import cron, nodes, webhook_auth
+from . import cron, nodes, param_rows, step_versions, webhook_auth
 from .engine import loops, notes, packages, pause
 from .i18n_keys import N_
 from .nodes import code, forms
@@ -83,7 +83,6 @@ MAX_DEPTH = 40  # of the whole definition: deeper is no definition (its reads wo
 MAX_JSON_DEPTH = 20  # of a JSON parameter
 PATH = re.compile(r"[A-Za-z0-9._~/-]{1,200}")
 PERSON = re.compile(r"(user|group)-[1-9][0-9]{0,18}")  # a user or group chosen in a step (plan 35)
-VERSIONS = (1,)  # the type_version of every step of the first version
 ON_ERROR = ("stop", "continue", "error_output")  # design of runs, B2 (M14 of design 0.1)
 RETRY_ATTEMPTS = (0, 5)
 RETRY_WAIT_SECONDS = (1, 60)
@@ -160,6 +159,8 @@ def _fits(param: dict[str, Any], value: Any) -> bool:
         return value in param.get("choices", ())
     if kind == "pairs":
         return _rows_fit(value, ("name", "value"))
+    if kind == "rows":  # plan 66: Sort's order, Summarize's sums, Switch's cases, the SQL steps' parameters
+        return param_rows.fit(param, value, MAX_ROWS, MAX_TEXT)
     if kind == "conditions":
         return _rows_fit(value, ("left", "operator", "right"), list(param.get("choices", ())))
     if kind == "json":
@@ -270,7 +271,7 @@ def _node_shape(node: dict[str, Any]) -> list[Problem]:
     step = nodes.REGISTRY.get(node["type"])
     if step is None:
         return problems
-    if node.get("type_version", 1) not in VERSIONS:
+    if node.get("type_version", 1) != step.type_version:  # the step's own (plan 66: 2 for the steps with rows)
         problems.append(Problem(node["id"], None, UNKNOWN_VERSION))
     known = {param["name"]: param for param in step.params}
     for name, value in node.get("params", {}).items():
@@ -520,7 +521,8 @@ def _completeness(definition: dict[str, Any]) -> list[Problem]:
         params = node.get("params", {})
         if _off(node):  # a step turned off needs none of its values (review of 4. 12., M7)
             continue
-        problems += [Problem(node["id"], name, REQUIRED) for name in step.required() if _empty(params.get(name))]
+        problems += [Problem(node["id"], name, REQUIRED) for name in step.required()
+                     if param_rows.missing(step, name, params, _empty)]
         problems += _credentials_unfinished(node, step)
     for node, step in known:  # a form's fields (plans 29, 49)
         if step.type == "formWait" and not _off(node):
@@ -574,7 +576,9 @@ def _completeness(definition: dict[str, Any]) -> list[Problem]:
 
 
 def check(definition: Any, *, full: bool) -> tuple[list[Problem], list[Problem]]:
-    """(errors, warnings) of a definition; `full`: the check of Save to production."""
+    """(errors, warnings) of a definition; `full`: the check of Save to production. Steps of an older version are
+    checked as they are converted (plan 66: every way in converts them; step_versions.py)."""
+    definition = step_versions.upgrade(definition)
     if not _shape_is_right(definition):
         return [Problem(None, None, NOT_A_DEFINITION)], []
     errors = _structure(definition)

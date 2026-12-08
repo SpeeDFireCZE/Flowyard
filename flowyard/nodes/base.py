@@ -8,7 +8,11 @@ A parameter is {"name", "label", "kind", "default", "required"?, "choices"?, "hi
 of KINDS: text, number, switch, choice (one of "choices"), pairs (a list of {"name", "value"}),
 json, conditions (a list of {"left", "operator", "right"}), workflow (the id of a workflow; plan 20), choices
 (several of "choices", kept as the text "mon, wed" in their order; the chosen days of Schedule, 3. 12.; with
-"choice_groups" [(label, values)] the editor picks them by groups, plan 73).
+"choice_groups" [(label, values)] the editor picks them by groups, plan 73). A text or number field may offer
+"suggestions" (values) with "suggestion_labels" (value -> label): picked from a list, anything else typed too; a text
+field may say "widget": "time" (a time picker, HH:MM; plan 64). A text field that names a field of the item's data
+says "from_input": "field" (a path), "list" (a field holding a list) or "file" (a file of the item), and "several":
+True when it takes names separated by commas: the window offers the names the step's input has (plan 65).
 "shown_when" ({"mode": ["at"], ...}, or a list of such, any of which shows it: plan 70): the editor shows the field
 only while each of those choices (or switches, plan 35) of the step holds one of the values (3. 12.); its value stays
 as it was.
@@ -24,8 +28,10 @@ from typing import Any, ClassVar
 from ..engine import StepFailed
 from ..engine.expressions import ExpressionError, default_engine
 from ..i18n_keys import N_
+from ..param_rows import ROW_ID
 
 KINDS = ("text", "number", "switch", "choice", "pairs", "json", "conditions", "workflow", "choices",
+         "rows",  # rows of a step's own columns (plan 66): {columns: [{name, label, kind, choices?}], max, ids?}
          "form_fields",  # a form's fields (plan 29): [{kind, label, name, required, hint, options}]
          "data_fields",  # the shape of an AI's data (plan 32): [{name, type, description}]
          "people",  # users and groups of the instance (plan 35: Approval): ["user-3", "group-2"]
@@ -55,6 +61,10 @@ class NodeType:
     # The credentials a step takes (plan 21), in the node's "credentials" by name: [{"name", "label", "types"}];
     # "shown_when" as a field's, "optional": True when the step runs without one (plan 57: else it is needed)
     credential_slots: ClassVar[list[dict[str, Any]]] = []
+    # the version of its params' shape (plan 66: 2 for the steps whose fixed boxes became rows; step_versions.py)
+    type_version: ClassVar[int] = 1
+    # menus that fill several fields at once (plan 64): {"label", "values": {param: value}}; the menu is not stored
+    fill_ins: ClassVar[tuple[dict[str, Any], ...]] = ()
     output_labels: ClassVar[dict[str, str]] = {}
     # A choice that says how many of the numbered outputs ("1", "2", …) a step uses (Switch's cases; plan 53): the
     # others are not there (no edge, no data, not drawn); outputs named otherwise always are.
@@ -72,6 +82,11 @@ class NodeType:
             return cls.outputs
         choice = next(param for param in cls.params if param["name"] == cls.counted_outputs)
         value = params.get(cls.counted_outputs) if isinstance(params, dict) else None
+        if choice["kind"] == "rows":  # rows with ids (plan 66: Switch's cases): their ids, then the step's own outputs
+            rows = value if isinstance(value, list) else choice["default"]
+            ids = [row["id"] for row in rows if isinstance(row, dict) and isinstance(row.get("id"), str)
+                   and ROW_ID.fullmatch(row["id"])]  # the ids a definition may hold (param_rows), as the editor's
+            return (*dict.fromkeys(ids), *cls.outputs)
         count = int(value if value in choice["choices"] else choice["default"])
         return tuple(name for name in cls.outputs if not name.isdigit() or int(name) <= count)
 

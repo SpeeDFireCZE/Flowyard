@@ -100,6 +100,16 @@ class FakeJira:
 
     def _route(self, request: httpx.Request, path: str, query: dict[str, str], body: Any) -> httpx.Response:
         method, api = request.method, self.api
+        # the lists a field loads (plan 67)
+        if method == "GET" and path in (f"{api}/project/search", f"{api}/project"):
+            listed = [{"id": "10000", "key": "ACME", "name": "Acme"}, {"id": "10001", "key": "OPS", "name": "Ops"}]
+            return httpx.Response(200, json={"values": listed, "isLast": True} if path.endswith("/search") else listed)
+        if method == "GET" and path == f"{api}/issuetype":
+            return httpx.Response(200, json=[{"id": "1", "name": "Task"}, {"id": "2", "name": "Bug"}])
+        if method == "GET" and path == f"{api}/priority":
+            return httpx.Response(200, json=[{"id": "1", "name": "High"}, {"id": "2", "name": "Low"}])
+        if method == "GET" and path == f"{api}/status":
+            return httpx.Response(200, json=[{"id": "1", "name": "To Do"}, {"id": "3", "name": "Done"}])
         if path == "/rest/webhooks/1.0/webhook" and method == "GET":
             return httpx.Response(200, json=[{"self": self._hook_address(number), **hook}
                                              for number, hook in self.webhooks.items()])

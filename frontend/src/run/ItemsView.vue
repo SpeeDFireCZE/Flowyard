@@ -8,7 +8,7 @@
 import { computed } from "vue";
 import { t, tn } from "../texts.js";
 import { itemsView as view } from "./itemsView.js";
-import { expressionOf, schemaOf, tableOf } from "./schema.js";
+import { FIELD_TYPE, expressionOf, schemaOf, tableOf } from "./schema.js";
 
 const props = defineProps({
   title: { type: String, default: "" }, // none in the step window, whose part says it
@@ -24,6 +24,8 @@ const props = defineProps({
 const emit = defineEmits(["insert"]);
 function drag(event, field) {
   event.dataTransfer.setData("text/plain", expressionOf(field, props.source));
+  // a field of this step's input, not through a list: a field that names one writes its plain name (plan 65)
+  if (!props.source && !field.path.includes("[]")) event.dataTransfer.setData(FIELD_TYPE, field.path);
   event.dataTransfer.effectAllowed = "copy";
 }
 const PREVIEW = ["image/png", "image/jpeg", "image/gif", "image/webp"];

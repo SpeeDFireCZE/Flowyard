@@ -264,8 +264,10 @@ function showNextUnfinished() {
   }
 }
 
-function onChange({ name, value }) {
-  changed(graphs.setParam(graph, openStep.value, name, value, typeMap.value));
+// One param, or several at once (`values`: a step's "Fill in for", plan 64) in one step of Undo.
+function onChange({ name, value, values }) {
+  changed(values ? graphs.setParams(graph, openStep.value, values, typeMap.value)
+    : graphs.setParam(graph, openStep.value, name, value, typeMap.value));
 }
 
 // A step removed from its bar (the owner, 4. 12.): one change, as Delete; Undo takes it back.

@@ -73,36 +73,36 @@ class Filter(NodeType):
         return {"main": [item] if _passes(ctx, index) else []}
 
 
-CASES = tuple(str(number) for number in range(1, 11))
-
-
 class Switch(NodeType):
     """Sends each item to the output of the first case equal to its value (as IF's "equals"), else to
-    Other; an empty case matches nothing. 1 to 10 cases (plan 53), four by default: a Switch saved before
-    keeps its four; the outputs of the cases it does not use are not there."""
+    Other; an empty case matches nothing. Its cases are rows (plan 66: up to 25), each with an id of its own that is
+    its output, so a case keeps its connections while others are added, removed or moved; version 1's cases
+    1–10 kept their numbers (step_versions.py)."""
     type = "switch"
+    type_version = 2
     label = N_("Switch")
     description = N_("Sends each item to the output of the first case equal to its value.")
     group = "logic"
-    outputs = (*CASES, "other")
+    outputs = ("other",)  # after the cases' own (outputs_of)
     output_labels = {"other": N_("Other#an output of Switch")}
     counted_outputs = "cases"
     params = [
         {"name": "value", "label": N_("Value"), "kind": "text", "default": "", "required": True,
          "hint": N_("What the cases are compared with (usually an expression).")},
-        {"name": "cases", "label": N_("Number of cases"), "kind": "choice", "choices": list(CASES), "default": "4"},
-        *[{"name": f"case{case}", "label": N_("Case {number}"), "label_values": {"number": case}, "kind": "text",
-           "default": "", **({"shown_when": {"cases": list(CASES[int(case) - 1:])}} if case != "1" else {})}
-          for case in CASES],
+        {"name": "cases", "label": N_("Cases"), "kind": "rows", "max": 25, "ids": True,
+         "default": [{"id": str(number), "value": ""} for number in range(1, 5)],
+         "columns": [{"name": "value", "label": N_("Case"), "kind": "text"}]},
     ]
 
     @classmethod
     def run_item(cls, ctx: StepContext, index: int, item: dict[str, Any]) -> Any:
         value = ctx.param("value", index)
-        for case in cls.outputs_of(ctx.node.get("params"))[:-1]:
-            wanted = ctx.param(f"case{case}", index)
+        for row in ctx.param("cases", index) or []:
+            if not isinstance(row, dict):
+                continue
+            wanted = row.get("value")
             if not is_empty(wanted) and values_equal(value, wanted):
-                return {case: [item]}
+                return {str(row["id"]): [item]}
         return {"other": [item]}
 
 
@@ -166,7 +166,8 @@ class Merge(NodeType):
         {"name": "mode", "label": N_("Join"), "kind": "choice", "choices": ["append", "position", "field"],
          "choice_labels": {"append": N_("A, then B"), "position": N_("By position"), "field": N_("By a field")},
          "default": "append"},
-        {"name": "field", "label": N_("Field"), "kind": "text", "default": "", "shown_when": {"mode": ["field"]},
+        {"name": "field", "from_input": "field",
+         "label": N_("Field"), "kind": "text", "default": "", "shown_when": {"mode": ["field"]},
          "hint": N_("Its name, a dot for depth, e.g. customer.id; 42 meets \"42\" as in IF.")},
         {"name": "require_both", "label": N_("Only when both branches give items"), "kind": "switch", "default": False},
     ]

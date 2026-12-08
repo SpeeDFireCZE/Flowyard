@@ -57,10 +57,12 @@ class Compare(NodeType):
     output_labels = {"same": N_("Same"), "different": N_("Different"), "only_a": N_("Only in A"),
                      "only_b": N_("Only in B")}
     params = [
-        {"name": "keys", "label": N_("Key fields"), "kind": "text", "default": "",
+        {"name": "keys", "from_input": "field", "several": True,
+         "label": N_("Key fields"), "kind": "text", "default": "",
          "hint": N_("What pairs an item of A with one of B, such as id or customer.email, comma separated; empty: their "
                     "order.")},
-        {"name": "fields", "label": N_("Fields compared"), "kind": "text", "default": "",
+        {"name": "fields", "from_input": "field", "several": True,
+         "label": N_("Fields compared"), "kind": "text", "default": "",
          "hint": N_("Comma separated; empty: all fields of both items.")},
     ]
 

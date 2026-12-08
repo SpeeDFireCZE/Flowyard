@@ -9,6 +9,16 @@ async function read(url) {
 
 export const api = {
   nodeTypes: () => read("/api/v1/node-types"),
+  // A field's choices loaded from the service with the step's credential (plan 67): [{value, label}]; a refusal's
+  // words as the error's message
+  async lookup(workflow, type, param, credential, params) {
+    const query = new URLSearchParams({ workflow, type, param, credential, params: JSON.stringify(params) });
+    const answer = await fetch(`/api/v1/lookups?${query}`, { credentials: "same-origin",
+      headers: { Accept: "application/json" } });
+    const body = await answer.json().catch(() => ({}));
+    if (!answer.ok) throw new Error(body.problems?.[0]?.message || `${answer.status}`);
+    return body.choices || [];
+  },
   definition: (workflow) => read(`/api/v1/workflows/${workflow}/definition`),
   version: (workflow, number) => read(`/api/v1/workflows/${workflow}/versions/${number}`),
   versions: (workflow) => read(`/api/v1/workflows/${workflow}/versions`),  // the saved ones, the newest first (plan 30)

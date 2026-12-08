@@ -51,12 +51,14 @@ def _query(ctx: StepContext, index: int) -> tuple[str, list[Any]]:
     query = str(ctx.param("query", index) or "").strip()
     if not query:
         raise StepFailed(NO_QUERY)
-    parameters = ctx.param("parameters", index)
+    whole = ctx.param("parameters_list", index)  # one expression giving the whole list (version 1's way; review I3)
+    parameters = whole if whole not in (None, "") else ctx.param("parameters", index)
     if parameters in (None, ""):
         parameters = []
     if not isinstance(parameters, list):
         raise StepFailed(BAD_PARAMETERS)
-    return query, parameters
+    # rows of a value (plan 66); a plain list as a custom step's SQL block gives it, or version 1 gave it
+    return query, [one["value"] if isinstance(one, dict) and set(one) == {"value"} else one for one in parameters]
 
 
 def _rows(cursor: Any) -> list[Any]:
@@ -125,13 +127,18 @@ def _mysql_tls(values: dict[str, str]) -> dict[str, Any]:
 _PARAMS = [
     {"name": "query", "label": N_("Query"), "kind": "text", "default": "", "required": True, "lines": 6, "code": True,
      "hint": N_("Values of the item as parameters: %s in the query, their values below (%% for a percent sign).")},
-    {"name": "parameters", "label": N_("Parameters"), "kind": "json", "default": [],
-     "hint": N_("A list, one value for each %s, e.g. [\"{{ json.id }}\"].")},
+    # rows of a value (plan 66; version 1: a JSON list): one whole expression keeps its type ({{ 5 }}, {{ null }})
+    {"name": "parameters", "label": N_("Parameters"), "kind": "rows", "max": 200, "default": [],
+     "hint": N_("One value for each %s, in their order, such as {{ json.id }}."),
+     "columns": [{"name": "value", "label": N_("Value"), "kind": "text"}]},
+    {"name": "parameters_list", "label": N_("All the parameters from one expression"), "kind": "text", "default": "",
+     "hint": N_("An expression giving the list, such as {{ json.ids }}; taken instead of the rows.")},
 ]
 
 
 class Postgres(NodeType):
     type = "postgres"
+    type_version = 2  # the parameters became rows (plan 66; step_versions.py)
     section = "databases"
     label = N_("PostgreSQL")
     description = N_("Runs a query on PostgreSQL and gives its rows.")
@@ -162,6 +169,7 @@ class Postgres(NodeType):
 
 class Mysql(NodeType):
     type = "mysql"
+    type_version = 2  # the parameters became rows (plan 66; step_versions.py)
     section = "databases"
     label = N_("MySQL")
     description = N_("Runs a query on MySQL or MariaDB and gives its rows.")

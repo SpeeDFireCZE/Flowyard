@@ -272,7 +272,8 @@ def test_the_path_offers_common_paths_and_takes_its_address_from_the_credential(
 
     path = next(param for param in next(one for one in nodes.describe() if one["type"] == "akamai")["params"]
                 if param["name"] == "path")
-    assert "/papi/v1/groups" in path["suggestions"] and "/ccu/v3/invalidate/url/production" in path["suggestions"]
+    offered = [one["value"] for one in path["suggestions"]]  # [{value, label}] since plan 64
+    assert "/papi/v1/groups" in offered and "/ccu/v3/invalidate/url/production" in offered
     assert path["address_of"] == "edgegrid"
 
 

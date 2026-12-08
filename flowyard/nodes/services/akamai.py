@@ -74,13 +74,14 @@ class Akamai(NodeType):
         # the answer's headers too, when asked (plan 71; the owner, 8. 12.)
         {"name": "answer", "label": N_("Answer"), "kind": "choice", "choices": list(ANSWERS), "choice_labels": ANSWERS,
          "default": "body", "shown_when": {"action": ["call"]}},
-        {"name": "property_id", "label": N_("Property ID"), "kind": "text", "default": "",
+        {"name": "property_id", "load": {"needs": ["contract_id", "group_id"]},  # loaded (plan 67)
+         "label": N_("Property ID"), "kind": "text", "default": "",
          "shown_when": {"action": ["activation"]}, "hint": N_("Such as prp_123456.")},
         {"name": "activation_id", "label": N_("Activation ID"), "kind": "text", "default": "",
          "shown_when": {"action": ["activation"]}, "hint": N_("Empty: the property's activations.")},
-        {"name": "contract_id", "label": N_("Contract ID"), "kind": "text", "default": "",
+        {"name": "contract_id", "load": {}, "label": N_("Contract ID"), "kind": "text", "default": "",
          "shown_when": {"action": ["activation"]}},
-        {"name": "group_id", "label": N_("Group ID"), "kind": "text", "default": "",
+        {"name": "group_id", "load": {"needs": ["contract_id"]}, "label": N_("Group ID"), "kind": "text", "default": "",
          "shown_when": {"action": ["activation"]}},
         {"name": "timeout_seconds", "label": N_("Timeout (seconds)"), "kind": "number", "default": 30},
     ]

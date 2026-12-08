@@ -1,0 +1,13 @@
+{
+  "about": "Plan 64: a date pattern's sample in the editor (settings/datePattern.js) is what the server writes (flowyard/nodes/data.py, TOKENS); both test suites read these cases.",
+  "date": "2026-12-08T06:05:09Z",
+  "cases": [
+    ["DD.MM.YYYY HH:mm", "UTC", "08.12.2026 06:05"],
+    ["DD.MM.YYYY HH:mm", "Europe/Prague", "08.12.2026 07:05"],
+    ["YYYY-MM-DD", "UTC", "2026-12-08"],
+    ["HH:mm:ss", "America/New_York", "01:05:09"],
+    ["MM/DD/YYYY", "UTC", "12/08/2026"],
+    ["at HH h", "UTC", "at 06 h"],
+    ["YYYYMMDD", "Asia/Tokyo", "20261208"]
+  ]
+}

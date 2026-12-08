@@ -114,7 +114,7 @@ class Ai(NodeType):
     group = "action"
     credential_slots = [{"name": "ai", "label": N_("Model provider"), "types": list(KINDS)}]
     params = [
-        {"name": "model", "label": N_("Model"), "kind": "text", "default": "", "required": True,
+        {"name": "model", "load": {}, "label": N_("Model"), "kind": "text", "default": "", "required": True,
          "hint": N_("As the provider names it, such as claude-sonnet-5-5, gpt-5-mini or gemini-2.5-flash.")},
         {"name": "system", "label": N_("Instructions"), "kind": "text", "default": "", "lines": 4,
          "hint": N_("Who the model is and how it answers (optional).")},

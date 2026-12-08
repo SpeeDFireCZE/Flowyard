@@ -40,6 +40,9 @@ function gather(tree, data) {
   }
 }
 
+// What a field of the input dragged from the Input panel carries besides its expression: its plain path (plan 65).
+export const FIELD_TYPE = "application/x-flowyard-field";
+
 // Every field of the items, in the order first seen, nested under its parent (a list's objects under
 // "list[]"): [{id, path, name, depth, type, sample, parts}], at most MAX_FIELDS; `id` is the line's
 // own key (a key "a.b" and a field b of a have one path); `parts` the names on the way, each with

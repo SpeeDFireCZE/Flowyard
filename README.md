@@ -293,7 +293,18 @@ flow, opens the editor over the whole page.
 In the **editor** a click on the empty canvas opens *Steps* at the right: a click on a step adds it
 where the canvas was clicked, and a step dragged from *Steps* lands where it is let go. *Steps* opens folded:
 *Flowyard* holds Flowyard's own steps under Triggers, Actions, Logic and Data; under *Services* each service has
-its section, its triggers inside (plans 69, 72); the search opens what matches. Steps move by
+its section, its triggers inside (plans 69, 72); the search opens what matches. A field with common values
+offers them in a list as you type, anything else may still be typed (plan 64): a CSV's separator, the time zone, a
+date pattern (with now written in it), an HTTP code by its name; the Webhook's signature is filled in for GitHub,
+Gitea or Shopify at once; Schedule's time is picked with a time picker. A field that names a field of the data
+(Sort, Summarize, Split out, Merge, Compare…) offers the names the step's input has, and a field dragged from the
+Input panel onto it writes its plain name (plan 65). Sort's fields, Summarize's calculations, Switch's cases and the
+SQL steps' parameters are rows (plan 66: up to 10, 25 cases), added, removed and moved; each of Switch's cases keeps
+its output, so its connections stay when other cases come and go. A workflow, an exported file or a run of an older
+Flowyard is converted when it is read. With the step's credential chosen, **Load from the service** fills a field's
+list from the service itself (plan 67): a mailbox's folders, an AI provider's models, Akamai's contracts, groups and
+properties, a Discord bot's channels, Jira's projects, issue types, priorities and statuses — by an editor who may use
+the credential, through the same guard of hosts as a run, nothing kept. Steps move by
 dragging and connect from the dot of an output to the dot of an input; *Delete* removes what is
 selected, and Ctrl+Z / Ctrl+Shift+Z undo and redo. The mouse wheel held down moves the canvas; the right
 button opens the editor's menu (a long press on a touch screen), where *Add a sticky note* sticks a note to a step's
