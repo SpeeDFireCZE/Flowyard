@@ -37,6 +37,8 @@ from ..models import Execution, ExecutionStep, WebhookPath, WebhookTest, Workflo
 from ..nodes.services import jira_trigger
 from ..runs import jira_hooks, webhook_tests, webhook_tokens
 from ..runs.start import QueueFull, WorkflowGone, queue_run
+from . import webhook_misses
+from .base import client_ip
 
 log = logging.getLogger(__name__)
 HOOK_TYPES = ("webhookTrigger", "jiraTrigger")  # the steps a webhook's address starts (Jira: event, plan 70)
@@ -84,8 +86,25 @@ class _FormParser(MultiPartParser):
         super().on_part_data(data, start, end)
 
 
-def _not_found() -> JSONResponse:
-    return JSONResponse({"error": "not_found"}, status_code=404)
+# Why a call ran nothing, said in the log (plan 75; webhook_misses): the keys _find gives instead of what answers
+MISSED = {"no_path": "no workflow holds this path", "trash": "its workflow is in the trash",
+          "off": "its environment is off", "not_listening": "nobody listens on it",
+          "method": "another method than its step's"}
+
+
+def _refused(code: int, error: str, why: str, headers: dict[str, str] | None = None) -> JSONResponse:
+    answer = JSONResponse({"error": error}, status_code=code, headers=headers)
+    answer.flowyard_why = why  # type: ignore[attr-defined] - read by _answer, which logs it
+    return answer
+
+
+def _not_found(why: str) -> JSONResponse:
+    return _refused(404, "not_found", why)
+
+
+def _path(value: str) -> str:
+    """A webhook's path as it is stored and matched."""
+    return value.strip().strip("/").lower()
 
 
 def _find_test(database: Any, path: str, method: str) -> dict[str, Any] | str | None:
@@ -93,10 +112,10 @@ def _find_test(database: Any, path: str, method: str) -> dict[str, Any] | str | 
     with database.session() as db:
         row = webhook_tests.take(db, path, method)
         if not isinstance(row, WebhookTest):
-            return row
+            return row or "not_listening"
         hook = next((node for node in row.definition.get("nodes", []) if node.get("id") == row.node_id), None)
         if hook is None:
-            return None
+            return "not_listening"
         return {"workflow_id": row.workflow_id, "hook": hook, "definition": row.definition, "number": row.version_number,
                 "node_id": row.node_id,
                 "respond": (hook.get("params") or {}).get("respond") or "immediately",
@@ -105,8 +124,9 @@ def _find_test(database: Any, path: str, method: str) -> dict[str, Any] | str | 
                 "saved_by": row.user_id}  # whose rights read the caller's credential (plan 40)
 
 
-def _find(database: Any, environment: str, path: str, method: str) -> dict[str, Any] | str | None:
-    """The workflow, version and step that answer the call; "method" when only the method differs."""
+def _find(database: Any, environment: str, path: str, method: str) -> dict[str, Any] | str:
+    """The workflow, version and step that answer the call; else why not, a key of MISSED ("method" when only the
+    method differs)."""
     if environment == "test":
         return _find_test(database, path, method)
     with database.session() as db:
@@ -114,15 +134,15 @@ def _find(database: Any, environment: str, path: str, method: str) -> dict[str, 
                                                    WebhookPath.path == path))
         workflow = db.get(Workflow, held.workflow_id) if held else None
         if workflow is None or workflow.deleted_at is not None:
-            return None
+            return "trash" if workflow is not None else "no_path"
         on, version = (workflow.production_active, workflow.production_version) if environment == "production" \
             else (workflow.uat_active, workflow.uat_version)
         if not on or version is None:
-            return None
+            return "off"
         hook = next((node for node in version.definition.get("nodes", [])
                      if node.get("id") == held.node_id and node.get("type") in HOOK_TYPES), None)
         if hook is None:
-            return None
+            return "no_path"
         params = hook.get("params") or {}
         if str(params.get("method") or "POST").upper() != method:
             return "method"
@@ -368,23 +388,27 @@ SANDBOX = {"Content-Security-Policy": "default-src 'none'; sandbox", "X-Content-
 async def _answer(request: Request, environment: str, path: str) -> Response:
     answer = await _answered_call(request, environment, path)
     answer.headers.update(SANDBOX)
+    why = getattr(answer, "flowyard_why", None)
+    if why:  # a call that ran nothing, in the log (plan 75)
+        webhook_misses.of(request.app.state).note(
+            environment, _path(path), request.method, answer.status_code, why, client_ip(request), time.monotonic(),
+            known=why not in (MISSED["no_path"], MISSED["not_listening"]))  # a scan's lines apart (security review, M6)
     return answer
 
 
 async def _answered_call(request: Request, environment: str, path: str) -> Response:
-    found = await run_in_threadpool(_find, request.app.state.database, environment,
-                                    path.strip().strip("/").lower(), request.method)
-    if found is None:
-        return _not_found()
+    found = await run_in_threadpool(_find, request.app.state.database, environment, _path(path), request.method)
     if found == "method":
-        return JSONResponse({"error": "method_not_allowed"}, status_code=405)
+        return _refused(405, "method_not_allowed", MISSED["method"])
+    if isinstance(found, str):
+        return _not_found(MISSED[found])
     method = "jira" if _is_jira(found) else webhook_auth.method_of(found["hook"].get("params"))
     cap = None  # how much of the body is read before the check, which needs it
     if method == "jira":  # Jira Cloud signs the body
         cap = MAX_BODY
     elif method == "hmac":
         if not request.headers.get(webhook_auth.signature_header(found["hook"].get("params") or {})):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)  # no signature: its body is not read
+            return _refused(401, "unauthorized", "no signature")  # no signature: its body is not read
         multipart = request.headers.get("content-type", "").lower().startswith("multipart/form-data")
         # before the check, a body that is no form with files is read up to MAX_BODY only (review of the night, I2)
         cap = found["file_max"] + MAX_BODY if multipart else MAX_BODY
@@ -393,7 +417,7 @@ async def _answered_call(request: Request, environment: str, path: str) -> Respo
         try:
             raw, request = await _raw_body(request, cap)
         except _TooLarge:
-            return JSONResponse({"error": "too_large"}, status_code=413)
+            return _refused(413, "too_large", "its body is too large")
     try:
         return await _checked_call(request, environment, path, found, method, raw)
     finally:
@@ -406,30 +430,30 @@ async def _checked_call(request: Request, environment: str, path: str, found: di
     """The call once its body is at hand: the proof, the body, the run, the answer."""
     if not await run_in_threadpool(_authorized, request, found, environment, raw):
         challenge = {"token": "Bearer", "basic": 'Basic realm="Flowyard"'}.get(method)
-        return JSONResponse({"error": "unauthorized"}, status_code=401,
-                            headers={"WWW-Authenticate": challenge} if challenge else None)
+        return _refused(401, "unauthorized", "the caller did not prove itself",
+                        {"WWW-Authenticate": challenge} if challenge else None)
     try:
         body, files = await _body(request, found)
     except _TooLarge:
-        return JSONResponse({"error": "too_large"}, status_code=413)
+        return _refused(413, "too_large", "its body is too large")
     except MultiPartException:
-        return JSONResponse({"error": "the form is not valid"}, status_code=400)
+        return _refused(400, "the form is not valid", "its form is not valid")
     except (ValueError, RecursionError):
-        return JSONResponse({"error": "the body is no JSON"}, status_code=400)
+        return _refused(400, "the body is no JSON", "its body is no JSON")
     if _is_jira(found):  # Jira's event; never the query, which holds the token
         item = jira_trigger.item_of(body)
     else:
         item = {"json": {"body": body, "query": _query(request),
                          "headers": {name: value for name, value in request.headers.items() if name not in DROPPED},
-                         "method": request.method, "path": path.strip().strip("/").lower()}}
+                         "method": request.method, "path": _path(path)}}
     try:
         execution_id = await run_in_threadpool(_queue, request, found, environment, item, files)
     except WorkflowGone:  # to the trash or switched off while the call came in
-        return _not_found()
+        return _not_found("its workflow went to the trash or was turned off meanwhile")
     except QueueFull:
-        return JSONResponse({"error": "too_many_runs"}, status_code=429)
+        return _refused(429, "too_many_runs", "too many of its runs are waiting")
     except (FileTooLarge, RunFilesFull):
-        return JSONResponse({"error": "too_large"}, status_code=413)
+        return _refused(413, "too_large", "its files are too large")
     finally:
         for *_, readable in files:  # the upload's temporary files, now copied (review, M7)
             readable.close()

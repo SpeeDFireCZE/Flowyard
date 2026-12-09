@@ -2,7 +2,7 @@
 // Tidy up (plan 16, Task 6): the flow laid out left to right in layers, branches under each other,
 // loose steps in a row under it, at the old top left corner; one Undo restores it (Review Focus 4).
 import { describe, expect, it } from "vitest";
-import { createGraph, undo } from "./graph.js";
+import { createGraph, findNode, PORT_GAP, STEP_SIZE, stepHeight, undo } from "./graph.js";
 import { frameOf } from "./packages.js";
 import { COLUMN, ROW, tidy } from "./tidy.js";
 
@@ -154,5 +154,51 @@ describe("tidy up", () => {
     const placed = at(cases);
     expect(placed.a[1] < placed.b[1] && placed.b[1] < placed.c[1]).toBe(true);
     expect(tidy(cases, types)).toBe(false);  // a second Tidy up moves nothing
+  });
+});
+
+// A step grows with its inputs or outputs (the owner, 9. 12.: a Switch of ten cases had them on top of each other), and
+// Tidy up gives a tall step the room it takes, so it never covers a step above or below it.
+describe("a step as tall as its outputs", () => {
+  const switchType = { type: "switch", inputs: ["main"], outputs: ["other"], counted_outputs: "cases",
+    params: [{ name: "cases", kind: "rows", default: [] }] };
+  const types = { switch: switchType, set: { type: "set", inputs: ["main"], outputs: ["main"] } };
+  const tenCases = { cases: Array.from({ length: 10 }, (_, index) => ({ id: String(index + 1), value: `v${index}` })) };
+  const step = ([id, type, x, y]) => ({ id, type, name: id, position: [x, y],
+    params: type === "switch" ? tenCases : {} });
+
+  it("is the usual height up to two, then PORT_GAP between each of them", () => {
+    expect(stepHeight({ params: {} }, types.set)).toBe(STEP_SIZE.height);
+    expect(stepHeight({ params: { cases: [{ id: "1" }] } }, switchType)).toBe(STEP_SIZE.height);  // 1 and other
+    expect(stepHeight({ params: tenCases }, switchType)).toBe(PORT_GAP * 12);  // ten cases and other: 11 outputs
+    expect(stepHeight({ params: {} }, { inputs: ["a", "b", "c", "d"], outputs: ["main"] })).toBe(PORT_GAP * 5);
+  });
+
+  it("is given its room by Tidy up: the steps beside it in its layer stay clear of it", () => {
+    const graph = createGraph({ nodes: [["t", "set", 0, 0], ["s", "switch", 300, 0], ["n", "set", 300, 100],
+      ["m", "set", 300, -100]].map(step),
+    edges: [["t", "s"], ["t", "n"], ["t", "m"]].map(([from, to]) => ({ from, output: "main", to, input: "main" })) });
+    tidy(graph, types);
+    const placed = at(graph);
+    const tall = stepHeight(findNode(graph, "s"), switchType);
+    const heightOf = (id) => (id === "s" ? tall : STEP_SIZE.height);
+    const boxes = ["m", "s", "n"].map((id) => [placed[id][1], placed[id][1] + heightOf(id)])
+      .sort((a, b) => a[0] - b[0]);
+    for (let index = 1; index < boxes.length; index += 1) {
+      expect(boxes[index][0] - boxes[index - 1][1]).toBeGreaterThanOrEqual(ROW - STEP_SIZE.height);
+    }
+    const middle = (id) => placed[id][1] + heightOf(id) / 2;  // the layer still centred on its parent
+    const middles = ["m", "s", "n"].map(middle).sort((a, b) => a - b);
+    expect(middle("t")).toBe((middles[0] + middles[2]) / 2);
+    expect(tidy(graph, types)).toBe(false);  // a second Tidy up moves nothing
+  });
+
+  it("puts loose steps under the bottom of a tall step, not under its top", () => {
+    const graph = createGraph({ nodes: [["t", "set", 0, 0], ["s", "switch", 300, 0], ["loose", "set", 0, 900]]
+      .map(step),
+    edges: [{ from: "t", output: "main", to: "s", input: "main" }] });
+    tidy(graph, types);
+    const placed = at(graph);
+    expect(placed.loose[1]).toBeGreaterThanOrEqual(placed.s[1] + PORT_GAP * 12 + ROW - STEP_SIZE.height);
   });
 });

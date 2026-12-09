@@ -44,9 +44,8 @@ def test_a_start_that_leads_only_to_pins_does_not_run():
 @pytest.mark.parametrize(("pins", "values"), [
     ({"gone": {"main": []}}, {}),                         # no such step
     ({"h": {"main": "not items"}}, {}),                   # no list of items
-    ({"h": {"elsewhere": [{"json": {}}]}}, {}),           # no output of the step
     (PINNED, {"environment": "production"}),             # never production's
-])
+])  # an output the step has no more is left out, not refused (review of plans 74-75, I2; test_switch_cases)
 def test_pins_that_do_not_hold_are_refused(world, pins, values):  # noqa: F811
     client, people, ids = world
     with pytest.raises(Invalid):

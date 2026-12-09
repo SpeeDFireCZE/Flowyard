@@ -63,7 +63,9 @@ EDITOR_TEXTS = (
     N_("Name in the data"), N_("Type"), N_("Text"), N_("Number"), N_("Yes or no"), N_("List of texts"),
     N_("What it means"), N_("What it means (the model reads it)"),
     # pinned data (run/pinning.js, SettingsWindow.vue, App.vue; plan 30)
-    N_("Pin this output"), N_("Unpin"), N_("Pinned"), N_("Pinned: runs from the editor take this output and do not run the step."),
+    N_("Pin this output"), N_("Pin the last run's output"), N_("No run has given this step's whole output yet."),
+    N_("Pinned the output of run {number} of {when}: kept with the workflow until you unpin it."),  # plan 75
+    N_("Unpin"), N_("Pinned"), N_("Pinned: runs from the editor take this output and do not run the step."),
     N_("Only a whole output of a step that succeeded pins."), N_("Pinned: kept with the workflow until you unpin it."),
     # plan 53: pins kept with the workflow, data typed by hand to pin
     N_("The pinned data could not be kept. Try again."), N_("The pinned data could not be removed. Try again."),

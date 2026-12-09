@@ -72,7 +72,7 @@ const typing = ref(false);
 const typedText = ref("");
 const typedProblem = ref("");
 const emit = defineEmits(["change", "setting", "credential", "rename", "close", "remove", "listen", "stop-listening",
-  "run-before", "pin", "unpin", "pin-typed", "go"]);
+  "run-before", "pin", "pin-last", "unpin", "pin-typed", "go"]);
 const ran = computed(() => Boolean(props.run && props.run.steps.some((step) => step.node_id === props.node.id)));
 const locked = computed(() => props.readOnly || props.mode === "run");
 // The tab Settings (On error, Retry): not for a start step, nor for a step that only fails (plan 18).
@@ -449,7 +449,7 @@ onBeforeUnmount(() => {
           <!-- not run yet: what the steps before it gave in the last run (plan 26) -->
           <InputBefore v-else-if="mode === 'edit' && type.group !== 'trigger' && workflow" :run="run" :node="node.id"
                        :edges="edges" :inputs="type.inputs?.length ? type.inputs : ['main']" :input-labels="type.input_labels || {}"
-                       :files="files" :insertable="!locked" :may-run="mayListen" @insert="insertExpression"
+                       :files="files" :insertable="!locked" :may-run="mayListen" :names="stepNames" @insert="insertExpression"
                        @run-before="emit('run-before')" @items="(items) => (inputItems = items)" />
           <p v-else class="settings-note">{{ notRun }}</p>
         </section>
@@ -827,6 +827,9 @@ onBeforeUnmount(() => {
             <button type="button" class="btn small" data-unpin @click="emit('unpin')">{{ t("Unpin") }}</button></p>
           <p v-else-if="!locked" class="settings-note">
             <button v-if="ran" type="button" class="btn small" data-pin @click="emit('pin')">{{ t("Pin this output") }}</button>
+            <!-- not run in the editor: the workflow's newest run that gave its whole output (plan 75) -->
+            <button v-else type="button" class="btn small" data-pin-last @click="emit('pin-last')">{{
+              t("Pin the last run's output") }}</button>
             <button type="button" class="btn small" data-pin-type :aria-expanded="typing ? 'true' : 'false'"
                     @click="typing = !typing">{{ t("Type data to pin") }}</button></p>
           <div v-if="typing && !pinned && !locked" class="pin-typed" data-pin-typed>

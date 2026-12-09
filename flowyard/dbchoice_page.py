@@ -132,12 +132,12 @@ def choice_app(settings: Any, on_chosen: Callable[[dict[str, Any]], None]) -> St
         if not (hmac.compare_digest(str(form.get("token") or "").encode(), token.encode())
                 and hmac.compare_digest(request.cookies.get(COOKIE, "").encode(), token.encode())):
             return refused(request, REFUSED, 403)
-        typed = _typed(form)
-        choice, wrong = _choice(typed, str(form.get("password") or ""))
+        typed, password = _typed(form), str(form.get("password") or "")
         if done:  # another browser saved first: say which, never a second start (review M13)
-            return started(request, STARTING if choice == done[0] else ANOTHER)
-        if not rate.allowed():
+            return started(request, STARTING if _choice(typed, password, settings.data_dir)[0] == done[0] else ANOTHER)
+        if not rate.allowed():  # before any look at the disk (security review of 1.1.2, M5)
             return refused(request, TOO_MANY_ATTEMPTS, 429)
+        choice, wrong = _choice(typed, password, settings.data_dir)
         if choice is None:
             return render(request, typed=typed, said=wrong, status_code=422)
         language = _language(request)
@@ -152,6 +152,9 @@ def choice_app(settings: Any, on_chosen: Callable[[dict[str, Any]], None]) -> St
             if done:
                 return started(request, STARTING if choice == done[0] else ANOTHER)
             try:
+                if choice.get("path"):  # the file made first: a chosen file missing stops the start (review I3)
+                    settings.data_dir.mkdir(parents=True, exist_ok=True)
+                    dbchoice.sqlite_path(choice, settings.data_dir).touch(exist_ok=True)
                 dbchoice.save(settings.data_dir, choice)
             except OSError:
                 return render(request, typed=typed, said=CANNOT_WRITE, values={"folder": settings.data_dir},

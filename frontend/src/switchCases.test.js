@@ -2,7 +2,7 @@
 // Switch with its own number of cases (plan 53): its outputs are the cases it uses and Other; fewer cases take away
 // the connections of those gone, in one change that Undo takes back.
 import { describe, expect, test } from "vitest";
-import { addNode, connect, createGraph, outputsOf, replace, setParam, undo } from "./graph.js";
+import { addNode, caseLabels, connect, createGraph, LABEL_MOST, outputsOf, replace, setParam, shortLabel, undo } from "./graph.js";
 import { changedPins } from "./run/pinning.js";
 
 const CASES = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"];
@@ -54,5 +54,59 @@ describe("pins renewed after a run (review of plans 51-54, I1)", () => {
     const before = { a: { main: [{ json: { x: 1 }, binary: { f: { id: "old" } } }] }, b: { main: [{ json: {} }] } };
     const after = { a: { main: [{ json: { x: 1 }, binary: { f: { id: "new" } } }] }, b: { main: [{ json: {} }] } };
     expect(changedPins(before, after)).toEqual(["a"]);
+  });
+});
+
+// A case's text names its output on the canvas (the owner, 9. 12.: "1 = auto" shows auto), unless the step says
+// its numbers; an empty case keeps its number, a long text is cut and given whole on hover.
+describe("the names of Switch's outputs on the canvas", () => {
+  const rowsType = { type: "switch", inputs: ["main"], outputs: ["other"], counted_outputs: "cases",
+    params: [{ name: "cases", kind: "rows", default: [], columns: [{ name: "value" }] }] };
+  const cases = [{ id: "1", value: "auto" }, { id: "2", value: "  " }, { id: "3", value: "{{ json.kind }}" }];
+
+  test("each case by its text, an empty one by its number", () => {
+    expect(caseLabels({ params: { cases } }, rowsType)).toEqual({ 1: "auto", 3: "{{ json.kind }}" });
+    expect(caseLabels({ params: { cases, labels: "value" } }, rowsType)).toEqual({ 1: "auto", 3: "{{ json.kind }}" });
+  });
+
+  test("by its number when the step says so, and none for a step without rows of outputs", () => {
+    expect(caseLabels({ params: { cases, labels: "number" } }, rowsType)).toEqual({});
+    expect(caseLabels({ params: { cases: "6" } }, TYPES.switch)).toEqual({});
+    expect(caseLabels({ params: {} }, TYPES.noOp)).toEqual({});
+  });
+
+  test("a long text is cut to LABEL_MOST letters with an ellipsis; a short one is kept", () => {
+    expect(shortLabel("auto")).toBe("auto");
+    const long = "a very long case text that goes on";
+    expect(shortLabel(long)).toBe(`${long.slice(0, LABEL_MOST - 1)}…`);
+    expect(shortLabel(long).length).toBe(LABEL_MOST);
+  });
+});
+
+// Plan 74 (the owner, 9. 12.): Other can be turned off: its output goes, and its connection with it in one Undo.
+describe("Switch without Other", () => {
+  const rowsType = { type: "switch", inputs: ["main"], outputs: ["other"], counted_outputs: "cases",
+    optional_outputs: { other: "other" },
+    params: [{ name: "cases", kind: "rows", default: [] }, { name: "other", kind: "switch", default: true }] };
+  const TYPES2 = { ...TYPES, switch: rowsType };
+
+  test("its outputs without Other when it is off, with it when on or not set", () => {
+    const cases = [{ id: "1", value: "a" }];
+    expect(outputsOf({ params: { cases, other: false } }, rowsType)).toEqual(["1"]);
+    expect(outputsOf({ params: { cases, other: true } }, rowsType)).toEqual(["1", "other"]);
+    expect(outputsOf({ params: { cases } }, rowsType)).toEqual(["1", "other"]);
+  });
+
+  test("turned off, its connection goes with it; Undo brings both back", () => {  // Review Focus 4
+    const graph = createGraph({ engine_version: 1, settings: {}, edges: [], nodes: [
+      { id: "s", type: "switch", name: "S", position: [0, 0], params: { cases: [{ id: "1", value: "a" }] } },
+      { id: "n", type: "noOp", name: "N", position: [300, 0], params: {} }] });
+    connect(graph, "s", "other", "n", "main", TYPES2);
+    expect(graph.definition.edges.length).toBe(1);
+    setParam(graph, "s", "other", false, TYPES2);
+    expect(graph.definition.edges).toEqual([]);
+    undo(graph);
+    expect(graph.definition.edges.map((one) => one.output)).toEqual(["other"]);
+    expect(graph.definition.nodes[0].params.other).toBeUndefined();
   });
 });

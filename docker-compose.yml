@@ -41,8 +41,8 @@ services:
       FLOWYARD_ALLOWED_HOSTS: "${FLOWYARD_ALLOWED_HOSTS:-}"
       # Empty: chosen at the first visit. Set, it chooses and nothing is asked.
       FLOWYARD_DATABASE_URL: "${FLOWYARD_DATABASE_URL:-}"
-      # Threads that run workflows (1-32).
-      FLOWYARD_WORKERS: "${FLOWYARD_WORKERS:-4}"
+      # Runs at once on this server (1-256); empty: Settings → Runs says, and changes it while running.
+      FLOWYARD_WORKERS: "${FLOWYARD_WORKERS:-}"
 
     volumes:
       # Everything Flowyard keeps: the database choice, its keys (without them stored secrets cannot be read), the

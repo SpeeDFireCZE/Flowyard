@@ -6,7 +6,9 @@
 import { computed, onMounted, ref } from "vue";
 import { runs } from "../api.js";
 import { t, tn } from "../texts.js";
+import EarlierData from "./EarlierData.vue";
 import ItemsView from "./ItemsView.vue";
+import { earlierChoices } from "./inputBefore.js";
 
 const props = defineProps({
   run: { type: [String, Number], required: true },
@@ -23,25 +25,14 @@ const emit = defineEmits(["insert", "items"]);
 const data = ref(null);
 const failed = ref(false);
 const step = computed(() => props.steps.find((found) => found.node_id === props.node) || null);
-// The input, or (plan 18, Task 10) the output of an earlier step of the run: its fields are read as
+// The input, or (plan 18, Task 10) the output of an earlier step of the run (EarlierData): its fields are read as
 // steps["Name"][0]... in a parameter.
-const earlier = computed(() => (step.value ? props.steps.filter((one) => one.position < step.value.position
-  && one.status !== "skipped") : []));
+const earlier = computed(() => {
+  if (!step.value) return [];
+  return earlierChoices(props.steps, (one) => one.position < step.value.position && one.status !== "skipped",
+    props.names);
+});
 const chosen = ref("");
-const other = ref(null);
-async function choose(nodeId) {
-  chosen.value = nodeId;
-  other.value = null;
-  if (!nodeId) return;
-  try {
-    const found = await runs.step(props.run, nodeId);
-    other.value = { name: props.names[nodeId] || found.node_name, items: Object.values(found.outputs).flat(),
-      count: Object.values(found.output_counts).reduce((sum, one) => sum + one, 0),
-      shown: Object.values(found.outputs_shown).reduce((sum, one) => sum + one, 0) };
-  } catch {
-    failed.value = true;
-  }
-}
 
 // An output's title: its name beside the others, none in the step window, whose part says it.
 function outputTitle(output) {
@@ -69,14 +60,9 @@ onMounted(async () => {
       <p v-if="data.error && part !== 'input'" class="settings-problem" role="alert">{{ data.error.message }}<template v-if="data.error.item !== null && data.error.item !== undefined"> ({{ t("item {number}", { number: data.error.item + 1 }) }}, {{ t("attempt {number}", { number: data.error.attempt }) }})</template>
         <a v-if="data.error.link" :href="`/workflows/${data.error.link.workflow}/runs/${data.error.link.run}`"
            data-called-run> {{ t("Open the run it called") }}</a></p>
-      <label v-if="part === 'input' && earlier.length" class="step-data-source">{{ t("Data of") }}
-        <select :value="chosen" data-step-source @change="choose($event.target.value)">
-          <option value="">{{ t("The input of this step") }}</option>
-          <option v-for="one in earlier" :key="one.node_id" :value="one.node_id">{{ one.node_name }}</option>
-        </select></label>
-      <ItemsView v-if="part !== 'output' && other" :items="other.items" :count="other.count" :shown="other.shown"
-                 :files="files" :insertable="insertable" :source="other.name" @insert="(text) => emit('insert', text)" />
-      <ItemsView v-else-if="part !== 'output' && !chosen" :title="compact ? '' : t('Input')" :items="data.input" :count="data.input_count"
+      <EarlierData v-if="part === 'input'" :run="run" :choices="earlier" :files="files" :insertable="insertable"
+                   @chosen="(id) => (chosen = id)" @insert="(text) => emit('insert', text)" />
+      <ItemsView v-if="part !== 'output' && !chosen" :title="compact ? '' : t('Input')" :items="data.input" :count="data.input_count"
                  :shown="data.input_shown" :files="files" :insertable="insertable" @insert="(text) => emit('insert', text)" />
       <details v-if="part !== 'input' && data.log && data.log.length" class="step-console" open data-step-console>
         <summary>{{ t("Console") }}: {{ tn("{count} line", data.log.length) }}</summary>

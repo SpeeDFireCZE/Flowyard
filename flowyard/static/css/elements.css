@@ -394,6 +394,10 @@
 /* PostgreSQL's fields only once PostgreSQL is chosen (the owner, 3. 12.); a browser without :has() shows them, and the
    server refuses them with SQLite chosen. */
 .choose-database-form:has(input[name="kind"][value="sqlite"]:checked) .choose-database-postgres { display: none; }
+/* SQLite's file only with SQLite chosen, PostgreSQL's fields only with PostgreSQL (plan 75; all shown without :has) */
+.choose-database-form:has(input[name="kind"][value="postgresql"]:checked) .choose-database-sqlite { display: none; }
+.database-move-form:has(select[name="kind"] option[value="sqlite"]:checked) .database-postgres { display: none; }
+.database-move-form:has(select[name="kind"] option[value="postgresql"]:checked) .database-sqlite { display: none; }
 /* An SSO provider's internal address shows when its box is ticked (the owner, 3. 12.) */
 form:has(input[name="use_internal"]:not(:checked)) .field:has(> input[name="internal_url"]) { display: none; }
 .choose-database .problems p { margin: 0; }

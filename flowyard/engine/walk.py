@@ -299,7 +299,7 @@ class _Walk:
                     raise
                 first_error = first_error or _error_of(failed)
                 if on_error == "continue":
-                    outputs[next(iter(outputs))].append(one)  # its first output as it has them (Switch: case 1)
+                    next(iter(outputs.values()), []).append(one)  # its first output (Switch: case 1), if it has one
                     made.add([one])
                 else:
                     gone = {**one, "json": {**one.get("json", {}), "error": {"message": failed.message,

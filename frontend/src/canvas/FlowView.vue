@@ -15,7 +15,7 @@ import { longPress, menuItems } from "./editorMenu.js";
 import { NOTE_HEIGHT, NOTE_ID, NOTE_WIDTH, notePlace, stuckNotePlaces } from "./notesLayout.js";
 import { PACKAGE_ACTIONS } from "./packageActions.js";
 import { frameOf, members, packageAt, wholeIn } from "../packages.js";
-import { STEP_SIZE, edgeKey, outputsOf } from "../graph.js";
+import { STEP_SIZE, caseLabels, edgeKey, outputsOf } from "../graph.js";
 import StepEdge from "./StepEdge.vue";
 import Icon from "./Icon.vue";
 import { BIN, PACK, POWER } from "./icons.js";
@@ -188,7 +188,8 @@ function draw() {
       id: node.id, type: "step", position: { x: node.position[0], y: node.position[1] }, selected: selected.has(node.id),
       hidden: hidden.has(node.id),
       data: { name: node.name, label: scheduleLabel(node, type), group: type.group, inputs: type.inputs, outputs: outputsOf(node, type),
-        outputLabels: { ...props.outputLabels, ...(type.output_labels || {}) }, inputLabels: type.input_labels || {},
+        outputLabels: { ...props.outputLabels, ...(type.output_labels || {}), ...caseLabels(node, type) },
+        inputLabels: type.input_labels || {},
         icon: iconOfType({ ...type, type: node.type }), mark: props.marks[node.id] || "",
         badge: props.markLabels[props.marks[node.id]] || "", badgeAction: props.markActions[props.marks[node.id]] || "",
         off: node.settings?.disabled === true,  // turned off (the owner, 4. 12.): drawn faded, its bar turns it on

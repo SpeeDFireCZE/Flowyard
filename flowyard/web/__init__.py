@@ -517,7 +517,7 @@ def create_app(settings: Settings, *, database: Database | None = None) -> FastA
         migration = _prepare_database(settings, database)
         backups.record_restore(database, data_dir=settings.data_dir)  # how it ended, once migrated
         tasks.release_own(database, settings)  # what this host's process held before the restart (review M1)
-        db_pool.apply_saved(database, settings.workers)  # PostgreSQL's pool as Settings → Database sets it (plan 56)
+        db_pool.apply_saved(database, workers.count_for(database, settings))  # Settings → Database's pool (plan 56)
         custom_registry.refresh_from(database)  # the custom steps installed (plan 59)
     except Exception:
         if own_database:
@@ -553,7 +553,7 @@ def create_app(settings: Settings, *, database: Database | None = None) -> FastA
         maintenance.start()  # with no workers too, as the trash's cleaner before it
         watcher.start()
         runners.start()
-        if settings.workers:  # no workers: nothing would run what it queues (the tests' default)
+        if runners.count:  # no workers: nothing would run what it queues (the tests' default)
             schedules.start()
             for poller in (mail, talks, hooks):  # the mailboxes, the chats, Jira's webhooks
                 poller.start()

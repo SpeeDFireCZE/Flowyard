@@ -21,6 +21,11 @@ INTERRUPTED = N_("The run was interrupted by a restart of the server.")
 CLAIM_TRIES = 5  # queued runs looked at when others take the oldest ones meanwhile
 
 
+def any_queued(db: Session) -> bool:
+    """Whether a run waits to be taken (plan 75: a worker that took one wakes another for it)."""
+    return db.scalar(select(Execution.id).where(Execution.status == "queued").limit(1)) is not None
+
+
 def claim(db: Session, worker_id: str, now: datetime) -> int | None:
     """The oldest queued run, now running for `worker_id`; None when there is none (or the others
     took them all first). A queued run whose workflow is in the trash is canceled instead: whatever

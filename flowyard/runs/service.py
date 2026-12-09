@@ -97,8 +97,9 @@ MAX_PINNED = 8 * 2**20  # characters of the pins of one run, as JSON
 
 
 def _pins(definition: dict[str, Any], pinned: Any) -> dict[str, dict[str, Any]]:
-    """The reuse of the pinned steps ({step: {output: items}}): steps of the content, their own outputs, items as
-    items; Invalid when not."""
+    """The reuse of the pinned steps ({step: {output: items}}): steps of the content, items as items; Invalid when not.
+    Only the outputs a step has now are taken, its error too while it sends failed items there: a pin of a case
+    removed or of Other turned off would block every run of the editor until Unpin (review of plans 74-75, I2)."""
     def refused(detail: str) -> Invalid:
         return Invalid([FieldProblem("pinned", BAD_PINS, {"detail": detail})])
 
@@ -110,11 +111,14 @@ def _pins(definition: dict[str, Any], pinned: Any) -> dict[str, dict[str, Any]]:
         step = nodes.REGISTRY.get((by_id.get(node_id) or {}).get("type"))
         if step is None:
             raise refused(f"no step {str(node_id)[:64]}")
-        if not isinstance(outputs, dict) or not set(outputs) <= set(step.outputs_of(by_id[node_id].get("params"))) \
-                or not all(isinstance(items, list) for items in outputs.values()):
+        if not isinstance(outputs, dict) or not all(isinstance(items, list) for items in outputs.values()):
             raise refused(f"the outputs of {by_id[node_id].get('name')}")
+        settings = by_id[node_id].get("settings")
+        has = {*step.outputs_of(by_id[node_id].get("params")),
+               *(["error"] if isinstance(settings, dict) and settings.get("on_error") == "error_output" else [])}
         try:
-            checked = {name: [item_tools.checked(item) for item in items] for name, items in outputs.items()}
+            checked = {name: [item_tools.checked(item) for item in items] for name, items in outputs.items()
+                       if name in has}
         except StepFailed:
             raise refused(f"the items of {by_id[node_id].get('name')}") from None
         found[node_id] = {"outputs": checked, "input": []}
@@ -311,8 +315,9 @@ def step_data(db: Session, viewer: Viewer, run_id: int, node_id: str) -> Executi
     get_run(db, viewer, run_id)
     if has_control_characters(node_id) or len(node_id) > 64:  # no such step (PostgreSQL refuses a NUL)
         raise NotFound()
-    found = db.scalar(select(ExecutionStep).where(ExecutionStep.execution_id == run_id,
-                                                  ExecutionStep.node_id == node_id).limit(1))
+    found = db.scalar(select(ExecutionStep).where(ExecutionStep.execution_id == run_id,  # its last record (review
+                                                  ExecutionStep.node_id == node_id)  # of plans 74-75, M7: a loop's)
+                      .order_by(ExecutionStep.position.desc()).limit(1))
     if found is None:
         raise NotFound()
     return found

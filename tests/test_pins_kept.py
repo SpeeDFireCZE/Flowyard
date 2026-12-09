@@ -159,3 +159,112 @@ def test_pinning_and_unpinning_are_in_the_audit_log(client, world):
             select(AuditEvent).where(AuditEvent.action.like("workflow.%pinned")).order_by(AuditEvent.id))]
     assert found == [("workflow.pinned", str(ids["Invoices"]), {"node_id": "set1"}),
                      ("workflow.unpinned", str(ids["Invoices"]), {"node_id": "set1"})]
+
+
+# Plan 75, task 2 (the owner, 9. 12. 2026): the newest run whose record of a step succeeded with its whole output, for
+# Pin the last run's output; any environment; editors only.
+def _run_with(database, workflow_id, environment, node, status="success", counts=None, shown=None):
+    from flowyard.models import ExecutionStep, utcnow
+    from flowyard.runs import records
+    from tests._engine import definition
+
+    with database.session() as db:
+        run = records.create(db, workflow=db.get(Workflow, workflow_id), environment=environment,
+                             trigger_type="manualTrigger", start_node_id="m", definition=definition([], []),
+                             version_number=None, triggered_by=None)
+        run.status = "success"
+        whole = {name: len(items) for name, items in OUTPUTS.items()}
+        db.add(ExecutionStep(execution_id=run.id, position=0, node_id=node, node_name="Set", node_type="set",
+                             status=status, started_at=utcnow(), finished_at=utcnow(), duration_ms=1, input=[],
+                             input_count=0, input_shown=0, outputs=OUTPUTS, output_counts=counts or whole,
+                             outputs_shown=shown or whole))
+        db.commit()
+        return run.id
+
+
+def test_the_last_run_s_whole_output_of_a_step_is_found_for_an_editor(client, world):
+    people, ids = world
+    database = client.app.state.database
+    sign_in(client, people["mia"])
+    last = f"{address(ids)}/last-run"
+    assert client.get(last, headers=API).json() == {"run": None, "at": None}  # no run gave it yet
+    production = _run_with(database, ids["Invoices"], "production", "set1")
+    _run_with(database, ids["Invoices"], "uat", "set1", status="error")  # a newer one where it failed
+    _run_with(database, ids["Invoices"], "uat", "other")  # a newer one of another step
+    answer = client.get(last, headers=API)
+    assert answer.status_code == 200 and answer.json()["run"] == production and answer.json()["at"]
+    cut = _run_with(database, ids["Invoices"], "uat", "set1", counts={"main": 5}, shown={"main": 2})
+    assert client.get(last, headers=API).json()["run"] == production  # a cut output does not pin whole
+    newest = _run_with(database, ids["Invoices"], "uat", "set1")
+    assert client.get(last, headers=API).json()["run"] == newest and newest > cut
+
+
+def test_the_last_run_is_an_editor_s_to_ask(client, world):
+    people, ids = world
+    _run_with(client.app.state.database, ids["Invoices"], "production", "set1")
+    sign_in(client, people["otto"])
+    last = f"{address(ids)}/last-run"
+    assert client.get(last, headers=API).status_code == 404  # does not see the workflow
+    set_role(client.app.state.database, ids["finance"], people["otto"], "viewer")
+    assert client.get(last, headers=API).status_code == 403
+
+
+def test_a_step_s_data_and_its_last_run_are_its_last_record_in_a_run(client, world):
+    """Review of plans 74-75, M7: a step of a loop's body has a record a batch; the data read is its last one, and the
+    last run is one whose last record of the step is whole."""
+    from flowyard.models import ExecutionStep, utcnow
+    from flowyard.runs import service
+
+    people, ids = world
+    database = client.app.state.database
+    whole = _run_with(database, ids["Invoices"], "uat", "set1")
+    batches = _run_with(database, ids["Invoices"], "uat", "set1")
+    with database.session() as db:
+        db.add(ExecutionStep(execution_id=batches, position=1, node_id="set1", node_name="Set", node_type="set",
+                             status="success", started_at=utcnow(), finished_at=utcnow(), duration_ms=1, input=[],
+                             input_count=0, input_shown=0, outputs={"main": []}, output_counts={"main": 9},
+                             outputs_shown={"main": 0}))
+        db.commit()
+        assert service.step_data(db, people["mia"], batches, "set1").position == 1
+    sign_in(client, people["mia"])
+    assert client.get(f"{address(ids)}/last-run", headers=API).json()["run"] == whole
+
+
+def test_the_last_run_is_never_another_editor_s_debug_run(client, world):
+    """Security review of 1.1.2, M1: a run to a step is its person's (listed nowhere, replaced by their next); another
+    editor's is never offered, one's own is."""
+    from flowyard.models import Execution
+
+    people, ids = world
+    database = client.app.state.database
+    shared = _run_with(database, ids["Invoices"], "uat", "set1")
+    theirs = _run_with(database, ids["Invoices"], "uat", "set1")
+    with database.session() as db:
+        run = db.get(Execution, theirs)
+        run.debug, run.triggered_by = True, people["otto"].id
+        db.commit()
+    sign_in(client, people["mia"])
+    assert client.get(f"{address(ids)}/last-run", headers=API).json()["run"] == shared
+    mine = _run_with(database, ids["Invoices"], "uat", "set1")
+    with database.session() as db:
+        run = db.get(Execution, mine)
+        run.debug, run.triggered_by = True, people["mia"].id
+        db.commit()
+    assert client.get(f"{address(ids)}/last-run", headers=API).json()["run"] == mine
+
+
+def test_a_pin_from_a_run_says_which_in_the_audit(client, world):
+    """Security review of 1.1.2, M2: a pin of a production run's output outlives the run's keep days; the audit says
+    which run and environment it came from."""
+    from sqlalchemy import select
+
+    from flowyard.models import AuditEvent
+
+    people, ids = world
+    production = _run_with(client.app.state.database, ids["Invoices"], "production", "set1")
+    sign_in(client, people["mia"])
+    answer = client.put(address(ids), json={"outputs": OUTPUTS, "from_run": production}, headers=API)
+    assert answer.status_code == 200
+    with client.app.state.database.session() as db:
+        details = db.scalars(select(AuditEvent.details).where(AuditEvent.action == "workflow.pinned")).all()[-1]
+    assert details == {"node_id": "set1", "from_run": production, "environment": "production"}

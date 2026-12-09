@@ -11,13 +11,14 @@ from sqlalchemy.orm import Session
 from ...models import User
 from ...runs import pins
 from ..base import get_db, require_user
-from . import Body
+from . import Body, timestamp
 
 router = APIRouter(prefix="/api/v1")
 
 
 class Pin(Body):
     outputs: Any
+    from_run: int | None = None  # the run it was taken from, for the audit (security review of 1.1.2, M2)
 
 
 @router.get("/workflows/{workflow_id}/pins")
@@ -28,9 +29,17 @@ def list_pins(workflow_id: int, user: User = Depends(require_user), db: Session 
 @router.put("/workflows/{workflow_id}/pins/{node_id}")
 def pin_step(workflow_id: int, node_id: str, body: Pin, user: User = Depends(require_user),
              db: Session = Depends(get_db)) -> dict[str, Any]:
-    pins.pin(db, user, workflow_id, node_id, body.outputs)
+    pins.pin(db, user, workflow_id, node_id, body.outputs, body.from_run)
     db.commit()
     return {"node_id": node_id, "outputs": body.outputs}
+
+
+@router.get("/workflows/{workflow_id}/pins/{node_id}/last-run")
+def last_run(workflow_id: int, node_id: str, user: User = Depends(require_user), db: Session = Depends(get_db)) -> Any:
+    """The newest run that gave the step's whole output (plan 75: Pin the last run's output); run null when none did
+    (an answer, not a missing address: the editor's console stays clean)."""
+    found = pins.last_run(db, user, workflow_id, node_id)
+    return {"run": found["run"], "at": timestamp(found["at"])} if found else {"run": None, "at": None}
 
 
 @router.delete("/workflows/{workflow_id}/pins/{node_id}", status_code=204)

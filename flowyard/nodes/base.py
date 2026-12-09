@@ -69,6 +69,8 @@ class NodeType:
     # A choice that says how many of the numbered outputs ("1", "2", …) a step uses (Switch's cases; plan 53): the
     # others are not there (no edge, no data, not drawn); outputs named otherwise always are.
     counted_outputs: ClassVar[str | None] = None
+    # outputs a switch param turns off (plan 74: Switch's Other), {output: its param}; on unless the param is False
+    optional_outputs: ClassVar[dict[str, str]] = {}
     # Whether the window shows the tab Settings (On error, Retry): not for a step that only fails.
     settings_tab: ClassVar[bool] = True
     params: ClassVar[list[dict[str, Any]]] = []
@@ -76,8 +78,15 @@ class NodeType:
 
     @classmethod
     def outputs_of(cls, params: Any) -> tuple[str, ...]:
-        """The outputs a step of this type has with these parameters (counted_outputs); a value that is not one of
-        the choice's (as "²", "٣", "0" or 3: review of plans 51-54, I4) counts as its default, as in the editor."""
+        """The outputs a step of this type has with these parameters (counted_outputs, optional_outputs); a value that
+        is not one of the choice's (as "²", "٣", "0" or 3: review of plans 51-54, I4) counts as its default, as in the
+        editor."""
+        given = params if isinstance(params, dict) else {}
+        return tuple(name for name in cls._counted(params)
+                     if name not in cls.optional_outputs or given.get(cls.optional_outputs[name]) is not False)
+
+    @classmethod
+    def _counted(cls, params: Any) -> tuple[str, ...]:
         if cls.counted_outputs is None:
             return cls.outputs
         choice = next(param for param in cls.params if param["name"] == cls.counted_outputs)

@@ -74,8 +74,11 @@ def make_engine(url: str, *, pool_size: int | None = None, pooled: bool = True) 
     url = normalize_database_url(url)
     backend = make_url(url).get_backend_name()
     if backend == "sqlite":
+        # a file lends a connection to every run at once and the pages (up to 256 runs: review of plans 74-75, M6);
+        # SQLite's own lock orders the writes. A database in memory keeps SQLAlchemy's pool of its own.
+        lend = {"pool_size": DEFAULT_POOL_SIZE, "max_overflow": -1} if sqlite_filename(make_url(url)) else {}
         engine = create_engine(url, connect_args={"check_same_thread": False,
-                                                  "timeout": SQLITE_BUSY_TIMEOUT_MS / 1000})
+                                                  "timeout": SQLITE_BUSY_TIMEOUT_MS / 1000}, **lend)
         _configure_sqlite(engine)
         return engine
     if backend == "postgresql":

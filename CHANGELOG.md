@@ -6,6 +6,34 @@ Versions: a new feature raises the minor version, an improvement of an existing 
 
 ## Unreleased
 
+## 1.1.2
+
+Fixes and improvements from using 1.1.1: steps as tall as their outputs, Switch outputs named by their cases, data of
+earlier steps before a step runs, and runs at once and SQLite's file set on the settings pages.
+
+**Before you upgrade:** `FLOWYARD_WORKERS` in your `.env` or compose file (the example files of 1.1.1 set it to 4)
+keeps *Runs at once* fixed; remove it to set the number in *Settings → Runs*. Going back to 1.1.1 after choosing your
+own SQLite file is not supported.
+
+### 🐛 Fixes
+
+- Fix steps with many outputs drawing them on top of each other
+- Fix the database page showing PostgreSQL's fields with SQLite chosen
+- Fix a stale pin blocking every run in the editor
+- Fix SQLite running out of connections with many runs
+
+### 🔧 Changes
+
+- Name each Switch output by its case's text
+- Let Switch turn its `Other` output off
+- Offer earlier steps' data before a step runs
+- Log webhook calls that run nothing, with the reason
+- Pin a step's output of the last run
+- Set runs at once in Settings, up to 256
+- Choose SQLite's file on the database pages
+
+**Full Changelog**: https://github.com/SpeeDFireCZE/Flowyard/compare/1.1.1...1.1.2
+
 ## 1.1.1
 
 The step's fields that belonged to 1.1.0: values to pick instead of typing, the input's field names, rows instead of

@@ -1197,9 +1197,11 @@ def test_the_matrix_asks_every_route_of_projects_workflows_members_and_the_direc
                  "GET /api/v1/workflows/{workflow_id}/variables", "POST /projects/{project_id}/variables",
                  "POST /projects/{project_id}/variables/{variable_id}",
                  "POST /projects/{project_id}/variables/{variable_id}/delete",
-                 # the pins kept with the workflow (plan 53): tests/test_pins_kept.py (a reader reads, an editor pins)
+                 # the pins kept with the workflow (plan 53): tests/test_pins_kept.py (a reader reads, an editor pins;
+                 # the last run that gave a step's output, plan 75: an editor's, never another's run to a step)
                  "GET /api/v1/workflows/{workflow_id}/pins", "PUT /api/v1/workflows/{workflow_id}/pins/{node_id}",
                  "DELETE /api/v1/workflows/{workflow_id}/pins/{node_id}",
+                 "GET /api/v1/workflows/{workflow_id}/pins/{node_id}/last-run",
                  # the check as it is built (plan 57) and the export and import (plan 58): their own tests
                  # (tests/test_unfinished_steps.py, tests/test_workflow_export_pages.py)
                  "POST /api/v1/workflows/{workflow_id}/check", "GET /api/v1/workflows/{workflow_id}/export",

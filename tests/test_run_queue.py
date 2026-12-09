@@ -219,7 +219,7 @@ def test_the_number_of_workers_comes_from_the_environment(tmp_path):
     from flowyard.config import load_settings
 
     base = {"FLOWYARD_DATA_DIR": str(tmp_path)}
-    assert load_settings(base).workers == 4
+    assert load_settings(base).workers is None  # unset: Settings → Runs, 4 by default (plan 75)
     assert load_settings({**base, "FLOWYARD_WORKERS": "12"}).workers == 12
 
 

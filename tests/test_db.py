@@ -433,3 +433,23 @@ def test_sqlite_held_by_another_writer_is_not_back_yet(tmp_path):
         holder.execute("ROLLBACK")
         holder.close()
     assert connection_error(f"sqlite:///{path}") is None
+
+
+def test_sqlite_lends_a_connection_to_every_run_at_once(tmp_path):
+    """Review of plans 74-75, M6: up to 256 runs at once and the pages; SQLAlchemy's default pool for a file (5 and 10
+    more) made the 16th wait 30 s and fail. SQLite's own lock orders the writes."""
+    import threading
+
+    from flowyard.db import make_engine
+
+    engine = make_engine(f"sqlite:///{tmp_path / 'many.db'}")
+    held = []
+    try:
+        taking = threading.Thread(target=lambda: held.extend(engine.connect() for _ in range(40)), daemon=True)
+        taking.start()
+        taking.join(5)
+        assert len(held) == 40
+    finally:
+        for connection in held:
+            connection.close()
+        engine.dispose()

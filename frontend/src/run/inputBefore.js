@@ -27,3 +27,31 @@ export function inputBefore(definition, nodeId, inputs, records) {
   const shown = [...found.values()];
   return { inputs: shown, missing, empty: !missing.length && shown.every((one) => !one.count && !one.items.length) };
 }
+
+// The steps whose data a step may read before it runs (plan 74; the owner, 9. 12.: a field of the first step on the
+// third): those on its ways in by the connections now, a turned-off one and a loop's way back left out (the steps of
+// its batch come after the loop).
+export function stepsLeadingTo(edges, nodeId) {
+  const found = new Set();
+  const waiting = [nodeId];
+  while (waiting.length) {
+    const id = waiting.pop();
+    for (const edge of edges) {
+      // a turned-off connection brings nothing (review of plans 74-75, M7), a loop's way back comes after
+      const leads = edge.to === id && !edge.disabled && edge.input !== BACK;
+      if (!leads || found.has(edge.from) || edge.from === nodeId) continue;
+      found.add(edge.from);
+      waiting.push(edge.from);
+    }
+  }
+  return [...found];
+}
+
+// The choices of Data of (plans 18, 74): the steps of a run `wanted`, once each (a step of a loop's body has a record a
+// batch; review of plans 74-75, M7), in the run's order, named as now.
+export function earlierChoices(steps, wanted, names) {
+  const seen = new Set();
+  return [...steps].sort((a, b) => a.position - b.position)
+    .filter((one) => wanted(one) && !seen.has(one.node_id) && seen.add(one.node_id))
+    .map((one) => ({ id: one.node_id, name: names[one.node_id] || one.node_name }));
+}

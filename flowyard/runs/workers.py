@@ -17,11 +17,12 @@ import socket
 import threading
 import time
 import traceback
+from collections.abc import Callable
 from typing import Any
 
 from sqlalchemy import func, select, update
 
-from .. import instance_settings
+from .. import db_pool, instance_settings
 from .. import variables as project_vars
 from ..engine import StepFailed, walk
 from ..files import FileRef, FileTooLarge, RunFilesFull
@@ -31,6 +32,7 @@ from ..projects import Invalid
 from ..credentials import runtime as credentials_runtime
 from ..secret_box import SecretBox
 from . import approvals, calls, failures, queue, records, upkeep
+from .idle import Idle
 
 log = logging.getLogger("flowyard.runs")
 
@@ -38,6 +40,8 @@ SECONDS_A_MINUTE = 60  # a run's limit in minutes, as seconds (tests make it sho
 OAUTH_RECHECK = 30  # seconds: an OAuth2 credential's token read again after it, a minute before it runs out at most
 RENEW_EVERY = 20.0
 RECOVER_EVERY = 30.0
+# A server follows Settings → Runs, and sizes the pool, every FOLLOW_EVERY (plan 75); its idle threads: runs/idle.py
+FOLLOW_EVERY = 15.0
 BROKE = N_("The run broke: {detail}")
 FILES_NOT_TAKEN = N_("A file of the last run is gone or larger than this run may hold: run from the start.")
 
@@ -93,35 +97,86 @@ def _moved(value: Any, copies: dict[str, dict[str, Any]]) -> Any:
     return value
 
 
+def count_for(database: Any, settings: Any) -> int:
+    """How many runs at once: FLOWYARD_WORKERS when set (or a test's count), else Settings → Runs (plan 75)."""
+    if settings.workers is not None:
+        return settings.workers
+    with database.session() as db:
+        return instance_settings.run_workers(db)
+
+
 class Workers:
     def __init__(self, database: Any, settings: Any, files: Any, *, count: int | None = None,
                  poll: float = 1.0) -> None:
         self.database, self.files = database, files
         self.box = SecretBox([settings.encryption_key])  # the values of credentials (plan 21)
-        self.count = settings.workers if count is None else count
+        # fixed: by the variable or a test, never by Settings → Runs (plan 75)
+        self.fixed = count is not None or settings.workers is not None
+        self.count = count if count is not None else count_for(database, settings)
+        # told a new count: PostgreSQL's pool follows it (Settings → Database's, or its default for the count)
+        self.on_count: Callable[[int], None] = lambda count: db_pool.apply_saved(database, count)
         self.public_origin = getattr(settings, "public_origin", None)
         self.poll = poll
-        self.stopped, self.wakeup = threading.Event(), threading.Event()
+        self.stopped = threading.Event()
+        self.idle = Idle()  # the idle threads: a few scouts, the others in reserve (plan 75)
+        self.resizing = threading.Lock()  # one resize at a time, a follow's read with it (review of plans 74-75, I1)
+        self.pool_count = self.count  # the count the pool was last sized for
         self.prefix = f"{socket.gethostname()[:30]}-{os.getpid()}-{secrets.token_hex(3)}"
         self.running: dict[int, _Running] = {}
         self.lock = threading.Lock()
         self.threads: list[threading.Thread] = []
+        self.by_number: dict[int, threading.Thread] = {}
+        self.started = False
 
     # -- starting and stopping -----------------------------------------------------------------
     def start(self) -> None:
+        self.started = True
         if not self.count:
             return
         self._recover()
         for number in range(self.count):
-            self.threads.append(threading.Thread(target=self._loop, args=(f"{self.prefix}-{number}",),
-                                                 name=f"flowyard-worker-{number}", daemon=True))
+            self._start_worker(number)
         self.heartbeat = threading.Thread(target=self._beat, name="flowyard-runs-heartbeat", daemon=True)
-        for thread in [*self.threads, self.heartbeat]:
-            thread.start()
+        self.heartbeat.start()
+
+    def _start_worker(self, number: int) -> None:
+        """A thread for `number` unless one holds it (one that leaves gives it up first: _keeps_going)."""
+        with self.lock:
+            if (held := self.by_number.get(number)) is not None and held.is_alive():
+                return
+            thread = threading.Thread(target=self._loop, args=(f"{self.prefix}-{number}", number),
+                                      name=f"flowyard-worker-{number}", daemon=True)
+            self.threads = [*(one for one in self.threads if one.is_alive()), thread]  # the ended let go (M9)
+            self.by_number[number] = thread
+        thread.start()
+
+    def resize(self, count: int) -> None:
+        """Runs at once now `count` (plan 75): the threads missing start at once; those past it end once idle, a
+        running one after its run (never cut). One at a time (review of plans 74-75, I1)."""
+        with self.resizing:
+            self._resize(count)
+
+    def _resize(self, count: int) -> None:
+        with self.lock:
+            self.count = count
+        if self.started and not self.stopped.is_set():
+            for number in range(count):
+                self._start_worker(number)
+        self.idle.wake_all()  # the idle ones past the count see it now
+        self._size_pool()
+
+    def _size_pool(self) -> None:
+        """The pool for the count, never smaller than the threads still running a run past it (review M4)."""
+        with self.lock:
+            wanted = max(self.count, sum(1 for thread in self.by_number.values() if thread.is_alive()))
+        if wanted != self.pool_count:
+            self.pool_count = wanted
+            self.on_count(wanted)
 
     def wake(self) -> None:
-        """A run was queued: an idle worker takes it now, not at its next look."""
-        self.wakeup.set()
+        """A run was queued: an idle worker takes it now, not at its next look (one woken; a wake while none waits is
+        kept for the next that would)."""
+        self.idle.wake(self.count)
 
     def drain(self, grace: float = 120.0) -> int:
         """Maintenance (plan 48): the workers take no new run (queue.claim says none), the runs that run get `grace`
@@ -144,9 +199,11 @@ class Workers:
 
     def stop(self, grace: float = 30.0) -> None:
         self.stopped.set()
-        self.wakeup.set()
+        self.idle.wake_all()
         end = time.monotonic() + grace
-        for thread in self.threads:
+        with self.lock:
+            threads = list(self.threads)  # with those started by resize
+        for thread in threads:
             thread.join(max(0.0, end - time.monotonic()))
         self._interrupt_all()
         if hasattr(self, "heartbeat"):
@@ -171,23 +228,42 @@ class Workers:
         return len(interrupted)
 
     # -- the threads ---------------------------------------------------------------------------
-    def _loop(self, worker_id: str) -> None:
-        while not self.stopped.is_set():
+    def _loop(self, worker_id: str, number: int) -> None:
+        while self._keeps_going(number):
             try:
                 with self.database.session() as db:
                     execution_id = queue.claim(db, worker_id, utcnow())
+                    more = execution_id is not None and queue.any_queued(db)
             except Exception:  # noqa: BLE001 - the database comes back; try again
                 log.warning("taking a queued run failed", exc_info=True)
-                execution_id = None
+                execution_id, more = None, False
             if execution_id is None:
-                if self.wakeup.wait(self.poll):
-                    self.wakeup.clear()
+                self._wait_idle(number)
                 continue
+            if more:  # the others may sleep long (plan 75): one more looks
+                self.wake()
+            self.idle.promote()
             self._execute(execution_id, worker_id)
 
+    def _keeps_going(self, number: int) -> bool:
+        """Past the count (plan 75) a thread ends, never in a run, and gives its number up at once, so a resize up
+        meanwhile starts it anew (review of plans 74-75, M5)."""
+        with self.lock:
+            if not self.stopped.is_set() and number < self.count:
+                return True
+            if self.by_number.get(number) is threading.current_thread():
+                del self.by_number[number]
+            return False
+
+    def _wait_idle(self, number: int) -> None:
+        self.idle.wait(self.poll, lambda: not self.stopped.is_set() and number < self.count)
+
     def _beat(self) -> None:
-        renewed = recovered = time.monotonic()
+        renewed = recovered = followed = time.monotonic()
         while not self.stopped.wait(self.poll):
+            if time.monotonic() - followed >= FOLLOW_EVERY:  # another server's save (plan 75), the pool's room
+                followed = time.monotonic()
+                self._follow()
             with self.lock:
                 running = dict(self.running)
             try:
@@ -204,6 +280,21 @@ class Workers:
                     self._recover()
             except Exception:  # noqa: BLE001 - the next beat tries again
                 log.warning("the heartbeat of runs failed", exc_info=True)
+
+    def _follow(self) -> None:
+        """Read and resized under one lock: a page's save meanwhile is never undone by an older read (review I1)."""
+        with self.resizing:
+            if not self.fixed:
+                try:
+                    with self.database.session() as db:
+                        wanted = instance_settings.run_workers(db)
+                except Exception:  # noqa: BLE001 - the next beat reads it again
+                    log.warning("Settings → Runs could not be read", exc_info=True)
+                    wanted = self.count
+                if wanted != self.count:
+                    self._resize(wanted)
+                    return
+            self._size_pool()  # the threads past the count that have ended give their room back
 
     def _recover(self) -> None:
         with self.database.session() as db:

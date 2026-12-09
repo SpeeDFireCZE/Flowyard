@@ -8,11 +8,12 @@
 // Packages (the owner, 7. 12.: Tidy up put a package in the middle, over the steps): each laid out as a flow of its
 // own, under the flow from its left, one under another with room for their frames (a folded one takes the room of its
 // folded frame); folding or unfolding one moves those under it (packages.fold).
-import { STEP_SIZE, moveAll, outputsOf } from "./graph.js";
+import { STEP_SIZE, moveAll, outputsOf, stepHeight } from "./graph.js";
 import { FOLDED_HEIGHT, HEAD, PAD } from "./packages.js";
 
 export const COLUMN = 280; // a step is about 180 px wide
 export const ROW = 110; // ... and 56 px tall, an IF's two outputs a little more
+const CLEAR = ROW - STEP_SIZE.height;  // the least room between two steps under each other (a tall one: graph.stepHeight)
 const SWEEPS = 8;
 const FRAME_ROOM = PAD + HEAD;  // a package's frame around its steps and its head above them
 const BETWEEN = 40;  // between the flow and the packages, and between two frames
@@ -40,6 +41,12 @@ function outputPlace(edge, byId, types) {
   const index = outputs.indexOf(edge.output);
   if (outputs.length < 2 || index < 0) return 0;
   return ((index + 1) / (outputs.length + 1) - 0.5) * 0.9;
+}
+
+// A step's height by its id among `nodes` (graph.stepHeight: a step of many outputs is taller).
+function heightsOf(nodes, types) {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  return (id) => stepHeight(byId.get(id), types?.[byId.get(id).type]);
 }
 
 // {id: [x, y]} of `nodes` laid out from 0, 0 (their connections among themselves count).
@@ -89,20 +96,29 @@ function layout(nodes, allEdges, types = null) {
     }
     if (JSON.stringify(layers) === before) break;
   }
+  // A layer's steps by their middles, ROW apart or more for a tall one (the owner, 9. 12.: a Switch of ten cases),
+  // the layer centred on 0 as before.
+  const heightOf = heightsOf(nodes, types);
   const placed = {};
-  layers.forEach((layer, index) => layer.forEach((id, row) => {
-    placed[id] = [index * COLUMN, (row - (layer.length - 1) / 2) * ROW];
-  }));
-  const lowest = linked.length ? lowestOf(placed) + ROW : 0;
+  layers.forEach((layer, index) => {
+    const middles = [0];
+    for (let row = 1; row < layer.length; row += 1) {
+      const apart = Math.max(ROW, (heightOf(layer[row - 1]) + heightOf(layer[row])) / 2 + CLEAR);
+      middles.push(middles[row - 1] + apart);
+    }
+    const centre = (middles[0] + middles[middles.length - 1]) / 2;
+    layer.forEach((id, row) => { placed[id] = [index * COLUMN, middles[row] - centre - heightOf(id) / 2]; });
+  });
+  const lowest = linked.length ? bottomOf(placed, heightOf) + CLEAR : 0;
   loose.forEach((node, index) => { placed[node.id] = [index * COLUMN, lowest]; });
   const newLeft = Math.min(...Object.values(placed).map((position) => position[0]));
   const newTop = Math.min(...Object.values(placed).map((position) => position[1]));
   return Object.fromEntries(Object.entries(placed).map(([id, [x, y]]) => [id, [x - newLeft, y - newTop]]));
 }
 
-// The y of the lowest of the steps `placed`.
-function lowestOf(placed) {
-  return Math.max(...Object.values(placed).map((position) => position[1]));
+// The y of the lowest bottom of the steps `placed`, each as tall as `heightOf` says.
+function bottomOf(placed, heightOf) {
+  return Math.max(...Object.entries(placed).map(([id, position]) => position[1] + heightOf(id)));
 }
 
 function shifted(placed, left, top) {
@@ -118,10 +134,11 @@ export function tidyPositions(definition, types = null) {
   const left = Math.min(...anchor.map((node) => node.position[0]));
   const top = Math.min(...anchor.map((node) => node.position[1]));
   const result = {};
+  const heightOf = heightsOf(nodes, types);
   let stepsTop = top;  // packages only: where they were
   if (outside.length) {
     Object.assign(result, shifted(layout(outside, definition.edges, types), left, top));
-    stepsTop = lowestOf(result) + ROW + BETWEEN + FRAME_ROOM;
+    stepsTop = bottomOf(result, heightOf) + CLEAR + BETWEEN + FRAME_ROOM;
   }
   const order = (definition.packages || []).map((one) => one.id);
   for (const node of nodes) if (node.package && !order.includes(node.package)) order.push(node.package);
@@ -132,7 +149,7 @@ export function tidyPositions(definition, types = null) {
     const placed = shifted(layout(inside, definition.edges, types), left, stepsTop);
     Object.assign(result, placed);
     const frameTop = stepsTop - FRAME_ROOM;
-    const frameBottom = folded.has(packageId) ? frameTop + FOLDED_HEIGHT : lowestOf(placed) + STEP_SIZE.height + PAD;
+    const frameBottom = folded.has(packageId) ? frameTop + FOLDED_HEIGHT : bottomOf(placed, heightOf) + PAD;
     stepsTop = frameBottom + BETWEEN + FRAME_ROOM;
   }
   return result;

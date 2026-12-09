@@ -8,6 +8,13 @@
   <div class="card-head"><h2>{{ _("Runs") }}</h2></div>
   <form method="post" action="/settings/runs" class="form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {#- runs at once on each server (plan 75): the variable's, when set, shown and not changed here #}
+    {%- set low, high = run_settings.ranges["workers"] %}
+    {{- field("workers", _("Runs at once on each server"), type="number", value=values["workers"], problems=problems,
+              min=low, max=high, disabled=run_settings.workers_fixed,
+              hint=(_("Set by FLOWYARD_WORKERS on this server: change it there.") if run_settings.workers_fixed
+                    else _("From {low} to {high}, applied at once; each server of the instance runs this many.", low=low, high=high)
+                         ~ (" " ~ _("On SQLite runs write one at a time: more than a few rarely help.") if run_settings.sqlite else ""))) }}
     {%- for name, label in [("data_store_kb", _("Data kept of a step's input or output (KB)")),
                             ("max_minutes", _("Longest run (minutes)")), ("file_max_mb", _("Largest file (MB)")),
                             ("files_max_mb", _("Files of one run together (MB)")), ("keep_days", _("Keep runs (days)")),

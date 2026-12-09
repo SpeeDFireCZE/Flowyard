@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session
 
 from . import audit
 from .i18n_keys import N_
-from .config import ConfigError
+from .config import DEFAULT_WORKERS, MOST_WORKERS, ConfigError
 from .db import Database, lock_row
 from .i18n import LANGUAGES
 from .models import Credential, OidcProvider, SecretStore, Setting, User, WebhookToken
@@ -55,6 +55,8 @@ RUN_LIMITS = {
     "runs.keep_per_workflow": (1000, 10, 100_000),  # ... and the oldest finished past this many a workflow
     # a workflow's last versions kept (plan 30; 0: all); those in UAT, production or a run's are kept besides
     "runs.versions_kept": (50, 0, 100_000),
+    # runs at once on each server (plan 75); FLOWYARD_WORKERS, when set, wins
+    "runs.workers": (DEFAULT_WORKERS, 1, MOST_WORKERS),
 }
 RUNS_CHANGED = "settings.runs_changed"
 # Settings → Log: the log file rotates at this size and keeps this many older files.
@@ -455,6 +457,11 @@ def run_data_store_bytes(db: Session) -> int:
     return _run_limit(db, "runs.data_store_kb") * 1024
 
 
+def run_workers(db: Session) -> int:
+    """How many runs each server runs at once (plan 75), unless FLOWYARD_WORKERS says (runs.workers.count_for)."""
+    return _run_limit(db, "runs.workers")
+
+
 def run_max_minutes(db: Session) -> int:
     """How long a run may take before it is stopped as an error (B1)."""
     return _run_limit(db, "runs.max_minutes")
@@ -539,7 +546,8 @@ def set_run_settings(db: Session, limits: dict[str, str], hosts: str, *, actor: 
     for key, (_default, low, high) in RUN_LIMITS.items():
         field = key.removeprefix("runs.")
         text = str(limits.get(field, "")).strip()
-        if not (text.isascii() and text.isdigit() and low <= int(text) <= high):
+        # at most 9 digits before int(): Python refuses a far longer number (security review of 1.1.2, M8)
+        if not (text.isascii() and text.isdigit() and len(text) <= 9 and low <= int(text) <= high):
             problems[field] = (WHOLE_NUMBER, {"low": low, "high": high})
         else:
             numbers[key] = int(text)

@@ -185,7 +185,13 @@ export function connect(graph, from, output, to, input, types) {
 
 // The outputs a step has (plan 53): of a type whose choice counts its numbered outputs (Switch's cases), those
 // up to the count and the others; as the server's NodeType.outputs_of, a value that is no number counts as the default.
+// An optional output (plan 74: Switch's Other) is gone while its switch param is false.
 export function outputsOf(node, type) {
+  const optional = type?.optional_outputs || {};
+  return countedOutputs(node, type).filter((name) => !(name in optional) || node?.params?.[optional[name]] !== false);
+}
+
+function countedOutputs(node, type) {
   if (!type?.counted_outputs) return type?.outputs || [];
   const counted = (type.params || []).find((param) => param.name === type.counted_outputs);
   const value = node?.params?.[type.counted_outputs];
@@ -197,6 +203,37 @@ export function outputsOf(node, type) {
   const fallback = Number(counted?.default);
   const count = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : fallback;
   return type.outputs.filter((name) => !/^\d+$/.test(name) || Number(name) <= count);
+}
+
+// The names of a step's outputs on the canvas from its rows (the owner, 9. 12. 2026: a Switch's case "auto" names its
+// output auto, not 1), {id: text}; none when the step says its numbers (params.labels), or for an empty case.
+export function caseLabels(node, type) {
+  const counted = (type?.params || []).find((param) => param.name === type?.counted_outputs);
+  if (counted?.kind !== "rows" || node?.params?.labels === "number") return {};
+  const column = counted.columns?.[0]?.name || "value";
+  const value = node?.params?.[type.counted_outputs];
+  const rows = Array.isArray(value) ? value : [];
+  return Object.fromEntries(rows.filter((row) => typeof row?.[column] === "string" && row[column].trim())
+    .map((row) => [String(row.id), row[column].trim()]));
+}
+
+export const LABEL_MOST = 20;  // letters of a name on the canvas; a longer one is cut and given whole on hover
+
+export function shortLabel(text) {
+  const shown = String(text);
+  return shown.length > LABEL_MOST ? `${shown.slice(0, LABEL_MOST - 1)}…` : shown;
+}
+
+// A step's least height on the canvas (the owner, 9. 12. 2026: a Switch of ten cases had its outputs on top of each
+// other): PORT_GAP between its inputs or outputs, as StepNode draws them; the usual height for one or two of them.
+export const PORT_GAP = 20;
+
+export function portsHeight(count) {
+  return count > 2 ? PORT_GAP * (count + 1) : 0;
+}
+
+export function stepHeight(node, type) {
+  return Math.max(STEP_SIZE.height, portsHeight(Math.max((type?.inputs || []).length, outputsOf(node, type).length)));
 }
 
 // Whether a connection may be made: an output to an input of two steps, once, never closing a circle.
@@ -301,8 +338,11 @@ export function setParams(graph, id, values, types = null) {
   if (!node || Object.entries(values).every(unchanged)) return false;
   record(graph);
   for (const [name, value] of Object.entries(values)) node.params[name] = JSON.parse(JSON.stringify(value));
-  // Fewer of the outputs it counts (Switch's cases; plan 53): the connections of those gone go with them.
-  if (types?.[node.type]?.counted_outputs in values) dropLostEdges(graph, types);
+  // Fewer of the outputs it counts (Switch's cases; plan 53) or one turned off (Other; plan 74): the connections of
+  // those gone go with them.
+  const type = types?.[node.type];
+  const outputParams = [type?.counted_outputs, ...Object.values(type?.optional_outputs || {})];
+  if (Object.keys(values).some((name) => outputParams.includes(name))) dropLostEdges(graph, types);
   return true;
 }
 

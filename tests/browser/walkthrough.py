@@ -309,10 +309,13 @@ def choose_the_database(b):
               "a database set by FLOWYARD_DATABASE_URL is never asked for (plan 27)", text(b)[:200])
         return
     waiting = b.js("(async () => (await (await fetch('/healthz')).json()).status)()")
-    shown = [b.js("!!document.querySelector('.choose-database-postgres').offsetParent")]  # hidden with SQLite (3. 12.)
+    kinds = "[!!document.querySelector('.choose-database-postgres').offsetParent," \
+            " !!document.querySelector('.choose-database-sqlite').offsetParent]"
+    shown = [b.js(kinds)]  # PostgreSQL's hidden with SQLite (3. 12.), SQLite's file hidden with PostgreSQL (plan 75)
     press(b, "[data-choice-kind=postgresql]")
-    shown.append(b.js("!!document.querySelector('.choose-database-postgres').offsetParent"))
-    check(shown == [False, True], "PostgreSQL's fields show only once PostgreSQL is chosen (the owner, 3. 12.)",
+    shown.append(b.js(kinds))
+    check(shown == [[False, True], [True, False]], "PostgreSQL's fields show only once PostgreSQL is chosen, SQLite's "
+                                                   "file only with SQLite (the owner, 3. 12.; plan 75)",
           json.dumps(shown))
     fill(b, "#choice-host", "127.0.0.1")
     fill(b, "#choice-port", "1")
@@ -4437,8 +4440,15 @@ def database_move_and_the_form_step(b):
               "Settings → Database: the variable decides, nothing is offered (plan 48)")
     else:
         on_sqlite = "SQLite" in b.js("document.querySelector('[data-database-now]').textContent")
+        kinds = "[!!document.querySelector('.database-postgres').offsetParent," \
+                " !!document.querySelector('.database-sqlite').offsetParent]"
+        with_postgres = b.js(kinds)
         b.js("const kind = document.querySelector('#field-database-kind'); kind.value = 'sqlite';"
              " kind.dispatchEvent(new Event('change', {bubbles: true}))")
+        with_sqlite = b.js(kinds)
+        check(with_postgres == [True, False] and with_sqlite == [False, True],
+              "Settings → Database shows only the fields of the kind chosen, SQLite's file with SQLite (plan 75)",
+              json.dumps([with_postgres, with_sqlite]))
         _both_themes_and_a_phone(b, "settings-database")
         press(b, "[data-database-test]")
         until(b, "!!document.querySelector('main .problems, [data-database-result]')", timeout=15)
@@ -4762,6 +4772,44 @@ def debugging_step_by_step(b):
     check(before == [True, True, True] and taken and count == 0,
           "the next step's window shows what goes into it before it runs, a run to it takes the data before, and "
           "running step by step lists no run (plan 26)", json.dumps([before, taken, count]))
+    # Data of an earlier step before the step runs (plan 74; the owner, 9. 12.): Done has not run; its Data of offers the
+    # steps leading to it that gave data (not Side, on another branch, nor Pause, not run), and One's field goes in
+    # as steps["One"][0].x; Undo takes it back
+    open_step(b, ".editor-canvas [data-step=d]")
+    source = ".settings-window [data-input-before] [data-step-source]"
+    until(b, f"!!document.querySelector('{source}')", timeout=10)
+    press(b, ".settings-window [data-pin-last]")  # no run gave Done yet (plan 75)
+    status = "(document.querySelector('.editor-status') || {}).textContent || ''"
+    none_yet = until(b, f"{status}.includes('zatím nedal žádný běh')", timeout=10)
+    offered = b.js(f"[...document.querySelectorAll('{source} option')].map((option) => option.value)")
+    b.js(f"(() => {{ const s = document.querySelector('{source}'); s.value = 'a';"
+         " s.dispatchEvent(new Event('change', {bubbles: true})); })()")
+    until(b, "!!document.querySelector('.settings-window [data-input-before] [data-items-view]')", timeout=10)
+    if not b.js("!!document.querySelector('.settings-window [data-input-before] [data-insert=x]')"):
+        press(b, ".settings-window [data-input-before] [data-items-view=schema]")
+    until(b, "!!document.querySelector('.settings-window [data-input-before] [data-insert=x]')", timeout=5)
+    value = "document.querySelector('.settings-window [data-param=fields] .expr-field input')"
+    b.js(f"(() => {{ const e = {value}; e.focus(); e.select(); }})()")
+    press(b, ".settings-window [data-input-before] [data-insert=x]")
+    earlier = b.js(f"{value}.value")
+    press(b, ".settings-window [data-input-before] [data-items-view=table]")  # the view as it was
+    _escape_window(b)
+    b.key("z", "KeyZ", 90, modifiers=2)
+    # ... and Two, which ran, has its Data of as before (EarlierData, shared): One's output instead of its input
+    open_step(b, ".editor-canvas [data-step=b]")
+    ran_source = ".settings-window [data-step-data=b] [data-step-source]"
+    until(b, f"!!document.querySelector('{ran_source}')", timeout=10)
+    b.js(f"(() => {{ const s = document.querySelector('{ran_source}'); s.value = 'a';"
+         " s.dispatchEvent(new Event('change', {bubbles: true})); })()")
+    after_run = until(b, "document.querySelectorAll('.settings-window [data-step-data=b] .items-view').length === 1"
+                         " && document.querySelector('.settings-window [data-step-data=b] .items-view').innerText"
+                         ".includes('x')", timeout=10)
+    _escape_window(b)
+    check({"", "a", "b"} <= set(offered) and not {"c", "j", "w", "d"} & set(offered)
+          and earlier == '{{ steps["One"][0].x }}' and after_run and none_yet,
+          "a step that has not run offers the data of the steps leading to it, and their fields go in as "
+          "steps[...][0], as a step that ran does (plans 18, 74)", json.dumps([offered, earlier, after_run],
+                                                                    ensure_ascii=False))
     open_step(b, ".editor-canvas [data-step=j]")
     until(b, "!!document.querySelector('.settings-window [data-run-before]')", timeout=10)
     missing = b.js("!!document.querySelector('.settings-window [data-input-before-missing]')")
@@ -4802,6 +4850,24 @@ def debugging_step_by_step(b):
     check(counted == 1, "Run of the whole workflow is listed among the runs as before (plan 26)", json.dumps(counted))
     until(b, "!['queued', 'running'].includes(document.querySelector('.editor-canvas [data-step=w]').dataset.runStatus)"
              " && document.querySelector('.editor-canvas [data-step=d]').dataset.runStatus === 'success'", timeout=20)
+    # Pin the last run's output (plan 75; the owner, 9. 12.): Done, not in the editor's last run (a run to One), pins
+    # its output of the newest run that gave it (the whole run above: a run to a step replaces the person's older
+    # ones, plan 26), the status naming that run; unpinned after
+    run_to("a")
+    until(b, "document.querySelector('.editor-canvas [data-step=a]').dataset.runStatus === 'success'"
+             " && !document.querySelector('.editor-canvas [data-step=d]').dataset.runStatus", timeout=15)
+    open_step(b, ".editor-canvas [data-step=d]")
+    until(b, "!!document.querySelector('.settings-window [data-pin-last]')", timeout=10)
+    press(b, ".settings-window [data-pin-last]")
+    pinned_last = until(b, "!!document.querySelector('.settings-window [data-pinned]')", timeout=10)
+    said = b.js(status)
+    if pinned_last:
+        press(b, ".settings-window [data-unpin]")
+        loaded(b, "!document.querySelector('.settings-window [data-pinned]')")
+    _escape_window(b)
+    check(pinned_last and "Připnut výstup běhu" in said,
+          "a step not in the editor's last run pins its output of the newest run that gave it (plan 75)",
+          json.dumps([pinned_last, said], ensure_ascii=False))
     errors.fresh(b)
 
 
@@ -5362,8 +5428,23 @@ def switch_with_its_cases(b):
     outs = "document.querySelectorAll('.editor-canvas [data-step=s] .step-out').length"
     edges = "document.querySelectorAll('.editor-canvas .vue-flow__edge').length"
     before = [b.js(outs), b.js(edges)]
+    names = ("[...document.querySelectorAll('.editor-canvas [data-step=s] .step-out-label')]"
+             ".map((label) => label.textContent.trim())")
+    named = b.js(names)  # case 3's text names its output, the empty ones their numbers (the owner, 9. 12.)
     open_step(b, ".editor-canvas [data-step=s]")
     loaded(b, "!!document.querySelector('[data-rows=cases]')")
+    choose_labels = ("(() => {{ const s = document.querySelector('#param-labels'); s.value = '{}';"
+                     " s.dispatchEvent(new Event('change', {{bubbles: true}})); }})()")
+    b.js(choose_labels.format("number"))
+    numbered = until(b, f"{names}.join() === '1,2,3,4,Jinak'", timeout=5)
+    b.js(choose_labels.format("value"))
+    loaded(b, f"{names}.includes('c')")
+    # Other turned off (plan 74): its output gone from the step; on again, back
+    other = "document.querySelector('[data-param=other] input[type=checkbox]')"
+    b.js(f"{other}.click()")
+    without_other = until(b, f"{outs} === 4 && !{names}.includes('Jinak')", timeout=5)
+    b.js(f"{other}.click()")
+    loaded(b, f"{outs} === 5 && {names}.includes('Jinak')")
     ids = "[...document.querySelectorAll('[data-rows=cases] [data-row]')].map((row) => row.dataset.row)"
     press(b, "[data-rows=cases] [data-rows-add]")
     press(b, "[data-rows=cases] [data-rows-add]")
@@ -5375,7 +5456,23 @@ def switch_with_its_cases(b):
     focus_after_remove = b.js("document.activeElement?.closest('[data-row]')?.dataset.row")
     _both_themes_and_a_phone(b, "switch-rows")
     after = [b.js(ids), b.js(edges)]
+    for _ in range(5):  # ten cases and Other: the step as tall as its outputs (the owner, 9. 12.)
+        press(b, "[data-rows=cases] [data-rows-add]")
+    until(b, f"{outs} === 11", timeout=5)
     _escape_window(b)
+    time.sleep(0.4)  # the step measured anew
+    tall = b.js("""(() => {
+      const step = document.querySelector('.editor-canvas [data-step=s]');
+      const zoom = new DOMMatrix(getComputedStyle(document.querySelector('.editor-canvas .vue-flow__viewport'))
+        .transform).a;
+      const dots = [...step.querySelectorAll('.step-out-dot')].map((dot) => {
+        const r = dot.getBoundingClientRect(); return r.y + r.height / 2; });
+      const labels = [...step.querySelectorAll('.step-out-label')].map((label) => label.getBoundingClientRect());
+      const box = step.getBoundingClientRect();
+      return [dots.length, Math.min(...dots.slice(1).map((y, i) => y - dots[i])) / zoom,
+              labels.slice(1).some((r, i) => r.top < labels[i].bottom - 0.5),
+              dots.every((y) => y > box.top && y < box.bottom)]; })()""")
+    shoot(b, "switch-ten-cases")
     open_step(b, ".editor-canvas [data-step=o]")
     loaded(b, "!!document.querySelector('[data-rows=order]')")
     cells = "[...document.querySelectorAll('[data-rows=order] input[data-cell=field]')].map((cell) => cell.value)"
@@ -5392,10 +5489,15 @@ def switch_with_its_cases(b):
     check(before == [5, 3] and grown and added == ["1", "2", "3", "4", "5", "6"]
           and after[0] == ["1", "3", "4", "5", "6"] and after[1] == 3  # the third case's connection kept
           and sort_before == ["total", "name"] and parameter == ["{{ 41 }}"]
-          and focus_after_remove == "3" and focus_after_move,
+          and focus_after_remove == "3" and focus_after_move
+          and tall[0] == 11 and tall[1] >= 19 and not tall[2] and tall[3]
+          and named == ["1", "2", "c", "4", "Jinak"] and numbered and without_other,
           "a Switch of 1.1.0 keeps its cases; cases added draw their outputs, the second removed leaves the third its "
-          "output and connection; Sort's fields are rows that move; PostgreSQL's parameters rows (plans 53, 66)",
-          json.dumps([before, grown, added, after, sort_before, parameter, focus_after_remove, focus_after_move]))
+          "output and connection, ten cases make the step as tall as its outputs, their labels apart, a case's text "
+          "names its output unless the step says numbers, Other turns off; Sort's fields "
+          "are rows that move; PostgreSQL's parameters rows (plans 53, 66; the owner, 9. 12.)",
+          json.dumps([before, grown, added, after, sort_before, parameter, focus_after_remove, focus_after_move, tall,
+                      named, numbered, without_other]))
     errors.fresh(b)
 
 

@@ -76,9 +76,12 @@ export const api = {
   },
   // pinned data, kept with the workflow (plan 53)
   pins: (workflow) => read(`/api/v1/workflows/${workflow}/pins`),
-  pin: (workflow, node, outputs) => send("PUT", `/api/v1/workflows/${workflow}/pins/${encodeURIComponent(node)}`,
-    { outputs }),
+  // fromRun: the run it was taken from, said in the audit (security review of 1.1.2, M2)
+  pin: (workflow, node, outputs, fromRun = null) => send("PUT",
+    `/api/v1/workflows/${workflow}/pins/${encodeURIComponent(node)}`, { outputs, from_run: fromRun }),
   unpin: (workflow, node) => send("DELETE", `/api/v1/workflows/${workflow}/pins/${encodeURIComponent(node)}`),
+  // the newest run that gave a step's whole output (plan 75): {status, body: {run, at}}, run null when none did
+  lastRunOf: (workflow, node) => send("GET", `/api/v1/workflows/${workflow}/pins/${encodeURIComponent(node)}/last-run`),
 };
 
 // Listening for a call of a Webhook step's test address (plan 18): listen, read, stop.

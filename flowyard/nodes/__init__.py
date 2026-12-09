@@ -63,6 +63,7 @@ def describe_one(step: Any) -> dict[str, Any]:
             "fill_ins": [{"label": fill["label"], "values": dict(fill["values"])} for fill in step.fill_ins],
             "inputs": list(step.inputs), "outputs": list(step.outputs),
             "counted_outputs": step.counted_outputs,  # how many numbered outputs it uses (plan 53: Switch)
+            "optional_outputs": step.optional_outputs,  # outputs a switch param turns off (plan 74: Switch's Other)
             "input_labels": {name: i18n.translate(label) for name, label in step.input_labels.items()},
             "output_labels": {name: i18n.translate(label) for name, label in step.output_labels.items()},
             "settings_tab": step.settings_tab,

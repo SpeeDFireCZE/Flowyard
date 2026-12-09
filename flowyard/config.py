@@ -49,7 +49,8 @@ from sqlalchemy.exc import ArgumentError, NoSuchModuleError
 DEFAULT_PORT = 8460
 DEFAULT_SESSION_HOURS = 168
 DEFAULT_EXTERNAL_SESSION_HOURS = 12
-DEFAULT_WORKERS = 4  # threads that run workflows (FLOWYARD_WORKERS, 1-32)
+MOST_WORKERS = 256
+DEFAULT_WORKERS = 4  # threads that run workflows: Settings → Runs, 1-256 (plan 75), or FLOWYARD_WORKERS when set
 MIN_SECRET_KEY_LENGTH = 32
 
 
@@ -74,7 +75,8 @@ class Settings:
     external_session_hours: int = DEFAULT_EXTERNAL_SESSION_HOURS
     in_docker: bool = False  # FLOWYARD_DOCKER: an update is a new image, not a git pull
     ldap_demo_file: Path | None = None  # FLOWYARD_LDAP_DEMO_FILE: a demo directory instead of a server (S8)
-    workers: int = DEFAULT_WORKERS  # FLOWYARD_WORKERS: threads that run workflows (design of runs, B5)
+    # FLOWYARD_WORKERS: threads that run workflows (design of runs, B5); None: Settings → Runs says (plan 75)
+    workers: int | None = DEFAULT_WORKERS
     # False: no database chosen yet (plan 27): run.py asks at the first visit; database_url is then unused
     database_chosen: bool = True
     # where database_url came from: "variable", "choice" (database.json), "before" (an SQLite file), "none"
@@ -271,10 +273,17 @@ def _database(env: Mapping[str, str], data_dir: Path) -> tuple[str, bool, str]:
                "the database again), or set FLOWYARD_DATABASE_URL.")
     try:
         stored = dbchoice.load(data_dir)
-        if stored is not None:
-            return _check_database_url(dbchoice.url_of(stored, data_dir)), True, "choice"
+        url = _check_database_url(dbchoice.url_of(stored, data_dir)) if stored is not None else None
     except (dbchoice.Damaged, ValueError, TypeError, ConfigError) as error:  # never a traceback (review I4, M14)
         raise ConfigError(damaged.format(error=error)) from None
+    if stored is not None and url is not None:
+        file = dbchoice.sqlite_path(stored, data_dir) if stored["kind"] == "sqlite" and stored.get("path") else None
+        if file is not None and not file.exists():  # never a new empty instance (review of plans 74-75, I3)
+            # its name only: the outage page says it to anyone (security review of 1.1.2, M9); database.json has it
+            raise ConfigError(f"SQLite's file {file.name}, chosen in {dbchoice.FILE} in the data folder, is missing: "
+                              "put it back (or mount its disk) and start again, or delete "
+                              f"{dbchoice.FILE} to choose the database anew.")
+        return url, True, "choice"
     sqlite = f"sqlite:///{data_dir / dbchoice.SQLITE_FILE}"
     before = (data_dir / dbchoice.SQLITE_FILE).exists()
     return sqlite, before, "before" if before else "none"
@@ -307,5 +316,5 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
                                             1, DEFAULT_SESSION_HOURS),
         in_docker=env.get("FLOWYARD_DOCKER", "").strip().lower() in ("1", "true", "yes"),
         ldap_demo_file=Path(demo) if (demo := env.get("FLOWYARD_LDAP_DEMO_FILE", "").strip()) else None,
-        workers=_int_setting(env, "FLOWYARD_WORKERS", DEFAULT_WORKERS, 1, 32),
+        workers=_int_setting(env, "FLOWYARD_WORKERS", 0, 1, MOST_WORKERS) or None,  # unset: the setting
     )

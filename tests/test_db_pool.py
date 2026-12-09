@@ -233,7 +233,7 @@ def test_a_pool_smaller_than_the_workers_and_two_is_refused():
     assert db_pool.lowest(4) == 6
     with pytest.raises(Invalid) as refused:
         db_pool.save(None, "5", True, workers=4, actor=None, ip=None)
-    assert refused.value.problems[0].values == {"low": 6, "high": 100}
+    assert refused.value.problems[0].values == {"low": 6, "high": 500}  # plan 75: room for 256 runs at once
 
 
 def test_manage_puts_the_pool_back_to_its_defaults(monkeypatch, tmp_path, database_url, capsys):

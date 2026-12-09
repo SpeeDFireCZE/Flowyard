@@ -22,16 +22,23 @@
   {%- else %}
   <p class="card-text">{{ _("Move Flowyard's data to another database: Flowyard pauses (a bar tells everybody), copies every row, then restarts on the new one. The old database stays as it was. Files of runs, the log and backups stay in the data folder.") }}</p>
   <p class="hint" data-database-back>{{ _("The way back: the old database keeps its data, but Move takes only an empty one. To use the old one again, put its choice back into database.json in the data folder and restart Flowyard.") }}</p>
-  <form method="post" action="/settings/database/test" class="form" data-database-form>
+  <form method="post" action="/settings/database/test" class="form database-move-form" data-database-form>
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    {{- select_field("kind", _("Move to"), [("postgresql", "PostgreSQL"), ("sqlite", _("SQLite in the data folder"))],
+    {{- select_field("kind", _("Move to"), [("postgresql", "PostgreSQL"), ("sqlite", "SQLite")],
                      value=typed.kind or "postgresql", problems=problems, key="database-kind") }}
+    {#- the fields of the kind chosen only (plan 75; a style, all of them without it) #}
+    <div class="database-sqlite">
+    {{- field("path", _("SQLite file"), value=typed.path, problems=problems, key="database-path", autocomplete="off",
+              placeholder="flowyard.db", hint=_("A name in the data folder (flowyard.db), or a whole path. In Docker keep it in the data folder: a file elsewhere goes with the container.")) }}
+    </div>
+    <div class="database-postgres">
     {{- field("host", _("Host"), value=typed.host, problems=problems, key="database-host", autocomplete="off") }}
     {{- field("port", _("Port"), value=typed.port or "5432", problems=problems, key="database-port", inputmode="numeric") }}
     {{- field("database", _("Database#a name"), value=typed.database, problems=problems, key="database-name", autocomplete="off") }}
     {{- field("user", _("User"), value=typed.user, problems=problems, key="database-user", autocomplete="off") }}
     {{- field("password", _("Password"), type="password", problems=problems, key="database-password",
               autocomplete="new-password", hint=_("Typed again for each Test and Move: it is never kept in the page.")) }}
+    </div>
     {{- check_cards("understood", _("Move"), [("1", _("Flowyard pauses for the move and restarts"), _("Changes are refused meanwhile; running runs get two minutes to end."))],
                     [], problems=problems, key="database-understood", label_hidden=true) }}
     <div class="form-actions">

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from . import audit, instance_settings
@@ -16,7 +17,7 @@ from .projects import FieldProblem, Invalid
 SIZE_KEY = "database.pool_size"
 ON_KEY = "database.pool"
 BEYOND_WORKERS = 8  # besides the workers, the pages and the loops in the background take connections
-HIGHEST = 100
+HIGHEST = 500  # room for 256 runs at once and the pages (plan 75)
 ABOVE_WORKERS = 2  # the least beyond the workers (review of plans 55-59, I5): under it the pages would wait
 NOT_A_SIZE = N_("Enter a whole number from {low} to {high}.")
 
@@ -38,6 +39,10 @@ def chosen(db: Session, workers: int) -> tuple[int, bool]:
     return (int(size) if fits else default_size(workers), instance_settings.get(db, ON_KEY) != "0")
 
 
+NO_ROOM = N_("PostgreSQL lets in {room} connections (max_connections less the reserved): choose a pool of at most "
+             "that, or raise max_connections on the server.")
+
+
 def save(db: Session, typed: str | None, on: bool, *, workers: int, actor: Any, ip: str | None) -> tuple[int, bool]:
     """The pool from the page: an empty size is the default; Invalid names a wrong one. Changes are audited."""
     text = (typed or "").strip()
@@ -47,6 +52,9 @@ def save(db: Session, typed: str | None, on: bool, *, workers: int, actor: Any, 
         raise Invalid([FieldProblem("pool_size", NOT_A_SIZE, {"low": lowest(workers), "high": HIGHEST})])
     else:
         size = int(text)
+    room = server_room(db)
+    if room is not None and size > room:  # a pool PostgreSQL would not let in (review of plans 74-75, M3)
+        raise Invalid([FieldProblem("pool_size", NO_ROOM, {"room": room})])
     before = chosen(db, workers)
     for key, old, new, stored in ((SIZE_KEY, before[0], size, str(size)), (ON_KEY, before[1], on, "1" if on else "0")):
         if old != new:
@@ -74,3 +82,20 @@ def apply_saved(database: Any, workers: int) -> None:
     with database.session() as db:
         size, on = chosen(db, workers)
     database.reconfigure(pool_size=size, pooled=on)
+
+
+def server_room(db: Session) -> int | None:
+    """The connections PostgreSQL lets in for others than its superusers (max_connections less the reserved), for a
+    count of runs at once its pool would pass (plan 75); None on SQLite or when it does not say."""
+    if db.get_bind().dialect.name != "postgresql":
+        return None
+    try:
+        most = int(db.execute(text("SHOW max_connections")).scalar_one())
+        reserved = int(db.execute(text("SHOW superuser_reserved_connections")).scalar_one())
+        # PostgreSQL 16 and later keep reserved_connections too (review M3); older ones do not know it
+        reserved += int(db.execute(text("SELECT COALESCE(current_setting('reserved_connections', true), '0')"))
+                        .scalar_one() or 0)
+    except Exception:  # noqa: BLE001 - a server that does not say: no check
+        db.rollback()
+        return None
+    return most - reserved

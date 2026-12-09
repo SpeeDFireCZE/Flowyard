@@ -51,7 +51,8 @@ against the lock, and the licences. `@xyflow/vue`, the canvas library, is used o
 `frontend/src/canvas/`. Without a build Flowyard runs, and the editor's page says how to build it.
 
 **The database is chosen at the first visit** (plan 27): with no `FLOWYARD_DATABASE_URL` and no
-database from before, every address shows *Choose the database*: SQLite (a file in the data folder)
+database from before, every address shows *Choose the database*: SQLite (a file, `flowyard.db` in the data folder
+unless another name or a whole path is typed; in Docker keep it in the data folder)
 or a PostgreSQL of your own (host, port, database, user, password; *Test* connects and makes a table
 there). The choice is kept in `database.json` in the data folder, for Flowyard's user only, and is
 never asked again; `FLOWYARD_DATABASE_URL`, when set, wins and nothing is asked. *Settings → Database*
@@ -96,7 +97,7 @@ Configuration is read from environment variables. The table lists all of them; t
 | `FLOWYARD_SESSION_MAX_AGE_HOURS` | how long a sign-in lasts, in hours (default `168`, 7 days) |
 | `FLOWYARD_EXTERNAL_SESSION_HOURS` | how long a sign-in through LDAP or OpenID Connect lasts at most, in hours (default `12`, at most `168`), so that somebody removed from the directory does not keep their rights for days |
 | `FLOWYARD_LDAP_DEMO_FILE` | a JSON file of made-up people and their groups that stands in for an LDAP server (`tests/fixtures/ldap_demo.json` is one), for trying sign-in through LDAP out; never for real use, Flowyard warns at start while it is set |
-| `FLOWYARD_WORKERS` | how many threads run workflows at once (default `4`, from 1 to 32) |
+| `FLOWYARD_WORKERS` | how many runs each server runs at once (from 1 to 256); unset, *Settings → Runs* says (default `4`) and changes it while running |
 | `FLOWYARD_DOCKER` | `1` in a Docker image built for Flowyard: Settings → Updates then names the commands of an update (`git pull && docker compose up -d --build`) instead of offering the button |
 | `FLOWYARD_AUTO_MIGRATE` | `0` keeps the server from upgrading the database on start: it then refuses a database at another revision, and you run `manage.py migrate` yourself |
 
@@ -329,7 +330,8 @@ that can run, else a button for the one that can. Production runs its saved vers
 production, with the production values of its credentials, only while *Production on* is ticked; a
 production Webhook start runs when its address is called. With several triggers you choose the one to start
 with. A run waits in the database until one of the server's worker threads takes it
-(`FLOWYARD_WORKERS`, 4 by default); every step is written as it finishes, so the canvas shows the
+(*Runs at once on each server* in *Settings → Runs*, 4 by default, or `FLOWYARD_WORKERS`); every step is written as it
+finishes, so the canvas shows the
 run as it goes: each step done (a tick), failed (!), skipped or not reached (dimmed), and each
 connection with the items it carried, in words. A step's window fills the screen: what came in on
 the left, its *Parameters* and *Settings* in the middle, how it ended on the right; the items show
@@ -392,6 +394,10 @@ sums older than two years go.
   edit the workflow (with *Copy* and *New token*, which stops the old one at once). They are kept
   encrypted, never in the workflow (its versions, an export or a copy). A call without the right one
   gets `401` and runs nothing; the switch takes effect with the version saved to that environment.
+  A call that runs nothing is one line in the log (plan 75): the kind of address, the path, the method, the answer,
+  why in words and the caller's address, never its body, query, headers or token; the same address and answer once a
+  minute, paths nobody holds 10 lines a minute apart from the others' 30. A path is no secret, as it is in the log:
+  protect an address with a token or a signature.
 - **Schedule**: every N minutes (1-1440) or hours (1-168); at HH:MM every day, Monday to Friday,
   at the weekend or on chosen days; or by a cron (minute, hour, day of the month, month, day of the week, such as
   `* 7-18 * * 1-5`; built by clicking in the step's window, which says the rule in words and shows the next five
@@ -418,7 +424,9 @@ the API chosen by the credential's kind; text written plainly, Cloud's rich text
 `<field>_text`); *Akamai* (purge the cache, an activation's state, or any call of Akamai's API, signed with
 EdgeGrid: the path after the credential's address, common paths offered, Property Manager's IDs with their prefixes,
 the answer's headers when asked; plan 71); *HTTP Request*, *IF* and *Set fields*; *Filter* (keeps the items that meet IF's
-conditions); *Switch* (an item to the first of four cases equal to its value, else to *Other*);
+conditions); *Switch* (an item to the first of its cases, up to 25, equal to its value, else to *Other*, which can be turned
+off: such an item then goes nowhere; on the canvas each output is named by its case's text, or its number when the
+step says so, and the step is as tall as its outputs);
 *Merge* (inputs A and B: A then B, by position, or by a field; optionally only when both give items);
 *Compare two inputs* (A and B paired by key fields or by their order, out by *Same*, *Different* - both, and the
 fields that differ -, *Only in A* and *Only in B*; the fields compared named, or all);
@@ -457,10 +465,13 @@ passes its items on to every output of its own (IF's true and false, each branch
 batches* gives them to *Done*. A start step is never turned off (turn the workflow off instead). A turned-off step
 needs none of its values for production; Undo takes the switch back, and *Changes* says *Turned off* or *on*.
 
-**Pinned data** (plan 30) are the editor's only: *Pin this output* in a step's window (after a run of the editor)
-keeps that output in the page, marks the step on the canvas, and the editor's runs then take it instead of running
-the step, and do not run the steps that lead only to pinned ones. Such a run is a debug run. Pins are never saved:
-a reload or leaving the editor drops them; *Unpin* drops one.
+**Pinned data** (plan 30) are the editor's only: *Pin this output* in a step's window (after a run of the editor),
+*Pin the last run's output* (a step not in it: the workflow's newest run that gave the step's whole output, any
+environment, never another editor's run to a step) or data typed by hand mark the step on the canvas, and the editor's
+runs then take them instead of running the step, and do not run the steps that lead only to pinned ones; an output the
+step no longer has is left out. Such a run is a debug run. Pins are kept with the workflow for its editors (plan 53)
+until *Unpin*: a pin taken from a run is a copy that outlives the run's keep days, so unpin it when its data must go
+(the audit says which run it came from).
 
 **Debugging step by step** (plan 26). Every run to a step is a **debug run**: the canvas and the step windows
 show its data, but the tab Runs, the workflow's runs, Insights and the retention's count do not see it, and
@@ -477,8 +488,9 @@ the step's items (`items`), the outputs of the steps that ran before it by name
 `regex_replace(text, pattern, replacement)` (`\1`, `\g<name>`) and `regex_split`; IF and Filter
 have *matches* and *does not match* the regular expression. A match may take one second, a pattern
 1000 characters and a text 1 MB. In a step's window a field of its input (or, by *Data of*, of an
-earlier step) goes into a parameter by dragging it or by *Insert*, and a parameter with `{{ }}` shows
-its result for the first item of the run shown.
+earlier step, as `steps["Name"][0].field`; a step that has not run yet offers the steps leading to it) goes into a
+parameter by dragging it or by *Insert*, and a parameter with `{{ }}` shows its result for the first item of the run
+shown.
 
 The switches *UAT on* and *Production on* are on the workflow's page (an editor and up); whether a
 Schedule or Email received runs in UAT too is its step's switch *Run in UAT too* (plan 28b). *Settings → Runs* (admins) sets how much of a step's data a run keeps, how long a run

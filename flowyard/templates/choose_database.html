@@ -28,6 +28,14 @@
       <label class="check-line"><input type="radio" name="kind" value="postgresql"{% if typed.kind == "postgresql" %} checked{% endif %} data-choice-kind="postgresql">
         <span><strong>PostgreSQL</strong> · {{ _("The database must exist and the user must be allowed to create tables in it.") }}</span></label>
     </fieldset>
+    {#- SQLite's file (plan 75): shown while SQLite is chosen (a style, all of it without it) #}
+    <fieldset class="credential-environment choose-database-sqlite">
+      <legend>SQLite</legend>
+      <div class="field"><label for="choice-path">{{ _("SQLite file") }}</label>
+        <input id="choice-path" name="path" value="{{ typed.path or '' }}" placeholder="flowyard.db" autocomplete="off"
+               maxlength="1000" aria-describedby="choice-path-hint">
+        <p class="hint" id="choice-path-hint">{{ _("A file name in the data folder (flowyard.db). A whole path can be chosen in Settings → Database once you are signed in.") }}</p></div>
+    </fieldset>
     <fieldset class="credential-environment choose-database-postgres">
       <legend>PostgreSQL</legend>
       <div class="field"><label for="choice-host">{{ _("Host") }}</label>

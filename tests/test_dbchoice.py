@@ -3,9 +3,11 @@
 where the database comes from, the stored choice, the check of a database and the page that asks."""
 from __future__ import annotations
 
+import json
 import os
 import secrets
 import stat
+from pathlib import Path
 
 import pytest
 import sqlalchemy
@@ -94,6 +96,7 @@ import re  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 
 LOCAL = "http://127.0.0.1:8460"
+ELEMENTS_CSS = Path(__file__).resolve().parents[1] / "flowyard/static/css/elements.css"
 PG = {"kind": "postgresql", "host": _pg_host(), "port": "5432", "database": "postgres", "user": _pg_user()}
 
 
@@ -335,8 +338,165 @@ def test_postgresql_s_fields_hide_while_sqlite_is_chosen():
     """The owner, 3. 12. (TODO): PostgreSQL's fields stay hidden until PostgreSQL is chosen, so nobody fills them in
     and saves with SQLite still chosen. A style, no script (the page works without JavaScript); the walk-through sees
     it in a browser."""
-    from pathlib import Path
-
-    css = (Path(__file__).resolve().parents[1] / "flowyard/static/css/elements.css").read_text()
+    css = ELEMENTS_CSS.read_text()
     assert ('.choose-database-form:has(input[name="kind"][value="sqlite"]:checked) .choose-database-postgres '
             '{ display: none; }') in css
+
+
+# Plan 75, task 4 (the owner, 9. 12. 2026): SQLite's file chosen: relative in the data folder, absolute anywhere, its
+# folder there and writable, a name of a database file; the default kept as before ({"kind": "sqlite"}).
+def test_sqlite_s_file_by_its_path(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    (tmp_path / "elsewhere").mkdir()
+    assert dbchoice.choice_of({"kind": "sqlite", "path": ""}, "", data) == ({"kind": "sqlite"}, None)
+    assert dbchoice.choice_of({"kind": "sqlite", "path": "flowyard.db"}, "", data) == ({"kind": "sqlite"}, None)
+    choice, problem = dbchoice.choice_of({"kind": "sqlite", "path": "work.sqlite"}, "", data)
+    assert problem is None and dbchoice.url_of(choice, data) == f"sqlite:///{data / 'work.sqlite'}"
+    away = tmp_path / "elsewhere" / "flow.db"
+    choice, problem = dbchoice.choice_of({"kind": "sqlite", "path": str(away)}, "", data, anywhere=True)
+    assert problem is None and dbchoice.url_of(choice, data) == f"sqlite:///{away}"
+    assert str(away) in dbchoice.described(choice, data)
+
+
+def test_a_sqlite_path_of_no_database_name_or_no_folder_is_refused(tmp_path):  # Review Focus 5
+    data = tmp_path / "data"
+    data.mkdir()
+    assert dbchoice.choice_of({"kind": "sqlite", "path": "settings.json"}, "", data) == (None, dbchoice.SQLITE_NAME)
+    assert dbchoice.choice_of({"kind": "sqlite", "path": str(tmp_path / "none" / "x.db")}, "", data,
+                              anywhere=True)[1] == dbchoice.SQLITE_FOLDER
+    locked = tmp_path / "locked"
+    locked.mkdir(mode=0o500)
+    try:
+        assert dbchoice.choice_of({"kind": "sqlite", "path": str(locked / "x.db")}, "", data,
+                                  anywhere=True)[1] == dbchoice.SQLITE_FOLDER
+    finally:
+        locked.chmod(0o700)
+
+
+def test_a_stored_sqlite_path_is_read_back_and_a_wrong_one_is_damaged(tmp_path):
+    data = tmp_path / "data"
+    dbchoice.save(data, {"kind": "sqlite", "path": "mine.db"})
+    assert dbchoice.load(data) == {"kind": "sqlite", "path": "mine.db"}
+    for wrong in (5, "notes.txt", ""):
+        (data / dbchoice.FILE).write_text(json.dumps({"kind": "sqlite", "path": wrong}))
+        with pytest.raises(dbchoice.Damaged):
+            dbchoice.load(data)
+
+
+def test_the_first_start_saves_sqlite_s_path(page):
+    client, chosen, data = page
+    answer = post(client, kind="sqlite", path="mine.db", action="save")
+    assert answer.status_code == 200 and chosen == [{"kind": "sqlite", "path": "mine.db"}]
+    assert "mine.db" in answer.text
+
+
+def test_sqlite_s_path_hides_while_postgresql_is_chosen():
+    css = ELEMENTS_CSS.read_text()
+    assert ('.choose-database-form:has(input[name="kind"][value="postgresql"]:checked) .choose-database-sqlite '
+            '{ display: none; }') in css
+    assert ('.database-move-form:has(select[name="kind"] option[value="sqlite"]:checked) .database-postgres '
+            '{ display: none; }') in css
+    assert ('.database-move-form:has(select[name="kind"] option[value="postgresql"]:checked) .database-sqlite '
+            '{ display: none; }') in css
+
+
+# Review of plans 74-75 (I3, M1, M2): a chosen SQLite file that went missing stops the start (never a new empty
+# instance); a path is plain (no "..", "?", "#", "%": they would reach SQLite's URL); a file of another application
+# or no database at all is refused.
+def test_a_sqlite_path_is_plain(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    for wrong in ("../away.db", "sub/../x.db", "x.db?mode=memory&y=.db", "a#b.db", "a%20b.db",
+                  str(tmp_path / ".." / "x.db")):
+        assert dbchoice.choice_of({"kind": "sqlite", "path": wrong}, "", data, anywhere=True) == (
+            None, dbchoice.SQLITE_PLAIN), wrong
+
+
+def test_a_file_of_another_application_or_no_database_is_refused(tmp_path):
+    import sqlite3
+
+    data = tmp_path / "data"
+    data.mkdir()
+    other = tmp_path / "other.db"
+    with sqlite3.connect(other) as connection:
+        connection.execute("CREATE TABLE invoices (id integer)")
+    text_file = tmp_path / "notes.db"
+    text_file.write_text("not a database, just text that is long enough to be read as a header " * 3)
+    for wrong in (other, text_file):
+        wrong.chmod(0o600)
+        assert dbchoice.choice_of({"kind": "sqlite", "path": str(wrong)}, "", data, anywhere=True) == (
+            None, dbchoice.SQLITE_FOREIGN)
+    empty = tmp_path / "empty.db"
+    empty.write_bytes(b"")
+    empty.chmod(0o600)
+    assert dbchoice.choice_of({"kind": "sqlite", "path": str(empty)}, "", data, anywhere=True)[1] is None
+
+
+def test_a_chosen_sqlite_file_that_went_missing_stops_the_start(tmp_path):
+    data = tmp_path / "data"
+    dbchoice.save(data, {"kind": "sqlite", "path": str(tmp_path / "gone.db")})
+    with pytest.raises(ConfigError) as stopped:
+        load_settings(env_for(tmp_path))
+    assert "gone.db" in str(stopped.value) and "missing" in str(stopped.value)
+    assert str(tmp_path) not in str(stopped.value)  # said on the public outage page: no folder of the server (M9)
+    (tmp_path / "gone.db").write_bytes(b"")
+    assert load_settings(env_for(tmp_path)).database_url == f"sqlite:///{tmp_path / 'gone.db'}"
+
+
+def test_the_first_start_makes_the_chosen_file(page):
+    client, chosen, data = page
+    answer = post(client, kind="sqlite", path="made.db", action="save")
+    assert answer.status_code == 200 and (data / "made.db").exists()
+
+
+
+# Security review of 1.1.2 (I1, M3, M4, M5): before anyone signs in, only a file name in the data folder; a whole path
+# is the signed-in admin's, and then only Flowyard's own: no link, no special file, no file another may read or own,
+# no folder another may write into, no folder inside the data folder (Flowyard deletes in those); no control
+# character anywhere.
+def test_the_first_start_takes_only_a_name_in_the_data_folder(tmp_path, page):
+    data = tmp_path / "data"
+    data.mkdir(exist_ok=True)
+    for wrong in (str(tmp_path / "x.db"), "sub/x.db"):
+        assert dbchoice.choice_of({"kind": "sqlite", "path": wrong}, "", data) == (None, dbchoice.SQLITE_HERE), wrong
+    client, chosen, _data = page
+    answer = post(client, kind="sqlite", path=str(tmp_path / "mine.db"), action="save")
+    assert answer.status_code == 422 and chosen == [] and not (tmp_path / "mine.db").exists()
+
+
+def test_a_whole_path_is_flowyard_s_own(tmp_path):
+    import stat
+
+    data = tmp_path / "data"
+    data.mkdir()
+    folder = tmp_path / "own"
+    folder.mkdir(mode=0o700)
+
+    def refused(path):
+        return dbchoice.choice_of({"kind": "sqlite", "path": str(path)}, "", data, anywhere=True)[1]
+
+    assert refused(folder / "new.db") is None
+    (folder / "link.db").symlink_to(folder / "elsewhere.conf")
+    (folder / "dir.db").mkdir()
+    shared = folder / "shared.db"
+    shared.write_bytes(b"")
+    shared.chmod(0o644)
+    for wrong in (folder / "link.db", folder / "dir.db", shared):
+        assert refused(wrong) == dbchoice.SQLITE_OWN, wrong
+    open_folder = tmp_path / "open"
+    open_folder.mkdir()
+    open_folder.chmod(0o777)
+    assert refused(open_folder / "x.db") == dbchoice.SQLITE_OWN
+    open_folder.chmod(0o777 | stat.S_ISVTX)  # as /tmp: others write, but never over another's file
+    assert refused(open_folder / "x.db") is None
+    (data / "files").mkdir()
+    assert refused(data / "files" / "x.db") == dbchoice.SQLITE_WHERE  # the runs' files: Flowyard deletes there
+    assert refused(data / "top.db") is None
+
+
+def test_no_control_character_in_a_path(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    for wrong in ("a\x00.db", "x\n.db", "x\u202e.db"):
+        assert dbchoice.choice_of({"kind": "sqlite", "path": wrong}, "", data) == (None, dbchoice.SQLITE_PLAIN)

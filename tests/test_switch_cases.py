@@ -67,19 +67,20 @@ def test_a_switch_of_version_1_keeps_its_outputs_and_connections():
     assert [record.node_id for record in records] == ["m", "x", "n"]
 
 
-def test_a_run_refuses_a_pin_of_a_case_the_switch_does_not_have():
-    """M10: as the definition refuses an edge from it."""
-    from flowyard.projects import Invalid
+def test_a_pin_keeps_only_the_outputs_the_step_has_now():
+    """Review of plans 74-75, I2 (M10 of plan 53 refused it, so every run of the editor until Unpin): a pinned output
+    the step has no more (a case removed, Other turned off, the error of a step that no longer keeps one) is left out;
+    error stays while the step sends failed items to its error output."""
     from flowyard.runs import service
 
+    item = [{"json": {}}]
     flow = definition([node("m", "manualTrigger", "Start"), _switch(_cases("1", "2"))], [edge("m", "x")])
-    assert service._pins(flow, {"x": {"2": [{"json": {}}]}})
-    try:
-        service._pins(flow, {"x": {"3": [{"json": {}}]}})
-    except Invalid:
-        pass
-    else:
-        raise AssertionError("a pin of case 3 of a Switch of the cases 1 and 2 was taken")
+    assert service._pins(flow, {"x": {"2": item, "3": item, "other": item}})["x"]["outputs"] == {"2": item,
+                                                                                                "other": item}
+    flow["nodes"][1]["params"]["other"] = False
+    assert service._pins(flow, {"x": {"2": item, "other": item, "error": item}})["x"]["outputs"] == {"2": item}
+    flow["nodes"][1]["settings"] = {"on_error": "error_output"}
+    assert service._pins(flow, {"x": {"2": item, "error": item}})["x"]["outputs"] == {"2": item, "error": item}
 
 
 def test_a_failed_item_of_a_switch_with_continue_goes_to_its_first_case_as_before():  # review of plans 64-67, I1
@@ -91,3 +92,58 @@ def test_a_failed_item_of_a_switch_with_continue_goes_to_its_first_case_as_befor
     walk.run(flow, start_node_id="m", first_items=[{"json": {}}], context=context(), on_step=records.append)
     switch = next(record for record in records if record.node_id == "x")
     assert {name: len(items) for name, items in switch.outputs.items()} == {"1": 1, "2": 0, "other": 0}
+
+
+def test_switch_says_on_the_canvas_its_cases_texts_unless_told_its_numbers():  # the owner, 9. 12. 2026
+    from flowyard import definitions, nodes
+
+    [labels] = [param for param in nodes.describe_one(nodes.REGISTRY["switch"])["params"] if param["name"] == "labels"]
+    assert labels["kind"] == "choice" and labels["default"] == "value"
+    assert [choice["value"] for choice in labels["choices"]] == ["value", "number"]
+    flow = {"engine_version": 1, "settings": {}, "edges": [], "nodes": [
+        {"id": "m", "name": "Start", "type": "manualTrigger", "position": [0, 0], "params": {}},
+        {"id": "s", "name": "Kind", "type": "switch", "type_version": 2, "position": [200, 0],
+         "params": {"value": "x", "cases": [{"id": "1", "value": "auto"}], "labels": "number"}}]}
+    assert [problem for problem in definitions.check(flow, full=True)[0] if problem.node_id == "s"] == []
+    flow["nodes"][1]["params"]["labels"] = "colour"
+    assert [problem.field for problem in definitions.check(flow, full=True)[0] if problem.node_id == "s"] == ["labels"]
+
+
+# Plan 74 (the owner, 9. 12. 2026): Other can be turned off; an item no case matches then goes nowhere.
+def test_other_turned_off_is_no_output_and_an_unmatched_item_goes_nowhere():
+    assert SWITCH.outputs_of({"cases": _cases("1", "2"), "other": False}) == ("1", "2")
+    assert SWITCH.outputs_of({"cases": _cases("1"), "other": True}) == ("1", "other")
+    assert SWITCH.outputs_of({"cases": _cases("1")}) == ("1", "other")  # on by default
+    described = nodes.describe_one(SWITCH)
+    assert described["optional_outputs"] == {"other": "other"}
+    [other] = [param for param in described["params"] if param["name"] == "other"]
+    assert (other["kind"], other["default"]) == ("switch", True)
+    switch = _switch(_cases("2"))
+    switch["params"]["other"] = False
+    flow = definition([node("m", "manualTrigger", "Start"), switch], [edge("m", "x")])
+    records = []
+    outcome = walk.run(flow, start_node_id="m", first_items=[{"json": {"kind": k}} for k in ("k2", "k9")],
+                       context=context(), on_step=records.append)
+    recorded = next(record for record in records if record.node_id == "x")
+    assert outcome.status == "success" and {name: len(items) for name, items in recorded.outputs.items()} == {"2": 1}
+
+
+def test_a_failed_item_of_a_switch_without_outputs_goes_nowhere():  # Review Focus 3
+    switch = node("x", "switch", "Switch", {"value": "{{ json.missing.deeper | int }}", "cases": [], "other": False},
+                  settings={"on_error": "continue"})
+    switch["type_version"] = 2
+    flow = definition([node("m", "manualTrigger", "Start"), switch], [edge("m", "x")])
+    records = []
+    outcome = walk.run(flow, start_node_id="m", first_items=[{"json": {}}], context=context(), on_step=records.append)
+    recorded = next(record for record in records if record.node_id == "x")
+    assert outcome.status == "success" and recorded.outputs == {}
+
+
+def test_a_connection_from_other_turned_off_is_refused():  # Review Focus 5
+    switch = _switch(_cases("1"))
+    flow = definition([node("m", "manualTrigger", "Start"), switch, node("n", "noOp", "Next")],
+                      [edge("m", "x"), {"from": "x", "output": "other", "to": "n", "input": "main"}])
+    assert not [one for one in definitions.check(flow, full=True)[0] if one.node_id == "x"]
+    switch["params"]["other"] = False
+    assert [one.message for one in definitions.check(flow, full=True)[0] if one.node_id == "x"] == \
+        [definitions.UNKNOWN_OUTPUT]

@@ -54,13 +54,14 @@ def _in_the_background(work: Callable[[], None]) -> None:
 @page.section("database")
 def database_context(request: Request, db: Session, _user: User) -> dict[str, Any]:
     settings = request.app.state.settings
-    size, on = db_pool.chosen(db, settings.workers)
+    count = request.app.state.workers.count  # runs at once now (plan 75: Settings → Runs or the variable)
+    size, on = db_pool.chosen(db, count)
     return {"database": {"now": dbchoice.described_url(settings.database_url),
                          "variable": settings.database_from == "variable",
                          "failure": getattr(request.app.state, "move_failure", None),
                          "moving": maintenance.on(), "pool": request.app.state.database.pool_status(),
-                         "pool_default": db_pool.default_size(settings.workers), "pool_size": size, "pool_on": on,
-                         "pool_low": db_pool.lowest(settings.workers)}}
+                         "pool_default": db_pool.default_size(count), "pool_size": size, "pool_on": on,
+                         "pool_low": db_pool.lowest(count)}}
 
 
 async def _target(request: Request) -> tuple[dict[str, str], dict[str, Any] | None, str | None, dict[str, Any]]:
@@ -70,7 +71,8 @@ async def _target(request: Request) -> tuple[dict[str, str], dict[str, Any] | No
     settings = request.app.state.settings
     if settings.database_from == "variable":
         return typed, None, VARIABLE, form
-    choice, problem = choice_of(typed, str(form.get("password") or ""))
+    # a whole path here (the signed-in admin's; security review of 1.1.2, I1), a file name only at the first start
+    choice, problem = choice_of(typed, str(form.get("password") or ""), settings.data_dir, anywhere=True)
     if choice is not None and dbchoice.url_of(choice, settings.data_dir) == settings.database_url:
         return typed, None, SAME, form
     return typed, choice, problem, form
@@ -114,7 +116,7 @@ async def save_pool(request: Request, _csrf: None = Depends(require_csrf), user:
     if database.backend != "postgresql":
         raise HTTPException(404)
     form = await request.form()
-    workers = request.app.state.settings.workers
+    workers = request.app.state.workers.count
     try:
         db_pool.save(db, str(form.get("pool_size") or ""), form.get("pool") == "1", workers=workers, actor=user,
                      ip=client_ip(request))

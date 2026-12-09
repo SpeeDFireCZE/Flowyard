@@ -10,6 +10,7 @@ import { t } from "../texts.js";
 import { placeBar } from "./barPlace.js";
 import { BIN, OPEN, PENCIL, PLAY, POWER } from "./icons.js";
 import { STEP_ACTIONS } from "./stepActions.js";
+import { LABEL_MOST, portsHeight, shortLabel } from "../graph.js";
 
 const props = defineProps({ id: { type: String, required: true }, data: { type: Object, required: true },
   selected: { type: Boolean, default: false }, dragging: { type: Boolean, default: false } });
@@ -71,11 +72,25 @@ onBeforeUnmount(() => {
 const LETTER = 6;
 const room = computed(() => {
   const widest = (names, labels) => (names.length > 1
-    ? Math.max(...names.map((name) => String(labels?.[name] || name).length)) * LETTER + 8 : 0);
+    ? Math.max(...names.map((name) => shortLabel(labels?.[name] || name).length)) * LETTER + 8 : 0);
   const left = widest(props.data.inputs, props.data.inputLabels);
   const right = widest(props.data.outputs, props.data.outputLabels);
-  return left || right ? { paddingLeft: `${10 + left}px`, paddingRight: `${14 + right}px` } : null;
+  // as tall as its inputs or outputs need (graph.stepHeight; the owner, 9. 12.: a Switch of ten cases)
+  const tall = portsHeight(Math.max(props.data.inputs.length, props.data.outputs.length));
+  const style = {};
+  if (left || right) Object.assign(style, { paddingLeft: `${10 + left}px`, paddingRight: `${14 + right}px` });
+  if (tall) style.minHeight = `${tall}px`;
+  return Object.keys(style).length ? style : null;
 });
+
+// An output's label beside its dot, cut at LABEL_MOST letters (graph.shortLabel); a cut one whole on hover.
+function outputLabel(output) {
+  return shortLabel(props.data.outputLabels[output] || output);
+}
+function outputTitle(output) {
+  const label = props.data.outputLabels[output];
+  return label && String(label).length > LABEL_MOST ? label : null;
+}
 </script>
 
 <template>
@@ -144,7 +159,8 @@ const room = computed(() => {
     <div class="step-outs">
       <div v-for="(output, index) in data.outputs" :key="`out-${output}`" class="step-out"
            :style="{ top: `${((index + 1) * 100) / (data.outputs.length + 1)}%` }">
-        <span v-if="data.outputs.length > 1" class="step-out-label">{{ data.outputLabels[output] || output }}</span>
+        <span v-if="data.outputs.length > 1" class="step-out-label" :title="outputTitle(output)">{{
+          outputLabel(output) }}</span>
         <Handle :id="output" type="source" :position="Position.Right" class="step-dot step-out-dot" />
       </div>
     </div>

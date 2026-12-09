@@ -126,3 +126,14 @@ def test_the_variable_decides_and_nothing_is_offered(client, owner, monkeypatch)
     assert "FLOWYARD_DATABASE_URL" in shown and 'action="/settings/database/move"' not in shown
     assert post(client, "/settings/database/move", understood="1", kind="sqlite").status_code == 422
     assert func and select  # (imported for the readers of the tables above)
+
+
+def test_a_move_to_sqlite_takes_its_path(client, owner, tmp_path):  # plan 75, task 4
+    login(client, OWNER_EMAIL, OWNER_PASSWORD)
+    shown = page(client)
+    assert 'name="path"' in shown and "database-sqlite" in shown and "database-postgres" in shown
+    target = tmp_path / "moved.sqlite"
+    answer = post(client, "/settings/database/test", kind="sqlite", path=str(target))
+    assert answer.status_code == 200 and str(target) in html.unescape(answer.text)
+    refused = post(client, "/settings/database/test", kind="sqlite", path="notes.txt")
+    assert refused.status_code == 422 and ".sqlite3" in html.unescape(refused.text)

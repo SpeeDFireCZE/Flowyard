@@ -86,12 +86,20 @@ class Switch(NodeType):
     outputs = ("other",)  # after the cases' own (outputs_of)
     output_labels = {"other": N_("Other#an output of Switch")}
     counted_outputs = "cases"
+    optional_outputs = {"other": "other"}  # plan 74: Other can be turned off
     params = [
         {"name": "value", "label": N_("Value"), "kind": "text", "default": "", "required": True,
          "hint": N_("What the cases are compared with (usually an expression).")},
         {"name": "cases", "label": N_("Cases"), "kind": "rows", "max": 25, "ids": True,
          "default": [{"id": str(number), "value": ""} for number in range(1, 5)],
          "columns": [{"name": "value", "label": N_("Case"), "kind": "text"}]},
+        {"name": "other", "label": N_("Output Other"), "kind": "switch", "default": True,
+         "hint": N_("Off: an item no case matches goes nowhere.")},
+        # what names its outputs on the canvas (the owner, 9. 12. 2026): a case's text, or its number; the run never
+        # reads it
+        {"name": "labels", "label": N_("Outputs on the canvas"), "kind": "choice", "choices": ["value", "number"],
+         "choice_labels": {"value": N_("The case's text"), "number": N_("The case's number")}, "default": "value",
+         "hint": N_("An empty case shows its number; a long text is cut and shown whole on hover.")},
     ]
 
     @classmethod
@@ -103,7 +111,7 @@ class Switch(NodeType):
             wanted = row.get("value")
             if not is_empty(wanted) and values_equal(value, wanted):
                 return {str(row["id"]): [item]}
-        return {"other": [item]}
+        return {} if ctx.param("other", index) is False else {"other": [item]}  # Other off (plan 74): nowhere
 
 
 class Wait(NodeType):

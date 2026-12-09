@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, test } from "vitest";
-import { inputBefore } from "./inputBefore.js";
+import { earlierChoices, inputBefore, stepsLeadingTo } from "./inputBefore.js";
 
 const rec = (outputs, status = "success") => ({
   status, outputs, output_counts: Object.fromEntries(Object.entries(outputs).map(([name, items]) => [name, items.length])),
@@ -53,5 +53,36 @@ describe("the review of plan 26", () => {
     const found = inputBefore(definition([into("i", "b", "false")]), "b", ["main"], { i: rec({ true: [item(1)], false: [] }) });
     expect(found.empty).toBe(true);
     expect(inputBefore(definition([]), "b", ["main"], {}).empty).toBe(true); // nothing comes into it
+  });
+});
+
+// Plan 74 (the owner, 9. 12.): the steps whose data a step not run yet may read, by the connections now.
+describe("the steps leading to a step", () => {
+  const edge = (from, to, more = {}) => ({ from, output: "main", to, input: "main", ...more });
+
+  test("those before it on its ways in, not another branch", () => {
+    const edges = [edge("a", "b"), edge("b", "c"), edge("x", "y"), edge("a", "z")];
+    expect(stepsLeadingTo(edges, "c").sort()).toEqual(["a", "b"]);
+    expect(stepsLeadingTo(edges, "a")).toEqual([]);
+  });
+
+  test("a loop's way back makes no step of its batch lead to it; a turned-off connection does not count", () => {
+    // turned off (review of plans 74-75, M7): what comes that way never reaches the step, as inputBefore leaves it out
+    const edges = [edge("t", "l"), edge("l", "s", { output: "batch" }), edge("s", "l", { input: "back" }),
+      edge("l", "d", { output: "done" }), edge("d", "e", { disabled: true }), edge("t", "e")];
+    expect(stepsLeadingTo(edges, "s").sort()).toEqual(["l", "t"]);
+    expect(stepsLeadingTo(edges, "e")).toEqual(["t"]);
+  });
+});
+
+// The choices of Data of (plans 18, 74): once each, a step of a loop's body having a record a batch (review M7).
+describe("the choices of Data of", () => {
+  test("those wanted, once each, in the run's order, named as now", () => {
+    const steps = [{ node_id: "b", node_name: "B", position: 3, status: "success" },
+      { node_id: "a", node_name: "A", position: 0, status: "success" },
+      { node_id: "b", node_name: "B", position: 5, status: "success" },
+      { node_id: "c", node_name: "C", position: 4, status: "error" }];
+    expect(earlierChoices(steps, (one) => one.status === "success", { a: "First" })).toEqual([
+      { id: "a", name: "First" }, { id: "b", name: "B" }]);
   });
 });

@@ -709,8 +709,8 @@ async function loadPins() {
   }
 }
 // Whether it was kept; a lost connection says so as a refused pin does (review of plans 51-54, M8).
-async function keepPin(nodeId, outputs) {
-  const answer = await api.pin(props.workflow, nodeId, outputs).catch(() => null);
+async function keepPin(nodeId, outputs, fromRun = null) {
+  const answer = await api.pin(props.workflow, nodeId, outputs, fromRun).catch(() => null);
   if (!answer) {
     status.value = t("The pinned data could not be kept. Try again.");
     return false;
@@ -735,7 +735,25 @@ async function pinStep(nodeId) {
     status.value = t("Only a whole output of a step that succeeded pins.");
     return;
   }
-  await keepPin(nodeId, outputs);
+  await keepPin(nodeId, outputs, lastRun.value.id);
+}
+// The step's output of the workflow's newest run that gave it whole, any environment (plan 75; the owner, 9. 12.:
+// nobody types it by hand); the status says which run.
+async function pinLastRun(nodeId) {
+  const found = await api.lastRunOf(props.workflow, nodeId).catch(() => null);
+  if (found?.status === 200 && !found.body.run) {
+    status.value = t("No run has given this step's whole output yet.");
+    return;
+  }
+  const outputs = found?.status === 200 ? await runs.step(found.body.run, nodeId).then(pinOf).catch(() => null) : null;
+  if (!outputs) {
+    status.value = t("The data of the step could not be read. Try again.");
+    return;
+  }
+  if (await keepPin(nodeId, outputs, found.body.run)) {
+    status.value = t("Pinned the output of run {number} of {when}: kept with the workflow until you unpin it.",
+      { number: found.body.run, when: when(found.body.at) });
+  }
 }
 // Data typed by hand in the step's window (plan 53): the window says a problem; a good one is pinned.
 async function pinTyped(nodeId, text, reply) {
@@ -1387,7 +1405,7 @@ onBeforeUnmount(() => {
                         @listen="listen(openNode.id)" @stop-listening="stopListening"
                         @change="onChange" @setting="onSetting" @credential="onCredential" @rename="onRename" @close="openStep = null"
                         @remove="removeOpen" :pinned="Boolean(pins[openNode.id])"
-                        @pin="pinStep(openNode.id)" @unpin="unpinStep(openNode.id)"
+                        @pin="pinStep(openNode.id)" @pin-last="pinLastRun(openNode.id)" @unpin="unpinStep(openNode.id)"
                         @pin-typed="(text, reply) => pinTyped(openNode.id, text, reply)"
                         :before="openNeighbours.before" :after="openNeighbours.after" :arrived-by="arrivedBy" @go="(id, side) => goNeighbour(id, side, (one) => (openStep = one))" />
       </template>

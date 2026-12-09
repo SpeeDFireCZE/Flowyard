@@ -7,13 +7,13 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .. import audit, roles, workflows
 from ..i18n_keys import N_
-from ..models import PinnedStep, User, utcnow
+from ..models import Execution, ExecutionStep, PinnedStep, User, utcnow
 from ..projects import FieldProblem, Invalid
 
 # Characters of a workflow's pins together, as JSON with their steps' ids (as runs.service._pins measures them): the
@@ -54,8 +54,9 @@ def _row(db: Session, workflow_id: int, node_id: str) -> PinnedStep | None:
     return db.scalar(select(PinnedStep).where(PinnedStep.workflow_id == workflow_id, PinnedStep.node_id == node_id))
 
 
-def pin(db: Session, actor: User, workflow_id: int, node_id: Any, outputs: Any) -> None:
-    """The step's pinned output (its earlier one replaced)."""
+def pin(db: Session, actor: User, workflow_id: int, node_id: Any, outputs: Any, from_run: Any = None) -> None:
+    """The step's pinned output (its earlier one replaced); `from_run`: the run of the workflow it was taken from, said
+    in the audit with its environment (a pin outlives the run's keep days: security review of 1.1.2, M2)."""
     found = _editable(db, actor, workflow_id)
     if not isinstance(node_id, str) or not 0 < len(node_id) <= MAX_NAME:
         raise Invalid([FieldProblem("node_id", BAD_STEP)])
@@ -74,8 +75,10 @@ def pin(db: Session, actor: User, workflow_id: int, node_id: Any, outputs: Any) 
             row = db.scalar(select(PinnedStep).where(PinnedStep.workflow_id == found, PinnedStep.node_id == node_id))
     if row is not None:
         row.outputs, row.pinned_by, row.pinned_at = outputs, actor.id, utcnow()
+    source = db.get(Execution, from_run) if isinstance(from_run, int) and not isinstance(from_run, bool) else None
+    taken = {"from_run": source.id, "environment": source.environment} if source and source.workflow_id == found else {}
     audit.record(db, "workflow.pinned", actor=actor, target_type="workflow", target_id=found,
-                 details={"node_id": node_id})
+                 details={"node_id": node_id, **taken})
     db.flush()
 
 
@@ -92,3 +95,32 @@ def tidy(db: Session, workflow_id: int, definition: dict[str, Any]) -> None:
     in the editor, and they would count towards the limit."""
     steps = [node.get("id") for node in definition.get("nodes", []) if isinstance(node, dict)]
     db.execute(delete(PinnedStep).where(PinnedStep.workflow_id == workflow_id, PinnedStep.node_id.not_in(steps)))
+
+
+LOOKED_AT = 50  # the newest records of a step looked at for a whole output (plan 75)
+
+
+def last_run(db: Session, actor: User, workflow_id: int, node_id: str) -> dict[str, Any] | None:
+    """The newest run of the workflow in which the step succeeded with its whole output stored, any environment (plan
+    75; the owner, 9. 12. 2026: Pin the last run's output): {"run": its id, "at": when it started}; None when no run
+    of the last LOOKED_AT records of the step gave one. A run's last record of the step counts, the one its data are
+    read from (a step of a loop's body has one a batch; review of plans 74-75, M7). An editor of the workflow asks
+    (pins are theirs); who sees the workflow reads its runs' data already."""
+    _editable(db, actor, workflow_id)
+    found = db.execute(select(ExecutionStep.execution_id, ExecutionStep.status, ExecutionStep.output_counts,
+                              ExecutionStep.outputs_shown, Execution.started_at, Execution.queued_at)
+                       .join(Execution, Execution.id == ExecutionStep.execution_id)
+                       .where(Execution.workflow_id == workflow_id, ExecutionStep.node_id == node_id,
+                              # a run to a step is its person's: never another editor's (security review, M1)
+                              or_(Execution.debug.is_(False), Execution.triggered_by == actor.id))
+                       .order_by(ExecutionStep.execution_id.desc(), ExecutionStep.position.desc())
+                       .limit(LOOKED_AT)).all()
+    seen: set[int] = set()
+    for run_id, status, counts, shown, started_at, queued_at in found:
+        if run_id in seen:
+            continue
+        seen.add(run_id)
+        if status == "success" and all(int((shown or {}).get(name, 0)) >= int(count)
+                                       for name, count in (counts or {}).items()):
+            return {"run": run_id, "at": started_at or queued_at}
+    return None
