@@ -3,7 +3,7 @@
 kept, or past the number kept a workflow, go in batches; a queued or running run never does."""
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 
 import pytest
 from sqlalchemy import select
@@ -63,7 +63,9 @@ def test_sqlite_is_vacuumed_at_night_after_a_delete_at_most_once(database, made,
     _user, workflow_id = made
     seen = []
     monkeypatch.setattr(upkeep, "_vacuum", lambda engine: seen.append(1))
-    night = datetime(2026, 11, 29, 2, 0, tzinfo=UTC)
+    # the next night from now: the runs' ages are counted from now (a fixed night went off on 9. 12. 2026, when 40
+    # days before then was exactly the 30 days kept)
+    night = datetime.combine(datetime.now(UTC).date() + timedelta(days=1), time(2, 0), tzinfo=UTC)
     rounds = upkeep.Upkeep(database, None)
     make_run(database, workflow_id, age_days=40)
     rounds._round(night)
