@@ -21,6 +21,7 @@ const props = defineProps({
   insertable: { type: Boolean, default: false },
   mayRun: { type: Boolean, default: false },
   names: { type: Object, default: () => ({}) }, // the steps' names now, by id (plan 74: Data of)
+  steps: { type: Array, default: () => [] }, // the workflow's steps now: a package's step reads before its call too
   pins: { type: Object, default: () => ({}) }, // the editor's pinned outputs, by step: they override a step's (11. 12.)
 });
 // `items`: what the steps before gave, all inputs together, for the window to offer their fields' names (plan 65)
@@ -35,7 +36,7 @@ const live = computed(() => Boolean(props.run && LIVE.includes(props.run.status)
 // Data of an earlier step (plan 74; the owner, 9. 12.: a field of the first step on the third): the steps leading to it
 // now that gave data in the last run, in the run's order; their fields go in as steps["Name"][0]...
 const earlier = computed(() => {
-  const leading = new Set(stepsLeadingTo(props.edges, props.node));
+  const leading = new Set(stepsLeadingTo(props.edges, props.node, props.steps));
   return earlierChoices(props.run?.steps || [], (one) => leading.has(one.node_id) && one.status === "success",
     props.names);
 });

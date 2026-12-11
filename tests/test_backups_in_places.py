@@ -179,3 +179,10 @@ def test_with_a_password_a_backup_there_that_is_not_encrypted_is_refused(client,
     assert not (client.app.state.settings.data_dir / backups.PENDING_FILE).exists()
     assert client.get(f"/settings/backups/{forged}").status_code in (404, 422)
     del json
+
+
+def test_a_name_never_leads_out_of_the_folder(tmp_path):  # GitHub's code scanning of 1.2.0
+    assert backup_remote._inside(tmp_path, "flowyard-1.sqlite") == tmp_path.resolve() / "flowyard-1.sqlite"
+    for name in ("../out.sqlite", "/etc/passwd", "a/../../b"):
+        with pytest.raises(backups.RestoreRefused):
+            backup_remote._inside(tmp_path, name)

@@ -22,8 +22,10 @@ invoke==3.0.3
 Mako==1.4.3
 MarkupSafe==3.0.4
 mdurl==0.1.2
-# 1.46.0 breaks FastAPI's telemetry (get_logger takes other arguments: every request failed; 7. 12.)
-opentelemetry-api==1.45.2
+# 1.46.0 broke FastAPI's telemetry (get_logger took other arguments: every request failed; 7. 12.); 1.46.1 takes
+# FastAPI's call again (checked 11. 12.: get_logger as FastAPI calls it, and the HTTP tests). FastAPI still imports
+# opentelemetry._logs, deprecated since 1.46: before raising the pin again, check FastAPI imports opentelemetry.logs
+opentelemetry-api==1.46.1
 psycopg-binary==3.3.9
 pyasn1==0.6.5
 pycparser==3.12

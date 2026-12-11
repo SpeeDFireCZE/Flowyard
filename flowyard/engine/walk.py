@@ -143,21 +143,21 @@ def _reachable(start: str, edges: list[dict[str, Any]]) -> set[str]:
     return seen
 
 
-def members_of(definition: dict[str, Any], start: str, stop_at: str | None, stop_before: bool = False) -> set[str] | None:
-    """The steps a run from `start` walks: all it reaches, or for a run to the step `stop_at` (plan 19) the
-    steps on a way to it and it (None when the start does not reach it). A run to a step after a loop
-    needs the loop's Done, so the loop's whole body runs too; to a step of a body, the body only on the way
+def members_of(definition: dict[str, Any], start: str, stop_at: str | frozenset[str] | None,
+               stop_before: bool = False) -> set[str] | None:
+    """The steps a run from `start` walks: all, or for a run to `stop_at` (plan 19; or to a package's calls: through)
+    those on a way to it and it, None when not reached; after a loop its whole body (its Done), in a body only the way
     to it (plan 20). `stop_before`: up to `stop_at` without it (plan 26: what goes into it, before it runs)."""
     edges = definition.get("edges", [])
     members = _reachable(start, edges)
     if stop_at is None:
         return members
+    if isinstance(stop_at, frozenset):  # the calls of a package, for a run to its step (packages.through)
+        return set().union(*(members_of(definition, start, one) or set() for one in stop_at))
     if stop_at not in members:
         return None
     if stop_before:  # a loop's body goes with it: it only runs through the loop (review of plan 26, I2)
-        found = members_of(definition, start, stop_at)
-        if found is None:
-            return None
+        found = members_of(definition, start, stop_at) or set()  # never None: the start reaches it
         body = loops.body(definition, stop_at, loops.forward(definition)) if stop_at in loops.loop_ids(definition) \
             else set()
         return found - {stop_at} - body
@@ -221,7 +221,6 @@ class _Walk:
         self.last: list[Any] = []
         self.done: set[str] = set()  # resumed (plan 35): the steps that finished before the pause
         self.waking = resume  # resumed: {"paused": snapshot, "wake": why}
-        self.package = lambda chosen, given: packages.call(self, chosen, given)  # Run package (plan 38)
 
     # -- the clock and cancelling --------------------------------------------------------------
     def check(self, node_id: str | None) -> None:
@@ -270,7 +269,8 @@ class _Walk:
         outputs: dict[str, list[Any]] = {name: [] for name in step.outputs_of(node.get("params"))}
         context = StepContext(node=node, step=step, items=given, run=self.context, steps=self.by_name,
                               inputs=inputs or {name: [] for name in step.inputs},
-                              pause=lambda seconds: self.wait(seconds, node["id"]), package=self.package)
+                              pause=lambda seconds: self.wait(seconds, node["id"]),
+                              package=lambda chosen, given: packages.call(self, chosen, given, node["id"]))  # plan 38
         pause.wake(self.waking, node["id"], context)
         try:
             return self.step_outputs(node, step, given, context, outputs, settings)
@@ -474,12 +474,12 @@ class _Walk:
             self.record(node, "error", started, clock, [], {name: [] for name in outputs_of},
                         {"message": UNKNOWN_STEP, "values": {}, "item": None, "attempt": 1})
             return Outcome("error", UNKNOWN_STEP, None, node["id"])
-        if is_start:
-            given: list[Any] = []
+        if is_start:  # a package's input shows what its Run package gave it (the owner, 11. 12.)
+            given: list[Any] = list(first_items) if node.get("type") == packages.INPUT else []
             try:
                 outputs = {outputs_of[0]: [item_tools.checked(one) for one in first_items]}
             except StepFailed as failed:
-                return self.failed(node, started, clock, [], outputs_of, failed)
+                return self.failed(node, started, clock, given, outputs_of, failed)
         else:
             # By input (plan 18: Merge's a and b), and all of them in the order of the step's inputs.
             by_input: dict[str, list[Any]] = {name: [] for name in step.inputs}
@@ -594,7 +594,7 @@ def run(definition: dict[str, Any], *, start_node_id: str, first_items: list[Any
         on_step: Callable[[StepRecord], None], stop_at: str | None = None,
         reuse: dict[str, dict[str, Any]] | None = None, stop_before: bool = False,
         resume: dict[str, Any] | None = None) -> Outcome:
-    """Run `definition` from the step `start_node_id`, which gives `first_items` on; to the step `stop_at`
-    only (the steps on a way to it, and it), the steps in `reuse` giving the data taken from the last run
-    instead of running (plan 19); `resume`: {"paused": a waiting outcome's snapshot, "wake": why} (plan 35)."""
-    return _Walk(definition, context, on_step, reuse, resume).run(start_node_id, first_items, stop_at, stop_before)
+    """From `start_node_id` (giving `first_items`) to `stop_at` (packages.through), `reuse`, `resume` (plans 19, 35)."""
+    walker = _Walk(definition, context, on_step, reuse, resume)
+    stop_at, stop_before, walker.inside_stop = packages.through(walker.definition, start_node_id, stop_at, stop_before)
+    return walker.run(start_node_id, first_items, stop_at, stop_before)

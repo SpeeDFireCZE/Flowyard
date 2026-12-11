@@ -30,9 +30,13 @@ export function inputBefore(definition, nodeId, inputs, records) {
 
 // The steps whose data a step may read before it runs (plan 74; the owner, 9. 12.: a field of the first step on the
 // third): those on its ways in by the connections now, a turned-off one and a loop's way back left out (the steps of
-// its batch come after the loop).
-export function stepsLeadingTo(edges, nodeId) {
+// its batch come after the loop). With the workflow's `nodes`, a step of a package reads also what came before a Run
+// package that calls it, as the engine gives it (the owner, 11. 12.: a webhook's value); not that call: it has not
+// ended, and not one turned off: it calls nothing.
+export function stepsLeadingTo(edges, nodeId, nodes = []) {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
   const found = new Set();
+  const entered = new Set();
   const waiting = [nodeId];
   while (waiting.length) {
     const id = waiting.pop();
@@ -43,6 +47,11 @@ export function stepsLeadingTo(edges, nodeId) {
       found.add(edge.from);
       waiting.push(edge.from);
     }
+    const pack = byId.get(id)?.package;
+    if (!pack || entered.has(pack)) continue;
+    entered.add(pack);
+    waiting.push(...nodes.filter((node) => node.type === "runPackage" && node.params?.package === pack
+      && node.settings?.disabled !== true).map((node) => node.id));
   }
   return [...found];
 }

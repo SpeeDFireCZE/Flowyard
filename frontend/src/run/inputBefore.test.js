@@ -73,6 +73,22 @@ describe("the steps leading to a step", () => {
     expect(stepsLeadingTo(edges, "s").sort()).toEqual(["l", "t"]);
     expect(stepsLeadingTo(edges, "e")).toEqual(["t"]);
   });
+
+  test("in a package, also those before a Run package that calls it (the owner, 11. 12.: a webhook's value)", () => {
+    const step = (id, type, more = {}) => ({ id, type, params: {}, ...more });
+    const nodes = [step("hook", "webhookTrigger"), step("other", "set"),
+      step("call", "runPackage", { params: { package: "p" } }),
+      step("in", "packageInput", { package: "p" }), step("use", "set", { package: "p" }),
+      step("callq", "runPackage", { package: "p", params: { package: "q" } }),
+      step("inq", "packageInput", { package: "q" }), step("deep", "set", { package: "q" }),
+      step("off", "runPackage", { params: { package: "p" }, settings: { disabled: true } })];
+    const edges = [edge("hook", "call"), edge("in", "use"), edge("use", "callq"), edge("inq", "deep"),
+      edge("other", "off")];
+    // not the call itself (it has not ended), nor what leads to a call turned off
+    expect(stepsLeadingTo(edges, "use", nodes).sort()).toEqual(["hook", "in"]);
+    expect(stepsLeadingTo(edges, "deep", nodes).sort()).toEqual(["hook", "in", "inq", "use"]);
+    expect(stepsLeadingTo(edges, "use").sort()).toEqual(["in"]);  // without the steps: by the connections only
+  });
 });
 
 // The choices of Data of (plans 18, 74): once each, a step of a loop's body having a record a batch (review M7).

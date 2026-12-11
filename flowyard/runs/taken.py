@@ -17,7 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import step_versions
-from ..engine import loops, walk
+from ..engine import loops, packages, walk
 from ..models import Execution, ExecutionStep, RunFile, Workflow
 
 
@@ -66,6 +66,8 @@ def taken(db: Session, workflow: Workflow, definition: dict[str, Any], start: st
     records = {step.node_id: step for step in db.scalars(select(ExecutionStep).where(
         ExecutionStep.execution_id == run.id, ExecutionStep.status.in_(("success", "skipped"))))}
     kept = set(db.scalars(select(RunFile.id).where(RunFile.execution_id == run.id)))
+    # a package's step: the calls of its package (they always run again, as the loop below says)
+    stop_at, stop_before, _inside = packages.through(step_versions.upgrade(definition), start, stop_at, stop_before)
     members = walk.members_of(definition, start, stop_at, stop_before) or set()  # what the run walks, as the engine
     order = walk._order(definition, members, start) or []
     nodes_by_id = {node["id"]: node for node in definition.get("nodes", [])}

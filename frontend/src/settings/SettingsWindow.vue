@@ -477,6 +477,7 @@ onBeforeUnmount(() => {
           <InputBefore v-else-if="mode === 'edit' && type.group !== 'trigger' && workflow" :run="run" :node="node.id"
                        :edges="edges" :inputs="type.inputs?.length ? type.inputs : ['main']" :input-labels="type.input_labels || {}"
                        :files="files" :insertable="!locked" :may-run="mayListen" :names="stepNames" :pins="pins"
+                       :steps="steps"
                        @insert="insertExpression"
                        @run-before="emit('run-before')" @items="(items) => (inputItems = items)" />
           <p v-else class="settings-note">{{ notRun }}</p>

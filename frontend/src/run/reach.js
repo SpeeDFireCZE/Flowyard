@@ -16,8 +16,22 @@ export function reaches(definition, from, to) {
   return seen.has(to);
 }
 
+// A step of a package is reached through a Run package that calls it, when the package's input leads to the step
+// (the owner, 11. 12.: a run to the package's input said no start leads there; the server's packages.through): by
+// connections turned on, and not through a call turned off, as the server goes (code review of 1.2.1).
+export function leadsTo(definition, from, to, seen = new Set()) {
+  const nodes = definition.nodes || [];
+  const pack = nodes.find((node) => node.id === to)?.package;
+  if (!pack) return reaches(definition, from, to);
+  const live = { ...definition, edges: (definition.edges || []).filter((edge) => !edge.disabled) };
+  const entry = nodes.find((node) => node.package === pack && node.type === "packageInput");
+  if (!entry || seen.has(pack) || !reaches(live, entry.id, to)) return false;
+  return nodes.some((node) => node.type === "runPackage" && node.params?.package === pack
+    && node.settings?.disabled !== true && leadsTo(live, from, node.id, new Set([...seen, pack])));
+}
+
 function leadingTo(definition, triggers, step) {
-  return triggers.filter((trigger) => reaches(definition, trigger.id, step));
+  return triggers.filter((trigger) => leadsTo(definition, trigger.id, step));
 }
 
 export function startFor(definition, triggers, step, lastStart) {

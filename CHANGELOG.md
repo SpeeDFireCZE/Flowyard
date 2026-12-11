@@ -6,6 +6,25 @@ Versions: a new feature raises the minor version, an improvement of an existing 
 
 ## Unreleased
 
+## 1.2.1
+
+Fixes for packages from using 1.2.0, and for GitHub's code scanning of it, with updated dependencies.
+
+### 🐛 Fixes
+
+- Fix Run to this step on a package's steps
+- Fix package steps not reading earlier steps' data
+- Fix a package's input showing no items
+- Fix steps of a package in a package missing from runs
+- Security: Keep a restored backup's files in their folder
+- Security: Fix slow cleaning of long texts in exports
+
+### 🔧 Changes
+
+- Update SQLAlchemy to 2.1.10 and OpenTelemetry API to 1.46.1 (#8 by @dependabot)
+
+**Full Changelog**: https://github.com/SpeeDFireCZE/Flowyard/compare/1.2.0...1.2.1
+
 ## 1.2.0
 
 Backups in the cloud, workflows and steps imported from n8n or a file, a Secret credential in a call, and the Code step

@@ -107,7 +107,7 @@ def test_page_is_served_signed_in_while_the_database_is_locked(client, owner):
         response = worker.submit(client.get, "/account").result(timeout=10)
         elapsed = time.monotonic() - started
     assert response.status_code == 200, response.headers.get("location")  # signed in, not sent to /login
-    assert elapsed < 2
+    assert elapsed < 5  # stuck on the lock it is 10 s; a slow runner of GitHub took 2.1 s to serve it (1.2.0)
     assert _last_seen(database, session_id) == old  # the write gave up
     assert client.get("/account").status_code == 200  # the lock is gone: now it is written
     assert _last_seen(database, session_id) > old + timedelta(minutes=4)

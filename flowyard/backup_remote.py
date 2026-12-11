@@ -7,6 +7,7 @@ The secrets are kept encrypted (instance_settings.set_secret) and never shown ba
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -15,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from . import audit, instance_settings
 from .backup_places import KINDS, Place, Remote, crypt
-from .backups import NAME, Backup, files_path, read
+from .backups import NAME, NOT_A_BACKUP, Backup, RestoreRefused, files_path, read
 from .i18n_keys import N_
 
 PLACE_KEY = "backups.place"
@@ -213,8 +214,6 @@ def fetch(place: Place, name: str, into: Path, secret: str) -> Backup:
     """The backup brought back into `into`, decrypted; RestoreRefused when it is none of ours, or, with a backups'
     password, not encrypted (somebody who may write there but has not the password cannot put one in; security review
     of 1.2.0)."""
-    from .backups import NOT_A_BACKUP, RestoreRefused
-
     there = {one.name for one in place.files()}
     if not NAME.fullmatch(name) or name not in there or f"{name}.json" not in there:
         raise RestoreRefused(NOT_A_BACKUP)
@@ -222,15 +221,26 @@ def fetch(place: Place, name: str, into: Path, secret: str) -> Backup:
     for part in (name, f"{name}.files.tar"):
         if part not in there:
             continue
-        got = into / f"{part}.got"
+        got = _inside(into, f"{part}.got")
+        kept = _inside(into, part)
         place.get(part, got)
         if crypt.is_encrypted(got):
-            crypt.decrypt(got, into / part, secret)
+            crypt.decrypt(got, kept, secret)
             got.unlink()
         elif secret:
             got.unlink()
             raise RestoreRefused(NOT_ENCRYPTED)
         else:
-            got.replace(into / part)
-    place.get(f"{name}.json", into / f"{name}.json")
-    return read(into / name)
+            got.replace(kept)
+    place.get(f"{name}.json", _inside(into, f"{name}.json"))
+    return read(_inside(into, name))
+
+
+def _inside(folder: Path, name: str) -> Path:
+    """`name` in `folder`, never out of it (NAME already allows no / nor ..; this says so where a path is made, as
+    GitHub's code scanning reads it)."""
+    root = os.path.realpath(folder)
+    found = os.path.realpath(os.path.join(root, name))
+    if not found.startswith(root + os.sep):
+        raise RestoreRefused(NOT_A_BACKUP)
+    return Path(found)

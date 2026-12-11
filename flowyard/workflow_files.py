@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import copy
 import re
+import string
 from typing import Any
 
 from . import definitions, foreign, nodes, step_versions
@@ -39,27 +40,37 @@ NAMED_PLACES = {("webhookTrigger", "path"), ("formTrigger", "path"), ("emailTrig
 DEFINITION_KEYS = ("engine_version", "nodes", "edges", "settings", "packages", "notes")
 # A name that holds a secret: a field's, a header's, a query parameter's (review of plans 55-59, I2)
 SECRET_NAME = re.compile(r"auth|token|key|secret|pass|cookie|signature|session|credential", re.IGNORECASE)
+# Cleaning a text (GitHub's code scanning of 1.2.0: "a.a.a…" or "{{{{…" took time with its square; code review and
+# security review of 1.2.1: patterns made to start only where a word does kept "x-ghp_…", "--db01.corp.local" and
+# "alice@acme.fr,bob@acme.fr"): each kind is found in the text as it came, in time with its length, and found wide
+# (the whole run of its characters), never narrower than 1.1.2's patterns; what all of them found goes, and again
+# until nothing more goes. An expression {{ }} is found without a pattern and stays whole.
 # A host name without a scheme (db01.corp.local, api.example.com): by its top-level name, so a property chain in
 # code (item.json.name) is no host
-BARE_HOST = re.compile(r"\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|net|org|io|cz|sk|de|eu|at|ch|pl|uk|us|"
-                       r"local|lan|internal|corp|home|intranet|dev|app|cloud)\b", re.IGNORECASE)
+HOST_RUN = re.compile(r"[a-z0-9.-]+", re.IGNORECASE)
+TOP_LEVEL = r"\.(?:com|net|org|io|cz|sk|de|eu|at|ch|pl|uk|us|local|lan|internal|corp|home|intranet|dev|app|cloud)"
+HOST_IN_RUN = re.compile(rf"(?<![a-z0-9-])[a-z0-9-]+{TOP_LEVEL}(?![a-z0-9_])", re.IGNORECASE)
 ADDRESS_KEYS = {"host", "hostname", "server", "domain", "address", "url", "endpoint", "path", "new_path", "channel",
                 "chat_id", "chats", "to", "cc", "bcc", "email_to", "move_to", "topic"}
-EXPRESSION = re.compile(r"\{\{.*?\}\}", re.DOTALL)
 # A secret by its shape, typed into code or a text (security review of 7. 12.): a bearer's token, a JWT, keys and
 # tokens of common services (sk-, ghp_/github_pat_, xox?-, AKIA, glpat-), a long run of random-looking characters
-TOKEN = re.compile(r"(?<=Bearer )[A-Za-z0-9._~+/=-]{8,}"
-                   r"|\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}"
-                   r"|\b(?:sk|pk|rk)-[A-Za-z0-9_-]{12,}"
-                   r"|\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}"
-                   r"|\bxox[abposr]-[A-Za-z0-9-]{8,}"
-                   r"|\bAKIA[0-9A-Z]{16}\b|\bglpat-[A-Za-z0-9_-]{16,}"
-                   r"|\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[a-z])(?=[A-Za-z0-9_-]*[A-Z])[A-Za-z0-9_-]{32,}\b")
-ADDRESS = re.compile(r"[a-z][a-z0-9+.-]*://[^\s\"'`<>{}]*"  # a URL, whole: its path and query may hold a secret
-                     # (a webhook's path, a bot's token; security review of 7. 12.)
-                     r"|[^\s@{}]+@[^\s@{}]+\.[a-z]{2,}"  # an e-mail address
-                     r"|\b\d{1,3}(?:\.\d{1,3}){3}\b"  # IPv4
-                     r"|\b[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){3,7}\b", re.IGNORECASE)  # IPv6 (three colons at least)
+# a bearer's token with all glued to it, to a space or a quote (an address too, after which 1.1.2 still took it)
+BEARER = re.compile(r"(?<=Bearer )[^\s\"'`<>{}]{8,}")
+HOST_END = re.compile(rf"{TOP_LEVEL}(?![a-z0-9_])", re.IGNORECASE)  # the end of a top-level name in a host's run
+TOKEN_RUN = re.compile(r"[A-Za-z0-9_.-]+")
+TOKEN_IN_RUN = re.compile(r"(?<![A-Za-z0-9_])(?:(?:sk|pk|rk)-[A-Za-z0-9_-]{12}|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20}"
+                          r"|github_pat_[A-Za-z0-9_]{20}|xox[abposr]-[A-Za-z0-9-]{8}|AKIA[0-9A-Z]{16}"
+                          r"|glpat-[A-Za-z0-9_-]{16})")
+RANDOM_PART = re.compile(r"[A-Za-z0-9_-]{32,}")  # random-looking: a digit, a small and a capital letter in it
+JWT_START = re.compile(r"(?:^|[-_])eyJ")  # where a JWT starts in a part of a run: where a word does, or after _
+# A URL, whole (its path and query may hold a secret: a webhook's path, a bot's token; security review of 7. 12.),
+# from where the run of its scheme's characters starts; an e-mail address with the runs on both sides of its @
+SCHEME = frozenset(string.ascii_letters + string.digits + "+.-")
+URL_TAIL = re.compile(r"[^\s\"'`<>{}]*")
+DOMAIN_END = re.compile(r"\.[a-z]{2,}", re.IGNORECASE)
+IP = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b"  # IPv4
+                r"|\b[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){3,7}\b", re.IGNORECASE)  # IPv6 (three colons at least)
+MAX_PASSES = 4  # what goes can leave a new one in place: again, a few times at most
 
 
 def _empty_of(value: Any) -> Any:
@@ -73,12 +84,132 @@ def _empty_of(value: Any) -> Any:
     return None
 
 
+def _expressions(text: str) -> tuple[list[str], list[str]]:
+    """(the texts between, the {{ }} expressions) as {{.*?}} would split them, by finding, not a pattern: a text of
+    many "{{" never takes time growing with its square (GitHub's code scanning of 1.2.0)."""
+    parts, kept, at = [], [], 0
+    while (start := text.find("{{", at)) >= 0 and (end := text.find("}}", start + 2)) >= 0:
+        parts.append(text[at:start])
+        kept.append(text[start:end + 2])
+        at = end + 2
+    parts.append(text[at:])
+    return parts, kept
+
+
+def _random(part: str) -> bool:
+    return any(char.isdigit() for char in part) and any(char.islower() for char in part) \
+        and any(char.isupper() for char in part)
+
+
+def _email_char(char: str) -> bool:  # what an e-mail address's runs take: anything but a space, @, { or }
+    return not char.isspace() and char not in "@{}"
+
+
+def _urls(text: str) -> list[tuple[int, int]]:
+    found, at = [], 0
+    while (mark := text.find("://", at)) >= 0:
+        start = mark
+        while start > 0 and text[start - 1] in SCHEME:
+            start -= 1
+        # without a scheme too: it may be gone already (a bearer's token takes "x-https" of "Bearer x-https://…")
+        end = URL_TAIL.match(text, mark + 3).end()  # type: ignore[union-attr]
+        found.append((start, end))
+        at = end
+    return found
+
+
+def _emails(text: str) -> list[tuple[int, int]]:
+    found, at = [], 0
+    while (mark := text.find("@", at)) >= 0:
+        start, end = mark, mark + 1
+        while start > 0 and _email_char(text[start - 1]):
+            start -= 1
+        while end < len(text) and _email_char(text[end]):
+            end += 1
+        # a name before its @ (code review of 1.2.1: @app.route, @pytest.mark, @jan.novak are code and words)
+        if start < mark and DOMAIN_END.search(text, mark + 1, end):
+            found.append((start, end))
+        at = mark + 1
+    return found
+
+
+def _addresses(text: str) -> list[tuple[int, int]]:
+    return [*_urls(text), *_emails(text), *(one.span() for one in IP.finditer(text))]
+
+
+def _hosts(text: str) -> list[tuple[int, int]]:
+    """A host's run to its last top-level name, and all of it when a "-" glues more on (code review of 1.2.1:
+    "db01.corp.local-backup" kept "-backup"; "json.app.name" keeps ".name", as 1.1.2); a token glued after it is found
+    in the same text (_spans)."""
+    found = []
+    for run in HOST_RUN.finditer(text):
+        if HOST_IN_RUN.search(run[0]):
+            last = max(one.end() for one in HOST_END.finditer(run[0]))
+            found.append((run.start(), run.end() if run[0][last:last + 1] == "-" else run.start() + last))
+    return found
+
+
+def _jwt(run: str) -> bool:
+    """A JWT in the run: eyJ where a word starts, then three parts of 5 characters at least (an unsigned one: none in
+    the third), looked for part by part in linear time (code review of 1.2.1: "eyJ" and two dots took
+    item.json.surveyJson.answers)."""
+    parts = run.split(".")
+    for at, part in enumerate(parts[:-2]):
+        first = JWT_START.search(part)
+        if first and len(part) - first.end() >= 5 and len(parts[at + 1]) >= 5 \
+                and (len(parts[at + 2]) >= 5 or not parts[at + 2]):
+            return True
+    return False
+
+
+def _token_run(run: str) -> bool:
+    return bool(TOKEN_IN_RUN.search(run)) or _jwt(run) or any(_random(part[0]) for part in RANDOM_PART.finditer(run))
+
+
+def _tokens(text: str) -> list[tuple[int, int]]:
+    return [*(one.span() for one in BEARER.finditer(text)),
+            *(one.span() for one in TOKEN_RUN.finditer(text) if _token_run(one[0]))]
+
+
+def _spans(text: str) -> list[tuple[int, int]]:
+    """Where an address, a host or a token is: each kind found in the same text, none taken out before another looks
+    (one taken first could take a piece of the next one along and leave its rest too short to be known)."""
+    return [*_addresses(text), *_hosts(text), *_tokens(text)]
+
+
+def _without_spans(text: str, spans: list[tuple[int, int]]) -> str:
+    kept, at = [], 0
+    for start, end in sorted(spans):
+        if start > at:
+            kept.append(text[at:start])
+        at = max(at, end)
+    kept.append(text[at:])
+    return "".join(kept)
+
+
+def _cleaned(text: str) -> str:
+    for _ in range(MAX_PASSES):
+        cleaner = _without_spans(text, _spans(text))
+        if cleaner == text:
+            break
+        text = cleaner
+    return text
+
+
+def _after_expression(part: str) -> str:
+    """A text right after an expression that starts with an address's @: the expression is its name
+    ({{ $json.login }}@acme.cz; code review of 1.2.1: its domain stayed), so the rest of the address goes."""
+    end = 1
+    while end < len(part) and _email_char(part[end]):
+        end += 1
+    return part[end:] if part.startswith("@") and DOMAIN_END.search(part, 1, end) else part
+
+
 def _without_addresses(text: str) -> str:
     """The text with each address and each secret in a token's shape taken out, its words kept (review, M6: Code's
     code stays); an expression {{ }} stays whole."""
-    parts = EXPRESSION.split(text)
-    kept = EXPRESSION.findall(text)
-    clean = [TOKEN.sub("", BARE_HOST.sub("", ADDRESS.sub("", part))) for part in parts]
+    parts, kept = _expressions(text)
+    clean = [_cleaned(_after_expression(part) if at else part) for at, part in enumerate(parts)]
     return "".join(piece for pair in zip(clean, [*kept, ""]) for piece in pair)
 
 
@@ -93,7 +224,7 @@ def _scrubbed(value: Any, key: str | None = None) -> Any:
         return [_scrubbed(inner, key) for inner in value]
     if isinstance(value, str) and value:
         named = (key or "").lower()
-        if (named in ADDRESS_KEYS or SECRET_NAME.search(named)) and not EXPRESSION.search(value):
+        if (named in ADDRESS_KEYS or SECRET_NAME.search(named)) and not _expressions(value)[1]:
             return ""
         return _without_addresses(value)
     return value

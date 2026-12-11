@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import audit, definitions, nodes, roles, step_versions, workflows
-from ..engine import StepFailed, walk
+from ..engine import StepFailed, packages, walk
 from ..engine import items as item_tools
 from ..i18n_keys import N_
 from ..models import Execution, ExecutionStep, RunFile, User, Workflow, utcnow
@@ -85,9 +85,11 @@ def check_stop_before(start_id: str, stop_at: str | None, stop_before: bool) -> 
 
 
 def check_stop_at(definition: dict[str, Any], start_id: str, stop_at: str | None) -> None:
-    """A run to a step needs a step of the definition that the start reaches (the walk's own idea of it)."""
-    if stop_at is not None and (stop_at not in walk._reachable(start_id, definition.get("edges", []))
-                                or stop_at not in {node.get("id") for node in definition.get("nodes", [])}):
+    """A run to a step needs a step of the definition that the start reaches (the walk's own idea of it, on the steps
+    as it has them: a step of a package through a Run package that calls it)."""
+    into_package = packages.through(step_versions.upgrade(definition), start_id, stop_at)[2] is not None
+    reached = into_package or stop_at in walk._reachable(start_id, definition.get("edges", []))
+    if stop_at is not None and (not reached or stop_at not in {node.get("id") for node in definition.get("nodes", [])}):
         raise Invalid([FieldProblem("stop_at", NOT_REACHED)])
 
 
@@ -188,8 +190,13 @@ def start_by_hand(db: Session, actor: User, workflow_id: int, *, definition: dic
         reused = taken(db, workflow, definition, start["id"], stop_at, reuse_run, stop_before)
     if pinned:  # the editor's pins (plan 30): their data, and no run of what leads only to them
         pins = _pins(definition, pinned)
+        # a run to a package's step: its calls run, pinned or not (code review of 1.2.1: a pinned call never called it)
+        cuts = packages.through(step_versions.upgrade(definition), start["id"], stop_at, stop_before)[2] or {}
+        calls = set().union(*(cut[1] for cut in cuts.values()))
+        pins = {node_id: pin for node_id, pin in pins.items() if node_id not in calls}
         reused = {**reused, **pins, **{node_id: {"outputs": {}, "input": [], "status": "skipped"}
-                                       for node_id in leading_only_to(definition, set(pins), {stop_at} - {None})
+                                       for node_id in leading_only_to(definition, set(pins),
+                                                                      ({stop_at} | calls) - {None})
                                        if node_id not in reused}}
     if start["id"] in reused:
         items = reused[start["id"]]["outputs"].get("main", [])
