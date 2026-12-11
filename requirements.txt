@@ -8,13 +8,13 @@
 
 # Needs Python 3.12 or newer.
 
-fastapi==0.165.1            # web framework (routes, request parsing)
+fastapi==0.165.2            # web framework (routes, request parsing)
 starlette==1.10.0           # the toolkit under FastAPI (middleware, sessions of requests)
-uvicorn==0.55.0             # the server that runs the application
+uvicorn==0.56.0             # the server that runs the application
 httpx==0.29.0               # outgoing HTTP: the steps, sign-in through OpenID Connect, Settings → Updates
 sqlalchemy==2.1.10          # database access for SQLite and PostgreSQL
 alembic==1.20.1             # database migrations
-psycopg[binary]==3.3.9      # PostgreSQL driver
+psycopg[binary]==3.3.10      # PostgreSQL driver
 jinja2==3.1.6               # HTML templates
 python-multipart==0.0.34    # reading HTML form posts
 argon2-cffi==25.1.0         # password hashing (argon2id)
@@ -22,7 +22,7 @@ cryptography==51.0.1        # encryption of stored secrets (Fernet)
 ldap3==2.9.1                # sign-in through an LDAP directory
 quickjs-ng==0.18.0.2        # the step Code: JavaScript in QuickJS, no files, network or modules (plan 37; vetted 4. 12.)
 joserfc==1.8.0              # sign-in through OpenID Connect: the ID token's signature (JWKS)
-regex==2026.12.2           # regular expressions with a time limit (expressions and conditions of steps)
+regex==2026.12.6           # regular expressions with a time limit (expressions and conditions of steps)
 beautifulsoup4==4.15.0      # the step HTML: values by CSS selectors (with soupsieve)
 soupsieve==4.1.4            # the step HTML: CSS selectors (imported for their errors)
 markdown-it-py==4.3.0       # the step Markdown: Markdown into HTML
