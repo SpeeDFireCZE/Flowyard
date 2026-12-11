@@ -59,13 +59,21 @@ export function conditionChoices(fields, index) {
   return fields.slice(0, index).filter((field) => !NO_VALUE.includes(field.kind));
 }
 
-// `condition`: {field, is}, or null for none.
+// The conditions a form's field may be shown by (plan 76), as the server's form_conditions.FORM_CONDITIONS.
+export const FORM_CONDITIONS = ["equals", "not_equals", "contains", "not_contains", "starts_with", "ends_with",
+  "is_empty", "is_not_empty"];
+export const NO_VALUE_CONDITIONS = ["is_empty", "is_not_empty"];
+
+// `condition`: {field, operator, is}, or null for none; equals is kept as before (no operator), one that needs no value
+// keeps none.
 export function setCondition(fields, index, condition) {
   return fields.map((field, at) => {
     if (at !== index) return field;
     const { show_if: _old, ...rest } = field;
     if (!condition?.field) return rest;
-    return { ...rest, show_if: { field: condition.field, is: String(condition.is ?? "") } };
+    const operator = condition.operator && condition.operator !== "equals" ? { operator: condition.operator } : {};
+    const is = NO_VALUE_CONDITIONS.includes(condition.operator) ? "" : String(condition.is ?? "");
+    return { ...rest, show_if: { field: condition.field, ...operator, is } };
   });
 }
 

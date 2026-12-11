@@ -3,9 +3,11 @@
 (`python -I code_child.py`, with an empty environment), that imports nothing of Flowyard. It reads JSON lines on
 stdin and answers one JSON line each on stdout.
 
-- The first line sets it up: {"code", "names", "steps", "env", "vars", "memory", "max_items", "max_chars"}.
+- The first line sets it up: {"code", "names", "steps", "env", "vars", "memory", "max_items", "max_chars"}; the code
+  is compiled only (a function's body), within "compile_seconds"; its answer is ["ready"] or an error (plan 81: the
+  editor's check of the syntax ends there).
 - Each next line is a call: {"args": [...], "seconds": n}; the answer is {"answer": ["ok", <the result>] or [<a kind>,
-  <detail>, <line>] ("thrown", "memory", "time", "deep", "promise", "nothing", "too_many", "too_big"), "log": [<the
+  <detail>, <line>, <column>] ("thrown", "memory", "time", "deep", "promise", "nothing", "too_many", "too_big"), "log": [<the
   console's lines>, <how many were left out>]} (plan 39; lines written before a throw are kept).
 
 The JavaScript runs in QuickJS (no files, network, modules or timers), with its own memory limit and a CPU time limit
@@ -51,7 +53,7 @@ var __run = function(argsJson) {{
   if (text.length > {max_chars}) return '["too_big"]';
   return '["ok",' + text + ']';
 }};"""
-LINE = re.compile(r"<input>:(\d+)")
+LINE = re.compile(r"<input>:(\d+)(?::(\d+))?")
 
 
 def _limit_the_process() -> None:
@@ -65,15 +67,17 @@ def _limit_the_process() -> None:
 
 def _error(error: Exception) -> list:
     if isinstance(error, quickjs.StackOverflow):
-        return ["deep", "", 0]
+        return ["deep", "", 0, 0]
     words = str(error)
     first = words.splitlines()[0] if words else ""
     if first.startswith("InternalError: interrupted"):
-        return ["time", "", 0]
+        return ["time", "", 0, 0]
     if first.startswith("InternalError: out of memory"):
-        return ["memory", "", 0]
+        return ["memory", "", 0, 0]
     found = LINE.search(words)
-    return ["thrown", first[:300], max(1, int(found.group(1)) - 1) if found else 0]
+    # the code's own line: the wrapper's first line taken off; its column as it is (the code's lines start the line)
+    return ["thrown", first[:300], max(1, int(found.group(1)) - 1) if found else 0,
+            int(found.group(2)) if found and found.group(2) else 0]
 
 
 def main() -> None:
@@ -81,6 +85,7 @@ def main() -> None:
     setup = json.loads(sys.stdin.readline())
     context = quickjs.Context()
     context.set_memory_limit(int(setup["memory"]))
+    context.set_time_limit(float(setup.get("compile_seconds", 5)))  # the wrapper only defines the code: compiles it
     out = sys.stdout
     try:
         context.set("__steps", context.parse_json(json.dumps(setup["steps"])))

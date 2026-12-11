@@ -278,13 +278,18 @@ def find(folder: Path, name: str) -> Backup:
     return read(folder / name)
 
 
+def remove(backup: Backup) -> None:
+    """A backup's files deleted (one sent to its place: plan 77)."""
+    backup.path.unlink(missing_ok=True)
+    backup.meta_path.unlink(missing_ok=True)
+    files_path(backup.path).unlink(missing_ok=True)
+
+
 def prune(folder: Path, keep: int) -> int:
     """The backups past the newest `keep` deleted; how many."""
     old = listing(folder)[keep:]
     for backup in old:
-        backup.path.unlink(missing_ok=True)
-        backup.meta_path.unlink(missing_ok=True)
-        files_path(backup.path).unlink(missing_ok=True)
+        remove(backup)
     return len(old)
 
 

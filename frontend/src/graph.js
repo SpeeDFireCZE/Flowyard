@@ -205,16 +205,27 @@ function countedOutputs(node, type) {
   return type.outputs.filter((name) => !/^\d+$/.test(name) || Number(name) <= count);
 }
 
+const UNARY = ["is_empty", "is_not_empty"];  // conditions that need no value (steps.UNARY; plan 76)
+
 // The names of a step's outputs on the canvas from its rows (the owner, 9. 12. 2026: a Switch's case "auto" names its
 // output auto, not 1), {id: text}; none when the step says its numbers (params.labels), or for an empty case.
+// A case of another condition than equals is named by its condition and value ("does not contain auto"), one that
+// needs no value by its condition ("is empty"); plan 76.
 export function caseLabels(node, type) {
   const counted = (type?.params || []).find((param) => param.name === type?.counted_outputs);
   if (counted?.kind !== "rows" || node?.params?.labels === "number") return {};
-  const column = counted.columns?.[0]?.name || "value";
-  const value = node?.params?.[type.counted_outputs];
-  const rows = Array.isArray(value) ? value : [];
-  return Object.fromEntries(rows.filter((row) => typeof row?.[column] === "string" && row[column].trim())
-    .map((row) => [String(row.id), row[column].trim()]));
+  const valueColumn = (counted.columns || []).find((one) => one.kind !== "choice")?.name || "value";
+  const conditions = (counted.columns || []).find((one) => one.name === "operator")?.choices || [];
+  const said = (operator) => conditions.find((one) => one.value === operator)?.label || operator;
+  const rows = Array.isArray(node?.params?.[type.counted_outputs]) ? node.params[type.counted_outputs] : [];
+  const named = rows.map((row) => {
+    const text = typeof row?.[valueColumn] === "string" ? row[valueColumn].trim() : "";
+    const operator = row?.operator || "equals";
+    if (UNARY.includes(operator)) return [String(row.id), said(operator)];
+    if (!text) return null;
+    return [String(row.id), operator === "equals" ? text : `${said(operator)} ${text}`];
+  });
+  return Object.fromEntries(named.filter(Boolean));
 }
 
 export const LABEL_MOST = 20;  // letters of a name on the canvas; a longer one is cut and given whole on hover
@@ -522,6 +533,30 @@ export function pasteSteps(graph, text, types, origin = "", at = null) {
       text: noteText(note.text).slice(0, MAX_NOTE_TEXT), step: ids.get(note.step), side: note.side }];
   }
   return added;
+}
+
+// Steps from a file and to one (plan 78; the owner, 11. 12.: never a credential, in or out).
+const FILE_ORIGIN = "file";  // never an editor's own origin: a file's steps come without credentials
+
+// The chosen steps as a definition of their own, for Export → the chosen steps: their connections and notes, no
+// package (its ends are not taken, as in a paste); null when none is chosen.
+export function chosenDefinition(graph, ids) {
+  const found = JSON.parse(copySteps(graph, ids) || "null");
+  if (!found) return null;
+  const nodes = found.nodes.filter((node) => !PACKAGE_ENDS.includes(node.type))
+    .map(({ package: _package, ...node }) => node);
+  const kept = new Set(nodes.map((node) => node.id));
+  return { engine_version: graph.definition.engine_version, nodes, settings: {},
+    edges: found.edges.filter((edge) => kept.has(edge.from) && kept.has(edge.to)),
+    notes: found.notes.filter((note) => kept.has(note.step)) };
+}
+
+// A file's steps (a workflow's file or one of steps) pasted where `at` aims, as copied ones: new ids and names,
+// their connections and notes, one undo, no credential; [] when there is none to paste.
+export function pasteDefinition(graph, definition, types, at = null) {
+  const text = JSON.stringify({ flowyard: COPY_MARK, origin: "", nodes: definition?.nodes || [],
+    edges: definition?.edges || [], notes: definition?.notes || [] });
+  return pasteSteps(graph, text, types, FILE_ORIGIN, at);
 }
 
 // The steps right before and after a step in the flow (the owner, 7. 12.: back and forward in a step's window), each

@@ -354,6 +354,7 @@ def move(db: Session, actor: User, workflow_id: int, project_id: int, *, ip: str
     move_with_workflow(db, actor, workflow.id, target.id, ip)  # its own credentials go with it (plan 24)
     audit.record(db, "workflow.moved", actor=actor, target_type="workflow", target_id=workflow.id,
                  details={"from": old_project_id, "to": target.id}, ip=ip)
+    projects.trash_if_left_empty(db, old_project_id, actor.id, ip=ip)  # a deleted user's, emptied (11. 12.)
     return _reloaded(db, workflow.id)
 
 

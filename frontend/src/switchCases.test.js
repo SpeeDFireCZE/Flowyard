@@ -110,3 +110,18 @@ describe("Switch without Other", () => {
     expect(graph.definition.nodes[0].params.other).toBeUndefined();
   });
 });
+
+// Plan 76: a case of another condition than equals is named by its condition and value; is empty by its condition.
+describe("the names of Switch's outputs with conditions", () => {
+  const rowsType = { type: "switch", inputs: ["main"], outputs: ["other"], counted_outputs: "cases",
+    params: [{ name: "cases", kind: "rows", default: [], columns: [
+      { name: "operator", kind: "choice", choices: [{ value: "equals", label: "rovná se" },
+        { value: "not_contains", label: "neobsahuje" }, { value: "is_empty", label: "je prázdné" }] },
+      { name: "value", kind: "text" }] }] };
+
+  test("equals by its value, another by its condition and value, is empty by its condition", () => {
+    const cases = [{ id: "1", operator: "equals", value: "auto" }, { id: "2", operator: "not_contains", value: "x" },
+      { id: "3", operator: "is_empty", value: "" }, { id: "4", operator: "not_contains", value: "" }];
+    expect(caseLabels({ params: { cases } }, rowsType)).toEqual({ 1: "auto", 2: "neobsahuje x", 3: "je prázdné" });
+  });
+});

@@ -71,6 +71,8 @@ def test_the_item_holds_the_call_without_its_secrets(world):
     item = runs(client)[-1].start_items[0]["json"]
     assert item["body"] == {"n": 5} and item["query"] == {"a": ["1", "2"], "b": "x"}
     assert (item["method"], item["path"]) == ("POST", "orders/new")
+    # the address it came to, as it came (the owner, 11. 12.: a public one or a cluster's own)
+    assert item["url"] == "http://testserver/webhook/orders/new?a=1&a=2&b=x"
     assert item["headers"]["x-id"] == "9"
     assert not {"authorization", "cookie", "proxy-authorization"} & set(item["headers"])
     client.post("/webhook/orders/new", data={"n": "7", "m": "8"})

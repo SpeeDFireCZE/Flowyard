@@ -399,7 +399,7 @@ def test_saved_message_reads_only_known_codes():
                                          "sign_in_saved", "email_saved", "email_tested", "email_turned_off", "provider_saved", "provider_deleted",
                                          "update_repository_saved", "update_daily_saved", "own_key_rights_saved",
                                          "trash_restored", "trash_purged", "trash_retention_saved",
-                                         "backups_saved", "task_started", "task_busy", "task_saved",
+                                         "backups_saved", "backups_place_saved", "backups_place_works", "task_started", "task_busy", "task_saved",
                                          "notification_channel_saved", "notification_test_sent",
                                          "notification_event_saved", "notification_texts_reset"}  # plans 30, 31
     assert forms.saved_message(request(b"saved=language")) == forms.SAVED_MESSAGES["language"] == "Language saved."

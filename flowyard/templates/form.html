@@ -22,7 +22,7 @@
       {%- for one in part.fields %}
       {%- set label = one.label ~ (" *" if one.required and one.kind != "checkbox" else "") %}
       {%- set hint = one.hint or none %}
-      <div class="form-field"{% if one.show_if %} data-show-field="{{ one.show_if.field }}" data-show-is="{{ one.show_if.is }}"{% endif %}>
+      <div class="form-field"{% if one.show_if %} data-show-field="{{ one.show_if.field }}" data-show-op="{{ one.show_if.operator or 'equals' }}" data-show-is="{{ one.show_if.is }}"{% endif %}>
       {%- if one.kind == "long_text" %}
       {{- textarea_field(one.name, label, value=typed_of(one.name), hint=hint, problems=problems, key="form-" ~ one.name,
                          rows=5, required=one.required) }}

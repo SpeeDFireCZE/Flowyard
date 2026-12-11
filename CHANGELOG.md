@@ -6,6 +6,43 @@ Versions: a new feature raises the minor version, an improvement of an existing 
 
 ## Unreleased
 
+## 1.2.0
+
+Backups in the cloud, workflows and steps imported from n8n or a file, a Secret credential in a call, and the Code step
+checked as it is written; with conditions in more places and fixes from using 1.1.2.
+
+**Before you upgrade:** Switch keeps a condition for each case from now; its steps are converted on the way in, and
+going back to 1.1.2 afterwards is not supported.
+
+### ✨ Features
+
+- Back up to S3, Azure Blob or WebDAV, optionally encrypted
+- Import workflows and steps exported from n8n
+- Import steps from a file into the open workflow
+- Export the chosen steps as a file
+- Put a Secret credential into a call with `{{ secret }}`
+- Convert files to base64 text and back
+- Check the Code step as it is written, with line numbers
+
+### 🐛 Fixes
+
+- Fix backups of PostgreSQL 18 in the Docker image
+- Fix deleted users' empty personal projects staying listed
+- Fix a pinned output not shown, or shown beside the old one
+
+### 🔧 Changes
+
+- Drop pinned data when the workflow is saved
+- Add conditions to Switch's cases
+- Add does not contain, starts with, ends with, is not empty
+- Add Only when to the mail, Telegram and Discord starts
+- Show form fields by a condition
+- Send a form without a file in HTTP Request
+- Skip the server's certificate check in HTTP Request
+- Pass on the address a webhook was called at
+
+**Full Changelog**: https://github.com/SpeeDFireCZE/Flowyard/compare/1.1.2...1.2.0
+
 ## 1.1.2
 
 Fixes and improvements from using 1.1.1: steps as tall as their outputs, Switch outputs named by their cases, data of

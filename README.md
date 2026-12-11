@@ -242,10 +242,15 @@ instance then adds an owner in the project's Permissions.
   each with its schedule (on or off; every few hours, every day, every few days, once a week; a time), *Run now*, its
   last run and what it did: **Upkeep of runs**, **Empty the trash** and **Old API requests** (every hour), **Rotate
   the log** (a new log file at a time of day, off by default) and **Backup**: when (a time in the instance's time zone), how often (every day, every few days, once a
-  week), how many to keep (7 by default) and where (`backups/` in the data folder, or a full path), on by default
+  week), how many to keep (7 by default) and where (`backups/` in the data folder, or a full path; or, plan 77, one
+  place of *Where the backups go*: Amazon S3 or a compatible one such as MinIO, Azure Blob by its account key or a SAS
+  token, or WebDAV such as ownCloud, OpenCloud and Nextcloud, with *Test and save*; the backups go there only, kept
+  there, optionally encrypted with the backups' password (AES-256) before they leave; one that cannot be sent stays in
+  the data folder, said; the backups before an update or a migration always stay in the data folder), on by default
   at 03:00. *Back up now* runs it at once; the card says how the last run ended and when the next one is. A backup
   is the database only (SQLite through its own backup API, PostgreSQL through `pg_dump` of at least the server's
-  version, which the Docker image brings), written whole or not at all, readable by Flowyard's user only, with the
+  version: the Docker image brings those of PostgreSQL 17 and 18, a newer server needs its major in the Dockerfile's
+  `PG_CLIENTS`; without Docker install `postgresql-client-<major>`), written whole or not at all, readable by Flowyard's user only, with the
   encryption key's id and the schema's revision in a `.json` beside it. Keep the key apart: a backup is restored
   only with the key it was made with, and only by the same or a newer Flowyard. Restore only backups Flowyard
   made itself: a PostgreSQL backup is SQL that `psql` runs, so a file from somebody else can run commands on the server. *Download* gives the backup with its `.json` in one `.tar`, which `manage.py restore` takes;
@@ -324,6 +329,27 @@ version meanwhile, a save shows the changes against it and *Merge* puts that ver
 with copies of your added and changed steps beside it, for you to connect. Leaving with unsaved
 changes asks first. Viewers and runners see the editor read only.
 
+*Import steps* puts the steps of a file into the open workflow, as pasted ones: a workflow's export or a file of
+steps, under the workflow's steps from its left (never over them, room kept for their notes and the packages'
+frames), with their connections and notes, in one *Undo*; the canvas then shows the whole. *Export* gives the chosen steps as such a
+file, only their structure or with their settings. A credential never goes into a file nor comes from one: the steps
+put in ask for theirs again.
+
+**From n8n.** *Import* on the overview and *Import steps* in the editor also take a workflow exported from n8n (or
+steps copied in its editor). Its nodes become Flowyard's steps where there is one: the manual, webhook and schedule
+starts, Telegram, SSH, IF, Filter, Switch (rules on one value), Set, HTTP Request, Code, No operation, Wait, Merge,
+Respond to Webhook, Send Email, Stop and Error, Split Out, Limit, Convert to File, Extract from File, Compression, Loop,
+the error start and the start called by a workflow; with their connections, their retry, failure and off settings, their notes, and the sticky notes.
+Expressions become Flowyard's (`$json.a` → `json.a`, `$('Fetch').item.json.id` → `steps["Fetch"][0].id`, …); as
+HTTP Request here gives `{status, headers, body}`, what read n8n's answer reads its `body`, and the answer's file is
+`file`. A JSON body written as text with `{{ }}` becomes JSON. A node
+without a step here becomes *No operation* of the same name with a note saying what it was and its settings, and a
+note on a step says what did not come along (a setting, an expression still in JavaScript, the code to check). No
+credential comes in: a note names the one the node used in n8n, to choose here again; a password typed into a call
+(under a name such as `password`, `pwd` or `token`) leaves the workflow for `{{ secret }}`, and its note asks for a
+*Secret* credential. A webhook's address here differs from n8n's: change it
+where it is called.
+
 **Runs.** *Run* in the editor runs what the editor holds, even unsaved, in UAT; *Run* on a workflow's
 page runs its UAT or its production version (a runner and up; plan 28): a menu when both have a start
 that can run, else a button for the one that can. Production runs its saved version as a run in
@@ -363,7 +389,9 @@ sums older than two years go.
 **Triggers.** Besides *Manual trigger*, a workflow starts by:
 
 - **Form start** (plan 29): a web page with the fields set in the step (text, long text, number, e-mail,
-  date, a choice, a checkbox, a file; required or not, with hints) at `https://<your Flowyard>/form/<path>`
+  date, a choice, a checkbox, a file; required or not, with hints; a field may be shown only when an earlier one
+  equals, does not equal, contains, does not contain, starts with or ends with a value, or is empty or not: plan 76)
+  at `https://<your Flowyard>/form/<path>`
   (the production version while *Production on* is ticked), `/form-uat/<path>` and `/form-test/<path>` (once,
   while somebody *Listens for a test send*). It may be open to anybody, ask a name and password set in the
   step's window (kept hashed, outside the workflow; a sign-in page of the form, 12 hours, 10 wrong tries a
@@ -378,7 +406,9 @@ sums older than two years go.
   *Production on* is ticked, `/webhook-uat/<path>` the version in UAT while *UAT on* is; otherwise
   the address answers 404, and another method than the step's 405. The call becomes the first item
   (`body` as JSON, the fields of a form or text, `query`, `headers` without `Authorization`,
-  `Proxy-Authorization` and `Cookie`, `method`, `path`); the files of a form go to the item's files.
+  `Proxy-Authorization` and `Cookie`, `method`, `path`, and `url`: the whole address it came to, as it came, a public
+  one or a cluster's own; later steps read it as `{{ steps["Webhook"][0].url }}`); the files of a form go to the item's
+  files.
   A body may be 2 MB (a form with files: the cap of a file and 2 MB for its fields). A call that comes
   in while the workflow goes to the trash or its environment is switched off runs nothing (404). The
   answer is `202` at once, or,
@@ -423,9 +453,16 @@ sums older than two years go.
 the API chosen by the credential's kind; text written plainly, Cloud's rich text read back as
 `<field>_text`); *Akamai* (purge the cache, an activation's state, or any call of Akamai's API, signed with
 EdgeGrid: the path after the credential's address, common paths offered, Property Manager's IDs with their prefixes,
-the answer's headers when asked; plan 71); *HTTP Request*, *IF* and *Set fields*; *Filter* (keeps the items that meet IF's
-conditions); *Switch* (an item to the first of its cases, up to 25, equal to its value, else to *Other*, which can be turned
-off: such an item then goes nowhere; on the canvas each output is named by its case's text, or its number when the
+the answer's headers when asked; plan 71); *HTTP Request* (a JSON body, a file of the item as the body, or a form:
+the JSON body's fields, urlencoded, with a file as multipart; *Authentication* by a credential, and a *Secret* credential
+put where `{{ secret }}` stands in the address, a header, the query or the body as the call goes, only to the secret's
+hosts, never in the run's records; *Do not check the server's certificate*, off, for a server of your own with a
+self-signed one), *IF* (conditions: equals, does not equal, contains, does
+not contain, starts with, ends with, greater, less, is empty, is not empty, matches or does not match a regular
+expression; all or any of them) and *Set fields*; *Filter* (keeps the items that meet IF's conditions); *Switch* (an item
+to the first of its cases, up to 25, whose condition on its value holds, else to *Other*, which can be turned off: such
+an item then goes nowhere; is empty and is not empty need no value, any other with an empty value holds for nothing; on
+the canvas each output is named by its case's text, with its condition when it is not equals, or its number when the
 step says so, and the step is as tall as its outputs);
 *Merge* (inputs A and B: A then B, by position, or by a field; optionally only when both give items);
 *Compare two inputs* (A and B paired by key fields or by their order, out by *Same*, *Different* - both, and the
@@ -434,8 +471,11 @@ fields that differ -, *Only in A* and *Only in B*; the fields compared named, or
 your words); *No operation*; *Respond to webhook* (above). Data: *Sort*, *Limit*, *Remove duplicates*,
 *Rename fields*, *Split out*, *Aggregate*, *Summarize* (groups with count, sum, average, minimum,
 maximum, joined texts), *Date and time* (patterns YYYY MM DD HH mm ss, time zones), *Cryptography*
-(hashes, HMAC, UUID, random text, Base64). Files and formats: *Convert to file* and *Extract from
-file* (CSV, JSON, text), *XML* (a DOCTYPE is refused), *HTML* (CSS selectors), *Markdown*,
+(hashes, HMAC, UUID, random text, Base64), *Code* (a few lines of JavaScript in QuickJS, apart from the server; its field
+numbers its lines and checks it as it is written: the syntax by QuickJS itself, a name nothing declares and n8n's
+names such as `$input` underlined, each finding listed with its line and column, a click puts the caret there; the line
+the last run failed on is marked; a step that does not compile cannot go to production). Files and formats: *Convert to file* and *Extract from
+file* (CSV, JSON, text; and base64: a file as base64 text in a field, or a field's base64 text as a file, one an item), *XML* (a DOCTYPE is refused), *HTML* (CSS selectors), *Markdown*,
 *Compression* (zip, gzip; at most 100 MB and 1 000 files unpacked). Flow control: *Loop in
 batches* (the steps after its Batch run once for each batch; a connection back into its Back, the
 only one that may close a circle, gathers what Done gives after the last batch; the canvas says how
@@ -469,9 +509,11 @@ needs none of its values for production; Undo takes the switch back, and *Change
 *Pin the last run's output* (a step not in it: the workflow's newest run that gave the step's whole output, any
 environment, never another editor's run to a step) or data typed by hand mark the step on the canvas, and the editor's
 runs then take them instead of running the step, and do not run the steps that lead only to pinned ones; an output the
-step no longer has is left out. Such a run is a debug run. Pins are kept with the workflow for its editors (plan 53)
-until *Unpin*: a pin taken from a run is a copy that outlives the run's keep days, so unpin it when its data must go
-(the audit says which run it came from).
+step no longer has is left out. A pin is the step's output in its window, shown as one, and the next steps' input
+before they run, overriding what the step gave in the last run. Such a run is a debug run. Pins are for trying the
+flow out: kept with the workflow for its editors (plan 53) until *Unpin* or the next save, which drops them all so every
+step works as saved; a pin taken from a run is a copy that outlives the run's keep days (the audit says which run it
+came from).
 
 **Debugging step by step** (plan 26). Every run to a step is a **debug run**: the canvas and the step windows
 show its data, but the tab Runs, the workflow's runs, Insights and the retention's count do not see it, and
@@ -643,7 +685,9 @@ production while production is on, in UAT while UAT is on and the step's *Run in
 after its first look at the mailbox runs (a look that fails, e.g. a wrong password, does not count); each
 mail runs once (also with two servers), then it is marked read, left or moved to another folder. The item has the sender and recipients, subject, date, text, HTML and the
 attachments as files of the run (within the admin's caps); 20 mails a look, a mail over 25 MB is passed
-over. A failure (a wrong password, a refused host) runs nothing and is said in the log once.
+over. A failure (a wrong password, a refused host) runs nothing and is said in the log once. *Only when* (plan 76)
+takes up to 10 conditions on the subject, sender, recipients or text, all or any of them: a mail that does not fit
+starts no run and is left as it is; Telegram (text, sender, chat) and Discord (text, author) take the same.
 
 **Credentials in Infisical or Vault** (plan 24). An admin connects Infisical (Universal Auth) or
 HashiCorp Vault (a token or AppRole, KV version 2) in *Settings → Secret stores* and tests it. A

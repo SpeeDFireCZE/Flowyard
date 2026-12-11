@@ -466,3 +466,24 @@ def test_a_look_is_kept_with_its_time_and_failure_for_the_step_s_window(database
         found = mailboxes.looks(db, user, workflow_id, "t")["production"]
         assert found["last_look_at"] == (START + timedelta(minutes=5)).isoformat() and "s3cr3t" not in found["problem"]
         assert found["problem"]
+
+
+# Plan 76 (the owner, 11. 12. 2026): Only when: a mail that does not fit starts no run and is left as it is (neither read
+# nor moved), and is not looked at again.
+def test_only_the_mails_that_fit_run_the_others_are_left(database, server, made):
+    box, _port = server
+    user, workflow_id, credential_id, files = made
+    only = [{"field": "subject", "operator": "starts_with", "value": "Faktura"},
+            {"field": "from", "operator": "contains", "value": "shop@"}]
+    deploy(database, user, workflow_id, flow(credential_id, only_when=only))
+    look(database, files, START)
+    inbox = box.folders["INBOX"]
+    inbox.add(mail("Faktura 12"))
+    inbox.add(mail("Newsletter"))
+    assert len(look(database, files, START + timedelta(minutes=5))) == 1
+    assert [item["json"]["subject"] for _environment, _trigger, item in runs(database)] == ["Faktura 12"]
+    assert [sorted(one[1]) for one in inbox.mails] == [["\\Seen"], []]  # the newsletter left unread
+    assert look(database, files, START + timedelta(minutes=10)) == []  # and not taken again
+    deploy(database, user, workflow_id, flow(credential_id, only_when=only, only_combine="any"))
+    inbox.add(mail("Newsletter 2"))  # from shop@: any of them fits
+    assert len(look(database, files, START + timedelta(minutes=15))) == 1

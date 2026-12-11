@@ -69,7 +69,8 @@ CHOICE_NAMES = {("smtp", "security"): {"starttls": N_("STARTTLS, usually port 58
                 ("oauth2", "grant"): {"authorization_code": N_("Authorization code: a person connects it"),
                                       "client_credentials": N_("Client credentials: machine to machine")}}
 AS_IT_IS = N_("As it is")
-HOSTS_OF = service.HOST_KINDS  # the kinds sent to a list of hosts; a service's host is a value
+# the kinds sent to a list of hosts (a service's host is a value); a secret's are optional, for HTTP Request (plan 80)
+HOSTS_OF = (*service.HOST_KINDS, "secret")
 # The fields of all kinds in one order that keeps each kind's own (the host first, the password before a key)
 VALUE_FIELDS = ("grant", "authorization_url", "token_url", "client_id",  # OAuth2's (plan 45), its secret below
                 "host", "port", "security", "database", "share", "domain", "server", "topic", "base_url", "name", "value",

@@ -902,7 +902,7 @@ def test_0015_moves_the_workflow_on_error_into_the_start_steps_and_back(database
     from flowyard.runs import form_logins  # nor the forms' logins (0033)
     monkeypatch.setattr(form_logins, "tidy", lambda *args, **kwargs: None)
     from flowyard.runs import pins  # nor the editor's pins (0045)
-    monkeypatch.setattr(pins, "tidy", lambda *args, **kwargs: None)
+    monkeypatch.setattr(pins, "drop_all", lambda *args, **kwargs: None)
     monkeypatch.setattr(workflow_versions, "_end_draft", lambda *args, **kwargs: None)  # nor the drafts (0048)
     database = Database(database_url)
     try:

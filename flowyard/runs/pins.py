@@ -90,11 +90,14 @@ def unpin(db: Session, actor: User, workflow_id: int, node_id: str) -> None:
                      details={"node_id": node_id})
 
 
-def tidy(db: Session, workflow_id: int, definition: dict[str, Any]) -> None:
-    """The pins of steps the saved content no longer has go (review of plans 51-54, I3): nobody could unpin them
-    in the editor, and they would count towards the limit."""
-    steps = [node.get("id") for node in definition.get("nodes", []) if isinstance(node, dict)]
-    db.execute(delete(PinnedStep).where(PinnedStep.workflow_id == workflow_id, PinnedStep.node_id.not_in(steps)))
+def drop_all(db: Session, actor: Any, workflow_id: int, *, ip: str | None = None) -> None:
+    """Every pin of the workflow goes at a save (the owner, 11. 12. 2026: pins are for trying the flow out in the
+    editor; once saved, every step works as saved), said once in the audit."""
+    gone = sorted(db.scalars(delete(PinnedStep).where(PinnedStep.workflow_id == workflow_id)
+                             .returning(PinnedStep.node_id)))
+    if gone:
+        audit.record(db, "workflow.unpinned", actor=actor, target_type="workflow", target_id=workflow_id,
+                     details={"node_ids": gone, "why": "saved"}, ip=ip)
 
 
 LOOKED_AT = 50  # the newest records of a step looked at for a whole output (plan 75)

@@ -443,6 +443,25 @@ def _has_workflows(db: Session, project_id: int) -> bool:
     return db.scalar(select(exists().where(Workflow.project_id == project_id, LIVE_WORKFLOW)))
 
 
+def trash_if_left_empty(db: Session, project_id: int, actor_id: int | None, *, ip: str | None = None) -> bool:
+    """A deleted user's personal project (owner_user_id NULL) that holds no live workflow goes to the trash, as an
+    empty team project may (the owner, 11. 12. 2026: the empty ones stayed under All projects → Personal for good,
+    and a personal project cannot be deleted); one that holds a workflow stays, for it to be moved. Whether it went."""
+    project = db.get(Project, project_id, populate_existing=True)  # its owner may have gone by ON DELETE just now
+    if project is None or project.kind != "personal" or project.owner_user_id is not None \
+            or project.deleted_at is not None or _has_workflows(db, project_id):
+        return False
+    moved = db.execute(update_rows(Project).where(Project.id == project_id, Project.deleted_at.is_(None),
+                                                  Project.owner_user_id.is_(None))
+                       .values(deleted_at=utcnow(), deleted_by=actor_id)
+                       .execution_options(synchronize_session="fetch")).rowcount
+    if moved:
+        audit.record(db, "project.trashed", actor=None if actor_id is None else db.get(User, actor_id),
+                     target_type="project", target_id=project_id,
+                     details={"name": project.name, "why": "the personal project of a deleted user, empty"}, ip=ip)
+    return bool(moved)
+
+
 def delete(db: Session, actor: User, project_id: int, *, ip: str | None = None) -> None:
     """Move an empty team project to the trash (an owner of the project, R4; design of the trash,
     T3): nobody sees it any more and its name is free; its members stay for a restore. A workflow

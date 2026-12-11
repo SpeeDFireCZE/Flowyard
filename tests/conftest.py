@@ -171,7 +171,7 @@ def _sqlite_without_waiting_for_the_disk():
 # PostgreSQL too by ./run_tests.sh (-m database); the rest on SQLite only, the whole suite on both with --full, before
 # a release (the owner, 7. 12., as Jellyscope does). A single test elsewhere may carry @pytest.mark.database.
 DATABASE_MODULES = frozenset({
-    "test_db", "test_db_pool", "test_migrations", "test_step_rows_ways_in", "test_backups", "test_backup_files", "test_manage", "test_dbchoice",
+    "test_db", "test_db_pool", "test_migrations", "test_step_rows_ways_in", "test_orphan_personal_projects", "test_backups", "test_backup_files", "test_manage", "test_dbchoice",
     "test_dbmove", "test_database_move_progress", "test_settings_database", "test_maintenance", "test_instance_watch",
     "test_insights", "test_insights_rollups", "test_text_keys", "test_overview_pages", "test_run_queue",
     "test_run_records", "test_scheduler", "test_trash", "test_vanished_rows", "test_saving", "test_custom_step_drafts",

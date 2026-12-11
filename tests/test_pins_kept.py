@@ -115,8 +115,9 @@ def test_the_size_counts_the_pins_as_a_run_sends_them(client, world, monkeypatch
     assert client.put(address(ids, "b"), json={"outputs": one}, headers=API).status_code == 200
 
 
-def test_saving_drops_the_pins_of_steps_no_longer_there(client, world):
-    """I3: a step deleted leaves no pin behind to eat the limit, where nobody could unpin it."""
+def test_saving_drops_every_pin(client, world):
+    """The owner, 11. 12. 2026: pins are for trying the flow out in the editor; a save drops them all, so every step
+    works as saved (I3 of plans 51-54 dropped those of steps no longer there only)."""
     people, ids = world
     sign_in(client, people["mia"])
     for node in ("t", "gone"):
@@ -129,7 +130,15 @@ def test_saving_drops_the_pins_of_steps_no_longer_there(client, world):
     saved = client.post(f"{path}/save", json={"target": "uat", "base_version": version, "definition": definition},
                         headers=API)
     assert saved.status_code == 200, saved.text
-    assert _pins_of(client, ids) == {"t": OUTPUTS}
+    assert _pins_of(client, ids) == {}
+    with client.app.state.database.session() as db:
+        from sqlalchemy import select
+
+        from flowyard.models import AuditEvent
+
+        last = db.scalars(select(AuditEvent).where(AuditEvent.action == "workflow.unpinned")
+                          .order_by(AuditEvent.id.desc())).first()
+        assert last.details == {"node_ids": ["gone", "t"], "why": "saved"}
 
 
 def test_a_pin_made_meanwhile_by_another_is_replaced_not_a_failure(client, world, monkeypatch):

@@ -19,7 +19,7 @@ import copy
 import re
 from typing import Any
 
-from . import definitions, nodes, step_versions
+from . import definitions, foreign, nodes, step_versions
 from .i18n_keys import N_
 from .projects import FieldProblem, Invalid
 
@@ -147,9 +147,12 @@ def read_file(data: Any) -> tuple[str, dict[str, Any]]:
     """(the name, the definition) of a workflow's file; Invalid says why it is none (a step this Flowyard does not
     know is named)."""
     refused = Invalid([FieldProblem("file", NOT_A_FILE)])
-    if not isinstance(data, dict) or data.get("kind") != KIND or data.get("format") != FORMAT:
+    if foreign.is_foreign(data):  # exported from n8n, or steps copied there (plan 79)
+        name, definition = foreign.convert(data)
+    elif not isinstance(data, dict) or data.get("kind") != KIND or data.get("format") != FORMAT:
         raise refused
-    name, definition = data.get("name"), data.get("definition")
+    else:
+        name, definition = data.get("name"), data.get("definition")
     if not isinstance(name, str) or not name.strip() or len(name) > MAX_NAME:
         raise refused
     errors, _unfinished = definitions.check(definition, full=False)
@@ -158,4 +161,7 @@ def read_file(data: Any) -> tuple[str, dict[str, Any]]:
     unknown = sorted({node["type"] for node in definition["nodes"] if node["type"] not in nodes.REGISTRY})
     if unknown:
         raise Invalid([FieldProblem("file", UNKNOWN_STEPS, {"types": ", ".join(unknown)})])
-    return name.strip(), step_versions.upgrade(definition)  # a file of an older Flowyard (plan 66)
+    definition = step_versions.upgrade(definition)  # a file of an older Flowyard (plan 66)
+    for node in definition["nodes"]:  # a credential never comes in, not even from a file written by hand (plan 78)
+        node["credentials"] = {}
+    return name.strip(), definition

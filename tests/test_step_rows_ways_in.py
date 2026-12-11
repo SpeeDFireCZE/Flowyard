@@ -83,3 +83,29 @@ def test_a_run_by_hand_of_version_1_runs_and_its_copy_is_given_in_version_2(clie
         db.commit()
     given = client.get(f"/api/v1/runs/{run_id}", headers=API).json()
     assert _sort_of(given["definition"]) == V2
+
+
+def test_0054_gives_the_stored_switches_their_conditions(database_url):  # plan 76
+    from flowyard.models import WorkflowVersion as Version
+
+    _migrate(database_url, command.downgrade, "0053")
+    database = Database(database_url)
+    switch = {"id": "w", "name": "Kind", "type": "switch", "type_version": 2, "position": [0, 0], "credentials": {},
+              "settings": {}, "params": {"value": "x", "cases": [{"id": "1", "value": "a"}]}}
+    try:
+        people, ids = build(database)
+        with database.session() as db:
+            db.add(Version(workflow_id=ids["Invoices"], number=9, saved_by=people["mia"].id,
+                           definition=definition([switch], [])))
+    finally:
+        database.dispose()
+    _migrate(database_url, command.upgrade, "head")
+    database = Database(database_url)
+    try:
+        with database.session() as db:
+            stored = db.query(Version).filter_by(workflow_id=ids["Invoices"], number=9).one().definition
+        [node] = stored["nodes"]
+        assert node["type_version"] == 3 and node["params"]["cases"] == [{"id": "1", "operator": "equals",
+                                                                          "value": "a"}]
+    finally:
+        database.dispose()

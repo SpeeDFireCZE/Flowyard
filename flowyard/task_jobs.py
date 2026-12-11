@@ -42,11 +42,34 @@ def _counted(key: str, count: int, failed: list[str]) -> tuple[str, dict[str, An
     return key, {"count": count}
 
 
-def backup(database: Database, settings: Any, _tools: Tools) -> tuple[str, dict[str, Any]]:
-    made = backups.make(settings, database, kind="scheduled")
+def backup(database: Database, settings: Any, tools: Tools) -> tuple[str, dict[str, Any]]:
+    """A backup into the folder, or into the place the admin chose (plan 77): made in the data folder, sent, kept
+    there by Backups kept, and deleted here; one that could not be sent stays here, said."""
+    from . import backup_remote, i18n
+    from .backup_places import PlaceFailed
+
     with database.session() as db:
         chosen = backups.schedule(db)
-    backups.prune(backups.folder_of(settings.data_dir, chosen), chosen.keep)
+        place = backup_remote.place_of(db, tools.box) if tools.box is not None else None
+        secret = backup_remote.password(db, tools.box) if place is not None else ""
+    if place is None:
+        made = backups.make(settings, database, kind="scheduled")
+        backups.prune(backups.folder_of(settings.data_dir, chosen), chosen.keep)
+        return backups.MADE, {"name": made.name}
+    here = settings.data_dir / "backups"
+    made = backups.make(settings, database, kind="scheduled", folder=here)
+    try:
+        backup_remote.send(place, made, secret)
+    except PlaceFailed as failed:
+        backups.prune(here, chosen.keep)
+        why = i18n.translate_with(failed.message, None, **failed.values)
+        raise JobFailed(backup_remote.KEPT_HERE, {"name": made.name, "why": why}) from None
+    backups.remove(made)  # it is there: no copy here
+    try:
+        backup_remote.keep(place, chosen.keep)
+    except PlaceFailed as failed:  # sent, but the old ones stay there (code review of 1.2.0, M2)
+        why = i18n.translate_with(failed.message, None, **failed.values)
+        raise JobFailed(backup_remote.NOT_PRUNED, {"name": made.name, "why": why}) from None
     return backups.MADE, {"name": made.name}
 
 

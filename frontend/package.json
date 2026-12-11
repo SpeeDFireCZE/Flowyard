@@ -1,7 +1,7 @@
 {
   "name": "flowyard-editor",
   "private": true,
-  "version": "1.1.2",
+  "version": "1.2.0",
   "description": "The workflow editor of Flowyard (built into flowyard/static/editor, not committed).",
   "license": "AGPL-3.0-or-later",
   "type": "module",
@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@xyflow/vue": "2.0.3",
+    "acorn": "8.19.0",
     "vue": "3.5.46"
   },
   "devDependencies": {

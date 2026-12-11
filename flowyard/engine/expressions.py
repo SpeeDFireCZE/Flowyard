@@ -11,6 +11,8 @@ Rules:
   size only), index, items (the step's input, as data), steps (step name -> output items' data),
   workflow ({id, name}), execution ({id, environment, started_at}), now (aware UTC datetime). No
   environment variables, no file content, no imports.
+- `secret` is SECRET_MARK, a mark only: HTTP Request puts its Secret credential there as it sends (plan 80), so the
+  value is never in an expression's result nor in a run's records.
 - `json.field` prefers the dict key over a dict method of the same name (so `json.items`
   is the field "items", not dict.items).
 
@@ -34,6 +36,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import secrets
 import shlex
 import threading
 from collections.abc import Mapping
@@ -175,13 +178,18 @@ def _join_size(separator: str, parts: list[Any]) -> int:
 _PAD_METHODS = {"center", "ljust", "rjust", "zfill", "expandtabs"}
 
 
+# where HTTP Request's Secret credential goes (plan 80): a mark of this process, so no item's data can know it and get
+# the secret put into it (code review of 1.2.0, I2)
+SECRET_MARK = f"⟦secret·{secrets.token_urlsafe(12)}⟧"
+
+
 class FlowyardSandbox(ImmutableSandboxedEnvironment):
     intercepted_binops = frozenset({"*", "**", "%"})
 
     def __init__(self) -> None:
         super().__init__(undefined=ChainableUndefined, finalize=_finalize, autoescape=False)
         # Only harmless globals; lipsum/cycler/joiner/namespace are not useful here.
-        self.globals = {"range": self.globals["range"], "dict": _safe_dict}
+        self.globals = {"range": self.globals["range"], "dict": _safe_dict, "secret": SECRET_MARK}
         # Regular expressions with a time limit (engine/patterns.py; plan 18).
         self.globals.update(patterns.GLOBALS)
         for name in ("batch", "slice"):  # fill_with repeats one value up to n times

@@ -55,3 +55,10 @@ export function earlierChoices(steps, wanted, names) {
     .filter((one) => wanted(one) && !seen.has(one.node_id) && seen.add(one.node_id))
     .map((one) => ({ id: one.node_id, name: names[one.node_id] || one.node_name }));
 }
+
+// A pinned step's record, as a run of the editor would take it (the owner, 11. 12. 2026: a pin overrides the step's
+// output until it is unpinned): the steps after it see the pin, not what it gave in the last run.
+export function pinnedRecord(outputs) {
+  return { status: "success", outputs,
+    output_counts: Object.fromEntries(Object.entries(outputs).map(([name, items]) => [name, items.length])) };
+}

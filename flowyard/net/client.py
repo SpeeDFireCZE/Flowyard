@@ -180,12 +180,14 @@ def send(method: str, url: str, *, params: list[tuple[str, str]], headers: list[
          files: dict[str, tuple[str, BinaryIO, str]] | None = None, timeout: float, allowed: list[str],
          form: str = "auto", to_file: Callable[[BinaryIO, str, str], Any], transport: Any = None,
          fail_status: bool = False, secret_headers: tuple[str, ...] = (),
-         keep_secrets: Callable[[str], bool] | None = None, only_hosts: Callable[[str], bool] | None = None) -> Answer:
-    """Send one request (one of json_body, content, files) and read its answer as `form`."""
+         keep_secrets: Callable[[str], bool] | None = None, only_hosts: Callable[[str], bool] | None = None,
+         verify: bool = True) -> Answer:
+    """Send one request (one of json_body, content, data with or without files) and read its answer as `form`;
+    `verify` False: the server's certificate is not checked (plan 80)."""
     scope = HttpGuard.from_hosts(allowed).scope()
     deadline = time.monotonic() + timeout
     try:
-        with httpx.Client(transport=transport or PinnedTransport(scope), follow_redirects=False,
+        with httpx.Client(transport=transport or PinnedTransport(scope, verify=verify), follow_redirects=False,
                           trust_env=False) as client:
             target = httpx.URL(checked_url(url))
             if params:  # after the URL's own query as typed (httpx would put `params` instead of it; M6)

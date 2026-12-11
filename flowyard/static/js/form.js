@@ -21,10 +21,26 @@
     return String(one.value || "").trim();
   }
 
+  // a field shown by a condition on an earlier one (plan 76), as the server reads it (flowyard/form_conditions.py;
+  // both read form_conditions.cases.json)
+  function holds(operator, value, wanted) {
+    switch (operator) {
+      case "not_equals": return value !== wanted;
+      case "contains": return value.indexOf(wanted) !== -1;
+      case "not_contains": return value.indexOf(wanted) === -1;
+      case "starts_with": return value.slice(0, wanted.length) === wanted;
+      case "ends_with": return wanted.length === 0 || value.slice(-wanted.length) === wanted;
+      case "is_empty": return value.trim() === "";
+      case "is_not_empty": return value.trim() !== "";
+      default: return value === wanted;
+    }
+  }
+
   function applyConditions() {
     // in order, so a field shown by a hidden one is hidden too
     form.querySelectorAll("[data-show-field]").forEach(function (wrapper) {
-      var shown = valueOf(wrapper.getAttribute("data-show-field")) === wrapper.getAttribute("data-show-is");
+      var shown = holds(wrapper.getAttribute("data-show-op") || "equals", valueOf(wrapper.getAttribute("data-show-field")),
+                        wrapper.getAttribute("data-show-is") || "");
       wrapper.hidden = !shown;
       wrapper.querySelectorAll("input, select, textarea").forEach(function (input) { input.disabled = !shown; });
     });

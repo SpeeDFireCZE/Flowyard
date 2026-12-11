@@ -15,4 +15,7 @@ licensed under the SIL Open Font License 1.1 (OFL-1.1); the licence is the OFL.t
 The workflow editor's canvas is built on Vue Flow (@xyflow/vue, https://vueflow.dev), Copyright (c) 2019-2025
 webkid GmbH, licensed under the MIT License. Thank you.
 
+The editor reads the Code step's JavaScript with Acorn (https://github.com/acornjs/acorn), Copyright (C) 2012-2022 by
+various contributors, licensed under the MIT License. Thank you.
+
 n8n is a trademark of n8n GmbH; Flowyard is not affiliated with it.

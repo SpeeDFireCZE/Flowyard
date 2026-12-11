@@ -35,6 +35,7 @@ from ..models import ChatPlace, User, Workflow, utcnow
 from ..net import client as http
 from ..nodes.base import uat_too
 from ..nodes.services import chat
+from ..nodes import only_when
 from .start import QueueFull, WorkflowGone, queue_run, switched_on
 
 log = logging.getLogger("flowyard.runs")
@@ -255,6 +256,8 @@ READERS = {"telegram": _telegram, "discord": _discord}
 def _passes(watcher: dict[str, Any], item: dict[str, Any]) -> bool:
     """Whether a step takes this message, by its own filters."""
     params = watcher["params"]
+    if not only_when.fits(params, only_when.chat_values(watcher["kind"], item)):  # plan 76
+        return False
     if watcher["kind"] == "telegram":
         chats = {one.strip() for one in str(params.get("chats") or "").split(",") if one.strip()}
         if chats and str((item.get("chat") or {}).get("id")) not in chats:

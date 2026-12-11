@@ -41,6 +41,8 @@ import { tidy } from "./tidy.js";
 import { missingLabels, nextUnfinished, unfinishedOrder } from "./unfinished.js";
 import { changedSince, fromRun, labelled } from "./run/overlay.js";
 import { t, tn } from "./texts.js";
+import * as stepsFiles from "./stepsFile.js";
+import { roomUnder } from "./placing.js";
 import { when } from "./when.js";
 
 const props = defineProps({
@@ -307,6 +309,7 @@ async function save(target, named = {}) {
         [target === "uat" ? "uatOn" : "productionOn"]: true };
       found.value = { steps: {}, workflow: [] };
       warned.value = byStep(result.warnings);
+      pins.value = {};  // the server dropped them: pins are for trying out (the owner, 11. 12. 2026)
       status.value = target === "uat" ? t("Saved to UAT as version {number}.", { number: result.version })
         : t("Saved to production as version {number}.", { number: result.version });
     } else if (result.problems) {
@@ -635,6 +638,38 @@ const exportMenu = ref(null);
 function exportAddress(structureOnly) {
   return `/workflows/${props.workflow}/export?structure_only=${structureOnly ? 1 : 0}`;
 }
+// The chosen steps as a file and a file's steps put in (plan 78; the owner, 11. 12.): never a credential either way.
+async function exportChosen(structureOnly) {
+  exportOpen.value = false;
+  const made = await stepsFiles.chosenFile(props.workflow, graphs.chosenDefinition(graph, selection.value.nodes),
+    structureOnly);
+  if (made.problem) status.value = made.problem;
+  else stepsFiles.download(made);
+}
+const stepsFileInput = ref(null);
+async function importSteps(event) {
+  const file = event.target.files?.[0];
+  event.target.value = "";
+  if (!file || locked.value) return;
+  const read = await stepsFiles.readFile(file);
+  if (read.problem) {
+    status.value = read.problem;
+    return;
+  }
+  // under the workflow's steps, never over them (the owner, 11. 12.); an empty workflow: where the canvas aims
+  const at = roomUnder(graph.definition, read.definition, { types: typeMap.value,
+    sizeOf: (id) => canvas.value?.sizeOf(id) }) ?? canvas.value?.aim();
+  const added = graphs.pasteDefinition(graph, read.definition, typeMap.value, at);
+  if (!added.length) {
+    status.value = t("The file's steps cannot be put in: 200 steps at most at once.");
+    return;
+  }
+  changed();
+  selection.value = { nodes: added, edges: [] }; // the steps put in chosen, to move them on together
+  await canvas.value?.select(selection.value);
+  requestAnimationFrame(() => canvas.value?.fitView()); // the whole, the steps put in with it, once they are measured
+  status.value = t("Steps put in from the file: {count}. Their credentials are chosen again.", { count: added.length });
+}
 // The keyboard in the open menu (review of plan 17, minor 3): the arrows, Home and End move along it.
 function onSaveKey(event) {
   const items = [...(saveMenu.value?.querySelectorAll("[role=menuitem]") || [])];
@@ -720,7 +755,7 @@ async function keepPin(nodeId, outputs, fromRun = null) {
     return false;
   }
   pins.value = { ...pins.value, [nodeId]: outputs };
-  status.value = t("Pinned: kept with the workflow until you unpin it.");
+  status.value = t("Pinned until you unpin it or save.");
   return true;
 }
 async function pinStep(nodeId) {
@@ -751,7 +786,7 @@ async function pinLastRun(nodeId) {
     return;
   }
   if (await keepPin(nodeId, outputs, found.body.run)) {
-    status.value = t("Pinned the output of run {number} of {when}: kept with the workflow until you unpin it.",
+    status.value = t("Pinned the output of run {number} of {when} until you unpin it or save.",
       { number: found.body.run, when: when(found.body.at) });
   }
 }
@@ -1283,6 +1318,11 @@ onBeforeUnmount(() => {
             </span>
           </span>
           <button type="button" class="btn small" data-add-step @click="openStore(null)">+ {{ t("Add a step") }}</button>
+          <button type="button" class="btn small ghost" data-import-steps
+                  :title="t('Put in the steps of a file: the export of a workflow or of steps, also one of n8n.')"
+                  @click="stepsFileInput?.click()">{{ t("Import steps") }}</button>
+          <input ref="stepsFileInput" type="file" class="sr-only" accept=".json,application/json" tabindex="-1"
+                 aria-hidden="true" data-import-steps-file @change="importSteps">
           <button v-if="selection.nodes.length" type="button" class="btn small" data-pack
                   :title="t('Pack the chosen steps into a package: a frame of their own that the step Run package runs.')" @click="packSelection">
             {{ t("Pack into a package") }}</button>
@@ -1296,6 +1336,12 @@ onBeforeUnmount(() => {
                @click="exportOpen = false">{{ t("Only the structure") }}</a>
             <a role="menuitem" class="btn small" data-export="settings" :href="exportAddress(false)" download
                @click="exportOpen = false">{{ t("With the settings of the steps") }}</a>
+            <template v-if="selection.nodes.length">
+              <button type="button" role="menuitem" class="btn small" data-export="chosen-structure"
+                      @click="exportChosen(true)">{{ t("The chosen steps, only the structure") }}</button>
+              <button type="button" role="menuitem" class="btn small" data-export="chosen-settings"
+                      @click="exportChosen(false)">{{ t("The chosen steps with their settings") }}</button>
+            </template>
           </span>
         </span>
         <button v-if="unfinished.length" type="button" class="btn small ghost editor-unfinished" data-unfinished
@@ -1404,7 +1450,7 @@ onBeforeUnmount(() => {
                         @run-before="runTo(openNode.id, null, true)"
                         @listen="listen(openNode.id)" @stop-listening="stopListening"
                         @change="onChange" @setting="onSetting" @credential="onCredential" @rename="onRename" @close="openStep = null"
-                        @remove="removeOpen" :pinned="Boolean(pins[openNode.id])"
+                        @remove="removeOpen" :pins="pins"
                         @pin="pinStep(openNode.id)" @pin-last="pinLastRun(openNode.id)" @unpin="unpinStep(openNode.id)"
                         @pin-typed="(text, reply) => pinTyped(openNode.id, text, reply)"
                         :before="openNeighbours.before" :after="openNeighbours.after" :arrived-by="arrivedBy" @go="(id, side) => goNeighbour(id, side, (one) => (openStep = one))" />

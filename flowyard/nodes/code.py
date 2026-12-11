@@ -15,13 +15,16 @@ past it), Cancel and the run's deadline end it too, and the steps' data cross on
 - Both see `steps` (the data of the steps before, by name, as {{ }} has them) and `env` ("production" or "uat")."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import select
 import subprocess
 import sys
+import threading
 import time
 import weakref
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +51,7 @@ GONE = N_("The code's sandbox stopped.")
 NOT_A_LIST = N_("Once for all items, the code returns an array of objects.")
 NOT_AN_OBJECT = N_("Each item the code returns is an object (or null for none, For each item).")
 CODE_TOO_LONG = N_("The code has at most 100 000 characters.")
+SYNTAX = N_("Line {line}, column {column}: {detail}")  # the engine's own words (plan 81)
 BAD_TIME_LIMIT = N_("1 to 60 seconds.")
 MODES = {"all": N_("Once for all items"), "each": N_("For each item")}
 NOTHING = object()  # the code returned undefined, a function or a symbol
@@ -233,14 +237,63 @@ class Code(NodeType):
         return [_item(one, files, {}) for one in (found if isinstance(found, list) else [found])]
 
 
-def problems(params: dict[str, Any]) -> list[tuple[str, str]]:
-    """(param, sentence) of the limits (flowyard.definitions)."""
-    found = []
-    if len(str(params.get("code") or "")) > MAX_CODE:
-        found.append(("code", CODE_TOO_LONG))
+# The syntax checked as the code is written (plan 81): the same QuickJS as runs, in its process, the code compiled only
+NAMES = {"all": ["items", "files", "steps", "env", "vars"], "each": ["item", "index", "files", "steps", "env", "vars"]}
+CHECK_SECONDS = 3.0  # the whole check, the process's start included
+CHECKED: OrderedDict[str, tuple[int, int, str] | None] = OrderedDict()  # by mode and code; the newest last
+MAX_CHECKED = 256
+_checked_lock = threading.Lock()
+
+
+def _compiled(code: str, names: list[str]) -> tuple[int, int, str] | None:
+    """(line, column, the engine's words) of the code's syntax error, or None: it compiles (or the check could not
+    tell: out of time or memory is no syntax error). Nothing of the code runs: the wrapper only defines it."""
+    process = subprocess.Popen([sys.executable, "-I", str(CHILD)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, env={}, close_fds=True)
+    setup = {"code": code, "names": names, "steps": {}, "env": "uat", "vars": {}, "memory": MEMORY,
+             "max_items": MAX_ITEMS, "max_chars": MAX_CHARS, "compile_seconds": CHECK_SECONDS - 1}
+    try:
+        out, _ = process.communicate(json.dumps(setup).encode() + b"\n", timeout=CHECK_SECONDS)
+        answer = json.loads(out.split(b"\n", 1)[0] or b"null")
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        return None
+    finally:
+        _end(process)
+    if isinstance(answer, list) and len(answer) >= 3 and answer[0] == "thrown":
+        return int(answer[2] or 1), int(answer[3] if len(answer) > 3 else 0), str(answer[1])
+    return None
+
+
+def syntax(code: str, mode: str) -> tuple[int, int, str] | None:
+    """The code's syntax error (line, column, words), or None; the same code is checked once (a small cache)."""
+    names = NAMES.get(mode, NAMES["all"])
+    key = hashlib.sha256(f"{','.join(names)}\n{code}".encode()).hexdigest()
+    with _checked_lock:
+        if key in CHECKED:
+            CHECKED.move_to_end(key)
+            return CHECKED[key]
+    found = _compiled(code, names)
+    with _checked_lock:
+        CHECKED[key] = found
+        while len(CHECKED) > MAX_CHECKED:
+            CHECKED.popitem(last=False)
+    return found
+
+
+def problems(params: dict[str, Any], *, compiled: bool = True) -> list[tuple[str, str, dict[str, Any]]]:
+    """(param, sentence, its values) of the limits, and of the syntax when `compiled` (the full check only: the
+    editor's and Save to production; a run's or an import's never starts a process for it, code review of 1.2.0)."""
+    found: list[tuple[str, str, dict[str, Any]]] = []
+    written = str(params.get("code") or "")
+    if len(written) > MAX_CODE:
+        found.append(("code", CODE_TOO_LONG, {}))
+    elif compiled and written.strip():
+        error = syntax(written, str(params.get("mode") or "all"))
+        if error is not None:
+            found.append(("code", SYNTAX, {"line": error[0], "column": error[1], "detail": error[2]}))
     seconds = params.get("time_limit")
     if seconds is not None and not (_is_number(seconds) and LIMITS[0] <= seconds <= LIMITS[1]):
-        found.append(("time_limit", BAD_TIME_LIMIT))
+        found.append(("time_limit", BAD_TIME_LIMIT, {}))
     return found
 
 

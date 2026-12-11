@@ -39,10 +39,25 @@ RUN command -v setpriv >/dev/null 2>&1 \
         && apt-get install --no-install-recommends -y util-linux \
         && rm -rf /var/lib/apt/lists/*)
 
-# pg_dump and pg_restore for Settings → Tasks and backups on PostgreSQL (plan 30): Debian's client, which must be at
-# least the server's major version (an older one says so on the page; then install postgresql-client-<major>).
+# pg_dump and pg_restore for Settings → Tasks and backups on PostgreSQL (plan 30). They must be at least the server's
+# major version (backup_engines.pg_tool takes the oldest that is); Debian's client is 17, so PostgreSQL's own apt
+# repository gives the newer ones (the owner, 11. 12. 2026: a PostgreSQL 18 server could not be backed up). Its key is
+# checked by its sha256 (fingerprint B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8); a newer server needs its major here.
+ARG PG_CLIENTS="17 18"
 RUN apt-get update \
-    && apt-get install --no-install-recommends -y postgresql-client \
+    && apt-get install --no-install-recommends -y ca-certificates curl \
+    && install -d /usr/share/postgresql-common/pgdg \
+    && curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+        https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+    && echo "0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76  /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc" \
+        | sha256sum -c - \
+    && . /etc/os-release \
+    && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" \
+        > /etc/apt/sources.list.d/pgdg.list \
+    && apt-get update \
+    && apt-get install --no-install-recommends -y $(for major in $PG_CLIENTS; do printf 'postgresql-client-%s ' "$major"; done) \
+    && apt-get purge -y curl \
+    && apt-get autoremove -y \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

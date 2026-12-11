@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, test } from "vitest";
-import { earlierChoices, inputBefore, stepsLeadingTo } from "./inputBefore.js";
+import { earlierChoices, inputBefore, pinnedRecord, stepsLeadingTo } from "./inputBefore.js";
 
 const rec = (outputs, status = "success") => ({
   status, outputs, output_counts: Object.fromEntries(Object.entries(outputs).map(([name, items]) => [name, items.length])),
@@ -84,5 +84,16 @@ describe("the choices of Data of", () => {
       { node_id: "c", node_name: "C", position: 4, status: "error" }];
     expect(earlierChoices(steps, (one) => one.status === "success", { a: "First" })).toEqual([
       { id: "a", name: "First" }, { id: "b", name: "B" }]);
+  });
+});
+
+// A step pinned gives its pin to the steps after it, as a run of the editor would (the owner, 11. 12.: a pin overrides
+// the step's output until it is unpinned).
+describe("a pinned step before", () => {
+  test("its pin is its record: the next step's input before it runs", () => {
+    const pin = { main: [item("pinned")] };
+    const found = inputBefore(definition([into("p", "n")]), "n", ["main"], { p: pinnedRecord(pin) });
+    expect(found.inputs[0].items).toEqual([item("pinned")]);
+    expect(pinnedRecord(pin).output_counts).toEqual({ main: 1 });
   });
 });

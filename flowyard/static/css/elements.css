@@ -411,3 +411,9 @@ form:has(input[name="use_internal"]:not(:checked)) .field:has(> input[name="inte
   border: 1px solid color-mix(in srgb, var(--warn) 60%, var(--line)); border-radius: var(--radius-control);
   background: var(--warn-bg); color: var(--text); font-size: 14px; }
 .maintenance-bar .muted { margin-left: 6px; }
+
+/* Where the backups go (plan 77): only the chosen place's fields (all of them without :has) */
+.backup-place-form:not(:has(select[name="kind"] option[value="s3"]:checked)) .place-s3,
+.backup-place-form:not(:has(select[name="kind"] option[value="azure"]:checked)) .place-azure,
+.backup-place-form:not(:has(select[name="kind"] option[value="webdav"]:checked)) .place-webdav,
+.backup-place-form:has(select[name="kind"] option[value="folder"]:checked) .place-remote { display: none; }

@@ -206,10 +206,11 @@ class StepContext:
                               "started_at": run.started_at.isoformat()},
                 "now": run.clock(), "vars": ProjectVars(run)}
 
-    def param(self, name: str, index: int = 0) -> Any:
-        """The value of the parameter `name` for the item `index`, its {{ }} worked out."""
+    def param(self, name: str, index: int = 0, more: dict[str, Any] | None = None) -> Any:
+        """The value of the parameter `name` for the item `index`, its {{ }} worked out (with `more` names: HTTP
+        Request's own mark of its secret, plan 80)."""
         try:
-            return default_engine.evaluate(self.raw(name), self.expression_context(index))
+            return default_engine.evaluate(self.raw(name), {**self.expression_context(index), **(more or {})})
         except ExpressionError as error:
             label = next((param["label"] for param in self.step.params if param["name"] == name), name)
             raise StepFailed(EXPRESSION_FAILED, name_label=label, detail=str(error)) from None

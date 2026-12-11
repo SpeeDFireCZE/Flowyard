@@ -26,7 +26,7 @@
     <div><dt>{{ _("Next run") }}</dt>
       <dd data-task-next>{{ task.next ~ " (" ~ zone ~ ")" if task.next else _("Off") }}</dd></div>
     {%- if name == "backup" %}
-    <div><dt>{{ _("Folder") }}</dt>
+    <div><dt>{{ _("Where") }}</dt>
       <dd><code>{{ backup.folder }}</code></dd></div>
     {%- endif %}
   </dl>
@@ -74,12 +74,81 @@
 </section>
 {%- endfor %}
 </div>
+{#- where the backups go (plan 77): one place, as the admin chooses; only the chosen place's fields are shown (a style,
+    all of them without it); a secret is never shown back, empty keeps the one kept -#}
+{%- set place = form if form and form.task == "place" else backup.place %}
+{%- set kept = backup.place.kept %}
+{#- a kept secret removed (code review of 1.2.0, M3): left empty a field keeps it, this drops it -#}
+{%- macro remove_kept(name, kept) %}
+    {%- if name in kept %}
+    <label class="check-line"><input type="checkbox" name="clear_{{ name }}" value="1" data-place-clear="{{ name }}">
+      <span>{{ _("Remove the kept one") }}</span></label>
+    {%- endif %}
+{%- endmacro %}
+<section class="card form-card" data-backup-place>
+  <div class="card-head"><h2>{{ _("Where the backups go") }}</h2></div>
+  <form method="post" action="/settings/backups/place" class="form backup-place-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- select_field("kind", _("Where"), [("folder", _("A folder")), ("s3", _("Amazon S3 or compatible (MinIO, Wasabi…)")),
+                                          ("azure", "Azure Blob"), ("webdav", _("WebDAV (ownCloud, OpenCloud, Nextcloud)"))],
+                     value=place.kind or "folder", problems=problems, key="place-kind",
+                     hint=_("The backups go there only, kept there as Backups kept says. The backups before an update or a migration stay in the data folder.")) }}
+    {%- set secret_hint = _("Kept: type to change it.") %}
+    <div class="place-s3">
+    {{- field("s3_endpoint", _("Endpoint"), value=place.s3_endpoint, problems=problems, key="place-s3_endpoint",
+              placeholder="https://minio.example.com", hint=_("Empty: Amazon's own.")) }}
+    {{- field("s3_region", _("Region"), value=place.s3_region, problems=problems, key="place-s3_region", placeholder="eu-central-1") }}
+    {{- field("s3_bucket", _("Bucket"), value=place.s3_bucket, problems=problems, key="place-s3_bucket") }}
+    {{- field("s3_prefix", _("Prefix"), value=place.s3_prefix, problems=problems, key="place-s3_prefix", placeholder="flowyard/") }}
+    {{- field("s3_access_key", _("Access key"), value=place.s3_access_key, problems=problems, key="place-s3_access_key", autocomplete="off") }}
+    {{- field("s3_secret_key", _("Secret key"), type="password", problems=problems, key="place-s3_secret_key",
+              autocomplete="new-password", hint=secret_hint if "s3_secret_key" in kept else none) }}
+    {{- remove_kept("s3_secret_key", kept) }}
+    {{- check_cards("s3_path_style", _("Addresses"), [("1", _("Path-style addresses"), _("For MinIO and others that want the bucket in the path."))],
+                    ["1"] if place.s3_path_style in (true, "1") else [], problems=problems, key="place-s3_path_style") }}
+    </div>
+    <div class="place-azure">
+    {{- field("azure_account", _("Storage account"), value=place.azure_account, problems=problems, key="place-azure_account") }}
+    {{- field("azure_container", _("Container"), value=place.azure_container, problems=problems, key="place-azure_container") }}
+    {{- field("azure_prefix", _("Prefix"), value=place.azure_prefix, problems=problems, key="place-azure_prefix", placeholder="flowyard/") }}
+    {{- field("azure_key", _("Account key"), type="password", problems=problems, key="place-azure_key", autocomplete="new-password",
+              hint=secret_hint if "azure_key" in kept else _("Or a SAS token below.")) }}
+    {{- remove_kept("azure_key", kept) }}
+    {{- field("azure_sas", _("SAS token"), type="password", problems=problems, key="place-azure_sas", autocomplete="new-password",
+              hint=secret_hint if "azure_sas" in kept else _("Of the container: read, write, list, delete.")) }}
+    {{- remove_kept("azure_sas", kept) }}
+    {{- field("azure_endpoint", _("Endpoint"), value=place.azure_endpoint, problems=problems, key="place-azure_endpoint",
+              hint=_("Empty: the account's address at core.windows.net.")) }}
+    </div>
+    <div class="place-webdav">
+    {{- field("webdav_address", _("Folder's address"), value=place.webdav_address, problems=problems, key="place-webdav_address",
+              placeholder="https://cloud.example.com/remote.php/dav/files/flowyard/backups/") }}
+    {{- field("webdav_user", _("User"), value=place.webdav_user, problems=problems, key="place-webdav_user", autocomplete="off") }}
+    {{- field("webdav_password", _("Password"), type="password", problems=problems, key="place-webdav_password",
+              autocomplete="new-password", hint=secret_hint if "webdav_password" in kept else _("An app password of the account.")) }}
+    {{- remove_kept("webdav_password", kept) }}
+    </div>
+    <div class="place-remote">
+    {{- field("backups_password", _("Backups' password"), type="password", problems=problems, key="place-backups_password",
+              autocomplete="new-password", hint=((secret_hint ~ " ") if "backups_password" in kept else "") ~
+              _("Optional: each backup is encrypted with it before it leaves (AES-256). Keep it apart: a backup opens only with the password it was made with.")) }}
+    {{- remove_kept("backups_password", kept) }}
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="btn primary">{{ _("Save") }}</button>
+      <button type="submit" class="btn" formaction="/settings/backups/place/test" data-place-test>{{ _("Test and save") }}</button>
+    </div>
+  </form>
+</section>
 <section class="card" data-backups>
   <div class="card-head"><h2>{{ _("Backups") }}</h2></div>
   {%- if backup.last_restore %}
   <p class="hint" data-last-restore>{{ badge(*outcomes[backup.last_restore.outcome]) }}
     {{ _("Last restore: {name}, {when}.", name=backup.last_restore.name, when=backup.last_restore.when) }}
     {%- if backup.last_restore.message %} {{ problem_text(backup.last_restore.message, backup.last_restore["values"]) }}{% endif %}</p>
+  {%- endif %}
+  {%- if backup.place_problem %}
+  <p class="problem" role="alert" data-place-problem>{{ problem_text(backup.place_problem.message, backup.place_problem["values"]) }}</p>
   {%- endif %}
   {%- if backup.list %}
   <table class="table">
@@ -90,9 +159,10 @@
                     "before-migration": _("Before a migration"), "before-update": _("Before an update")} %}
     {%- for one in backup.list %}
     <tr data-backup="{{ one.name }}">
-      <td data-label="{{ _('Backup') }}"><code>{{ one.name }}</code></td>
+      <td data-label="{{ _('Backup') }}"><code>{{ one.name }}</code>
+        {%- if one.here %} <span data-backup-here>{{ badge(_("In the data folder"), "info") }}</span>{% endif %}</td>
       <td data-label="{{ _('Made') }}" class="nowrap">{{ one.made_at }}</td>
-      <td data-label="{{ _('Why') }}">{{ kinds.get(one.kind, one.kind) }}</td>
+      <td data-label="{{ _('Why') }}">{{ kinds.get(one.kind, one.kind) if one.kind else "—" }}</td>
       <td data-label="{{ _('Size') }}" class="nowrap">{{ one.size }}</td>
       <td class="row-actions">
         <a class="btn small" href="/settings/backups/{{ one.name }}" download>{{ _("Download") }}</a>

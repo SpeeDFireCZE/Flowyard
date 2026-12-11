@@ -65,26 +65,44 @@ def _sql(params: dict[str, Any]) -> dict[str, Any]:
     return {**params, "parameters": rows}
 
 
-CONVERT = {"sort": _sort, "summarize": _summarize, "switch": _switch, "postgres": _sql, "mysql": _sql}
+def _switch_conditions(params: dict[str, Any]) -> dict[str, Any]:
+    """Version 2 to 3 (plan 76): each case a condition, equals as version 2 compared."""
+    cases = params.get("cases")
+    if not isinstance(cases, list):
+        return params
+    return {**params, "cases": [{"id": row.get("id"), "operator": row.get("operator", "equals"),
+                                 "value": row.get("value")} if isinstance(row, dict) else row for row in cases]}
 
 
-def _of_version_1(node: Any) -> bool:
-    """Whether `node` is a step of version 1 that version 2 gives rows."""
+# each type's conversions from version 1 on: the first gives version 2, the next version 3 (Switch's conditions)
+STEPS = {"sort": [_sort], "summarize": [_summarize], "switch": [_switch, _switch_conditions], "postgres": [_sql],
+         "mysql": [_sql]}
+
+
+def latest(kind: str) -> int:
+    return 1 + len(STEPS[kind])
+
+
+def _outdated(node: Any) -> bool:
+    """Whether `node` is a step of a version before its type's latest."""
     # a type that is no text (a list: no definition) is left for the check to refuse in words, never a TypeError
-    return isinstance(node, dict) and isinstance(node.get("type"), str) and node["type"] in CONVERT \
-        and node.get("type_version", 1) == 1
+    if not (isinstance(node, dict) and isinstance(node.get("type"), str) and node["type"] in STEPS):
+        return False
+    version = node.get("type_version", 1)
+    return isinstance(version, int) and not isinstance(version, bool) and 1 <= version < latest(node["type"])
 
 
 def upgrade(definition: Any) -> Any:
-    """The definition with its steps of version 1 in version 2 (a copy when anything changes)."""
+    """The definition with its steps in their types' latest version (a copy when anything changes)."""
     if not isinstance(definition, dict) or not isinstance(definition.get("nodes"), list):
         return definition
-    if not any(_of_version_1(node) for node in definition["nodes"]):
+    if not any(_outdated(node) for node in definition["nodes"]):
         return definition
     made = copy.deepcopy(definition)
     for node in made["nodes"]:
-        if _of_version_1(node):
+        if _outdated(node):
             params = node.get("params") if isinstance(node.get("params"), dict) else {}
-            node["params"] = CONVERT[node["type"]](params)
-            node["type_version"] = 2
+            for convert in STEPS[node["type"]][node.get("type_version", 1) - 1:]:
+                params = convert(params)
+            node["params"], node["type_version"] = params, latest(node["type"])
     return made

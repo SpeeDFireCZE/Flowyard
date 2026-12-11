@@ -41,7 +41,8 @@ def test_the_steps_are_described():
     assert params["webhookTrigger"]["path"]["required"] and params["webhookTrigger"]["method"]["default"] == "POST"
     assert params["webhookTrigger"]["respond"]["choices"] == ["immediately", "after_last", "respond_step"]
     assert set(params["httpRequest"]) == {"method", "url", "query", "headers", "body", "timeout_seconds",
-                                          "fail_on_status", "response", "send_file", "send_as"}  # design of runs, B6
+                                          "fail_on_status", "response", "send_file", "send_as",
+                                          "ignore_certificate"}  # design of runs, B6; plan 80
     assert (params["httpRequest"]["fail_on_status"]["default"], params["httpRequest"]["response"]["default"],
             params["httpRequest"]["send_as"]["default"]) == (True, "auto", "body")
     assert params["httpRequest"]["url"]["required"] and params["httpRequest"]["timeout_seconds"]["default"] == 30

@@ -636,7 +636,8 @@ def test_a_disable_or_delete_leaves_the_projects_without_an_owner(database, worl
     assert all(member != adam for project in ("marketing", "ops", "finance")
                for member, _role in _members(database, ids[project]))
     events = events_after(database, last)
-    assert [event[0] for event in events] == [f"user.{how}d"]
+    # a deleted owner's empty personal project goes to the trash with them (the owner, 11. 12. 2026)
+    assert [event[0] for event in events] == (["project.trashed"] if how == "delete" else []) + [f"user.{how}d"]
     assert events[-1][4]["projects_left_without_owner"] == ["Marketing", "Ops"]
 
 
@@ -834,3 +835,46 @@ def test_deleting_a_disabled_last_owner_names_no_projects(database, world):
     with database.session() as db:
         assert users_admin.projects_left_without_owner(db, people["admin"], people["mia"].id) == []
         assert users_admin.delete(db, people["admin"], people["mia"].id).left_without_owner == []
+
+
+# A deleted user's personal project stays only while it holds a workflow to move (the owner, 11. 12. 2026: the
+# empty ones stayed listed under All projects → Personal for good, and a personal project cannot be deleted): an
+# empty one goes to the trash with the user, as an empty team project would; so does one emptied later by a move.
+def _personal_of(database, user):
+    with database.session() as db:
+        return db.scalar(select(Project.id).where(Project.kind == "personal", Project.owner_user_id == user.id))
+
+
+def test_delete_trashes_a_personal_project_without_a_live_workflow(database, world):
+    people, _ids = world
+    personal = _personal_of(database, people["otto"])
+    with database.session() as db:  # one in the trash holds it no more than a team project
+        db.add(Workflow(project_id=personal, name="Old", name_key="old", created_by=people["otto"].id,
+                        updated_by=people["otto"].id, deleted_at=func.now()))
+    last = last_event(database)
+    with database.session() as db:
+        users_admin.delete(db, people["admin"], people["otto"].id, ip="10.0.0.9")
+    with database.session() as db:
+        project = db.get(Project, personal)
+        assert project.deleted_at is not None and project.deleted_by == people["admin"].id
+    assert [event[0] for event in events_after(database, last)] == ["project.trashed", "user.deleted"]
+
+
+def test_moving_the_last_workflow_out_trashes_the_deleted_user_s_project(database, world):
+    from flowyard import workflows
+
+    people, _ids = world
+    personal = _personal_of(database, people["otto"])
+    with database.session() as db:
+        workflow = Workflow(project_id=personal, name="Otto's list", name_key="otto's list",
+                            created_by=people["otto"].id, updated_by=people["otto"].id)
+        db.add(workflow)
+        db.flush()
+        workflow_id = workflow.id
+    with database.session() as db:
+        users_admin.delete(db, people["admin"], people["otto"].id)
+    with database.session() as db:
+        assert db.get(Project, personal).deleted_at is None  # it holds a workflow to move
+        workflows.move(db, people["owner"], workflow_id, _personal_of(database, people["owner"]))
+    with database.session() as db:
+        assert db.get(Project, personal).deleted_at is not None

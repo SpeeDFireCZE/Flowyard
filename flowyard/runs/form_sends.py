@@ -14,6 +14,7 @@ from typing import Any
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
+from .. import form_conditions
 from ..i18n_keys import N_
 from ..models import FormSend, utcnow
 
@@ -55,7 +56,7 @@ def values_of(fields: list[dict[str, Any]], form: dict[str, Any], files: dict[st
         if kind == "page":
             continue
         shown_if = field.get("show_if")
-        if isinstance(shown_if, dict) and seen.get(shown_if.get("field"), "") != shown_if.get("is"):
+        if isinstance(shown_if, dict) and not form_conditions.shown(shown_if, seen.get(shown_if.get("field"), "")):
             seen[name] = ""  # hidden: empty for the conditions after it, as on the page (review of the night, I5)
             continue  # neither required nor taken
         raw = form.get(name)

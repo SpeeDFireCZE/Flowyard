@@ -2,7 +2,7 @@
 // The editor's graph (design of the editor, E2): adding, moving, connecting and removing steps,
 // unique names, undo and redo, and whether something changed since the last save.
 import { describe, expect, test } from "vitest";
-import { addNode, connect, neighbours, rename, copySteps, createGraph, edgeKey, findNode, isDirty, markSaved, moveNode, pasteSteps, redo, remove, switchSteps,
+import { addNode, chosenDefinition, connect, neighbours, pasteDefinition, rename, copySteps, createGraph, edgeKey, findNode, isDirty, markSaved, moveNode, pasteSteps, redo, remove, switchSteps,
   setCredential,
   setSetting, switchEdge, switchStep, toDefinition, undo }
   from "./graph.js";
@@ -295,6 +295,31 @@ describe("copy and paste (TODO, 3. 12.)", () => {
     expect(newHook.params.path).toBe("orders-2"); // a webhook's path of its own
     expect(undo(graph)).toBe(true);
     expect(graph.definition.nodes.length).toBe(3); // one undo takes the paste
+  });
+
+  test("a file's steps are pasted as copied ones, never with a credential (plan 78)", () => {
+    const { graph, hook, call } = made();
+    call.credentials = { auth: 7 };
+    const file = chosenDefinition(graph, [hook.id, call.id]);
+    expect(file.nodes.map((node) => node.id)).toEqual([hook.id, call.id]);
+    expect(file.edges).toEqual([{ from: hook.id, output: "main", to: call.id, input: "main" }]);
+    const added = pasteDefinition(graph, file, TYPED, { x: 1000, y: 500 });
+    expect(added.length).toBe(2);
+    const [, newCall] = added.map((id) => findNode(graph, id));
+    expect(newCall.credentials).toEqual({}); // a file is never this editor's copy
+    expect(graph.definition.edges.filter((edge) => added.includes(edge.from)).length).toBe(1);
+    expect(undo(graph)).toBe(true);
+    expect(graph.definition.nodes.length).toBe(3); // one undo takes the file's steps
+    expect(pasteDefinition(graph, { nodes: [], edges: [] }, TYPED)).toEqual([]);
+  });
+
+  test("the chosen steps as a file take no package (plan 78)", () => {
+    const { graph, hook, call } = made();
+    call.package = "p1";
+    const file = chosenDefinition(graph, [hook.id, call.id]);
+    expect(file.nodes.every((node) => !("package" in node))).toBe(true);
+    expect(file.engine_version).toBe(1);
+    expect(chosenDefinition(graph, [])).toBe(null);
   });
 
   test("text that is no copy of Flowyard's steps, or steps it does not know, is no paste", () => {

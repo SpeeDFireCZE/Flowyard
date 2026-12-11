@@ -20,9 +20,9 @@ def flow(*nodes):
     return {"engine_version": 1, "settings": {}, "nodes": list(nodes), "edges": []}
 
 
-def converted(kind, params):
-    [node] = upgrade(flow(step(kind, params)))["nodes"]
-    assert node["type_version"] == 2
+def converted(kind, params, version=1):
+    [node] = upgrade(flow(step(kind, params, version)))["nodes"]
+    assert node["type_version"] == _shared()["latest"][kind]  # each type to its latest (plan 76: Switch 3)
     return node["params"]
 
 
@@ -43,8 +43,9 @@ def test_summarize_s_sums_become_rows_of_the_calculations_chosen():
 def test_switch_s_cases_keep_their_outputs():
     assert converted("switch", {"value": "{{ json.state }}", "cases": "3", "case1": "new", "case2": "",
                                 "case3": "done", "case4": "lost"}) == {
-        "value": "{{ json.state }}", "cases": [{"id": "1", "value": "new"}, {"id": "2", "value": ""},
-                                               {"id": "3", "value": "done"}]}
+        "value": "{{ json.state }}", "cases": [{"id": "1", "operator": "equals", "value": "new"},
+                                               {"id": "2", "operator": "equals", "value": ""},
+                                               {"id": "3", "operator": "equals", "value": "done"}]}
     assert [one["id"] for one in converted("switch", {"value": "x"})["cases"]] == ["1", "2", "3", "4"]  # four by default
 
 
@@ -95,8 +96,8 @@ def test_the_editor_is_told_each_step_s_version():
     from flowyard import nodes
 
     versions = {step["type"]: step["type_version"] for step in nodes.describe()}
-    assert versions["set"] == 1 and all(versions[kind] == 2 for kind in ("sort", "summarize", "switch", "postgres",
-                                                                          "mysql"))
+    assert versions["set"] == 1 and versions["switch"] == 3  # Switch's conditions (plan 76)
+    assert all(versions[kind] == 2 for kind in ("sort", "summarize", "postgres", "mysql"))
 
 
 def test_a_sort_without_a_field_is_unfinished_as_before():
@@ -133,8 +134,8 @@ def test_params_already_in_version_2_are_kept_whatever_the_version_says():  # re
     assert converted("summarize", {"sums": [{"operation": "sum", "field": "total"}], "operation1": "count"}) == {
         "sums": [{"operation": "sum", "field": "total"}]}
     assert converted("switch", {"value": "x", "cases": [{"id": "1", "value": "a"}, {"id": "7", "value": "b"}],
-                                "case1": "old"}) == {"value": "x", "cases": [{"id": "1", "value": "a"},
-                                                                             {"id": "7", "value": "b"}]}
+                                "case1": "old"}) == {"value": "x", "cases": [
+        {"id": "1", "operator": "equals", "value": "a"}, {"id": "7", "operator": "equals", "value": "b"}]}
     assert converted("postgres", {"query": "q %s", "parameters": [{"value": "{{ json.id }}"}]}) == {
         "query": "q %s", "parameters": [{"value": "{{ json.id }}"}]}
 
@@ -144,15 +145,15 @@ def test_sql_parameters_of_one_expression_are_kept_as_one():  # review of plans 
         "query": "q %s, %s", "parameters": [], "parameters_list": "{{ json.ids }}"}
 
 
-def _shared_cases():
+def _shared():
     import json
     from pathlib import Path
 
     return json.loads((Path(__file__).resolve().parents[1] / "frontend/src/stepVersions.cases.json")
-                      .read_text(encoding="utf-8"))["cases"]
+                      .read_text(encoding="utf-8"))
 
 
-
-@pytest.mark.parametrize(("kind", "before", "after"), _shared_cases())
-def test_the_server_converts_as_the_editor_does(kind, before, after):  # review of plans 64-67: one set of cases
-    assert converted(kind, before) == after
+@pytest.mark.parametrize("case", _shared()["cases"])
+def test_the_server_converts_as_the_editor_does(case):  # review of plans 64-67: one set of cases
+    kind, before, after, *version = case
+    assert converted(kind, before, *version) == after

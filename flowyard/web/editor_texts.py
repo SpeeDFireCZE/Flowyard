@@ -52,6 +52,9 @@ EDITOR_TEXTS = (
     N_("Add a field"), N_("No field yet."), N_("Kind of the field"), N_("Label"), N_("Name in the item"), N_("Required"),
     N_("Hint"), N_("Move up"), N_("Move down"), N_("Remove the field"), N_("Options, one a line"),
     N_("Text"), N_("Long text"), N_("Number"), N_("E-mail"), N_("Date"), N_("Choice from a list"), N_("Checkbox"), N_("Next page"), N_("Show only when"), N_("Has the value"),
+    # a form field's conditions (plan 76), as IF's
+    N_("equals"), N_("does not equal"), N_("contains"), N_("does not contain"), N_("starts with"), N_("ends with"),
+    N_("is empty"), N_("is not empty"), N_("Condition"),
     N_("Ticked"), N_("Not ticked"), N_("Field"),
     N_("File"), N_("Open"), N_("Listen for a test send"), N_("Name and password of the form"),
     N_("Asks for a name and password."), N_("Name {name}; the password is set."), N_("Change"), N_("Password"),
@@ -64,9 +67,9 @@ EDITOR_TEXTS = (
     N_("What it means"), N_("What it means (the model reads it)"),
     # pinned data (run/pinning.js, SettingsWindow.vue, App.vue; plan 30)
     N_("Pin this output"), N_("Pin the last run's output"), N_("No run has given this step's whole output yet."),
-    N_("Pinned the output of run {number} of {when}: kept with the workflow until you unpin it."),  # plan 75
-    N_("Unpin"), N_("Pinned"), N_("Pinned: runs from the editor take this output and do not run the step."),
-    N_("Only a whole output of a step that succeeded pins."), N_("Pinned: kept with the workflow until you unpin it."),
+    N_("Pinned the output of run {number} of {when} until you unpin it or save."),  # plan 75
+    N_("Unpin"), N_("Pinned"), N_("Pinned: runs from the editor take this output and do not run the step, until you unpin it or save."),
+    N_("Only a whole output of a step that succeeded pins."), N_("Pinned until you unpin it or save."),
     # plan 53: pins kept with the workflow, data typed by hand to pin
     N_("The pinned data could not be kept. Try again."), N_("The pinned data could not be removed. Try again."),
     N_("Type data to pin"), N_("Items as JSON: a list of objects, or one object"), N_("Pin"),
@@ -145,7 +148,7 @@ EDITOR_TEXTS = (
     N_("The old token stops working at once."), N_("Make a new token"), N_("Keep it"),
     N_("Callers send the header Authorization: Bearer <token>."), N_("The tokens could not be read."),
     N_("Hosts it may go to"),
-    N_("Required: its values go only to these hosts. One a line, such as api.example.com or *.example.com (which leaves out example.com itself)."),
+    N_("Its values go only to these hosts: required, except for a secret, which needs them only to go out with HTTP Request. One a line, such as api.example.com or *.example.com (which leaves out example.com itself)."),
     N_("Required when UAT has values of its own."),
     N_("In UAT use the production values when it has none of its own"), N_("From the vault"),
     N_("No: the value typed above"), N_("Cancel"), N_("Create credential"), N_("The credential could not be made."),
@@ -172,6 +175,17 @@ EDITOR_TEXTS = (
     # plan 57: a step that misses something, marked as the workflow is built
     N_("Missing: {list}"), N_("Show the next step that misses something"),
     N_("Export"), N_("Only the structure"), N_("With the settings of the steps"),  # plan 58
+    # the Code step's findings (plan 81)
+    N_("Line {line}, column {column}: {name} is n8n's; here the code gets the data itself (items, or item and index)."),
+    N_("Line {line}, column {column}: {name} is not declared."),
+    N_("Line {line}: the last run failed here. {message}"),
+    # steps from a file and to one (plan 78)
+    N_("The chosen steps, only the structure"), N_("The chosen steps with their settings"), N_("Import steps"),
+    N_("Put in the steps of a file: the export of a workflow or of steps, also one of n8n."),
+    N_("The file's steps cannot be put in: 200 steps at most at once."),
+    N_("Steps put in from the file: {count}. Their credentials are chosen again."),
+    N_("The file is too big: 2 MB at most."), N_("This is no workflow file of Flowyard."),
+    N_("Something went wrong. Try again later."),
     # a newer version of a custom step offered (plan 60)
     N_("{name} {from} has a newer version {to}: check its settings after the update."), N_("Update"), N_("Not now"),
     N_("{name} is on version {version} now: check its settings, then save."), N_("Updated: check its settings"),

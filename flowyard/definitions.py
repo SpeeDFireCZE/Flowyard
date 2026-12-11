@@ -15,7 +15,7 @@ import re
 from datetime import UTC, datetime
 from typing import Any
 
-from . import cron, nodes, param_rows, step_versions, webhook_auth
+from . import cron, form_conditions, nodes, param_rows, step_versions, webhook_auth
 from .engine import loops, notes, packages, pause
 from .i18n_keys import N_
 from .nodes import code, forms
@@ -191,8 +191,9 @@ def _form_fields_fit(value: Any) -> bool:
     def text(found: Any, longest: int) -> bool:
         return isinstance(found, str) and len(found) <= longest and found.isprintable()
 
-    def condition(found: Any) -> bool:  # plan 44: shown only when an earlier field has a value
-        return isinstance(found, dict) and set(found) == {"field", "is"} and isinstance(found["field"], str) \
+    def condition(found: Any) -> bool:  # plan 44: shown by an earlier field's value; plan 76: by a condition
+        return isinstance(found, dict) and set(found) - {"operator"} == {"field", "is"} \
+            and found.get("operator", "equals") in form_conditions.FORM_CONDITIONS and isinstance(found["field"], str) \
             and FIELD_NAME.fullmatch(found["field"]) is not None and text(found["is"], forms.MAX_LABEL)
 
     return isinstance(value, list) and len(value) <= forms.MAX_FIELDS and all(
@@ -512,7 +513,7 @@ def _credentials_unfinished(node: dict[str, Any], step: type[nodes.NodeType]) ->
             and _shown(step, params, slot.get("shown_when") or {}) and not chosen.get(slot["name"])]
 
 
-def _completeness(definition: dict[str, Any]) -> list[Problem]:
+def _completeness(definition: dict[str, Any], full: bool = False) -> list[Problem]:
     problems: list[Problem] = []
     known = [(node, nodes.REGISTRY[node["type"]]) for node in definition["nodes"] if node["type"] in nodes.REGISTRY]
     if not any(step.is_trigger() for _node, step in known):
@@ -548,8 +549,9 @@ def _completeness(definition: dict[str, Any]) -> list[Problem]:
     problems += [Problem(step, None, sentence) for step, sentence in packages.unreached(definition)]  # plan 38
     for node, step in known:  # Code: its limits (plan 37)
         if step.type == "code" and not _off(node):
-            problems += [Problem(node["id"], name, sentence)
-                         for name, sentence in code.problems(step.merged_params(node.get("params", {})))]
+            problems += [Problem(node["id"], name, sentence, values)
+                         for name, sentence, values in code.problems(step.merged_params(node.get("params", {})),
+                                                                     compiled=full)]
     for node, step in known:  # Akamai: what its action needs (plan 37)
         if step.type == "akamai" and not _off(node):
             problems += [Problem(node["id"], name, sentence)
@@ -582,5 +584,5 @@ def check(definition: Any, *, full: bool) -> tuple[list[Problem], list[Problem]]
     if not _shape_is_right(definition):
         return [Problem(None, None, NOT_A_DEFINITION)], []
     errors = _structure(definition)
-    unfinished = _completeness(definition)
+    unfinished = _completeness(definition, full)
     return (errors + unfinished, []) if full else (errors, unfinished)

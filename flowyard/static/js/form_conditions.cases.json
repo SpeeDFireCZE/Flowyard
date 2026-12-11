@@ -1,0 +1,13 @@
+{
+  "about": "Plan 76 (the owner, 11. 12. 2026): a form field shown by a condition on an earlier field's value; the server (flowyard/form_conditions.py) and the page (static/js/form.js) read these cases: [operator, value, wanted, shown].",
+  "cases": [
+    ["equals", "company", "company", true], ["equals", "Company", "company", false], ["equals", "", "", true],
+    ["not_equals", "person", "company", true], ["not_equals", "company", "company", false],
+    ["contains", "ACME s.r.o.", "s.r.o", true], ["contains", "ACME", "x", false], ["contains", "anything", "", true],
+    ["not_contains", "ACME", "x", true], ["not_contains", "ACME", "AC", false],
+    ["starts_with", "CZ12345678", "CZ", true], ["starts_with", "SK123", "CZ", false],
+    ["ends_with", "mail@firma.cz", ".cz", true], ["ends_with", "mail@firma.sk", ".cz", false],
+    ["is_empty", "", "", true], ["is_empty", "x", "", false], ["is_not_empty", "on", "", true],
+    ["is_not_empty", "", "", false]
+  ]
+}

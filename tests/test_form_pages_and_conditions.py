@@ -82,3 +82,35 @@ def test_a_refused_send_names_the_page_of_its_first_problem(world):
                                             "gift": "on"})
     assert sent.status_code == 422
     assert 'data-first-problem-page="1"' in sent.text and "Fill this in." in html.unescape(sent.text)
+
+
+# Plan 76 (the owner, 11. 12. 2026): a field shown by a condition on an earlier field: one set of cases for the server
+# and the page; a condition without operator is equals, as every form of before.
+def _form_cases():
+    import json
+    from pathlib import Path
+
+    return json.loads((Path(__file__).resolve().parents[1] / "flowyard/static/js/form_conditions.cases.json")
+                      .read_text(encoding="utf-8"))["cases"]
+
+
+@pytest.mark.parametrize(("operator", "value", "wanted", "shown"), _form_cases())
+def test_a_field_is_shown_by_its_condition(operator, value, wanted, shown):
+    from flowyard import form_conditions
+
+    assert form_conditions.shown({"field": "x", "operator": operator, "is": wanted}, value) is shown
+
+
+def test_conditions_of_a_form_are_checked_and_taken():
+    fields = [field("text", "vat", "VAT number"),
+              field("text", "country", "Country", True, show_if={"field": "vat", "operator": "starts_with",
+                                                                  "is": "CZ"}),
+              field("text", "note", "Note", True, show_if={"field": "vat", "operator": "is_empty", "is": ""})]
+    made = definition([node("f", "formTrigger", "Form", {"path": "order", "fields": fields})], [])
+    assert not [one for one in definitions.check(made, full=True)[0] if one.node_id == "f"]
+    values, problems = form_sends.values_of(fields, {"vat": "CZ123", "country": "Czechia"}, set())
+    assert problems == {} and values == {"vat": "CZ123", "country": "Czechia"}
+    values, problems = form_sends.values_of(fields, {"vat": ""}, set())
+    assert set(problems) == {"note"}
+    fields[1]["show_if"]["operator"] = "bigger"
+    assert [one.field for one in definitions.check(made, full=True)[0] if one.node_id == "f"] == ["fields"]

@@ -4,11 +4,14 @@ plan 19): Convert to file and Extract from file (Task 7); XML, HTML and Markdown
 (Task 9). Files go through the run's caps (RunContext.save_file, open_file). Designed for Flowyard."""
 from __future__ import annotations
 
+import base64
+import binascii
 import copy
 import csv
 import gzip
 import io
 import json
+import mimetypes
 import re
 import xml.etree.ElementTree as ElementTree
 import zipfile
@@ -23,6 +26,8 @@ from .data import _MISSING, _names, at
 from .steps import FILE_GONE, FILE_TOO_LARGE, NO_FILE, RUN_FILES_FULL, _pairs, _set_path
 
 NO_JSON = N_("The file is no JSON: {detail}")
+NO_BASE64 = N_("The field {field} holds no base64 text.")  # plan 80
+BASE64_TOO_BIG = N_("A file to read as base64 is larger than {mb} MB.")
 NO_CSV = N_("The file is no CSV: {detail}")
 JSON_TOO_BIG = N_("A JSON file to read is larger than {mb} MB.")
 MAX_ITEMS = 100_000
@@ -111,21 +116,24 @@ class ToFile(NodeType):
     description = N_("Writes the items into a CSV, JSON or text file.")
     group = "data"
     params = [
-        {"name": "format", "label": N_("Format"), "kind": "choice", "choices": ["csv", "json", "json_lines", "text"],
+        {"name": "format", "label": N_("Format"), "kind": "choice",
+         "choices": ["csv", "json", "json_lines", "text", "base64"],
          "choice_labels": {"csv": N_("CSV"), "json": N_("JSON list"), "json_lines": N_("JSON, an item a line"),
-                           "text": N_("Text")}, "default": "csv"},
+                           "text": N_("Text"), "base64": N_("From base64 text, a file an item")}, "default": "csv"},
         {"name": "file_name", "label": N_("File name"), "kind": "text", "default": "data.csv"},
         {"name": "delimiter", "label": N_("Separator"), "kind": "text", "default": ",", "shown_when": {"format": ["csv"]},
          **SEPARATORS},
         {"name": "field", "from_input": "field",
-         "label": N_("Field"), "kind": "text", "default": "", "shown_when": {"format": ["text"]},
-         "hint": N_("Its value, a line an item.")},
+         "label": N_("Field"), "kind": "text", "default": "", "shown_when": {"format": ["text", "base64"]},
+         "hint": N_("Text: its value, a line an item. Base64: the file's content, the item kept.")},
         {"name": "into", "label": N_("Name of the file in the item"), "kind": "text", "default": "data"},
     ]
 
     @staticmethod
     def run_batch(ctx: StepContext) -> Any:
         kind = ctx.param("format", 0)
+        if kind == "base64":
+            return {"main": [_from_base64(ctx, index, one) for index, one in enumerate(ctx.items)]}
         data = [one.get("json", {}) for one in ctx.items]
         if kind == "csv":
             columns: list[str] = []
@@ -150,6 +158,22 @@ class ToFile(NodeType):
                           "binary": {str(ctx.param("into", 0) or "data").strip() or "data": ref}}]}
 
 
+def _from_base64(ctx: StepContext, index: int, item: dict[str, Any]) -> dict[str, Any]:
+    """An item's field of base64 text as a file of its own, the item kept (plan 80: n8n's Move Base64 String to File)."""
+    field = str(ctx.param("field", index) or "").strip()
+    found = at(item.get("json", {}), field)
+    try:
+        if not isinstance(found, str):
+            raise ValueError
+        content = base64.b64decode("".join(found.split()), validate=True)
+    except (ValueError, binascii.Error):
+        raise StepFailed(NO_BASE64, field=field[:100]) from None
+    name = str(ctx.param("file_name", index) or "data").strip() or "data"
+    ref = save(ctx, content, name, mimetypes.guess_type(name)[0] or "application/octet-stream")
+    into = str(ctx.param("into", index) or "data").strip() or "data"
+    return {"json": copy.deepcopy(item.get("json", {})), "binary": {**copy.deepcopy(item.get("binary") or {}), into: ref}}
+
+
 class FromFile(NodeType):
     """Reads a file of the item into items: CSV (the first row as names, or not), JSON (a list, or one
     object) or text (into a field)."""
@@ -160,14 +184,17 @@ class FromFile(NodeType):
     params = [
         {"name": "file", "from_input": "file",
          "label": N_("Name of the file in the item"), "kind": "text", "default": "data"},
-        {"name": "format", "label": N_("Format"), "kind": "choice", "choices": ["csv", "json", "text"],
-         "choice_labels": {"csv": N_("CSV"), "json": N_("JSON"), "text": N_("Text")}, "default": "csv"},
+        {"name": "format", "label": N_("Format"), "kind": "choice", "choices": ["csv", "json", "text", "base64"],
+         "choice_labels": {"csv": N_("CSV"), "json": N_("JSON"), "text": N_("Text"),
+                           "base64": N_("Base64 text")}, "default": "csv"},
         {"name": "header", "label": N_("The first row names the columns"), "kind": "switch", "default": True,
          "shown_when": {"format": ["csv"]}},
         {"name": "delimiter", "label": N_("Separator"), "kind": "text", "default": ",", "shown_when": {"format": ["csv"]},
          **SEPARATORS},
-        {"name": "into", "label": N_("Into the field"), "kind": "text", "default": "text", "shown_when": {"format": ["text"]}},
+        {"name": "into", "label": N_("Into the field"), "kind": "text", "default": "text",
+         "shown_when": {"format": ["text", "base64"]}},
         {"name": "encoding", "label": N_("Encoding"), "kind": "choice", "choices": ENCODINGS, "default": "utf-8",
+         "shown_when": {"format": ["csv", "json", "text"]},
          "hint": N_("Of the file's text, e.g. windows-1250 for a CSV from a Czech Excel.")},
     ]
 
@@ -178,6 +205,12 @@ class FromFile(NodeType):
         kind = ctx.param("format", index)
         if kind == "json" and len(content) > MAX_JSON:
             raise StepFailed(JSON_TOO_BIG, mb=MAX_JSON // 2**20)
+        if kind == "base64":  # the file's bytes as text (plan 80: n8n's Move File to Base64 String)
+            if len(content) > MAX_JSON:
+                raise StepFailed(BASE64_TOO_BIG, mb=MAX_JSON // 2**20)
+            data = {}
+            _set_path(data, str(ctx.param("into", index) or "text").strip() or "text", base64.b64encode(content).decode())
+            return {"main": [{"json": data, "binary": copy.deepcopy(item.get("binary") or {})}]}
         text = _decoded(content, ctx.param("encoding", index))
         if kind == "text":
             data = {}

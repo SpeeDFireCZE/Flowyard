@@ -88,7 +88,8 @@ def step_json(step: ExecutionStep, *, data: bool = False) -> dict[str, Any]:
         "output_counts": step.output_counts, "outputs_shown": step.outputs_shown,
         "error": None if error is None else {"message": _message(error.get("message"), error.get("values")),
                                              "item": error.get("item"), "attempt": error.get("attempt"),
-                                             "link": _called_run(error.get("values"))}}
+                                             "link": _called_run(error.get("values")),
+                                             "line": (error.get("values") or {}).get("line")}}  # Code's (plan 81)
     if data:  # with its data only: the console may be long, the run's list stays light (review of the night)
         shown.update(input=step.input, outputs=step.outputs, log=step.log)
     return shown

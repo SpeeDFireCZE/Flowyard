@@ -6,9 +6,9 @@ import CASES from "./stepVersions.cases.json";
 import { upgradeNode } from "./stepVersions.js";
 import { createGraph, pasteSteps } from "./graph.js";
 
-test.each(CASES.cases)("%s %j", (type, before, after) => {
-  const node = { id: "a", type, type_version: 1, params: before };
-  expect(upgradeNode(node)).toEqual({ id: "a", type, type_version: 2, params: after });
+test.each(CASES.cases)("%s %j", (type, before, after, version = 1) => {
+  const node = { id: "a", type, type_version: version, params: before };
+  expect(upgradeNode(node)).toEqual({ id: "a", type, type_version: CASES.latest[type], params: after });
 });
 
 test("a step of version 2 or of another type stays as it is", () => {
@@ -29,5 +29,12 @@ test("a definition opened and steps pasted from an editor of before are converte
   const TYPES = { switch: { type: "switch", outputs: ["other"], params: [] } };
   const [pasted] = pasteSteps(graph, copied, TYPES);
   const node = graph.definition.nodes.find((one) => one.id === pasted);
-  expect(node ? [node.type_version, node.params.cases.map((one) => one.id)] : null).toEqual([2, ["1", "2"]]);
+  expect(node ? [node.type_version, node.params.cases.map((one) => one.id)] : null).toEqual([3, ["1", "2"]]);
+});
+
+test("a type named as an object's own property is no step of a version (code review of 1.2.0)", () => {
+  for (const type of ["constructor", "toString", "__proto__"]) {
+    const node = { id: "a", type, type_version: 1, params: {} };
+    expect(upgradeNode(node)).toBe(node);
+  }
 });

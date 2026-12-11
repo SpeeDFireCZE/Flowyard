@@ -445,7 +445,10 @@ async def _checked_call(request: Request, environment: str, path: str, found: di
     else:
         item = {"json": {"body": body, "query": _query(request),
                          "headers": {name: value for name, value in request.headers.items() if name not in DROPPED},
-                         "method": request.method, "path": _path(path)}}
+                         "method": request.method, "path": _path(path),
+                         # the address it came to, as it came: a public one or a cluster's own (the owner, 11. 12.);
+                         # the token is in a header, never in it
+                         "url": str(request.url)}}
     try:
         execution_id = await run_in_threadpool(_queue, request, found, environment, item, files)
     except WorkflowGone:  # to the trash or switched off while the call came in

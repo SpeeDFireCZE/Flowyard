@@ -18,6 +18,7 @@ defineExpose({
   aim: () => view.value?.aim() ?? { x: 0, y: 0 },
   show: (id) => view.value?.show(id),
   select: (ids) => view.value?.select(ids),
+  sizeOf: (id) => view.value?.sizeOf(id) ?? null,  // a step's or a note's box as measured (plan 80: placing.js)
 });
 </script>
 

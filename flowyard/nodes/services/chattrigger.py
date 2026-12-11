@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 from ...i18n_keys import N_
+from .. import only_when
 from ..base import NodeType
 
 UAT_TOO = {"name": "uat_too", "label": N_("Run in UAT too"), "kind": "switch", "default": False,
@@ -28,6 +29,7 @@ class TelegramTrigger(NodeType):
                     "its first look run.")},
         {"name": "commands_only", "label": N_("Only commands"), "kind": "switch", "default": False,
          "hint": N_("Only messages that start with /, such as /order.")},
+        *only_when.params_of("telegramTrigger"),  # plan 76
         UAT_TOO,
     ]
 
@@ -54,6 +56,7 @@ class DiscordTrigger(NodeType):
          "hint": N_("5 to 300 seconds.")},
         {"name": "bots_too", "label": N_("Bots too"), "kind": "switch", "default": False,
          "hint": N_("Messages of other bots too; never the bot's own.")},
+        *only_when.params_of("discordTrigger"),  # plan 76
         UAT_TOO,
     ]
 

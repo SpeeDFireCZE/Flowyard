@@ -231,7 +231,7 @@ onBeforeUnmount(() => {
             <div v-if="messages(`${environment}_hosts`).length" :id="`nc-${environment}-hosts-error`" class="field-error">
               <div><p v-for="message in messages(`${environment}_hosts`)" :key="message">{{ message }}</p></div></div>
             <p :id="`nc-${environment}-hosts-hint`" class="hint">
-              {{ environment === 'production' ? t("Required: its values go only to these hosts. One a line, such as api.example.com or *.example.com (which leaves out example.com itself).") : t("Required when UAT has values of its own.") }}</p>
+              {{ environment === 'production' ? t("Its values go only to these hosts: required, except for a secret, which needs them only to go out with HTTP Request. One a line, such as api.example.com or *.example.com (which leaves out example.com itself).") : t("Required when UAT has values of its own.") }}</p>
           </div>
           <label v-if="environment === 'uat'" class="check-line"><input v-model="typed.uat_uses_production" type="checkbox">
             <span>{{ t("In UAT use the production values when it has none of its own") }}</span></label>

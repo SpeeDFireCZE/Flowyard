@@ -10,7 +10,7 @@ from ..engine import StepFailed
 from ..i18n_keys import N_
 from .base import NodeType, StepContext
 from .data import _MISSING, at
-from .steps import OPERATOR_LABELS, OPERATORS, _bool_text, _number, compare, is_empty, values_equal
+from .steps import OPERATOR_LABELS, OPERATORS, UNARY, _bool_text, _number, compare, is_empty
 
 STOPPED_WITH = N_("Stopped with the error: {text}")
 BAD_SECONDS = N_("Wait 1 to 300 seconds.")
@@ -79,7 +79,7 @@ class Switch(NodeType):
     its output, so a case keeps its connections while others are added, removed or moved; version 1's cases
     1–10 kept their numbers (step_versions.py)."""
     type = "switch"
-    type_version = 2
+    type_version = 3  # plan 76: a condition for each case
     label = N_("Switch")
     description = N_("Sends each item to the output of the first case equal to its value.")
     group = "logic"
@@ -91,8 +91,10 @@ class Switch(NodeType):
         {"name": "value", "label": N_("Value"), "kind": "text", "default": "", "required": True,
          "hint": N_("What the cases are compared with (usually an expression).")},
         {"name": "cases", "label": N_("Cases"), "kind": "rows", "max": 25, "ids": True,
-         "default": [{"id": str(number), "value": ""} for number in range(1, 5)],
-         "columns": [{"name": "value", "label": N_("Case"), "kind": "text"}]},
+         "default": [{"id": str(number), "operator": "equals", "value": ""} for number in range(1, 5)],
+         "columns": [{"name": "operator", "label": N_("Condition"), "kind": "choice", "choices": OPERATORS,
+                      "choice_labels": OPERATOR_LABELS},
+                     {"name": "value", "label": N_("Case"), "kind": "text"}]},
         {"name": "other", "label": N_("Output Other"), "kind": "switch", "default": True,
          "hint": N_("Off: an item no case matches goes nowhere.")},
         # what names its outputs on the canvas (the owner, 9. 12. 2026): a case's text, or its number; the run never
@@ -108,8 +110,9 @@ class Switch(NodeType):
         for row in ctx.param("cases", index) or []:
             if not isinstance(row, dict):
                 continue
-            wanted = row.get("value")
-            if not is_empty(wanted) and values_equal(value, wanted):
+            wanted, operator = row.get("value"), row.get("operator") or "equals"
+            # an empty case holds for nothing, but is empty and is not empty, which need no value (plan 76)
+            if (operator in UNARY or not is_empty(wanted)) and compare(operator, value, wanted):
                 return {str(row["id"]): [item]}
         return {} if ctx.param("other", index) is False else {"other": [item]}  # Other off (plan 74): nowhere
 

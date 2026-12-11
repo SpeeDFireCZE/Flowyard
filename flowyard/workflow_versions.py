@@ -246,9 +246,9 @@ def save(db: Session, actor: User, workflow_id: int, *, target: Literal["uat", "
     from .runs import form_logins  # a form step's login, as its tokens (review of plan 29, 10)
 
     form_logins.tidy(db, workflow, newest.saved_at)
-    from .runs import pins  # the editor's pins of steps no longer there (review of plans 51-54, I3)
+    from .runs import pins  # the editor's pins: for trying out, gone at a save (the owner, 11. 12. 2026)
 
-    pins.tidy(db, workflow.id, definition)
+    pins.drop_all(db, actor, workflow.id, ip=ip)
     changed_actions = failure_actions.changes(newest.definition, definition)
     if changed_actions:
         audit.record(db, "workflow.failure_action_set", actor=actor, target_type="workflow", target_id=workflow.id,

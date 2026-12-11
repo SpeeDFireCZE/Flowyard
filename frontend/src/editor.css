@@ -461,3 +461,26 @@ body.editor-page { margin: 0; min-height: 0; height: 100vh; height: 100dvh; over
   cursor: grab; touch-action: none; }
 .flow-map svg { display: block; }
 .flow-map-held { cursor: grabbing; }
+/* The Code step's JavaScript (plan 81): line numbers, a wavy line under what is wrong (a copy behind the clear text,
+   as .expr-mirror), the findings under it */
+.code-field { display: flex; align-items: stretch; background: var(--field); border-radius: var(--radius-control); }
+.code-gutter { flex: none; overflow: hidden; min-width: 2.6em; padding-left: 4px; padding-right: 6px; text-align: right;
+  color: var(--text-muted); font-variant-numeric: tabular-nums; user-select: none; border: 0 solid transparent;
+  box-sizing: border-box; }
+.code-gutter span { display: block; }
+.code-gutter .code-gutter-marked { color: var(--danger); font-weight: 600; }
+.code-area { position: relative; flex: 1; min-width: 0; }
+.code-mirror { position: absolute; inset: 0; overflow: hidden; pointer-events: none; color: transparent; white-space: pre;
+  border-style: solid; border-color: transparent; box-sizing: border-box; }
+.code-area > textarea { position: relative; display: block; width: 100%; background: transparent; white-space: pre;
+  overflow: auto; font-family: var(--font-code); font-size: 13px; line-height: 1.55; font-variant-ligatures: none; }
+.code-mirror { font-variant-ligatures: none; }  /* => stays =>, as written */
+.code-gutter { font-family: var(--font-code); font-size: 13px; }
+.code-squiggle { text-decoration: underline wavy var(--danger); text-decoration-skip-ink: none;
+  text-underline-offset: 3px; }
+.code-squiggle-n8n { text-decoration-color: var(--warn); }
+.code-marks { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; }
+.code-mark { all: unset; cursor: pointer; display: block; padding: 4px 8px; border-radius: 6px; font-size: 12.5px;
+  color: var(--text); background: var(--danger-bg); border-left: 3px solid var(--danger); overflow-wrap: anywhere; }
+.code-mark-n8n { background: var(--warn-bg); border-left-color: var(--warn); }
+.code-mark:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

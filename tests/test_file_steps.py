@@ -223,3 +223,35 @@ def test_a_file_that_is_gone_is_a_step_error():
     files.open = gone
     outcome, _, _ = run_steps([node("g", "fromFile", "From file", {"format": "csv"}, 200)], items, files)
     assert (outcome.status, outcome.error_message) == ("error", "The file “{name}” of the item is gone.")
+
+
+def test_a_file_as_base64_text_and_back_to_a_file_per_item():  # plan 80 (the owner's PFX for Azure)
+    import base64
+    import io
+
+    files = MemoryFiles()
+    secret_bytes = bytes(range(256))
+    ref = files.save(io.BytesIO(secret_bytes), "cert.pfx", "application/x-pkcs12")
+    items = [{"json": {"domain": "a.example.com"}, "binary": {"file": ref.to_json()}}]
+    outcome, out, files = run_steps([node("g", "fromFile", "As text", {"file": "file", "format": "base64",
+                                                                       "into": "certbinary"}, 200)], items, files)
+    assert outcome.status == "success", (outcome.error_message, outcome.error_values)
+    assert out[0]["json"] == {"certbinary": base64.b64encode(secret_bytes).decode()}
+    assert "file" in out[0]["binary"]  # the item's files stay, as with text
+    back = [{"json": {"name": "a", "data": base64.b64encode(b"one").decode()}},
+            {"json": {"name": "b", "data": base64.b64encode(b"two").decode()}}]
+    outcome, out, files = run_steps([node("f", "toFile", "To file", {"format": "base64", "field": "data",
+                                                                    "file_name": "{{ json.name }}.bin",
+                                                                    "into": "made"}, 200)], back)
+    assert outcome.status == "success", (outcome.error_message, outcome.error_values)
+    assert [one["json"]["name"] for one in out] == ["a", "b"]  # each item kept, with a file of its own
+    assert [one["binary"]["made"]["name"] for one in out] == ["a.bin", "b.bin"]
+    assert sorted(files.files.values()) == [b"one", b"two"]
+
+
+def test_a_field_that_is_no_base64_fails_in_words():  # plan 80, Review Focus 3
+    from flowyard.nodes import files as file_steps
+
+    outcome, _out, _files = run_steps([node("f", "toFile", "To file", {"format": "base64", "field": "data"}, 200)],
+                                      rows({"data": "not base64!"}))
+    assert (outcome.status, outcome.error_message) == ("error", file_steps.NO_BASE64)

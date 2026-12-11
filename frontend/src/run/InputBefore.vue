@@ -9,7 +9,7 @@ import { runs } from "../api.js";
 import { t } from "../texts.js";
 import EarlierData from "./EarlierData.vue";
 import ItemsView from "./ItemsView.vue";
-import { earlierChoices, inputBefore, stepsLeadingTo } from "./inputBefore.js";
+import { earlierChoices, inputBefore, pinnedRecord, stepsLeadingTo } from "./inputBefore.js";
 
 const props = defineProps({
   run: { type: Object, default: null }, // the editor's last run, as the API reads it
@@ -21,6 +21,7 @@ const props = defineProps({
   insertable: { type: Boolean, default: false },
   mayRun: { type: Boolean, default: false },
   names: { type: Object, default: () => ({}) }, // the steps' names now, by id (plan 74: Data of)
+  pins: { type: Object, default: () => ({}) }, // the editor's pinned outputs, by step: they override a step's (11. 12.)
 });
 // `items`: what the steps before gave, all inputs together, for the window to offer their fields' names (plan 65)
 const emit = defineEmits(["insert", "run-before", "items"]);
@@ -48,6 +49,10 @@ async function load() {
   const records = {};
   try {
     for (const id of new Set(into.value.filter((edge) => !edge.disabled).map((edge) => edge.from))) {
+      if (props.pins[id]) {  // pinned: its pin, whatever it gave in the last run
+        records[id] = pinnedRecord(props.pins[id]);
+        continue;
+      }
       const record = props.run?.steps.find((step) => step.node_id === id);
       records[id] = record && GAVE.includes(record.status) ? await runs.step(props.run.id, id) : null;
     }
@@ -60,7 +65,8 @@ async function load() {
   found.value = inputBefore({ edges: into.value }, props.node, props.inputs, records);
   emit("items", found.value.inputs.flatMap((one) => one.items));
 }
-watch(() => [props.run?.id, props.run?.status, props.run?.steps?.length, JSON.stringify(into.value)], load,
+watch(() => [props.run?.id, props.run?.status, props.run?.steps?.length, JSON.stringify(into.value),
+  JSON.stringify(props.pins)], load,
   { immediate: true });
 </script>
 

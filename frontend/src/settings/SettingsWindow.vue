@@ -23,17 +23,20 @@ import { fieldNames } from "./inputFields.js";
 import { loadKey, missingFor, neededValues, slotOf } from "./loaded.js";
 import { stepKey } from "./stepNav.js";
 import StepData from "../run/StepData.vue";
+import ItemsView from "../run/ItemsView.vue";
 import NewCredential from "./NewCredential.vue";
 import WebhookTokens from "./WebhookTokens.vue";
 import JiraHook from "./JiraHook.vue";
 import MailLooks from "./MailLooks.vue";
+import CodeField from "./CodeField.vue";
 import CronField from "./CronField.vue";
 import InputBefore from "../run/InputBefore.vue";
 import { touchFirst } from "../touch.js";
 import { openingTab, outputLine } from "./tabs.js";
 import { actionOf, choiceOf, savedProblem, stepChoices, workflowOptions } from "./failure.js";
 import { FORM_PREFIXES, addresses } from "./webhook.js";
-import { FIELD_KINDS, addField, conditionChoices, moveField, removeField, setCondition, setField } from "./formFields.js";
+import { FIELD_KINDS, FORM_CONDITIONS, NO_VALUE_CONDITIONS, addField, conditionChoices, moveField, removeField, setCondition,
+  setField } from "./formFields.js";
 import DataFields from "./DataFields.vue";
 import PeoplePicker from "./PeoplePicker.vue";
 import VariablesPicker from "./VariablesPicker.vue";
@@ -65,7 +68,7 @@ const props = defineProps({
   // the steps right before and after it in the flow, [{id, name}] (the owner, 7. 12.: back and forward from here)
   before: { type: Array, default: () => [] },
   after: { type: Array, default: () => [] },
-  pinned: { type: Boolean, default: false }, // its output is pinned in the editor (plan 30)
+  pins: { type: Object, default: () => ({}) }, // the editor's pinned outputs, by step (plans 30, 53)
 });
 // Data typed by hand to pin (plan 53): the field's text and what is wrong with it.
 const typing = ref(false);
@@ -92,7 +95,13 @@ function onTabKey(event) {
   nextTick(() => box.value?.querySelector(`[data-step-tab="${tab.value}"]`)?.focus());
 }
 const stepOfRun = computed(() => props.run?.steps.find((step) => step.node_id === props.node.id) || null);
-const ended = computed(() => outputLine(stepOfRun.value, t, tn));
+// Its pin overrides what it gave (the owner, 11. 12. 2026): shown as an output would be, the only one until unpinned.
+const pinnedOutputs = computed(() => props.pins[props.node.id] || null);
+const pinned = computed(() => Boolean(pinnedOutputs.value));
+const ended = computed(() => (pinned.value
+  ? { kind: "ok", text: `${t("Pinned")} · ${tn("{count} item", Object.values(pinnedOutputs.value)
+    .reduce((sum, items) => sum + items.length, 0))}` }
+  : outputLine(stepOfRun.value, t, tn)));
 const MARKS = { ok: "✓", danger: "!", muted: "–" };
 const notRun = computed(() => {
   if (props.mode === "run") return t("This step did not run in this run.");
@@ -179,6 +188,10 @@ const hookAddresses = computed(() => {
 const KIND_LABELS = { text: "Text", long_text: "Long text", number: "Number", email: "E-mail", date: "Date",
   choice: "Choice from a list", checkbox: "Checkbox", file: "File", page: "Next page" };
 const formFields = (param) => (Array.isArray(props.node.params?.[param.name]) ? props.node.params[param.name] : []);
+// a form condition's words, as IF's (steps.OPERATOR_LABELS; plan 76)
+const OPERATOR_WORDS = { equals: "equals", not_equals: "does not equal", contains: "contains",
+  not_contains: "does not contain", starts_with: "starts with", ends_with: "ends with", is_empty: "is empty",
+  is_not_empty: "is not empty" };
 // the field a form field's condition names (plan 44)
 const controllerOf = (param, field) => formFields(param).find((one) => one.name === field.show_if?.field) || null;
 const changeFields = (param, fields) => commit(param, fields);
@@ -221,6 +234,20 @@ function failureProblems() {
   const why = savedProblem(choice.value, saved.value);
   return [...new Set([...(missingStep.value ? [t("The chosen step On error is not in the workflow.")] : []),
     ...(why ? [why] : []), ...problemsOf("on_failure")])];
+}
+
+// A field's problems with a place in its code (plan 81: CodeField lists those itself), and the others.
+function placedProblems(name) {
+  return props.problems.filter((problem) => problem.field === name && problem.line);
+}
+function unplacedProblems(name) {
+  const placed = new Set(placedProblems(name).map((problem) => problem.message));
+  return problemsOf(name).filter((message) => !placed.has(message));
+}
+// The last run's error of this step on a line of its code (plan 81).
+function runErrorOf() {
+  const error = props.run?.steps?.find((step) => step.node_id === props.node.id && step.error)?.error;
+  return error?.line ? { line: error.line, message: error.message } : null;
 }
 
 function problemsOf(name) {
@@ -449,7 +476,8 @@ onBeforeUnmount(() => {
           <!-- not run yet: what the steps before it gave in the last run (plan 26) -->
           <InputBefore v-else-if="mode === 'edit' && type.group !== 'trigger' && workflow" :run="run" :node="node.id"
                        :edges="edges" :inputs="type.inputs?.length ? type.inputs : ['main']" :input-labels="type.input_labels || {}"
-                       :files="files" :insertable="!locked" :may-run="mayListen" :names="stepNames" @insert="insertExpression"
+                       :files="files" :insertable="!locked" :may-run="mayListen" :names="stepNames" :pins="pins"
+                       @insert="insertExpression"
                        @run-before="emit('run-before')" @items="(items) => (inputItems = items)" />
           <p v-else class="settings-note">{{ notRun }}</p>
         </section>
@@ -542,10 +570,18 @@ onBeforeUnmount(() => {
                       <option v-for="one in conditionChoices(formFields(param), index)" :key="one.name"
                               :value="one.name">{{ one.label || one.name }}</option>
                     </select>
-                    <select v-if="controllerOf(param, field)?.kind === 'choice' || controllerOf(param, field)?.kind === 'checkbox'"
+                    <!-- by a condition (plan 76); a checkbox's Ticked or Not ticked says it already -->
+                    <select v-if="controllerOf(param, field)?.kind !== 'checkbox'" :aria-label="t('Condition')"
+                            :value="field.show_if.operator || 'equals'" :disabled="locked" data-form-condition-operator
+                            @change="changeFields(param, setCondition(formFields(param), index,
+                              { field: field.show_if.field, operator: $event.target.value, is: field.show_if.is }))">
+                      <option v-for="one in FORM_CONDITIONS" :key="one" :value="one">{{ t(OPERATOR_WORDS[one]) }}</option>
+                    </select>
+                    <template v-if="NO_VALUE_CONDITIONS.includes(field.show_if.operator)" />
+                    <select v-else-if="controllerOf(param, field)?.kind === 'choice' || controllerOf(param, field)?.kind === 'checkbox'"
                             :aria-label="t('Has the value')" :value="field.show_if.is" :disabled="locked"
                             @change="changeFields(param, setCondition(formFields(param), index,
-                              { field: field.show_if.field, is: $event.target.value }))">
+                              { field: field.show_if.field, operator: field.show_if.operator, is: $event.target.value }))">
                       <template v-if="controllerOf(param, field).kind === 'checkbox'">
                         <option value="on">{{ t("Ticked") }}</option>
                         <option value="">{{ t("Not ticked") }}</option>
@@ -559,7 +595,7 @@ onBeforeUnmount(() => {
                     <input v-else :aria-label="t('Has the value')" :placeholder="t('Has the value')"
                            :value="field.show_if.is" :readonly="locked"
                            @change="changeFields(param, setCondition(formFields(param), index,
-                             { field: field.show_if.field, is: $event.target.value }))">
+                             { field: field.show_if.field, operator: field.show_if.operator, is: $event.target.value }))">
                   </template>
                 </span>
                 <textarea v-if="field.kind === 'choice'" :aria-label="t('Options, one a line')" rows="3"
@@ -638,11 +674,13 @@ onBeforeUnmount(() => {
               <CronField v-else-if="param.kind === 'text' && param.cron" :id="`param-${param.name}`"
                          :value="toField(param, node.params[param.name])" :locked="locked"
                          @update="commit(param, $event)" />
-              <textarea v-else-if="param.kind === 'text' && param.lines && param.code" :id="`param-${param.name}`"
-                        :rows="param.lines" class="code" spellcheck="false"
-                        :value="toField(param, node.params[param.name])" :readonly="locked" :required="param.required"
-                        :aria-invalid="problemsOf(param.name).length ? 'true' : null"
-                        @change="commit(param, $event.target.value)"></textarea>
+              <!-- the Code step's JavaScript: line numbers, what is wrong underlined and listed (plan 81) -->
+              <CodeField v-else-if="param.kind === 'text' && param.lines && param.code" :id="`param-${param.name}`"
+                         :rows="param.lines" :value="String(toField(param, node.params[param.name]) ?? '')"
+                         :locked="locked" :required="param.required" :mode="String(node.params.mode || 'all')"
+                         :problems="placedProblems(param.name)" :run-error="runErrorOf()"
+                         :aria-invalid="problemsOf(param.name).length ? 'true' : null"
+                         @change="commit(param, $event)" />
               <!-- {{ }} marked in colour (plan 43); code (JavaScript) is its own language: never marked -->
               <ExprField v-else-if="param.kind === 'text' && param.lines" :id="`param-${param.name}`" :rows="param.lines"
                          :value="toField(param, node.params[param.name])" :readonly="locked" :required="param.required"
@@ -699,7 +737,8 @@ onBeforeUnmount(() => {
               <span v-else-if="previews[param.name].error" class="settings-problem">{{ previews[param.name].error }}</span>
               <template v-else>{{ previews[param.name].note }}</template>
             </p>
-            <p v-for="message in problemsOf(param.name)" :key="message" class="settings-problem" role="alert">{{ message }}</p>
+            <p v-for="message in (param.code ? unplacedProblems(param.name) : problemsOf(param.name))" :key="message"
+               class="settings-problem" role="alert">{{ message }}</p>
           </div>
           <!-- A step's credentials (plan 21): what the person may use there; the values never come here. -->
           <div v-for="slot in type.credentials || []" v-show="shown(slot, type.params, node.params)"
@@ -821,9 +860,9 @@ onBeforeUnmount(() => {
           </div>
         </section>
         <section class="settings-pane settings-data" aria-labelledby="settings-output-title">
-          <h3 id="settings-output-title">{{ t("Output") }}<span v-if="ran || mode === 'run'" class="settings-state"
+          <h3 id="settings-output-title">{{ t("Output") }}<span v-if="ran || mode === 'run' || pinned" class="settings-state"
               :class="`state-${ended.kind}`" data-step-state><span aria-hidden="true">{{ MARKS[ended.kind] }}</span> {{ ended.text }}</span></h3>
-          <p v-if="pinned" class="settings-note" data-pinned>{{ t("Pinned: runs from the editor take this output and do not run the step.") }}
+          <p v-if="pinned" class="settings-note" data-pinned>{{ t("Pinned: runs from the editor take this output and do not run the step, until you unpin it or save.") }}
             <button type="button" class="btn small" data-unpin @click="emit('unpin')">{{ t("Unpin") }}</button></p>
           <p v-else-if="!locked" class="settings-note">
             <button v-if="ran" type="button" class="btn small" data-pin @click="emit('pin')">{{ t("Pin this output") }}</button>
@@ -840,7 +879,12 @@ onBeforeUnmount(() => {
                     @click="emit('pin-typed', typedText, (problem) => { typedProblem = problem; if (!problem) typing = false; })">{{ t("Pin") }}</button>
               <button type="button" class="btn small ghost" @click="typing = false">{{ t("Cancel") }}</button></p>
           </div>
-          <StepData v-if="ran" :key="`out-${run.id}-${run.status}-${run.steps.length}`" :run="run.id" :node="node.id"
+          <div v-if="pinned" class="step-data" data-pinned-output>
+            <ItemsView v-for="(items, name) in pinnedOutputs" :key="name"
+                       :title="Object.keys(pinnedOutputs).length > 1 ? ((type.output_labels || {})[name] || name) : ''"
+                       :items="items" :count="items.length" :shown="items.length" :files="files" />
+          </div>
+          <StepData v-else-if="ran" :key="`out-${run.id}-${run.status}-${run.steps.length}`" :run="run.id" :node="node.id"
                     :steps="run.steps" :files="files" compact part="output" />
           <p v-else class="settings-note">{{ notRun }}</p>
         </section>

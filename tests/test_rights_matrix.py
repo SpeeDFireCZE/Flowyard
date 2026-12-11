@@ -1206,6 +1206,8 @@ def test_the_matrix_asks_every_route_of_projects_workflows_members_and_the_direc
                  # (tests/test_unfinished_steps.py, tests/test_workflow_export_pages.py)
                  "POST /api/v1/workflows/{workflow_id}/check", "GET /api/v1/workflows/{workflow_id}/export",
                  "POST /api/v1/workflows/import", "GET /workflows/{workflow_id}/export", "POST /workflows/import",
+                 # the chosen steps as a file (plan 78): tests/test_steps_file.py (a reader of the workflow only)
+                 "POST /api/v1/workflows/{workflow_id}/steps-file",
                  # a person's own draft of a workflow (the owner, 7. 12.): tests/test_workflow_drafts.py
                  "GET /api/v1/workflows/{workflow_id}/draft", "PUT /api/v1/workflows/{workflow_id}/draft",
                  "DELETE /api/v1/workflows/{workflow_id}/draft"}

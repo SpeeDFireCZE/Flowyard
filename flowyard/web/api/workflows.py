@@ -21,6 +21,7 @@ from ...i18n_keys import N_
 from ...models import ProjectVariable, User, Workflow, WorkflowVersion, utcnow
 from ...models.workflows import MAX_VERSION_NOTE, MAX_VERSION_TITLE
 from ...principals import Viewer
+from ...nodes import code as code_step
 from ...runs import failure_actions, form_logins, jira_hooks, mailboxes, preview, webhook_tests, webhook_tokens
 from ...projects import FieldProblem, Invalid
 from ..base import client_ip, get_db, require_principal, require_user
@@ -178,9 +179,12 @@ class DraftBody(Body):
 
 
 def _problem_json(problem: definitions.Problem) -> dict[str, Any]:
-    return {"node_id": problem.node_id, "field": problem.field,
-            "message": i18n.translate_with(problem.message, None, **problem.values) if problem.values
-            else i18n.translate(problem.message)}
+    found = {"node_id": problem.node_id, "field": problem.field,
+             "message": i18n.translate_with(problem.message, None, **problem.values) if problem.values
+             else i18n.translate(problem.message)}
+    if "line" in problem.values:  # where in the code (plan 81: the editor puts the caret there)
+        found.update(line=problem.values["line"], column=problem.values.get("column", 0))
+    return found
 
 
 def _version_json(db: Session, version: WorkflowVersion) -> dict[str, Any]:
@@ -413,6 +417,24 @@ def schedule_next_runs(body: NextRunsBody, user: User = Depends(require_user), d
         return JSONResponse({"error": i18n.translate_with(error.message, None, **error.values)}, status_code=422)
     return {"zone": str(zone), "says": cron_words.describe(cron.parse(body.cron)),
             "runs": [run.astimezone(zone).isoformat() for run in runs]}
+
+
+class CodeCheckBody(Body):
+    code: str = Field(max_length=code_step.MAX_CODE)
+    mode: str = "all"
+
+
+@router.post("/code/check")
+def check_code(body: CodeCheckBody, _user: User = Depends(require_user)) -> dict[str, Any]:
+    """The Code step's syntax as it is written (plan 81): compiled only, by the same QuickJS as runs; nothing is
+    written."""
+    found = code_step.syntax(body.code, body.mode) if body.code.strip() else None
+    if found is None:
+        return {"problem": None}
+    line, column, detail = found
+    return {"problem": {"line": line, "column": column,
+                        "message": i18n.translate_with(code_step.SYNTAX, None, line=line, column=column,
+                                                       detail=detail)}}
 
 
 @router.post("/workflows/{workflow_id}/check")

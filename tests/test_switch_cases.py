@@ -147,3 +147,32 @@ def test_a_connection_from_other_turned_off_is_refused():  # Review Focus 5
     switch["params"]["other"] = False
     assert [one.message for one in definitions.check(flow, full=True)[0] if one.node_id == "x"] == \
         [definitions.UNKNOWN_OUTPUT]
+
+
+# Plan 76 (the owner, 11. 12. 2026): a condition for each case; the first case whose condition holds takes the item.
+def _conditioned(*cases, other=True):
+    made = node("x", "switch", "Switch", {"value": "{{ json.kind }}", "other": other,
+                                          "cases": [{"id": str(number), "operator": operator, "value": value}
+                                                    for number, (operator, value) in enumerate(cases, 1)]})
+    made["type_version"] = 3
+    return made
+
+
+def _routed(switch, kinds):
+    flow = definition([node("m", "manualTrigger", "Start"), switch], [edge("m", "x")])
+    records = []
+    outcome = walk.run(flow, start_node_id="m", first_items=[{"json": {"kind": kind}} for kind in kinds],
+                       context=context(), on_step=records.append)
+    recorded = next(record for record in records if record.node_id == "x")
+    assert outcome.status == "success"
+    return {name: [one["json"]["kind"] for one in items] for name, items in recorded.outputs.items() if items}
+
+
+def test_each_case_by_its_condition_the_first_that_holds():
+    switch = _conditioned(("not_contains", "car"), ("starts_with", "car"), ("is_empty", ""), ("equals", ""))
+    assert _routed(switch, ["bike", "carpet", "", "car"]) == {"1": ["bike", ""], "2": ["carpet", "car"]}
+    assert _routed(_conditioned(("is_empty", ""), ("equals", "")), ["", "x"]) == {"1": [""], "other": ["x"]}
+
+
+def test_a_switch_of_version_2_runs_its_cases_as_equals():
+    assert _routed(_switch(_cases("1", "2")), ["k2", "k1", "k9"]) == {"1": ["k1"], "2": ["k2"], "other": ["k9"]}

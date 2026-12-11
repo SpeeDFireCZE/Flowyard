@@ -383,15 +383,21 @@ class _PinnedBackend(httpcore.NetworkBackend):
 
 _ssl_context = None
 _ssl_lock = threading.Lock()
+_unverified_context = None
 
 
-def _shared_ssl_context():
-    """One verified client SSL context for all node runs (building one costs ~5 ms)."""
-    global _ssl_context
+def _shared_ssl_context(verify: bool = True):
+    """One verified client SSL context for all node runs (building one costs ~5 ms); `verify` False: one that checks
+    no certificate, for an HTTP Request told so (plan 80: a server of one's own with a self-signed certificate)."""
+    global _ssl_context, _unverified_context
     with _ssl_lock:
-        if _ssl_context is None:
-            _ssl_context = httpx.create_ssl_context()
-        return _ssl_context
+        if verify:
+            if _ssl_context is None:
+                _ssl_context = httpx.create_ssl_context()
+            return _ssl_context
+        if _unverified_context is None:
+            _unverified_context = httpx.create_ssl_context(verify=False)
+        return _unverified_context
 
 
 class PinnedTransport(httpx.HTTPTransport):
@@ -399,8 +405,9 @@ class PinnedTransport(httpx.HTTPTransport):
 
     No proxies from the environment (a proxy would resolve the host itself)."""
 
-    def __init__(self, scope: GuardScope, inner_backend: httpcore.NetworkBackend | None = None) -> None:
-        context = _shared_ssl_context()
+    def __init__(self, scope: GuardScope, inner_backend: httpcore.NetworkBackend | None = None, *,
+                 verify: bool = True) -> None:
+        context = _shared_ssl_context(verify)
         super().__init__(verify=context)
         self._pool.close()
         # httpx 0.28 has no public hook for the network backend; replace the pool it built

@@ -4321,6 +4321,8 @@ def _a_form_in_pages_with_a_check(db):
 
     fields = [field("choice", "who", "I am", True, ["person", "company"]),
               field("text", "company", "Company", True, show_if={"field": "who", "is": "company"}),
+              field("text", "vat", "VAT number"),  # plan 76: a field shown by a condition
+              field("text", "country", "Country", show_if={"field": "vat", "operator": "starts_with", "is": "CZ"}),
               field("page", "delivery", "Delivery"), field("text", "city", "City", True)]
     nodes = [{"id": "f", "name": "Form", "type": "formTrigger", "type_version": 1, "position": [0, 0],
               "params": {"path": "night-form", "title": "Night order", "fields": fields, "captcha": "check"},
@@ -4365,10 +4367,48 @@ def the_night_of_5_december(b):
     shoot(b, "step-console")
     check(shown and "seen 1 test-eu" in b.js("document.querySelector('.settings-window [data-step-console]')"
                                              ".textContent"), "the run's step window shows its console (plan 39)")
+    # the Code step checked as it is written (plan 81): the syntax from the server, names and n8n's here, a jump
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 3")
+    open_step(b, ".editor-canvas [data-step=c]")
+    loaded(b, "!!document.querySelector('.settings-window [data-code-field] textarea')")
+    typed = ("(() => {{ const f = document.querySelector('.settings-window [data-code-field] textarea');"
+             " f.value = {}; f.dispatchEvent(new Event('input', {{bubbles: true}})); }})()")
+    b.js(typed.format(json.dumps("const a = 1;\nreturn items.map(x => (x;")))
+    syntax = until(b, "!!document.querySelector('[data-code-mark=syntax]')"
+                      " && !!document.querySelector('[data-code-mirror] .code-squiggle')", timeout=10)
+    said = b.js("document.querySelector('[data-code-mark=syntax]')?.textContent || ''")
+    b.js(typed.format(json.dumps("const done = $(domain).isExecuted;\nreturn items.map((x) => ({ ...x, done: totl }));")))
+    names = until(b, "!document.querySelector('[data-code-mark=syntax]')"
+                     " && document.querySelectorAll('[data-code-mark=unknown]').length === 2"
+                     " && document.querySelectorAll('[data-code-mark=n8n]').length === 1", timeout=10)
+    shoot(b, "code-checked")
+    b.js("document.querySelectorAll('[data-code-mark=unknown]')[1].click()")
+    caret = b.js("(() => { const f = document.querySelector('.settings-window [data-code-field] textarea');"
+                 " return [document.activeElement === f, f.value.slice(f.selectionStart, f.selectionEnd),"
+                 " f.getAttribute('aria-invalid'),"
+                 " document.getElementById(f.getAttribute('aria-describedby'))?.matches('[data-code-marks]')]; })()")
+    check(syntax and "2" in said and names and caret == [True, "totl", "true", True],
+          "the Code step marks its syntax, names nothing declares and n8n's as it is written; a finding puts the "
+          "caret there (plan 81)", json.dumps([syntax, said, names, caret]))
+    b.js(typed.format(json.dumps('console.log("seen", items.length, vars.night_region);\nreturn items;')))
+    b.key("Escape", "Escape", 27)
     b.goto(base + "/settings?section=tasks")
     loaded(b, "!!document.querySelector('[data-task=update_check]')")
     check(b.js("!!document.querySelector('[data-task=backup] input[name=files]')"),
           "Settings → Tasks: Check for updates is a task, and Backups can take the runs' files (plans 41, 43)")
+    # Where the backups go (plan 77): only the chosen place's fields
+    shown = ("['.place-s3', '.place-azure', '.place-webdav', '.place-remote']"
+             ".map((one) => !!document.querySelector('.backup-place-form ' + one).offsetParent)")
+    kind = ("(() => {{ const s = document.querySelector('#field-place-kind'); s.value = '{}';"
+            " s.dispatchEvent(new Event('change', {{bubbles: true}})); }})()")
+    places = [b.js(shown)]
+    for chosen in ("s3", "webdav"):
+        b.js(kind.format(chosen))
+        places.append(b.js(shown))
+    b.js(kind.format("folder"))
+    check(places == [[False, False, False, False], [True, False, False, True], [False, False, True, True]],
+          "Settings → Tasks: where the backups go shows only the chosen place's fields (plan 77)", json.dumps(places))
     shoot(b, "tasks-night")
     b.goto(base + "/settings?section=log")
     loaded(b, "!!document.querySelector('[data-log-shipping]')")
@@ -4385,12 +4425,21 @@ def the_night_of_5_december(b):
          " who.dispatchEvent(new Event('change', {bubbles: true}))")
     shown = b.js("!document.querySelector('[data-show-field=who]').hidden")
     fill(b, "#field-form-company", "ACME")
+    # shown by a condition (plan 76): Country while the VAT number starts with CZ
+    country = "document.querySelector('[data-show-field=vat]').hidden"
+    vat = ("(() => {{ const e = document.querySelector('#field-form-vat'); e.value = '{}';"
+           " e.dispatchEvent(new Event('input', {{bubbles: true}})); }})()")
+    b.js(vat.format("SK123"))
+    by_condition = [b.js(country)]
+    b.js(vat.format("CZ123"))
+    by_condition.append(b.js(country))
     _both_themes_and_a_phone(b, "form-pages")
     press(b, "[data-form-page='0'] [data-form-next]")
     second = until(b, "!document.querySelector('[data-form-page=\"1\"]').hidden", timeout=5)
-    check(start == {"second": True, "company": True, "send": True} and shown and second,
-          "a form shows one page at a time and a field only when an earlier field has its value (plan 44)",
-          json.dumps(start))
+    check(start == {"second": True, "company": True, "send": True} and shown and second
+          and by_condition == [True, False],
+          "a form shows one page at a time and a field only when an earlier field has its value, or by a condition "
+          "on it (plans 44, 76)", json.dumps([start, by_condition]))
     fill(b, "#field-form-city", "Brno")
     checked = until(b, "!!document.querySelector('input[name=pow_nonce]').value", timeout=60)
     press(b, ".form-actions button[type=submit]")
@@ -4861,13 +4910,34 @@ def debugging_step_by_step(b):
     press(b, ".settings-window [data-pin-last]")
     pinned_last = until(b, "!!document.querySelector('.settings-window [data-pinned]')", timeout=10)
     said = b.js(status)
+    # the pin shown as an output is (the owner, 11. 12.), not "did not run"
+    shown_pin = b.js("[!!document.querySelector('.settings-window [data-pinned-output] .items-view'),"
+                     " document.querySelector('.settings-window [aria-labelledby=settings-output-title]').innerText.includes('neběžel')]")
     if pinned_last:
         press(b, ".settings-window [data-unpin]")
         loaded(b, "!document.querySelector('.settings-window [data-pinned]')")
     _escape_window(b)
-    check(pinned_last and "Připnut výstup běhu" in said,
-          "a step not in the editor's last run pins its output of the newest run that gave it (plan 75)",
-          json.dumps([pinned_last, said], ensure_ascii=False))
+    check(pinned_last and "Připnut výstup běhu" in said and shown_pin == [True, False],
+          "a step not in the editor's last run pins its output of the newest run that gave it, shown as an output "
+          "(plan 75; the owner, 11. 12.)", json.dumps([pinned_last, said, shown_pin], ensure_ascii=False))
+    # A pin overrides what the step gave in the last run, the only output until unpinned; a save drops every pin
+    # (the owner, 11. 12.: pins are for trying out)
+    open_step(b, ".editor-canvas [data-step=a]")
+    until(b, "!!document.querySelector('.settings-window [data-pin-type]')", timeout=10)
+    press(b, ".settings-window [data-pin-type]")
+    _typed(b, ".settings-window [data-pin-typed] textarea", '{"pinned": "yes"}')
+    press(b, ".settings-window [data-pin-typed-save]")
+    until(b, "!!document.querySelector('.settings-window [data-pinned-output]')", timeout=10)
+    output = b.js("document.querySelector('.settings-window [aria-labelledby=settings-output-title]').innerText")
+    _escape_window(b)
+    save_to(b, "uat")
+    until(b, "(document.querySelector('.editor-status') || {}).textContent.includes('UAT')", timeout=15)
+    after_save = [b.js("!!document.querySelector('.editor-canvas .step-mark-pinned')"),
+                  b.js(f"(async () => Object.keys((await (await fetch('/api/v1/workflows/{flow}/pins')).json())"
+                       ".pins).length)()")]
+    check("pinned" in output and '"x"' not in output and "x\n1" not in output and after_save == [False, 0],
+          "a pin overrides what the step gave, the only output until unpinned, and a save drops every pin "
+          "(the owner, 11. 12.)", json.dumps([output[:200], after_save], ensure_ascii=False))
     errors.fresh(b)
 
 
@@ -5439,6 +5509,11 @@ def switch_with_its_cases(b):
     numbered = until(b, f"{names}.join() === '1,2,3,4,Jinak'", timeout=5)
     b.js(choose_labels.format("value"))
     loaded(b, f"{names}.includes('c')")
+    # a condition for each case (plan 76): case 1 does not contain x, its output named so
+    b.js("(() => { const s = document.querySelector(\"[data-rows=cases] [data-row='1'] select[data-cell=operator]\");"
+         " s.value = 'not_contains'; s.dispatchEvent(new Event('change', {bubbles: true})); })()")
+    _typed(b, "[data-rows=cases] [data-row='1'] input[data-cell=value]", "x", "change")
+    conditioned = until(b, f"{names}.includes('neobsahuje x')", timeout=5)
     # Other turned off (plan 74): its output gone from the step; on again, back
     other = "document.querySelector('[data-param=other] input[type=checkbox]')"
     b.js(f"{other}.click()")
@@ -5456,9 +5531,11 @@ def switch_with_its_cases(b):
     focus_after_remove = b.js("document.activeElement?.closest('[data-row]')?.dataset.row")
     _both_themes_and_a_phone(b, "switch-rows")
     after = [b.js(ids), b.js(edges)]
-    for _ in range(5):  # ten cases and Other: the step as tall as its outputs (the owner, 9. 12.)
+    for count in range(7, 12):  # ten cases and Other: the step as tall as its outputs (the owner, 9. 12.)
         press(b, "[data-rows=cases] [data-rows-add]")
-    until(b, f"{outs} === 11", timeout=5)
+        if not until(b, f"{outs} === {count}", timeout=4):  # a press lost on a busy machine (the walk of 1.2.0)
+            press(b, "[data-rows=cases] [data-rows-add]")
+            loaded(b, f"{outs} === {count}")
     _escape_window(b)
     time.sleep(0.4)  # the step measured anew
     tall = b.js("""(() => {
@@ -5491,13 +5568,13 @@ def switch_with_its_cases(b):
           and sort_before == ["total", "name"] and parameter == ["{{ 41 }}"]
           and focus_after_remove == "3" and focus_after_move
           and tall[0] == 11 and tall[1] >= 19 and not tall[2] and tall[3]
-          and named == ["1", "2", "c", "4", "Jinak"] and numbered and without_other,
+          and named == ["1", "2", "c", "4", "Jinak"] and numbered and without_other and conditioned,
           "a Switch of 1.1.0 keeps its cases; cases added draw their outputs, the second removed leaves the third its "
           "output and connection, ten cases make the step as tall as its outputs, their labels apart, a case's text "
           "names its output unless the step says numbers, Other turns off; Sort's fields "
           "are rows that move; PostgreSQL's parameters rows (plans 53, 66; the owner, 9. 12.)",
           json.dumps([before, grown, added, after, sort_before, parameter, focus_after_remove, focus_after_move, tall,
-                      named, numbered, without_other]))
+                      named, numbered, without_other, conditioned]))
     errors.fresh(b)
 
 
@@ -5594,6 +5671,42 @@ def a_workflow_exported_and_imported(b):
     check("shop.internal.example" not in content and marked and b.js("location.pathname") != f"/workflows/{flow}/editor",
           "a workflow exported (only the structure, no address) and imported opens in the editor with what it misses "
           "marked (plan 58)", json.dumps([len(content), marked, b.js("location.pathname")]))
+    # the same file's steps put into the open workflow (plan 78): beside the others, chosen, Export takes them
+    b.js("(() => { const data = new DataTransfer(); data.items.add(new File([" + json.dumps(content) + "], "
+         "'steps.json', {type: 'application/json'})); const input = document.querySelector('[data-import-steps-file]');"
+         " input.files = data.files; input.dispatchEvent(new Event('change', {bubbles: true})); })()")
+    put_in = until(b, f"{STEPS} === 4", timeout=10)
+    said = b.js("document.querySelector('.editor-status').textContent.trim()")
+    # under the workflow's steps, never over them (the owner, 11. 12.): the chosen ones (put in) below the others
+    under = until(b, "(() => { const steps = [...document.querySelectorAll('.editor-canvas .vue-flow__node')]"
+                     ".filter((one) => !one.querySelector('.note-card'));"
+                     " const put = steps.filter((one) => one.classList.contains('selected'));"
+                     " const old = steps.filter((one) => !one.classList.contains('selected'));"
+                     " return put.length === 2 && old.length === 2 && Math.min(...put.map((one) =>"
+                     " one.getBoundingClientRect().top)) > Math.max(...old.map((one) =>"
+                     " one.getBoundingClientRect().bottom)); })()", timeout=5)
+    press(b, "[data-export-menu]")
+    offered = until(b, "!!document.querySelector('[data-export=chosen-settings]')", timeout=5)
+    press(b, "[data-export-menu]")
+    check(put_in and ": 2." in said and offered and under,
+          "a file's steps are put into the open workflow under its steps, and Export offers the chosen steps "
+          "(plans 78, 80)", json.dumps([put_in, said, offered, under]))
+    # steps exported from n8n (plan 79): converted, the one without a step here with a note saying what it was
+    foreign = json.dumps({"nodes": [
+        {"parameters": {"command": "echo hello"}, "type": "n8n-nodes-base.ssh", "typeVersion": 1, "position": [0, 0],
+         "id": "a", "name": "Say hello"},
+        {"parameters": {"region": "eu"}, "type": "n8n-nodes-base.somethingElse", "typeVersion": 1,
+         "position": [200, 0], "id": "b", "name": "Something else"}],
+        "connections": {"Say hello": {"main": [[{"node": "Something else", "type": "main", "index": 0}]]}}})
+    b.js("(() => { const data = new DataTransfer(); data.items.add(new File([" + json.dumps(foreign) + "], "
+         "'from-n8n.json', {type: 'application/json'})); const input = document.querySelector('[data-import-steps-file]');"
+         " input.files = data.files; input.dispatchEvent(new Event('change', {bubbles: true})); })()")
+    converted = until(b, "[...document.querySelectorAll('.editor-canvas .vue-flow__node')]"
+                         ".some((step) => step.textContent.includes('Say hello'))", timeout=10)
+    noted = until(b, "[...document.querySelectorAll('.editor-canvas .note, .editor-canvas [data-note]')]"
+                     ".some((note) => note.textContent.includes('somethingElse'))", timeout=5)
+    check(converted and noted, "steps exported from n8n are put in, the one without a step here noted (plan 79)",
+          json.dumps([converted, noted, b.js(STEPS)]))
 
 
 GREETER = {"format": 1, "id": "walk.greeter", "version": "1.0.0", "name": "Greeter", "icon": "custom",

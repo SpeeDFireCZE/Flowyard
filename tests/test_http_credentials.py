@@ -147,7 +147,9 @@ def test_the_check_knows_each_step_s_credentials():
         assert [(problem.node_id, problem.message) for problem in errors] == [("h", "This value does not fit here.")], bad
     described = {step["type"]: step for step in nodes.describe()}
     assert described["httpRequest"]["credentials"] == [{"name": "auth", "label": "Authentication",
-                                                        "types": ["header", "bearer", "basic", "query", "oauth2"]}]
+                                                        "types": ["header", "bearer", "basic", "query", "oauth2"]},
+                                                       {"name": "secret", "label": "Secret for {{ secret }}",
+                                                        "types": ["secret"]}]  # plan 80
     assert described["crypto"]["credentials"][0]["types"] == ["secret"]
 
 

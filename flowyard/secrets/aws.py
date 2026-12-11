@@ -25,13 +25,14 @@ def _hmac(key: bytes, text: str) -> bytes:
 
 
 def sign(method: str, host: str, path: str, query: str, headers: dict[str, str], body: bytes, *, region: str,
-         service: str, access_key: str, secret_key: str, amz_date: str) -> str:
+         service: str, access_key: str, secret_key: str, amz_date: str, payload_hash: str | None = None) -> str:
     """The Authorization header of Signature Version 4 for a request whose `headers` (names in lower case) are all
-    signed; `amz_date` is YYYYMMDDTHHMMSSZ."""
+    signed; `amz_date` is YYYYMMDDTHHMMSSZ; `payload_hash`: the body's hash as sent (S3's UNSIGNED-PAYLOAD for a body
+    streamed: plan 77), else the hash of `body`."""
     names = sorted(headers)
     canonical = "\n".join([method, path or "/", query,
                            "".join(f"{name}:{' '.join(headers[name].split())}\n" for name in names),
-                           ";".join(names), hashlib.sha256(body).hexdigest()])
+                           ";".join(names), payload_hash or hashlib.sha256(body).hexdigest()])
     day = amz_date[:8]
     scope = f"{day}/{region}/{service}/aws4_request"
     to_sign = "\n".join(["AWS4-HMAC-SHA256", amz_date, scope, hashlib.sha256(canonical.encode()).hexdigest()])

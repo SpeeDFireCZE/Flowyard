@@ -86,3 +86,15 @@ def test_the_docker_hub_compose_file_takes_the_image_and_is_the_same_service_oth
     assert service(hub) == service(built)
     readme = (ROOT / "README.md").read_text()
     assert "SpeeDFireCZE/Flowyard/main/docker-compose.hub.yml" in readme and "linux/arm64" in readme
+
+
+def test_the_image_holds_a_pg_dump_for_postgresql_17_and_18():
+    """The owner, 11. 12. 2026: a backup of a PostgreSQL 18 server said "pg_dump of PostgreSQL 18 or newer is not
+    installed": Debian's client is 17, and pg_dump must be at least the server's major version (backup_engines.pg_tool
+    takes the oldest that is). PostgreSQL's own apt repository gives the newer ones, its key checked by its sha256
+    (its fingerprint B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8, checked when it was written down)."""
+    text = (ROOT / "Dockerfile").read_text()
+    assert re.search(r'^ARG PG_CLIENTS="17 18"$', text, re.MULTILINE)
+    assert "https://apt.postgresql.org/pub/repos/apt" in text and "-pgdg main" in text
+    assert "0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76" in text and "sha256sum -c" in text
+    assert "signed-by=" in text and "postgresql-client-%s" in text

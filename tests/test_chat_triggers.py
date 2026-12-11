@@ -396,3 +396,27 @@ def test_updates_that_carry_no_message_run_nothing(database, telegram, made):
     with database.session() as db:
         assert db.scalar(select(ChatPlace.cursor)) == "8"
 
+
+
+# Plan 76 (the owner, 11. 12. 2026): Only when: a message that does not fit starts no run.
+def test_only_the_telegram_messages_that_fit(database, telegram, made):
+    user, workflow_id, _second, bot = made
+    deploy(database, user, workflow_id, flow(bot, only_when=[
+        {"field": "text", "operator": "not_contains", "value": "spam"},
+        {"field": "from", "operator": "contains", "value": "@ada"}, {"field": "chat", "operator": "equals",
+                                                                       "value": "Shop"}]))
+    look(database, START)
+    _Telegram.updates = [update(5, "buy now spam"), update(6, "order 7"), update(7, "order 8", user="bob")]
+    look(database, START + timedelta(seconds=2))
+    assert [item["text"] for _workflow, _environment, item in runs(database)] == ["order 7"]
+
+
+def test_only_the_discord_messages_that_fit(database, discord, made, discord_bot):
+    user, workflow_id, _second, _bot = made
+    deploy(database, user, workflow_id, discord_flow(discord_bot, only_when=[
+        {"field": "author", "operator": "equals", "value": "Ada"}, {"field": "text", "operator": "is_not_empty",
+                                                                    "value": ""}]))
+    look(database, START)
+    _Discord.messages = [message(5, "hi"), message(6, "")]
+    look(database, START + timedelta(seconds=10))
+    assert [item["text"] for _workflow, _environment, item in runs(database)] == ["hi"]

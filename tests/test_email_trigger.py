@@ -19,7 +19,8 @@ def test_the_step_is_a_trigger_with_a_mailbox():
     assert step.is_trigger() and step.group == "trigger" and step.inputs == ()
     assert step.credential_slots == [{"name": "mailbox", "label": "Mailbox", "types": ["imap"]}]
     assert {param["name"]: param.get("default") for param in step.params} == {
-        "folder": "INBOX", "every": 5, "after": "read", "move_to": "", "attachments": True, "uat_too": False}
+        "folder": "INBOX", "every": 5, "after": "read", "move_to": "", "attachments": True, "uat_too": False,
+        "only_when": [], "only_combine": "all"}  # plan 76: Only when
     sample = step.sample_items(trigger()["nodes"][0])
     assert sample == [{"json": {"from": {"name": "", "address": ""}, "to": [], "cc": [], "reply_to": [], "subject": "",
                                 "date": "", "message_id": "", "text": "", "html": "", "attachments": []}}]

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, test } from "vitest";
 import { FORM_PREFIXES, addresses } from "./webhook.js";
-import { addField, conditionChoices, moveField, nameOf, removeField, setCondition, setField } from "./formFields.js";
+import { FORM_CONDITIONS, addField, conditionChoices, moveField, nameOf, removeField, setCondition, setField } from "./formFields.js";
 
 describe("a form's fields (plan 29)", () => {
   test("a name is made from the label: ASCII, lower case, _ and unique", () => {
@@ -76,5 +76,24 @@ describe("pages and conditions (plan 44)", () => {
     const shown = setCondition(fields, 3, { field: "who", is: "company" });
     expect(setField(shown, 0, "name", "kind")[3].show_if).toEqual({ field: "kind", is: "company" });
     expect("show_if" in setField(shown, 0, "kind", "file")[3]).toBe(false);
+  });
+});
+
+// Plan 76: a field shown by a condition; equals keeps the shape of before, one with no value keeps no value.
+describe("a field's condition", () => {
+  const fields = [{ kind: "text", name: "vat", label: "VAT" }, { kind: "text", name: "country", label: "Country" }];
+
+  test("a condition other than equals is kept with its operator; equals is kept as before", () => {
+    expect(setCondition(fields, 1, { field: "vat", operator: "starts_with", is: "CZ" })[1].show_if)
+      .toEqual({ field: "vat", operator: "starts_with", is: "CZ" });
+    expect(setCondition(fields, 1, { field: "vat", operator: "equals", is: "x" })[1].show_if)
+      .toEqual({ field: "vat", is: "x" });
+    expect(setCondition(fields, 1, { field: "vat", operator: "is_not_empty", is: "left over" })[1].show_if)
+      .toEqual({ field: "vat", operator: "is_not_empty", is: "" });
+  });
+
+  test("the conditions a form offers, in order", () => {
+    expect(FORM_CONDITIONS).toEqual(["equals", "not_equals", "contains", "not_contains", "starts_with", "ends_with",
+      "is_empty", "is_not_empty"]);
   });
 });

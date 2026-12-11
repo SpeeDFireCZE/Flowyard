@@ -18,6 +18,10 @@ HTTPX_ELSEWHERE = {
     "auth/oidc.py": "the OpenID Connect provider an admin configured (https or loopback only)",
     "auth/oidc_check.py": "the test of a connection to that provider, through oidc.py's client and routes (plan 68)",
     "updates.py": "GitHub's list of releases, a fixed address",
+    "backup_places/__init__.py": "the requests of the places of backups below, in one place (ask, download)",
+    "backup_places/webdav.py": "the place of backups an admin configured (Settings → Tasks and backups; plan 77)",
+    "backup_places/s3.py": "the place of backups an admin configured (Settings → Tasks and backups; plan 77)",
+    "backup_places/azure.py": "the place of backups an admin configured (Settings → Tasks and backups; plan 77)",
 }
 HTTPX_IMPORT = re.compile(r"^\s*(import\s+httpx|from\s+httpx\b)", re.MULTILINE)
 WEB_IMPORT = re.compile(r"^\s*(from\s+(flowyard\.web|\.\.web|\.\.\.web)\b|from\s+\.\.\s+import\s+.*\bweb\b|"

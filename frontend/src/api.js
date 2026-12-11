@@ -70,6 +70,11 @@ export const api = {
   check: (workflow, definition) => send("POST", `/api/v1/workflows/${workflow}/check`, { definition }),
   // a Schedule's cron in words and its next five runs (plan 63): {zone, says, runs} or {error} (said in words);
   // another answer is {error: ""}
+  // the Code step's syntax as it is written (plan 81): {line, column, message} or null; null too when it cannot tell
+  async codeCheck(code, mode) {
+    const { status, body } = await send("POST", "/api/v1/code/check", { code, mode });
+    return status === 200 ? body.problem : null;
+  },
   async nextRuns(cron) {
     const { status, body } = await send("POST", "/api/v1/schedule/next-runs", { cron });
     return status === 200 || status === 422 ? body : { error: "" };

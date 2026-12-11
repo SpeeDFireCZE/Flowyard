@@ -45,11 +45,24 @@ function sql(params) {
   return { ...params, parameters: Array.isArray(given) ? given.map((one) => ({ value: asText(one) })) : [] };
 }
 
-const CONVERT = { sort, summarize, switch: switchCases, postgres: sql, mysql: sql };
+// Version 2 to 3 of Switch (plan 76): each case a condition, equals as version 2 compared.
+function switchConditions(params) {
+  if (!Array.isArray(params.cases)) return params;
+  return { ...params, cases: params.cases.map((row) => (row && typeof row === "object"
+    ? { id: row.id, operator: row.operator ?? "equals", value: row.value } : row)) };
+}
 
-// The node in version 2 when it is a step of version 1 that version 2 gives rows; else the same node.
+// Each type's conversions from version 1 on, as the server's step_versions.STEPS: the first gives version 2, the next 3.
+const STEPS = { sort: [sort], summarize: [summarize], switch: [switchCases, switchConditions], postgres: [sql],
+  mysql: [sql] };
+
+// The node in its type's latest version when it is of one before; else the same node.
 export function upgradeNode(node) {
-  if (!node || typeof node.type !== "string" || !CONVERT[node.type] || (node.type_version ?? 1) !== 1) return node;
+  // its own conversions only: "constructor" or "toString" names none (the code-simplifier of 1.2.0)
+  const steps = node && typeof node.type === "string" && Object.hasOwn(STEPS, node.type) ? STEPS[node.type] : null;
+  const version = node?.type_version ?? 1;
+  if (!steps || !Number.isInteger(version) || version < 1 || version > steps.length) return node;
   const params = node.params && typeof node.params === "object" ? node.params : {};
-  return { ...node, type_version: 2, params: CONVERT[node.type](params) };
+  return { ...node, type_version: steps.length + 1,
+    params: steps.slice(version - 1).reduce((made, convert) => convert(made), params) };
 }

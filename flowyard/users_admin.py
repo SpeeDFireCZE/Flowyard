@@ -526,8 +526,11 @@ def delete(db: Session, actor: Actor, user_id: int, *, ip: str | None = None) ->
     from .runs import failure_actions  # it reads the workflows
 
     failure_actions.forget(db, user_id=target.id)  # no action is chosen by a new account with its id (SQLite)
+    personal = db.scalar(select(Project.id).where(Project.kind == "personal", Project.owner_user_id == target.id))
     # A statement, not db.delete(): the database removes what refers to the account (ON DELETE).
     if not db.execute(delete_rows(User).where(User.id == target.id)).rowcount:
         raise NotFound()
+    if personal is not None:  # empty, it goes to the trash; with workflows, it stays for them to be moved
+        projects.trash_if_left_empty(db, personal, user_id_of(actor), ip=ip)
     _record(db, "user.deleted", actor, target_id=user_id, ip=ip, details=details)
     return DeleteReport(True, ended, left)

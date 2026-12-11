@@ -46,6 +46,7 @@ from ..engine import StepFailed
 from ..nodes.base import uat_too
 from ..models import MailState, User, Workflow, WorkflowVersion, utcnow
 from ..nodes.services import failure, imapconnect, mailitem
+from ..nodes import only_when
 from .start import QueueFull, WorkflowGone, queue_run, switched_on
 
 log = logging.getLogger("flowyard.runs")
@@ -242,9 +243,8 @@ def _moved_on(database: Any, look: dict[str, Any], validity: int, previous: int 
 
 
 def _run(database: Any, files: Any, look: dict[str, Any], validity: int, previous: int, uid: int,
-         raw: bytes) -> int:
+         fields: dict[str, Any], attachments: Any) -> int:
     """The run of one mail and last_uid moved on, in one transaction; _Taken when another server ran it."""
-    fields, attachments = mailitem.read(raw)
     with database.session() as db:
         if not _move(db, look, validity, previous, uid):
             raise _Taken()
@@ -345,8 +345,14 @@ def _read(database: Any, files: Any, client: imaplib.IMAP4, look: dict[str, Any]
             last = uid
             continue
         taken += len(raw)
+        fields, attachments = mailitem.read(raw)
+        if not only_when.fits(look["params"], only_when.mail_values(fields)):  # plan 76: left as it is, not again
+            if not _moved_on(database, look, validity, last, uid):
+                break
+            last = uid
+            continue
         try:
-            look["queued"].append(_run(database, files, look, validity, last, uid, raw))
+            look["queued"].append(_run(database, files, look, validity, last, uid, fields, attachments))
         except _Taken:
             break
         except QueueFull:

@@ -19,6 +19,7 @@ from ..engine import StepFailed, patterns
 from ..files import FileRef, FileTooLarge, RunFilesFull
 from ..i18n_keys import N_
 from ..net import client as http
+from . import http_secret
 from .base import NodeType, StepContext
 
 BAD_FIELD_NAME = N_("A field needs a name; “{name}” is none.")
@@ -37,14 +38,21 @@ FILE_GONE = N_("The file “{name}” of the item is gone.")
 FILE_TOO_LARGE = N_("The file is larger than {mb} MB.")
 RUN_FILES_FULL = N_("The files of this run would take more room together than they may.")
 REQUEST_MESSAGES = {"bad_url": BAD_URL, "blocked": BLOCKED, "timeout": TIMED_OUT, "failed": REQUEST_FAILED,
-                    "too_big": TOO_BIG, "redirects": TOO_MANY_REDIRECTS, "not_json": NOT_JSON}
+                    "too_big": TOO_BIG, "redirects": TOO_MANY_REDIRECTS, "not_json": NOT_JSON,
+                    "not_listed": http_secret.REDIRECTED}  # a redirect past the secret's hosts (plan 80)
 
 HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"]
-OPERATORS = ["equals", "not_equals", "contains", "greater", "less", "is_empty", "matches", "not_matches"]
+# the conditions of IF, Filter, Switch, the triggers' Only when and the forms (plan 76: does not contain, starts with,
+# ends with and is not empty), in the order the step's window offers them
+OPERATORS = ["equals", "not_equals", "contains", "not_contains", "starts_with", "ends_with", "greater", "less",
+             "is_empty", "is_not_empty", "matches", "not_matches"]
 OPERATOR_LABELS = {"equals": N_("equals"), "not_equals": N_("does not equal"), "contains": N_("contains"),
+                   "not_contains": N_("does not contain"), "starts_with": N_("starts with"),
+                   "ends_with": N_("ends with"), "is_not_empty": N_("is not empty"),
                    "matches": N_("matches the regular expression"),
                    "not_matches": N_("does not match the regular expression"),
                    "greater": N_("is greater than"), "less": N_("is less than"), "is_empty": N_("is empty")}
+UNARY = ("is_empty", "is_not_empty")  # conditions that need no value (plan 76)
 
 
 class ManualTrigger(NodeType):
@@ -221,7 +229,10 @@ class HttpRequest(NodeType):
     description = N_("Calls an address on the web and passes on its answer.")
     group = "action"
     credential_slots = [{"name": "auth", "label": N_("Authentication"),
-                         "types": ["header", "bearer", "basic", "query", "oauth2"], "optional": True}]
+                         "types": ["header", "bearer", "basic", "query", "oauth2"], "optional": True},
+                        # plan 80: a password the call sends (a PFX's), where {{ secret }} stands, only to its hosts
+                        {"name": "secret", "label": N_("Secret for {{ secret }}"), "types": ["secret"],
+                         "optional": True}]
     params = [
         {"name": "method", "label": N_("Method"), "kind": "choice", "choices": HTTP_METHODS, "default": "GET"},
         {"name": "url", "label": N_("URL"), "kind": "text", "default": "", "required": True},
@@ -238,16 +249,22 @@ class HttpRequest(NodeType):
         {"name": "send_file", "from_input": "file",
          "label": N_("Send a file of the item"), "kind": "text", "default": "",
          "hint": N_("The name of the item's file, e.g. file; empty sends none.")},
-        {"name": "send_as", "label": N_("Send the file as"), "kind": "choice", "choices": ["body", "form"],
-         "choice_labels": {"body": N_("The body"), "form": N_("A part of a form")}, "default": "body"},
+        {"name": "send_as", "label": N_("Send as"), "kind": "choice", "choices": ["body", "form"],
+         "choice_labels": {"body": N_("JSON body, or the file as the body"),
+                           "form": N_("A form: the JSON body's fields, and the file as a part")}, "default": "body",
+         "hint": N_("A form without a file goes urlencoded, with one as multipart.")},  # plan 80
+        {"name": "ignore_certificate", "label": N_("Do not check the server's certificate"), "kind": "switch",
+         "default": False, "hint": N_("Only for a server of your own with a self-signed certificate: anybody on the "
+                                      "way could read and change the call.")},  # plan 80
     ]
 
     @classmethod
     def run_item(cls, ctx: StepContext, index: int, item: dict[str, Any]) -> Any:
         method = str(ctx.param("method", index) or "GET").strip().upper()
-        params = _pairs(ctx.param("query", index))
-        headers = _pairs(ctx.param("headers", index))
-        body = ctx.param("body", index) if method not in ("GET", "HEAD") else None
+        mark = {"secret": http_secret.mark()}  # {{ secret }} of this call only (security review of 1.2.0)
+        params = _pairs(ctx.param("query", index, mark))
+        headers = _pairs(ctx.param("headers", index, mark))
+        body = ctx.param("body", index, mark) if method not in ("GET", "HEAD") else None
         timeout = _timeout(ctx.param("timeout_seconds", index), ctx.run.deadline)
         sending: dict[str, Any] = {"json_body": None if body in (None, "") else body}
         name = str(ctx.param("send_file", index) or "").strip()
@@ -265,19 +282,26 @@ class HttpRequest(NodeType):
                     raise StepFailed(FILE_GONE, name=name) from None
                 if ctx.param("send_as", index) == "form":
                     fields = body if isinstance(body, dict) else {}
-                    sending = {"data": {str(key): str(value) for key, value in fields.items()},
+                    sending = {"data": {str(key): _text(value) for key, value in fields.items()},
                                "files": {name: (ref.name, opened, ref.mime)}}
                 else:
                     sending = {"content": opened}
                     if not any(key.lower() == "content-type" for key, _value in headers):
                         headers.append(("Content-Type", ref.mime))
+            elif ctx.param("send_as", index) == "form":  # a form without a file: urlencoded (plan 80)
+                fields = sending["json_body"] if isinstance(sending["json_body"], dict) else {}
+                sending = {"data": {str(key): _text(value) for key, value in fields.items()}}
             fail_status = ctx.param("fail_on_status", index) not in (False, "false", "0", 0)
-            url = ctx.param("url", index)
-            secret_headers, keep, hidden = _authenticate(ctx, url, headers, params)
+            url, headers[:], params[:], sending, hidden, only = http_secret.placed(
+                ctx, ctx.param("url", index, mark), headers, params, sending, mark["secret"])
+            secret_headers, keep, more_hidden = _authenticate(ctx, url, headers, params)
+            hidden = hidden + more_hidden
             answer = http.send(method, url, params=params, headers=headers, timeout=timeout,
                                allowed=ctx.run.allowed_hosts, form=ctx.param("response", index) or "auto",
-                               to_file=ctx.run.save_file, fail_status=fail_status, secret_headers=secret_headers,
-                               keep_secrets=keep, **sending)
+                               to_file=lambda raw, name, mime: ctx.run.save_file(raw, mask(name, hidden), mime),
+                               fail_status=fail_status, secret_headers=secret_headers,
+                               keep_secrets=keep, verify=ctx.param("ignore_certificate", index) is not True,
+                               only_hosts=only, **sending)
         except http.RequestFailed as failed:
             raise StepFailed(REQUEST_MESSAGES[failed.kind], **mask(failed.values, hidden)) from None
         except FileTooLarge as large:
@@ -352,6 +376,13 @@ def values_equal(left: Any, right: Any) -> bool:
     return left_number is not None and right_number is not None and left_number == right_number
 
 
+def _as_text(value: Any) -> str:
+    """A value as a condition reads it as text: true and false as words, None as nothing, the rest as written."""
+    if value is None:
+        return ""
+    return ("true" if value else "false") if isinstance(value, bool) else str(value)
+
+
 def is_empty(value: Any) -> bool:
     return value is None or (isinstance(value, (str, list, dict)) and len(value) == 0)
 
@@ -364,6 +395,15 @@ def compare(operator: str, left: Any, right: Any) -> bool:
         return not values_equal(left, right)
     if operator == "is_empty":
         return is_empty(left)
+    if operator == "is_not_empty":
+        return not is_empty(left)
+    if operator in ("starts_with", "ends_with"):  # as text (plan 76); nothing starts or ends with anything
+        if left is None:
+            return False
+        text, part = _as_text(left), _as_text(right)
+        return text.startswith(part) if operator == "starts_with" else text.endswith(part)
+    if operator == "not_contains":
+        return not compare("contains", left, right)
     if operator in ("matches", "not_matches"):  # the right side is the pattern (engine/patterns.py; plan 18)
         try:
             found = patterns.test(left, right)

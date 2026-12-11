@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
-from ... import __version__, audit, workflow_files, workflow_versions, workflows
+from ... import __version__, audit, definitions, workflow_files, workflow_versions, workflows
 from ...models import User
 from ...projects import FieldProblem, Invalid
 from ..base import client_ip, get_db, require_user
@@ -27,7 +27,11 @@ def export_answer(db: Session, user: User, workflow_id: int, structure_only: boo
     audit.record(db, "workflow.exported", actor=user, target_type="workflow", target_id=workflow.id,
                  details={"structure_only": structure_only}, ip=ip)
     db.commit()
-    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", workflow.name).strip("-.") or "workflow"
+    return _file_answer(data, workflow.name)
+
+
+def _file_answer(data: dict[str, Any], name: str) -> Response:
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-.") or "workflow"
     return Response(json.dumps(data, ensure_ascii=False, indent=2), media_type="application/json",
                     headers={"Content-Disposition": f'attachment; filename="{stem[:80]}.flowyard-workflow.json"'})
 
@@ -54,6 +58,41 @@ def imported(db: Session, user: User, project_id: int | None, file: Any, ip: str
 def export_workflow(request: Request, workflow_id: int, structure_only: bool = True,
                     user: User = Depends(require_user), db: Session = Depends(get_db)) -> Response:
     return export_answer(db, user, workflow_id, structure_only, client_ip(request))
+
+
+class StepsFileBody(Body):
+    definition: Any
+    structure_only: bool = True
+
+
+@router.post("/workflows/{workflow_id}/steps-file")
+def steps_file(request: Request, workflow_id: int, body: StepsFileBody, user: User = Depends(require_user),
+               db: Session = Depends(get_db)) -> Response:
+    """The steps chosen in the editor as a file (plan 78), made as an export is: never a credential, with the settings
+    no address; it reads back as a workflow's file."""
+    _version, workflow = workflow_versions.latest(db, user, workflow_id)
+    errors, _unfinished = definitions.check(body.definition, full=False)
+    if any(problem.message == definitions.NOT_A_DEFINITION for problem in errors):
+        raise Invalid([FieldProblem("definition", definitions.NOT_A_DEFINITION)])
+    data = workflow_files.to_file(workflow.name, body.definition, structure_only=body.structure_only,
+                                  version=__version__)
+    audit.record(db, "workflow.steps_exported", actor=user, target_type="workflow", target_id=workflow.id,
+                 details={"structure_only": body.structure_only, "steps": len(data["definition"]["nodes"])},
+                 ip=client_ip(request))
+    db.commit()
+    return _file_answer(data, f"{workflow.name}-steps")
+
+
+class ReadBody(Body):
+    file: Any
+
+
+@router.post("/steps-file/read")
+def read_steps_file(body: ReadBody, _user: User = Depends(require_user)) -> dict[str, Any]:
+    """A file's steps for the editor to paste into the open workflow (plan 78): checked as an import is, without
+    credentials; Invalid says why it is none."""
+    name, definition = workflow_files.read_file(body.file)
+    return {"name": name, "definition": definition}
 
 
 class ImportBody(Body):

@@ -14,7 +14,8 @@ export function byStep(problems) {
   const workflow = [];
   for (const problem of problems) {
     if (problem.node_id) {
-      (steps[problem.node_id] ||= []).push({ field: problem.field, message: problem.message });
+      (steps[problem.node_id] ||= []).push({ field: problem.field, message: problem.message,
+        ...(problem.line ? { line: problem.line, column: problem.column || 0 } : {}) });  // Code's place (plan 81)
     } else {
       workflow.push(problem.message);
     }
