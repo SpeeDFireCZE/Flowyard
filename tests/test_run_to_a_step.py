@@ -291,7 +291,8 @@ def test_a_loop_without_a_way_back_is_never_taken_either(world):
     first = start(client, people["mia"], ids["Invoices"], open_loop, stop_at="d")
     run_now(client, first)
     with client.app.state.database.session() as db:  # asked now: the next debug run replaces it (plan 26)
-        assert sorted(taken(db, db.get(Workflow, ids["Invoices"]), open_loop, "m", "d", first)) == ["a", "m"]
+        assert sorted(taken(db, db.get(Workflow, ids["Invoices"]), open_loop, "m", "d", first,
+                            actor_id=people["mia"].id)) == ["a", "m"]  # her own run (audit of 12. 12.)
     status, steps = run_now(client, start(client, people["mia"], ids["Invoices"], open_loop, stop_at="d", reuse_run=first))
     assert status == "success" and (steps["l"][0], steps["b"][0], steps["d"][0]) == (False, False, False)
     assert steps["b"][1]["main"] == [{"json": {"x": "1", "y": "2"}}]

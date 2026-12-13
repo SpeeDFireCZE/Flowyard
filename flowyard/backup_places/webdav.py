@@ -10,11 +10,10 @@ from xml.etree import ElementTree
 
 import httpx
 
-from . import Remote, ask, chunks, download, refused
+from . import MOST_LISTING, Remote, ask, chunks, download, readable, refused
 
 LABEL = "WebDAV"
 DAV = "{DAV:}"
-MOST_LISTING = 10 * 1024 * 1024  # a folder's listing read at most
 ASK = ('<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:getcontentlength/><d:getlastmodified/>'
        "</d:prop></d:propfind>")
 
@@ -36,6 +35,7 @@ class WebDav:
         self._ask("PUT", self._url(name), content=chunks(path),
                   headers={"Content-Length": str(path.stat().st_size), "Content-Type": "application/octet-stream"})
 
+    @readable(LABEL)
     def files(self) -> list[Remote]:
         answer = self._ask("PROPFIND", self.base, content=ASK.encode(),
                            headers={"Depth": "1", "Content-Type": "application/xml"})

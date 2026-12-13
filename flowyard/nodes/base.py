@@ -22,11 +22,10 @@ A text written over lines has "lines" (its field's rows, 4 to 12) and, when it i
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Mapping
 from typing import Any, ClassVar
 
 from ..engine import StepFailed
-from ..engine.expressions import ExpressionError, default_engine
+from ..engine.expressions import ExpressionError, SafeMapping, default_engine
 from ..i18n_keys import N_
 from ..param_rows import ROW_ID
 
@@ -229,19 +228,22 @@ def take_log(run: Any, node_id: str) -> list[str] | None:
     return found["lines"] + ([f"… {found['left']} more lines left out"] if found["left"] else []) or None
 
 
-class ProjectVars(Mapping):
+class ProjectVars(SafeMapping):
     """`vars` in expressions (plan 39): the project's variables as the run's environment has them, read once per run
-    at the first use (RunContext.shared["vars"]; Write variable keeps it current); empty without a project."""
+    at the first use (RunContext.shared["vars"]; Write variable keeps it current); empty without a project. The run
+    is kept where no expression reaches it (security audit of 12. 12.: as `run` it gave {{ vars.run.credential(7) }})."""
+
+    __slots__ = ("_run",)
 
     def __init__(self, run: Any) -> None:
-        self.run = run
+        self._run = run
 
     def _all(self) -> dict[str, Any]:
-        shared = getattr(self.run, "shared", None)
+        shared = getattr(self._run, "shared", None)
         if shared is None:
             return {}
         if "vars" not in shared:
-            read = getattr(self.run, "variables", None)
+            read = getattr(self._run, "variables", None)
             shared["vars"] = dict(read("read", [])) if read is not None else {}
         return shared["vars"]
 

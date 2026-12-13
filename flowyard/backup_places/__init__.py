@@ -5,12 +5,14 @@ the data folder (or a full path) as before, or one place of files: S3 and compat
 streaming them (a backup is never read whole into memory); PlaceFailed says why in words, never a secret."""
 from __future__ import annotations
 
+import functools
 import secrets as random
 import tempfile
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
+from xml.etree import ElementTree
 
 import httpx
 
@@ -55,6 +57,31 @@ def chunks(path: Path):
 def refused(place: str, status: int, text: str) -> PlaceFailed:
     """An answer of a place's server that is no success, said by its status and the start of its words."""
     return PlaceFailed(REFUSED, place=place, status=status, detail=" ".join(text.split())[:200])
+
+
+MOST_LISTING = 10 * 1024 * 1024  # a page of a place's listing read at most
+MOST_PAGES = 200  # pages of a listing asked at most: a server that always says there is more is refused
+
+
+def listed(place: str, content: bytes) -> ElementTree.Element:
+    """A page of a place's listing, within MOST_LISTING (code review of the audit of 12. 12.)."""
+    if len(content) > MOST_LISTING:
+        raise refused(place, 200, "the listing is too long")
+    return ElementTree.fromstring(content)
+
+
+def readable(place: str) -> Any:
+    """For a place's files(): a listing its server gave that cannot be read is the place's failure, as any answer
+    that is no success (security audit of 12. 12.: a server answering nonsense broke Settings → Tasks for all)."""
+    def wrap(files: Any) -> Any:
+        @functools.wraps(files)
+        def listed(self: Any) -> list[Remote]:
+            try:
+                return files(self)
+            except (ElementTree.ParseError, ValueError, TypeError, OverflowError) as error:
+                raise refused(place, 200, f"the listing cannot be read ({type(error).__name__})") from None
+        return listed
+    return wrap
 
 
 def unreachable(place: str, error: Exception) -> PlaceFailed:

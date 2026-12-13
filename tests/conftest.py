@@ -177,6 +177,7 @@ DATABASE_MODULES = frozenset({
     "test_run_records", "test_scheduler", "test_trash", "test_vanished_rows", "test_saving", "test_custom_step_drafts",
     "test_webhooks", "test_login_throttle", "test_sql_steps", "test_api_log", "test_look_choices",
     "test_workflow_drafts",  # look_choices, drafts: audit targets as text, the savepoint (7. 12.)
+    "test_authors",  # plan 82: the kept roles, the foreign keys of a deleted account, needing and running_of
     "test_jira_hooks"})  # rows of webhooks kept until Jira removed them, JSON problems (plan 70)
 
 
@@ -344,7 +345,9 @@ def sign_in_cookie(client, user_id: int) -> None:
     with client.app.state.database.session() as session:
         token = web_sessions.create_session(session, session.get(User, user_id), max_age=timedelta(hours=1),
                                             ip=None, user_agent=None)
-    client.cookies.set("flowyard_session", token)
+    # over https the cookie is the host's only (web/base.py cookie_name)
+    secure = str(client.base_url).startswith("https")
+    client.cookies.set("__Host-flowyard_session" if secure else "flowyard_session", token)
 
 
 def form_token(client, path: str) -> str:

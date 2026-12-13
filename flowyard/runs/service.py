@@ -187,7 +187,8 @@ def start_by_hand(db: Session, actor: User, workflow_id: int, *, definition: dic
     check_stop_at(definition, start["id"], stop_at)
     reused: dict[str, Any] = {}
     if stop_at is not None and reuse_run is not None:
-        reused = taken(db, workflow, definition, start["id"], stop_at, reuse_run, stop_before)
+        reused = taken(db, workflow, definition, start["id"], stop_at, reuse_run, stop_before, number=number,
+                       actor_id=actor.id)
     if pinned:  # the editor's pins (plan 30): their data, and no run of what leads only to them
         pins = _pins(definition, pinned)
         # a run to a package's step: its calls run, pinned or not (code review of 1.2.1: a pinned call never called it)

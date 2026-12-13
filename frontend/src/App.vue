@@ -31,6 +31,7 @@ import { byStep, interpret } from "./saving.js";
 import SettingsWindow from "./settings/SettingsWindow.vue";
 import StepStore from "./store/StepStore.vue";
 import { leavesMenu, nextItem } from "./menu.js";
+import { afterSave } from "./run/authorGone.js";
 import { startChoices, startFor } from "./run/reach.js";
 import { listenedWith } from "./run/listening.js";
 import { addresses } from "./settings/webhook.js";
@@ -61,7 +62,7 @@ const props = defineProps({
 const DRAG_TYPE = "application/x-flowyard-step";
 const state = ref("loading");
 const types = ref([]);
-const loaded = ref({ uat: null, production: null, uatOn: false, productionOn: false });
+const loaded = ref({ uat: null, production: null, uatOn: false, productionOn: false, authorGone: [] });
 const tick = ref(0);
 const storeOpen = ref(false);
 const selection = ref({ nodes: [], edges: [] });
@@ -306,7 +307,9 @@ async function save(target, named = {}) {
       baseVersion = result.version;
       // saved, the environment stands on (the server turned it on; the owner, 7. 12.)
       loaded.value = { ...loaded.value, [target === "uat" ? "uat" : "production"]: result.version,
-        [target === "uat" ? "uatOn" : "productionOn"]: true };
+        [target === "uat" ? "uatOn" : "productionOn"]: true,
+        // saved by somebody who is there: this environment asks for no new author any more (plan 82)
+        authorGone: afterSave(loaded.value.authorGone, target) };
       found.value = { steps: {}, workflow: [] };
       warned.value = byStep(result.warnings);
       pins.value = {};  // the server dropped them: pins are for trying out (the owner, 11. 12. 2026)
@@ -832,7 +835,7 @@ async function refreshVersions() {
   try {
     const read = await api.definition(props.workflow);
     loaded.value = { ...loaded.value, uat: read.uat_version, production: read.production_version, uatOn: read.uat_on,
-      productionOn: read.production_on };
+      productionOn: read.production_on, authorGone: read.author_gone || [] };
   } catch {
     // the bar keeps what it had
   }
@@ -1231,7 +1234,7 @@ onMounted(async () => {
     }
     graph = graphs.createGraph(content);
     loaded.value = { uat: read.uat_version, production: read.production_version, uatOn: read.uat_on,
-      productionOn: read.production_on, version: read.version };
+      productionOn: read.production_on, version: read.version, authorGone: read.author_gone || [] };
     baseVersion = read.version;
     newestVersion = read.version;
     savedContent = read.definition;
@@ -1278,6 +1281,10 @@ onBeforeUnmount(() => {
                   :class="[`env-${pill.kind}`, { 'env-off': !pill.on }]"><span v-if="pill.kind !== 'none'" class="env-dot"
                   aria-hidden="true"></span>{{ pill.text }}<template v-if="!pill.on"> · {{ t("off#an environment") }}</template></span>
           </span>
+          <!-- plan 82: the author of a version that runs is turned off or deleted; it runs on, and asks for a new one -->
+          <span v-if="loaded.authorGone?.length" class="badge badge-warn" data-author-gone
+                :title="t('The account that saved a version that runs is turned off or deleted. It goes on running as it was set up; whoever saves the workflow again becomes its author.')"><span
+                class="badge-dot" aria-hidden="true"></span>{{ t("Save it again") }}</span>
         </p>
       </div>
       <nav class="editor-tabs" :aria-label="t('Editor or runs')">

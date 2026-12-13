@@ -21,7 +21,7 @@ from ..models import Approval, RunFile, utcnow
 from ..runs import approvals, form_sends
 from . import webhooks
 from .approval_pages import NOT_FROM_PAGE, THANKS, _guard, _said, answered_by
-from .base import CSRF_COOKIE, client_ip, render_anonymous_form
+from .base import CSRF_COOKIE, client_ip, cookie_name, render_anonymous_form
 from .form_pages import TOO_BIG, _has_content, pages_of
 from .forms import Problem
 
@@ -81,7 +81,7 @@ def _fill(request: Request, token: str, data: dict[str, Any], files: list[tuple[
         return guarded
     approval, _name, user, _zone = guarded
     if not isinstance(data.get("csrf_token"), str) or not request.app.state.csrf.verify_before_sign_in(
-            data["csrf_token"], request.cookies.get(CSRF_COOKIE) or ""):
+            data["csrf_token"], request.cookies.get(cookie_name(request, CSRF_COOKIE)) or ""):
         return _said(request, NOT_FROM_PAGE, 403)
     fields = (approval.form or {}).get("fields") or []
     wanted = {field["name"] for field in fields if field.get("kind") == "file"}

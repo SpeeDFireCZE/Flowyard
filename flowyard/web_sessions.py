@@ -18,7 +18,7 @@ import hashlib
 import secrets
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from .config import DEFAULT_EXTERNAL_SESSION_HOURS
@@ -90,6 +90,15 @@ def revoke_token(db: Session, token: str) -> None:
     """End the session a cookie token belongs to, without looking it up first (sign-out when the
     lookup failed)."""
     db.execute(delete(UserSession).where(UserSession.token_hash == _hash(token)))
+
+
+def count_others(db: Session, user_id: int, session_id: str | None, *, now: datetime | None = None) -> int:
+    """The user's sessions still good besides `session_id` (My account: sign out everywhere else)."""
+    query = select(func.count()).select_from(UserSession).where(UserSession.user_id == user_id,
+                                                                UserSession.expires_at > (now or utcnow()))
+    if session_id is not None:
+        query = query.where(UserSession.id != session_id)
+    return db.scalar(query) or 0
 
 
 def revoke_user_sessions(db: Session, user_id: int, *, keep_session_id: str | None = None) -> int:

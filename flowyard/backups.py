@@ -54,6 +54,7 @@ MADE = N_("Made {name}.")
 BAD_FOLDER = N_("Enter a full path of a folder, or leave it empty for the data folder.")
 FOLDER_IN_FLOWYARD = N_("Choose a folder outside Flowyard's own files.")
 FOLDER_NOT_WRITABLE = N_("Flowyard cannot write into this folder: {problem}")
+FOLDER_SHARED = N_("Everybody on the server can put files into this folder. Choose one of Flowyard's own.")
 NOT_A_BACKUP = N_("This is not a backup of Flowyard.")
 OTHER_KEY = N_("The backup was made with another encryption key (key id {theirs}, this instance has {ours}): its "
                "secrets could not be read. Start Flowyard with that key to restore it.")
@@ -160,6 +161,10 @@ def _folder_problem(folder: str) -> tuple[str, dict[str, Any]] | None:
         return FOLDER_NOT_WRITABLE, {"problem": error.strerror or str(error)}
     if not os.access(path, os.W_OK | os.X_OK):
         return FOLDER_NOT_WRITABLE, {"problem": "permission denied"}
+    # a folder everybody may write into (/tmp, a shared one): a file put there under a backup's name counts in the
+    # upkeep and for the backup before a migration (security audit of 12. 12.; with or without the sticky bit)
+    if path.stat().st_mode & 0o002:
+        return FOLDER_SHARED, {}
     return None
 
 

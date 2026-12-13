@@ -71,6 +71,8 @@ LOCAL_SIGN_IN_KEY = "auth.local_enabled"
 # The LDAP directory: one row per field, "ldap.<field>" (a yes or no as "1" or "0", the mappings as
 # JSON); the bind password is a secret of its own.
 LDAP_KEY_PREFIX = "ldap."
+# A kept secret is for the place it was entered for: a setting whose address changes asks for it again
+SECRET_AGAIN = N_("Type it again: the address changed.")
 LDAP_PASSWORD_KEY = "ldap.bind_password"
 LDAP_DEFAULTS: dict[str, Any] = {
     "enabled": False,

@@ -11,12 +11,11 @@ from datetime import UTC, datetime
 from email.utils import format_datetime, parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
-from xml.etree import ElementTree
 
 import httpx
 
 from ..i18n_keys import N_
-from . import PlaceFailed, Remote, ask, chunks, download
+from . import MOST_PAGES, PlaceFailed, Remote, ask, chunks, download, listed, readable, refused
 
 LABEL = "Azure Blob"
 VERSION = "2021-08-06"
@@ -78,12 +77,13 @@ class Azure:
         self._ask("PUT", name, headers={"x-ms-blob-type": "BlockBlob", "Content-Length": str(size),
                                         "Content-Type": "application/octet-stream"}, content=chunks(path))
 
+    @readable(LABEL)
     def files(self) -> list[Remote]:
         found, marker = [], ""
-        while True:
+        for _page in range(MOST_PAGES):
             query = {"restype": "container", "comp": "list", "prefix": self.prefix,
                      **({"marker": marker} if marker else {})}
-            tree = ElementTree.fromstring(self._ask("GET", None, query).content)
+            tree = listed(LABEL, self._ask("GET", None, query).content)
             for blob in tree.iter("Blob"):
                 name = (blob.findtext("Name") or "")[len(self.prefix):]
                 if name and "/" not in name:
@@ -93,6 +93,7 @@ class Azure:
             marker = tree.findtext("NextMarker") or ""
             if not marker:
                 return found
+        raise refused(LABEL, 200, "the listing does not end")
 
     def get(self, name: str, into: Path) -> None:
         path, query = self._target(name, {})

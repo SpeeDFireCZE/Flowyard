@@ -54,7 +54,7 @@ from ..notifications import events as notification_events
 from ..task_jobs import Tools
 from . import api, api_auth, auth_oidc, base, editor, login, my_account, overview, status
 from . import credentials as credential_pages
-from . import custom_steps_pages, oauth2_pages, speculation
+from . import custom_steps_pages, forwarded, oauth2_pages, speculation
 from . import approval_pages, fill_pages, form_pages, groups_page, password_pages, variable_pages
 from . import projects as project_pages
 from . import settings as settings_pages
@@ -75,7 +75,7 @@ from .api import pins as api_pins
 from .api import lookups as api_lookups
 from .api import workflow_files as api_workflow_files
 from .api_log_middleware import ApiLogMiddleware
-from .base import SESSION_COOKIE, STATIC_DIR
+from .base import SESSION_COOKIE, STATIC_DIR, cookie_name
 from .body_limit import BodyLimitMiddleware
 from .csrf import CsrfSigner
 from ..i18n_keys import N_
@@ -209,14 +209,11 @@ class SecurityMiddleware:
             if client:
                 _warn_of_untrusted_proxy(scope, client[0])
             return
-        headers = Headers(scope=scope)
-        proto = headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+        proto, host, hops = forwarded.said(Headers(scope=scope))
         if proto in ("http", "https"):
             scope["scheme"] = proto
-        host = headers.get("x-forwarded-host", "").split(",")[0].strip()
         if host:
             scope["headers"] = [(k, v) for k, v in scope["headers"] if k != b"host"] + [(b"host", host.encode())]
-        hops = [hop.strip() for hop in headers.get("x-forwarded-for", "").split(",") if hop.strip()]
         for hop in reversed(hops):  # the nearest address that is not one of our proxies
             try:
                 ipaddress.ip_address(hop)
@@ -436,8 +433,9 @@ class SessionMiddleware:
                                                       authorization[0] if len(authorization) == 1 else "")
             return {**nobody, "language": language, "bearer": True, "api_key": found.key,
                     "principal": found.principal, "api_key_error": found.error}
+        asking = HTTPConnection(scope)
         viewer, session_id, language = await run_in_threadpool(
-            self._resolve, HTTPConnection(scope).cookies.get(SESSION_COOKIE))
+            self._resolve, asking.cookies.get(cookie_name(asking, SESSION_COOKIE)))
         return {**nobody, "viewer": viewer, "session_id": session_id, "language": language}
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:

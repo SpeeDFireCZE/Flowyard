@@ -128,3 +128,36 @@ def test_a_key_limited_to_a_workflow_reads_only_its_credentials(world):
         assert not access.may_read(db, mia, db.get(Credential, whole))
         mia.key_limit = KeyLimit(projects=frozenset({ids["finance"]}), workflows=frozenset({ids["Invoices"]}))
         assert set(db.scalars(select(Credential.id).where(access.visible_condition(mia)))) == {whole, own}
+
+
+@pytest.mark.database
+def test_a_maker_who_left_keeps_nothing_through_a_group_they_shared_with_themselves(world):
+    """Security audit of 12. 12.: the maker shared the credential with a group they are in, as an owner, and after
+    being taken out of the project still read, used and managed it (and set its hosts). What the maker gave a group
+    counts for the others of the group, not for the maker once they are no editor of the project."""
+    from flowyard import groups
+    from tests._world import add_user
+
+    database, box, people, ids = world
+    set_role(database, ids["finance"], people["otto"], "editor")
+    with database.session() as db:
+        owner = db.get(User, people["owner"].id)
+        group = groups.create(db, owner, name="Everybody", description="", may_have_api_keys=False).id
+        groups.add_member(db, owner, group, people["otto"].id)
+        nina = add_user(db, "Nina", "member").id
+        groups.add_member(db, owner, group, nina)
+    with database.session() as db:
+        made = _credential(db, box, db.get(User, people["otto"].id), ids["finance"])
+        service.share(db, db.get(User, people["otto"].id), made, group_id=group, role="owner")
+    with database.session() as db:
+        row = db.scalar(select(ProjectMember).where(ProjectMember.project_id == ids["finance"],
+                                                    ProjectMember.user_id == people["otto"].id))
+        project_members.remove(db, db.get(User, people["mia"].id), ids["finance"], row.id)
+    with database.session() as db:
+        otto, nina, credential = db.get(User, people["otto"].id), db.get(User, nina), db.get(Credential, made)
+        assert [access.may_read(db, otto, credential), access.may_use(db, otto, credential),
+                access.may_manage(db, otto, credential)] == [False, False, False]
+        assert db.scalar(select(Credential.id).where(Credential.id == made, access.visible_condition(otto))) is None
+        assert access.may_use(db, nina, credential)  # the others of the group keep what they were given
+        assert db.scalar(select(Credential.id).where(Credential.id == made, access.visible_condition(nina))) == made
+        assert len(service.members(db, db.get(User, people["mia"].id), made)) == 1  # the group's grant is listed

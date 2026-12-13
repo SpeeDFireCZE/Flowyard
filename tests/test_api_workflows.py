@@ -46,7 +46,7 @@ def test_a_workflow_as_json(world):
     assert body == {"id": ids["Invoices"], "name": "Invoices", "description": "", "time_saved_minutes": 0,
                     "project": {"id": ids["finance"], "label": "Finance", "color": "#7db2ff"},
                     "tags": ["money", "shared"], "uat_version": 1, "production_version": None,
-                    "created_by": mia, "updated_by": mia}
+                    "created_by": mia, "updated_by": mia, "author_gone": []}  # plan 82: nothing asks to be saved
     assert datetime.fromisoformat(created).utcoffset().total_seconds() == 0
     assert datetime.fromisoformat(updated) >= datetime.fromisoformat(created)
 

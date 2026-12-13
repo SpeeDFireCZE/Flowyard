@@ -7,7 +7,8 @@
 - Members of the project read them; its editors and owners change any; the person who made one changes and deletes
   their own, whatever their role now. Each change goes to the audit log, never with its value.
 - The steps read a variable in the run's environment and write only the run's environment's value; a step that
-  writes a variable that does not exist makes it, its comment naming the workflow.
+  writes a variable that does not exist makes it, its comment naming the workflow. A run reads them when the person
+  it acts for has a role in the project and writes them when an editor there (open_to; the owner, 13. 12.).
 
 The functions write in the caller's session; the caller commits."""
 from __future__ import annotations
@@ -22,7 +23,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import audit, projects, roles
+from . import audit, authors, projects, roles
 from .i18n_keys import N_
 from .models import Project, ProjectVariable, User, Workflow, utcnow
 from .principals import Viewer
@@ -40,6 +41,14 @@ NOT_YES_OR_NO = N_("Type true or false.")
 NOT_JSON = N_("Type valid JSON.")
 TOO_LARGE = N_("A value has at most 64 KB.")
 LONG_COMMENT = N_("A comment has at most 500 characters.")
+# A run and the project's variables (the owner, 13. 12., after the audit of 12. 12.: somebody given one workflow read
+# and wrote them all through a run): as a credential, they are for the person the run acts for
+ACTS_FOR_NOBODY = N_("This run acts for nobody: the account that saved its version is gone, so the project's "
+                     "variables are closed to it. Save the workflow again.")
+NOT_THEIRS = {"read": N_("The person this run acts for has no role in the workflow's project: its variables are not "
+                         "theirs to read."),
+              "write": N_("The person this run acts for is no editor of the workflow's project: its variables are "
+                          "not theirs to change.")}
 MADE_BY_WORKFLOW = "Made by the workflow {name}."  # the comment of one a step made (in English, as the log's)
 TRUE, FALSE = ("true", "yes", "1"), ("false", "no", "0")
 
@@ -229,6 +238,20 @@ def delete(db: Session, actor: User, variable_id: int, *, ip: str | None = None)
                  details={"variable": variable.name}, ip=ip)
     db.delete(variable)
     db.flush()
+
+
+def open_to(db: Session, person: Any, project_id: int, action: str = "read") -> bool:
+    """Whether the project's variables are `person`'s to read (any role in the project, as the dialog Variables) or
+    to write through a step (an editor and up, as making one there). For a run, the person it acts for; for the
+    editor's preview and its list of names, who asks."""
+    if isinstance(person, authors.Standing):  # a deleted author's version: the project, in the role kept (plan 82)
+        role = person.role if person.project_id == project_id else None
+    else:
+        project = db.get(Project, project_id) if person is not None else None
+        # an account turned off (a version's author): its own membership, no admin's reach (the review of plan 82)
+        reach = roles.own_role if getattr(person, "disabled", False) else roles.effective_role
+        role = reach(db, person, project) if project is not None else None
+    return role is not None and (action == "read" or roles.at_least(role, "editor"))
 
 
 def value_of(variable: ProjectVariable, environment: str) -> Any:

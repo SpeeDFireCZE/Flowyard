@@ -57,8 +57,15 @@ def test_the_values_are_kept_the_password_encrypted_and_never_given_back(databas
         assert stored.is_secret and PASSWORD not in stored.value
         details = db.scalars(select(AuditEvent.details).where(AuditEvent.action == "settings.email_saved")).all()
         assert details and PASSWORD not in str(details)
-    kept = save(database, people["admin"], host="mail.example.com", port="", security="tls", user="robot",
+    kept = save(database, people["admin"], host="mail.example.com", port="587", security="starttls", user="robot",
                 password="", sender="flowyard@example.com")  # an empty password keeps the stored one
+    assert (kept.sender, kept.password_set) == ("flowyard@example.com", True)
+    # another security or port is another way to the server: the password is asked again (security audit of 12. 12.)
+    with pytest.raises(Invalid):
+        save(database, people["admin"], host="mail.example.com", port="", security="tls", user="robot", password="",
+             sender="flowyard@example.com")
+    kept = save(database, people["admin"], host="mail.example.com", port="", security="tls", user="robot",
+                password=PASSWORD, sender="flowyard@example.com")
     assert (kept.port, kept.security, kept.password_set) == (None, "tls", True)
     forgotten = save(database, people["admin"], host="mail.example.com", security="tls", user="robot", password="",
                      forget_password="1", sender="flowyard@example.com")

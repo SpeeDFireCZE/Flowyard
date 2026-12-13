@@ -99,6 +99,7 @@ def _page(request: Request, user: User, db: Session, problems: list[Problem] | N
         "user_backdrop": preferences.backdrop_of(db, user) or "default",
         "instance_language": i18n.LANGUAGES[instance_settings.instance_language(db)],
         "min_password_length": accounts.MIN_PASSWORD_LENGTH, **_own_keys(request, db, user),
+        "other_sessions": web_sessions.count_others(db, user.id, request.state.session_id),
         "open_form": open_form, "form": form or {},
     }, status_code)
 
@@ -218,6 +219,22 @@ def account_password(request: Request, _csrf: None = Depends(require_csrf), curr
                  details={"api_access_ended": keys} if keys else None, ip=client_ip(request))
     db.commit()
     return RedirectResponse("/account?saved=password", status_code=303)
+
+
+@router.post("/account/sessions/end-others")
+def end_other_sessions(request: Request, _csrf: None = Depends(require_csrf), user: User = Depends(require_user),
+                       db: Session = Depends(get_db)) -> Response:
+    """Sign out everywhere else (the owner, 13. 12.; the audit of 12. 12.: Sign out ends this browser's session only,
+    and a sign-in left on a phone or somebody else's computer ended only with a new password). For every kind of
+    account; this browser stays signed in."""
+    ended = web_sessions.count_others(db, user.id, request.state.session_id)  # those still good, as the page said
+    web_sessions.revoke_user_sessions(db, user.id, keep_session_id=request.state.session_id)
+    if ended:
+        audit.record(db, "user.sessions_revoked", actor=user, target_type="user", target_id=user.id,
+                     details={"sessions_ended": ended}, ip=client_ip(request))
+    db.commit()
+    return RedirectResponse(f"/account?saved={'other_sessions_ended' if ended else 'nothing_changed'}",
+                            status_code=303)
 
 
 def _rights_of(mode: str, scopes: list[str], projects: list[str], workflows: list[str]

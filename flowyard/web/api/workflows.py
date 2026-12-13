@@ -15,8 +15,8 @@ from pydantic import Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ... import (cron, cron_words, definitions, i18n, instance_settings, nodes, projects, workflow_drafts,
-                 workflow_versions, workflows)
+from ... import (authors, cron, cron_words, definitions, i18n, instance_settings, nodes, projects, workflow_drafts,
+                 workflow_versions, workflows, variables)
 from ...i18n_keys import N_
 from ...models import ProjectVariable, User, Workflow, WorkflowVersion, utcnow
 from ...models.workflows import MAX_VERSION_NOTE, MAX_VERSION_TITLE
@@ -105,7 +105,9 @@ def create_workflow(request: Request, body: NewWorkflow, user: User = Depends(re
 @router.get("/workflows/{workflow_id}")
 def get_workflow(workflow_id: int, viewer: Viewer = Depends(require_principal("workflows:read")),
                  db: Session = Depends(get_db)) -> dict[str, Any]:
-    return workflow_json(workflows.get_visible(db, viewer, workflow_id), viewer)
+    workflow = workflows.get_visible(db, viewer, workflow_id)
+    # the environments whose version's author is gone: the editor says to save it again (plan 82)
+    return {**workflow_json(workflow, viewer), "author_gone": authors.needing_of(db, workflow)}
 
 
 @router.patch("/workflows/{workflow_id}")
@@ -231,8 +233,11 @@ def callable_workflows(workflow_id: int, viewer: Viewer = Depends(require_princi
 @router.get("/workflows/{workflow_id}/variables")
 def project_variables(workflow_id: int, user: User = Depends(require_user), db: Session = Depends(get_db)) -> Any:
     """For the editor's Read variables and Write variable (plan 36): the names and types of the workflow's project's
-    variables (no values: the dialog Variables shows those to its members)."""
+    variables (no values: the dialog Variables shows those to its members); none for somebody given only the
+    workflow (the owner, 13. 12.: they see nothing else of its project)."""
     workflow = workflows.get_visible(db, user, workflow_id)
+    if not variables.open_to(db, user, workflow.project_id):
+        return {"choices": []}
     found = db.execute(select(ProjectVariable.name, ProjectVariable.type).where(
         ProjectVariable.project_id == workflow.project_id).order_by(ProjectVariable.name_key)).all()
     return {"choices": [{"name": name, "type": kind} for name, kind in found]}
@@ -382,7 +387,9 @@ def workflow_definition(workflow_id: int, viewer: Viewer = Depends(require_princ
     return {**_version_json(db, version),
             "uat_version": workflow.uat_version.number if workflow.uat_version else None,
             "production_version": workflow.production_version.number if workflow.production_version else None,
-            "uat_on": workflow.uat_active, "production_on": workflow.production_active}
+            "uat_on": workflow.uat_active, "production_on": workflow.production_active,
+            # the environments whose version's author is gone: the editor says to save it again (plan 82)
+            "author_gone": authors.needing_of(db, workflow)}
 
 
 @router.get("/workflows/{workflow_id}/versions")

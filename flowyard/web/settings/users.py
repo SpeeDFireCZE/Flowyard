@@ -25,7 +25,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from ... import accounts, i18n, mail, password_links, users_admin
+from ... import accounts, authors, i18n, mail, password_links, users_admin
 from ...auth import external
 from ...auth import settings as sign_in_settings
 from ...i18n_keys import N_
@@ -125,7 +125,8 @@ def _with_dialogs(db: Session, actor: User, person: dict[str, Any]) -> dict[str,
     if (allowed.disable or allowed.delete) and not person["disabled"]:
         left_without_owner = [project.name for project in
                               users_admin.projects_left_without_owner(db, actor, person["id"])]
-    return {**person, "left_without_owner": left_without_owner}
+    running = authors.running_of(db, person["id"]) if allowed.disable or allowed.delete else 0  # plan 82
+    return {**person, "left_without_owner": left_without_owner, "running": running}
 
 
 @page.section("users")

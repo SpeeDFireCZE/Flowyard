@@ -128,7 +128,9 @@ def test_another_server_follows_the_setting(database, settings, tmp_path, monkey
         with database.session() as db:
             instance_settings.set(db, "runs.workers", "6")
             db.commit()
-        assert until(lambda: alive(pool) == [0, 1, 2, 3, 4, 5]) and told == [6]
+        # the pool reports its count after it starts the threads: wait for both (GitHub's runner of 1.2.1 checked
+        # between the two)
+        assert until(lambda: alive(pool) == [0, 1, 2, 3, 4, 5] and told == [6])
     finally:
         pool.stop(grace=5)
 

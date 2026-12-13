@@ -22,7 +22,7 @@ from ..auth import settings as sign_in_settings
 from ..notifications import events as notification_events
 from ..i18n_keys import N_
 from ..models import ADMIN_ROLES, User
-from .base import (SESSION_COOKIE, clear_session_cookie, client_ip, get_db, render, render_anonymous_form,
+from .base import (SESSION_COOKIE, clear_session_cookie, client_ip, cookie_name, get_db, render, render_anonymous_form,
                    require_csrf, require_pre_session_csrf, safe_next, set_session_cookie)
 from .forms import Problem
 
@@ -384,7 +384,7 @@ def logout(request: Request, _csrf: None = Depends(require_csrf), db: Session = 
         # The cookie's session may still be valid: any database error while it was looked up
         # leaves the request anonymous. End it by its token, so signing out never only drops
         # the cookie (a copy of it would go on working).
-        token = request.cookies.get(SESSION_COOKIE)
+        token = request.cookies.get(cookie_name(request, SESSION_COOKIE))
         if token:
             web_sessions.revoke_token(db, token)
             db.commit()

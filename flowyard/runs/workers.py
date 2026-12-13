@@ -455,7 +455,7 @@ class Workers:
             first = first if given is None else given  # a waited call's items as sent (kept masked)
             stop_at, reused = execution.stop_at, execution.reused  # a run to a step (plan 19)
             stop_before = execution.stop_before  # up to it, without it (plan 26)
-            debug, triggered_by, environment = execution.debug, execution.triggered_by, execution.environment
+            debug, environment = execution.debug, execution.environment
             waking = approvals.waking_of(db, execution_id)  # a waiting run woken (plan 35)
             resume = None
             if waking is not None:
@@ -551,11 +551,17 @@ class Workers:
             """The workflow's project's variables in the run's environment (plan 36): read, or write one."""
             with self.database.session() as db:
                 found = db.get(Workflow, context_of["workflow_id"])
+                person = calls.acts_for(db, db.get(Execution, execution_id))
+                if person is None:
+                    raise StepFailed(project_vars.ACTS_FOR_NOBODY)
+                if not project_vars.open_to(db, person, found.project_id, action):
+                    raise StepFailed(project_vars.NOT_THEIRS[action])
                 if action == "read":
                     return project_vars.read(db, found.project_id, given, environment)
                 try:
                     return project_vars.write(db, found, given["name"], given["value"], given["type"], environment,
-                                              author_id=triggered_by)
+                                              author_id=getattr(person, "id", None))  # whom it acts for, not who started
+                    # it (code review, 13. 12.: a runner who started a version became the maker of its variable)
                 except Invalid as refused:
                     raise StepFailed(refused.problems[0].message) from None
 

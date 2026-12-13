@@ -18,13 +18,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import projects, roles, workflows
+from .. import authors, projects, roles, workflows
 from ..engine import StepFailed
 from ..i18n_keys import N_
-from ..models import Execution, User, Workflow, WorkflowVersion, utcnow
+from ..models import Execution, User, Workflow, utcnow
 from .queue import LEASE
 from .start import QueueFull, WorkflowGone, queue_run
 
@@ -43,30 +42,45 @@ MAY_NOT_RUN = N_("The person this run acts for may not run “{name}”.")
 NOT_HELD = N_("This run is not held by a worker: it cannot run a workflow.")
 
 
-def acts_for(db: Session, run: Execution) -> User | None:
-    """The person a run acts for: who saved the version that runs, else (the editor's content) who started
-    it; None: nobody, or an account turned off."""
-    user_id = run.triggered_by
+def acts_for(db: Session, run: Execution) -> User | authors.Standing | None:
+    """Whom a run acts for. A saved version's: who saved it, also when turned off since, or the project in the role
+    kept for a deleted author (plan 82: authors.py). The editor's own content: who started it, never an account
+    turned off. None: nobody."""
     if run.version_number is not None:
-        user_id = db.scalar(select(WorkflowVersion.saved_by).where(WorkflowVersion.workflow_id == run.workflow_id,
-                                                                   WorkflowVersion.number == run.version_number))
-    person = db.get(User, user_id) if user_id is not None else None
+        return authors.of_number(db, db.get(Workflow, run.workflow_id), run.version_number)
+    person = db.get(User, run.triggered_by) if run.triggered_by is not None else None
     return person if person is not None and not person.disabled else None
 
 
+def _may_call(db: Session, person: User | authors.Standing, found: Workflow) -> str | None:
+    """Why the person may not call the workflow (the sentence), or None. A Standing calls the workflows of its own
+    project, as its role allows; nothing of another project is there for it."""
+    if isinstance(person, authors.Standing):
+        if found.project_id != person.project_id or person.role is None:
+            return NOT_THERE
+        return None if roles.at_least(person.role, "runner") else MAY_NOT_RUN
+    if person.disabled:  # a version's author turned off: by its memberships and grants, no admin's reach
+        role = roles.standing_role(db, person, found)
+        return NOT_THERE if role is None else None if roles.at_least(role, "runner") else MAY_NOT_RUN
+    try:
+        workflows.get_visible(db, person, found.id)
+    except projects.NotFound:
+        return NOT_THERE
+    return None if roles.at_least(roles.workflow_role(db, person, found), "runner") else MAY_NOT_RUN
+
+
 def _target(db: Session, caller: Workflow, environment: str, workflow_id: Any,
-            person: User | None) -> tuple[Workflow, Any, dict[str, Any]]:
+            person: User | authors.Standing | None) -> tuple[Workflow, Any, dict[str, Any]]:
     """The workflow to call, its version for `environment` and its start; StepFailed with the reason (a
     workflow the person does not see is not there, never named)."""
     found = db.get(Workflow, workflow_id) if isinstance(workflow_id, int) and 0 < workflow_id < 2**63 else None
     if found is None or found.deleted_at is not None or person is None:
         raise StepFailed(NOT_THERE)
-    try:
-        workflows.get_visible(db, person, found.id)
-    except projects.NotFound:
-        raise StepFailed(NOT_THERE) from None
-    if not roles.at_least(roles.workflow_role(db, person, found), "runner"):
-        raise StepFailed(MAY_NOT_RUN, name=found.name)
+    refused = _may_call(db, person, found)
+    if refused == NOT_THERE:  # never named to somebody who does not see it
+        raise StepFailed(NOT_THERE)
+    if refused is not None:
+        raise StepFailed(refused, name=found.name)
     version = found.production_version if environment == "production" else found.uat_version
     if version is None:
         raise StepFailed(NO_PRODUCTION_VERSION if environment == "production" else NO_UAT_VERSION, name=found.name)

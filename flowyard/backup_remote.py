@@ -39,6 +39,10 @@ KEPT_HERE = N_("The backup {name} could not be sent and stays in the data folder
 LABELS = {"s3": "S3", "azure": "Azure Blob", "webdav": "WebDAV"}
 NAMED_BY = {"s3": "s3_bucket", "azure": "azure_container", "webdav": "webdav_address"}  # what the label shows of it
 ADDRESSES = {"azure": "azure_endpoint", "webdav": "webdav_address"}  # http(s) only; S3's endpoint may be a bare host
+# Where a place's secrets go: a kept secret is for the place it was entered for; another place asks for it again
+# (security audit of 12. 12.: Test and save with a new address and the secret left empty sent the kept one there)
+TARGETS = {"s3": ("s3_endpoint", "s3_bucket"), "azure": ("azure_account", "azure_endpoint"),
+           "webdav": ("webdav_address",)}
 
 
 class PlaceInvalid(Exception):
@@ -131,6 +135,12 @@ def _values(db: Session, box: Any, typed: dict[str, str]) -> tuple[str, dict[str
     values.update({name: typed.get(name, "").strip() or ("" if name in dropped else kept.get(name, ""))
                    for name in SECRETS.get(kind, ())})
     problems = {name: FILL_IN for name in REQUIRED.get(kind, ()) if not values.get(name)}
+    before = stored(db)
+    moved = before.get("kind") != kind or any(before.get(name, "") != values.get(name, "")
+                                              for name in TARGETS.get(kind, ()))
+    if moved:
+        problems.update({name: instance_settings.SECRET_AGAIN for name in SECRETS.get(kind, ())
+                         if kept.get(name) and name not in dropped and not typed.get(name, "").strip()})
     if kind == "azure" and not (values.get("azure_key") or values.get("azure_sas")):
         problems["azure_key"] = KEY_OR_SAS
     address = values.get(ADDRESSES.get(kind, ""), "")

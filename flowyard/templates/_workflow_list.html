@@ -13,7 +13,7 @@
     after a redraw: another project has other tags).
     data-here: the address of the list as it is shown (overview.js puts it in the address bar). -#}
 {%- from "_icons.html" import icon -%}
-{%- from "_macros.html" import dialog_button -%}
+{%- from "_macros.html" import badge, dialog_button -%}
 {%- from "_list_parts.html" import env_pills, tag_options -%}
 <div class="workflow-list-box" id="workflow-list" data-list data-here="{{ listing.here }}">
   <p class="list-count" data-list-count>{{ _n("{count} workflow", listing.found.total) }}</p>
@@ -34,6 +34,9 @@
           <span class="tag">{{ tag }}</span>
           {%- endfor %}
           <span class="updated">{{ row.updated }}</span>
+          {%- if row.save_again %}
+          {{ badge(_("Save it again"), "warn") }}
+          {%- endif %}
         </div>
       </div>
       {{ env_pills(row.uat, row.production, row.uat_on, row.production_on) }}

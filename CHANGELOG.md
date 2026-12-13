@@ -6,6 +6,40 @@ Versions: a new feature raises the minor version, an improvement of an existing 
 
 ## Unreleased
 
+## 1.2.2
+
+Security fixes from an audit of 1.2.1, and workflows that go on running after the account that saved them is turned
+off or deleted.
+
+**Before you upgrade:** Everybody signed in over HTTPS signs in once more: the cookies have new names. A run reads its
+project's variables only for somebody of the project now, so a version saved by somebody given just that workflow no
+longer reads them. Turning an account off no longer stops the workflows it saved: turn the workflows off too.
+
+### 🐛 Fixes
+
+- Security: Stop expressions from reading credentials through `vars`
+- Security: Take a run's data only from runs of the same author
+- Security: Read every `X-Forwarded-For` line behind a proxy
+- Security: Refuse a `Host` header that names another host
+- Security: Ask for a stored secret again when its address changes
+- Security: Give project variables only to runs of the project's people
+- Security: Name the session cookies `__Host-` over HTTPS
+- Security: End a credential maker's rights kept through a group
+- Security: Forget a deleted account in approvals and forms
+- Fix an endless or unreadable listing of a backup place breaking Settings
+
+### 🔧 Changes
+
+- Keep versions running after their author is turned off or deleted
+- Mark a workflow whose author is gone with `Save it again`
+- Sign out everywhere else from My account
+- Forget the stored ntfy token with a checkbox
+- Refuse a backups folder that everybody can write into
+- Update FastAPI, uvicorn, psycopg and regex (#9 by @dependabot)
+- Pin the GitHub Actions to commits
+
+**Full Changelog**: https://github.com/SpeeDFireCZE/Flowyard/compare/1.2.1...1.2.2
+
 ## 1.2.1
 
 Fixes for packages from using 1.2.0, and for GitHub's code scanning of it, with updated dependencies.

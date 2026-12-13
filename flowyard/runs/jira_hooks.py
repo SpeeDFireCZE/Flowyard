@@ -32,7 +32,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .. import instance_settings, maintenance
+from .. import authors, instance_settings, maintenance
 from ..credentials import runtime
 from ..db import savepoint
 from ..engine import StepFailed
@@ -119,8 +119,12 @@ def _wanted(db: Session, box: SecretBox, public_origin: str | None) -> dict[tupl
 
 def _api(db: Session, credential_id: Any, user_id: Any, environment: str, workflow_id: int | None,
          box: SecretBox) -> jira_api.JiraApi:
-    person = db.get(User, user_id) if isinstance(user_id, int) else None
-    values = runtime.values_for(db, box, person, environment, credential_id, workflow_id)
+    person: Any = db.get(User, user_id) if isinstance(user_id, int) else None
+    workflow = db.get(Workflow, workflow_id) if person is None and workflow_id is not None else None
+    if workflow is not None:  # the author deleted since: the project, in the role kept (plan 82)
+        person = authors.of_version(db, workflow, workflow.production_version if environment == "production"
+                                    else workflow.uat_version)
+    values = runtime.values_for(db, box, person, environment, credential_id, workflow_id, for_run=True)
     # the guard's own list (the internal hosts the administrator allowed), as a run's calls: never the credential's
     # host, which would let a credential name any internal address (review of plans 69-73, critical 1)
     return jira_api.JiraApi(values, timeout=TIMEOUT, allowed=instance_settings.http_allowed_hosts(db))

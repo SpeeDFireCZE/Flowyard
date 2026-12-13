@@ -49,7 +49,8 @@ def problem(db: Session, action: dict[str, Any]) -> str | None:
     if error_step(chosen) is None:
         return NO_STEP
     chooser = db.get(User, action["set_by"]) if isinstance(action.get("set_by"), int) else None
-    if chooser is None or chooser.disabled or not roles.at_least(roles.workflow_role(db, chooser, chosen), "runner"):
+    # an account turned off still counts, as a version's author does (plan 82: the action went dead with it)
+    if chooser is None or not roles.at_least(roles.standing_role(db, chooser, chosen), "runner"):
         return MAY_NOT_RUN
     return None
 

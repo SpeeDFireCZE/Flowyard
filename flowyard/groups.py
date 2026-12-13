@@ -288,6 +288,9 @@ def delete(db: Session, actor: User, group_id: int, *, ip: str | None = None) ->
     group = _group(db, group_id)
     name, member_count = group.name, _member_count(db, group.id)
     project_count = db.scalar(select(func.count()).select_from(ProjectMember).where(ProjectMember.group_id == group.id))
+    from .runs import approvals  # it reads the workflows
+
+    approvals.forget(db, group_id=group.id)  # no new group with its number approves for it (SQLite; audit of 12. 12.)
     # A statement, not db.delete(): the database removes what refers to the group (ON DELETE), and a
     # group another request deleted meanwhile is no row here.
     if not db.execute(delete_rows(Group).where(Group.id == group.id)).rowcount:

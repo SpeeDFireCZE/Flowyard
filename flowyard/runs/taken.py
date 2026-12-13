@@ -53,12 +53,25 @@ def _whole(step: ExecutionStep) -> bool:
         (step.outputs_shown or {}).get(name) == count for name, count in (step.output_counts or {}).items())
 
 
+def _same_hands(run: Execution, number: int | None, actor_id: int | None) -> bool:
+    """Whether a run now (of the version `number`, or of `actor_id`'s own content) may take the data of `run`: a run
+    acts for who saved its version, or for who started their own content (calls.acts_for), and its steps work with
+    that person's credentials. So a version's run takes only from a run of the same version (never from somebody's
+    own content, where any step's data may be pinned: security audit of 12. 12., an editor's pinned data went through
+    the author's credential), and one's own content from one's own runs and from a version's."""
+    if number is not None:
+        return run.version_number == number
+    return run.version_number is not None or (actor_id is not None and run.triggered_by == actor_id)
+
+
 def taken(db: Session, workflow: Workflow, definition: dict[str, Any], start: str, stop_at: str,
-          run_id: Any, stop_before: bool = False) -> dict[str, dict[str, Any]]:
-    """{step id: {input, outputs}} of the steps the run takes from the run `run_id` (a run of the workflow;
-    anything else takes nothing)."""
+          run_id: Any, stop_before: bool = False, *, number: int | None = None,
+          actor_id: int | None = None) -> dict[str, dict[str, Any]]:
+    """{step id: {input, outputs}} of the steps the run takes from the run `run_id` (a run of the workflow that acted
+    for the same person as this one will: _same_hands; anything else takes nothing)."""
     run = db.get(Execution, run_id) if isinstance(run_id, int) and 0 < run_id < 2**63 else None
-    if run is None or run.workflow_id != workflow.id or run.environment != "uat" or not run.definition:
+    if run is None or run.workflow_id != workflow.id or run.environment != "uat" or not run.definition \
+            or not _same_hands(run, number, actor_id):
         return {}
     before_now = step_versions.upgrade(run.definition)  # a run of before the update, its steps as they are now (66)
     old_nodes = {node["id"]: node for node in before_now.get("nodes", [])}

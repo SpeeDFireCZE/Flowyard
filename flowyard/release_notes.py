@@ -234,4 +234,5 @@ def to_html(text: str, repository: str = "SpeeDFireCZE/flowyard") -> str:
     if not text:
         return ""
     escaped = html.escape(text.replace("\x00", "").replace("\x01", "")).replace("\r\n", "\n").replace("\r", "\n")
-    return _render_escaped(escaped.split("\n"), repository)
+    # the name goes into addresses: escaped here too, whoever checked it (security audit of 12. 12.)
+    return _render_escaped(escaped.split("\n"), html.escape(repository, quote=True))

@@ -111,8 +111,8 @@ def test_the_action_of_the_version_that_ran(world):
 
 
 def test_no_run_when_the_choice_no_longer_holds(world, caplog):
-    """Rights taken away, the chooser disabled, the step gone, the workflow in the trash; the log says
-    why (review of plan 17, I-3)."""
+    """Rights taken away, the step gone, the workflow in the trash; the log says why (review of plan 17, I-3). A
+    chooser turned off still counts, as a version's author does (plan 82: the action went dead with the account)."""
     client, people, ids = world
     database = client.app.state.database
     content = flow(to_handler(people, ids))
@@ -123,7 +123,7 @@ def test_no_run_when_the_choice_no_longer_holds(world, caplog):
     set_role(database, ids["finance"], people["mia"], "owner")
     with database.session() as db:
         db.get(User, people["mia"].id).disabled = True
-    assert fired(client, failed_run(client, ids, content)) is None
+    assert fired(client, failed_run(client, ids, content)) is not None  # turned off: as it was set up (plan 82)
     with database.session() as db:
         db.get(User, people["mia"].id).disabled = False
     with database.session() as db:
@@ -137,7 +137,8 @@ def test_no_run_when_the_choice_no_longer_holds(world, caplog):
         workflows.delete(db, people["mia"], ids["Handler"])
     assert fired(client, failed_run(client, ids, content)) is None
     with database.session() as db:
-        assert db.scalar(select(func.count()).select_from(Execution).where(Execution.workflow_id == ids["Handler"])) == 1
+        # twice: with its chooser turned off (plan 82), and with all in place
+        assert db.scalar(select(func.count()).select_from(Execution).where(Execution.workflow_id == ids["Handler"])) == 2
     broken = flow({"run": "step", "node": "t"})  # not a step On error (a save refuses it; a run never starts one)
     assert fired(client, failed_run(client, ids, broken)) is None
 

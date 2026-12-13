@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from .. import audit, roles
 from ..i18n_keys import N_
+from ..instance_settings import SECRET_AGAIN
 from ..models import ADMIN_ROLES, Credential, SecretStore, User, utcnow
 from ..projects import FieldProblem, Invalid, NotFound
 from ..secret_box import SecretBox
@@ -58,7 +59,7 @@ BAD_PATH = N_("A path of letters, digits, -, _, . and /.")
 BAD_AUTH = N_("Choose a token or AppRole.")
 TOO_LONG = N_("A value has at most 2000 characters.")
 IN_USE = N_("Credentials keep their values here: {names}.")
-AGAIN = N_("Type it again: the address changed.")
+AGAIN = SECRET_AGAIN  # one sentence for every kept secret
 SAME_PLACE = N_("Production and UAT need places of their own.")
 PLACE_IN_USE = N_("Credentials keep their values here: move them first.")
 # What says where Flowyard signs in: changed, its secret is typed again (review of plan 24, I1: a kept token went

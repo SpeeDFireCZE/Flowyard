@@ -27,7 +27,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import RedirectResponse, Response
 from sqlalchemy.orm import Session
 
-from .. import accounts, i18n, projects, roles, workflows
+from .. import accounts, authors, i18n, projects, roles, workflows
 from ..i18n_keys import N_
 from ..models import Project, User, Workflow, utcnow
 from ..text_keys import fold
@@ -152,7 +152,7 @@ def changed_text(moment: datetime, who: User | None) -> str:
 
 
 def row(workflow: Workflow, viewer: User, *, may_copy: bool, may_manage: bool,
-        project_visible: bool = True) -> dict[str, Any]:
+        project_visible: bool = True, save_again: bool = False) -> dict[str, Any]:
     """One workflow as its row shows it; its menu opens it, duplicates it when the viewer is an
     editor of its project (may_copy) and moves and deletes it when they own it (may_manage; design
     of roles and workflow permissions, W2); project_visible: its project is a link (somebody
@@ -164,7 +164,8 @@ def row(workflow: Workflow, viewer: User, *, may_copy: bool, may_manage: bool,
             "updated": changed_text(workflow.updated_at, workflow.updated_by_user),
             "uat": workflow.uat_version.number if workflow.uat_version else None,
             "production": workflow.production_version.number if workflow.production_version else None,
-            "uat_on": workflow.uat_active, "production_on": workflow.production_active}
+            "uat_on": workflow.uat_active, "production_on": workflow.production_active,
+            "save_again": save_again}  # a version's author is gone (plan 82: authors.py)
 
 
 # --- the list and its page ------------------------------------------------------------------------
@@ -206,10 +207,12 @@ def list_context(db: Session, viewer: User, filters: workflows.Filters, *, path:
                     or (keeps_project and filters.project_id is not None))
     clear = workflows.Filters(sort=filters.sort, project_id=filters.project_id if in_project else None,
                               size=filters.size)  # clearing the filters keeps the size of the pages
+    asking = authors.needing(db, found.items)
     return {
         "rows": [row(workflow, viewer, may_copy=roles.at_least(held[workflow.project_id], "editor"),
                      may_manage=roles.at_least(on_workflow[workflow.id], "owner"),
-                     project_visible=held[workflow.project_id] is not None) for workflow in found.items],
+                     project_visible=held[workflow.project_id] is not None,
+                     save_again=workflow.id in asking) for workflow in found.items],
         "found": found, "in_project": in_project, "may_create": may_create,
         "empty": "filtered" if filtered else "project" if in_project else "nothing",
         "clear_address": list_address(path, clear, with_project=keeps_project),

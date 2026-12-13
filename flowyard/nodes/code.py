@@ -68,6 +68,9 @@ def _end(process: subprocess.Popen) -> None:
             pipe.close()
 
 
+VARS_CLOSED = "flowyard: the project's variables are closed to this run"  # what `vars` throws then (code_child)
+
+
 class _Sandbox:
     """One process of the engine for a step's items (nodes/code_child.py): set up once, then a call at a time."""
 
@@ -75,9 +78,15 @@ class _Sandbox:
         self.process = subprocess.Popen([sys.executable, "-I", str(CHILD)], stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={}, close_fds=True)
         self.ended = weakref.finalize(self, _end, self.process)  # with the step, or when it fails
-        # `shown` False (a custom step's script, plan 59): neither the other steps' data nor the project's variables
+        # `shown` False (a custom step's script, plan 59): neither the other steps' data nor the project's variables.
+        # Variables that are not the run's to read (13. 12.) fail the code only when it asks for one: `closed`
+        try:
+            given, self.closed = dict(ProjectVars(ctx.run)) if shown else {}, None
+        except StepFailed as refused:
+            given, self.closed = {}, refused
         self._send({"code": code, "names": names, "steps": ctx.steps if shown else {}, "env": ctx.run.environment,
-                    "vars": dict(ProjectVars(ctx.run)) if shown else {}, "memory": MEMORY, "max_lines": MAX_LOG_LINES,
+                    "vars": given, "vars_closed": VARS_CLOSED if self.closed is not None else "",
+                    "memory": MEMORY, "max_lines": MAX_LOG_LINES,
                     "max_line": MAX_LOG_LINE, "max_items": MAX_ITEMS, "max_chars": MAX_CHARS})
         ready = self._read(ctx, STARTUP)
         if ready != ["ready"]:
@@ -131,6 +140,8 @@ class _Sandbox:
         if answer[0] == "nothing":
             return NOTHING
         self.ended()  # a failed call starts the next item afresh
+        if self.closed is not None and answer[0] == "thrown" and VARS_CLOSED in str(answer[1]):
+            raise self.closed  # the code asked for a variable that is not the run's to read: that sentence
         raise _failure(answer)
 
 

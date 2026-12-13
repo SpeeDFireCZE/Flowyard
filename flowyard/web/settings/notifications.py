@@ -44,10 +44,11 @@ def _channel(channel: str) -> str:
 def save_channel(request: Request, channel: str, _csrf: None = Depends(require_csrf), on: str = Form(""),
                  to: str = Form(""), token: str = Form(""), chat_id: str = Form(""), webhook_url: str = Form(""),
                  server: str = Form(""), topic: str = Form(""), priority: str = Form("default"),
-                 user: User = Depends(require_instance_admin), db: Session = Depends(get_db)) -> Response:
+                 forget_token: str = Form(""), user: User = Depends(require_instance_admin),
+                 db: Session = Depends(get_db)) -> Response:
     _channel(channel)
     typed = {"on": on, "to": to, "token": token, "chat_id": chat_id, "webhook_url": webhook_url, "server": server,
-             "topic": topic, "priority": priority}
+             "topic": topic, "priority": priority, "forget_token": forget_token}
     try:
         channels.save(db, request.app.state.secret_box, channel, typed, actor=user, ip=client_ip(request))
     except channels.ChannelsInvalid as refused:

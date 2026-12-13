@@ -7,13 +7,12 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote, urlsplit
-from xml.etree import ElementTree
 
 import httpx
 
 from ..i18n_keys import N_
 from ..secrets import aws
-from . import PlaceFailed, Remote, ask, chunks, download
+from . import MOST_PAGES, PlaceFailed, Remote, ask, chunks, download, listed, readable, refused
 
 LABEL = "S3"
 MOST = 5 * 1024**3  # bytes S3 takes in one PUT
@@ -59,12 +58,13 @@ class S3:
         self._ask("PUT", self.prefix + name, content=chunks(path), payload="UNSIGNED-PAYLOAD",
                   headers={"Content-Length": str(size), "Content-Type": "application/octet-stream"})
 
+    @readable(LABEL)
     def files(self) -> list[Remote]:
         found, token = [], None
-        while True:
+        for _page in range(MOST_PAGES):
             pairs = {"list-type": "2", "prefix": self.prefix, **({"continuation-token": token} if token else {})}
             query = "&".join(f"{quote(name, safe='')}={quote(value, safe='')}" for name, value in sorted(pairs.items()))
-            tree = ElementTree.fromstring(self._ask("GET", "", query).content)
+            tree = listed(LABEL, self._ask("GET", "", query).content)
             for one in tree.iter(f"{XMLNS}Contents"):
                 key = one.findtext(f"{XMLNS}Key") or ""
                 name = key[len(self.prefix):]
@@ -75,6 +75,7 @@ class S3:
             token = tree.findtext(f"{XMLNS}NextContinuationToken")
             if (tree.findtext(f"{XMLNS}IsTruncated") or "").lower() != "true" or not token:
                 return found
+        raise refused(LABEL, 200, "the listing does not end")
 
     def get(self, name: str, into: Path) -> None:
         path = self._path(self.prefix + name)

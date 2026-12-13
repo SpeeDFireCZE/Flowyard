@@ -54,18 +54,18 @@ class Values(dict):
 def resolve(db: Session, box: SecretBox, run: Execution, credential_id: Any) -> Values:
     from ..runs.calls import acts_for  # calls reads the runs; this module is read by the steps' runtime
 
-    return values_for(db, box, acts_for(db, run), run.environment, credential_id, run.workflow_id)
+    return values_for(db, box, acts_for(db, run), run.environment, credential_id, run.workflow_id, for_run=True)
 
 
 def values_for(db: Session, box: SecretBox, person: Any, environment: str, credential_id: Any,
-               workflow_id: int | None) -> Values:
+               workflow_id: int | None, *, for_run: bool = False) -> Values:
     """The values of a credential that `person` uses in `environment` (a run's, or the step Email received's
     looks as its version's author; plan 23); StepFailed as resolve says."""
     credential = db.get(Credential, credential_id) if isinstance(credential_id, int) and 0 < credential_id < 2**63 else None
     if credential is None or person is None \
             or db.scalar(select(Project.deleted_at).where(Project.id == credential.project_id)) is not None \
-            or not access.may_use(db, person, credential):
-        raise StepFailed(NOT_THERE)
+            or not (access.run_may_use if for_run else access.may_use)(db, person, credential):
+        raise StepFailed(NOT_THERE)  # for_run: a version's author, also turned off or a Standing (plan 82)
     if credential.workflow_id is not None and credential.workflow_id != workflow_id:  # one workflow's (plan 24)
         raise StepFailed(NOT_FOR_THIS_WORKFLOW, name=credential.name)
     environment = "production" if environment == "production" else "uat"

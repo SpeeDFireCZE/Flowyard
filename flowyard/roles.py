@@ -36,7 +36,7 @@ from sqlalchemy.orm import Session
 
 from . import projects
 from .i18n_keys import N_
-from .models import ALL_SCOPES, GroupMember, Project, ProjectMember, Workflow, WorkflowMember
+from .models import ALL_SCOPES, GroupMember, Project, ProjectMember, User, Workflow, WorkflowMember
 from .principals import ServiceKeyViewer, Viewer
 
 ROLES = ("viewer", "runner", "editor", "owner")
@@ -105,6 +105,24 @@ def effective_role(db: Session, viewer: Viewer, project: Project) -> str | None:
         return "owner" if project.owner_user_id == viewer.id else None
     return highest(db.scalars(select(ProjectMember.role).where(ProjectMember.project_id == project.id,
                                                               memberships_of(viewer.id))))
+
+
+def own_role(db: Session, user: User, project: Project) -> str | None:
+    """The user's role in the project by membership alone (an admin's override of projects left out): what counts for
+    using a credential, and what a deleted author leaves beside its versions (plan 82)."""
+    if project.kind != "team":
+        return "owner" if project.owner_user_id == user.id else None
+    return highest(db.scalars(select(ProjectMember.role).where(ProjectMember.project_id == project.id,
+                                                              memberships_of(user.id))))
+
+
+def standing_role(db: Session, user: User, workflow: Workflow) -> str | None:
+    """The user's role on a workflow for what a version does for them (plan 82): workflow_role; for an account turned
+    off only what its own memberships and grants give, without an admin's reach over every project (the review: turned
+    off, an admin's versions kept it, while a deleted admin's kept nothing)."""
+    if not user.disabled:
+        return workflow_role(db, user, workflow)
+    return highest([own_role(db, user, workflow.project), *_granted(db, user, [workflow.id]).get(workflow.id, ())])
 
 
 def effective_roles(db: Session, viewer: Viewer, found: Iterable[Project]) -> dict[int, str | None]:

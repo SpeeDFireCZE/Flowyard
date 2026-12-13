@@ -118,6 +118,16 @@ class WorkflowVersionNote(Base):
     note: Mapped[str | None] = mapped_column(Text, default=None)
 
 
+class WorkflowVersionStanding(Base):
+    """The role a version's author had in the workflow's project when the account was deleted (plan 82: authors.py): a
+    run of the version acts for the project in it. A row of its own beside the version, as its note; none while there
+    is an author, for one deleted before plan 82, for a workflow moved since, or an author with no role there."""
+    __tablename__ = "workflow_version_standings"
+
+    version_id: Mapped[int] = mapped_column(ForeignKey("workflow_versions.id", ondelete="CASCADE"), primary_key=True)
+    role: Mapped[str] = mapped_column(String(10))
+
+
 class WorkflowDraft(Base):
     """A person's unsaved changes of a workflow, kept by the editor (the owner, 7. 12.: leave a workflow without
     saving it to UAT or production); one for each person and workflow, gone with either, and with a save."""

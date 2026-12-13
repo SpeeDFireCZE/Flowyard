@@ -126,6 +126,12 @@ def save(db: Session, box: SecretBox, channel: str, values: dict[str, str], *, a
     stored = {field: _kept(db, channel, field) for field in FIELDS[channel]}
     values = {key: str(value or "").strip() for key, value in values.items()}
     problems = _problems(channel, values, stored)
+    # ntfy's kept token is for the server it was entered for, switched on or off (security audit of 12. 12.); another
+    # server takes a token typed, or none with Forget the stored token (code review: it could not be taken away)
+    forget = channel == "ntfy" and values.get("forget_token") == "1" and not values.get("token")
+    if channel == "ntfy" and stored.get("token") and not values.get("token") and not forget \
+            and values.get("server", "") != (instance_settings.get(db, _key("ntfy", "server")) or ""):
+        problems["token"] = (instance_settings.SECRET_AGAIN, {})
     if problems:
         raise ChannelsInvalid(problems)
     instance_settings.set(db, _key(channel, "on"), "1" if values.get("on") == "1" else "0")
@@ -134,6 +140,8 @@ def save(db: Session, box: SecretBox, channel: str, values: dict[str, str], *, a
         if (channel, field) in SECRETS:
             if value:
                 instance_settings.set_secret(db, _key(channel, field), value, box)
+            elif forget and field == "token":
+                instance_settings.remove(db, _key(channel, field))
         else:
             if field == "to":  # as typed when it is no list of addresses (a channel switched off; review M16)
                 value = ", ".join(_addresses(value) or []) or value

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from datetime import timedelta
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -14,7 +15,8 @@ import pytest
 from starlette.requests import Request
 
 import flowyard
-from flowyard import accounts, i18n
+from flowyard import accounts, i18n, web_sessions
+from flowyard.models import User
 from flowyard.web import base, forms
 from tests.conftest import OWNER_EMAIL, OWNER_PASSWORD, form_token, login
 
@@ -342,7 +344,10 @@ def test_every_page_links_noscript_css_only_for_browsers_without_javascript(clie
 def test_the_saves_send_known_codes(client, owner):
     login(client, OWNER_EMAIL, OWNER_PASSWORD)
     token = form_token(client, "/account")
+    with client.app.state.database.session() as db:  # another sign-in of the account, for Sign out everywhere else
+        web_sessions.create_session(db, db.get(User, owner[0].id), max_age=timedelta(hours=1), ip=None, user_agent=None)
     targets = [client.post("/account/language", data={"csrf_token": token, "language": "en"}),
+               client.post("/account/sessions/end-others", data={"csrf_token": token}),  # the owner, 13. 12.
                client.post("/account/theme", data={"csrf_token": token, "theme": "dark"}),
                client.post("/account/sidebar", data={"csrf_token": token, "sidebar": "folded"}),  # plan 51
                client.post("/account/motion", data={"csrf_token": token, "motion": "off"}),  # the owner, 7. 12.
@@ -374,7 +379,8 @@ def test_saved_message_reads_only_known_codes():
         return Request({"type": "http", "method": "GET", "path": "/", "query_string": query, "headers": []})
 
     assert set(forms.SAVED_MESSAGES) == {"user_invited", "password_link_sent", "password_set_from_link",
-                                         "language", "password", "theme", "sidebar", "motion", "backdrop", "interface", "database_pool", "custom_step_installed",
+                                         "language", "password", "other_sessions_ended", "theme", "sidebar", "motion",
+                                         "backdrop", "interface", "database_pool", "custom_step_installed",
                                          "custom_step_deleted", "custom_step_draft_deleted", "run_started", "run_canceled", "run_ended", "switches_saved", "time_zone_saved", "runs_saved",
                                          "workflow_created",
                                          "workflow_saved", "workflow_duplicated", "workflow_moved", "workflow_deleted",

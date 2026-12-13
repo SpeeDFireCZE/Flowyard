@@ -16,7 +16,10 @@ Rules:
 - `json.field` prefers the dict key over a dict method of the same name (so `json.items`
   is the field "items", not dict.items).
 
-The sandbox blocks attributes starting with "_" and internal attributes (raising at once,
+The sandbox looks into plain data only (security audit of 12. 12.: `vars` held the run, and {{ vars.run.credential(7) }}
+gave a credential's value): attributes are read and methods called on text, numbers, lists, dicts, sets, dates and
+times and the mappings it trusts (SafeMapping), and only its own functions are called; any other object that gets into
+an expression's names stays closed. It blocks attributes starting with "_" and internal attributes (raising at once,
 not rendering as empty), mutating methods of list/dict/set, and the cheap
 memory-amplification tricks we know of (repetition with `*` incl. nested lists, huge powers,
 `%`/format/padding widths, `replace`, `join`, `indent`). On top of the per-operation limits,
@@ -40,14 +43,16 @@ import secrets
 import shlex
 import threading
 from collections.abc import Mapping
-from datetime import date, datetime
+import time as clock
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 
 from jinja2 import ChainableUndefined, TemplateSyntaxError, Undefined, nodes, pass_context, pass_eval_context
 from jinja2.filters import sync_do_join
 from jinja2.sandbox import ImmutableSandboxedEnvironment, SecurityError
+from markupsafe import Markup
 
-from . import patterns
+from . import StepFailed, patterns
 from .limits import ExpressionError, _budget, _charge
 
 MAX_SEQUENCE_RESULT = 1_000_000  # max estimated size of str/list made by *, replace, join, indent
@@ -58,6 +63,32 @@ MAX_PAD_WIDTH = 10_000  # max width for center/ljust/rjust/zfill/indent/format w
 MAX_EVALUATION_SIZE = 16_000_000
 MAX_ERROR_SOURCE = 200
 _CACHE_LIMIT = 2048
+
+
+class SafeMapping(Mapping):  # noqa: B024 - a base: its subclasses give the three methods of a Mapping
+    """A mapping an expression may read as a dict of data (`vars`): its keys and a Mapping's own methods, nothing else
+    public; what it keeps is in __slots__ with a leading underscore (tests/test_expression_objects.py holds every
+    subclass to it)."""
+
+    __slots__ = ()
+
+
+# What an expression may look into: exactly these types (a subclass may carry more than data: a credential's Values
+# is a dict), the mappings the sandbox trusts and what is not there (Undefined).
+_DATA = frozenset({str, bytes, int, float, bool, type(None), list, tuple, dict, set, frozenset, range,
+                   datetime, date, time, timedelta, timezone,
+                   # what a date gives for its parts, and the text of the filters tojson, e and safe (code review of
+                   # the audit: (json.x | tojson).replace(...) and now.isocalendar().week were closed)
+                   type(date.min.isocalendar()), clock.struct_time, Markup})
+# The kinds whose own ways of making a value are called: now.strptime(text, form), now.fromisoformat(text) are the
+# only way to read a date from text (code review of the audit). Not a dict's or a list's: fromkeys repeats one value.
+_MAKERS = frozenset({datetime, date, time, timedelta, str, bytes, int, float})
+_NO_OWNER = object()
+_OWN_FORMAT = object()  # on the function the sandbox itself puts in place of a text's format (wrap_str_format)
+
+
+def _is_data(value: Any) -> bool:
+    return type(value) in _DATA or isinstance(value, (SafeMapping, Undefined))
 
 
 def to_jsonable(value: Any) -> Any:
@@ -242,6 +273,18 @@ class FlowyardSandbox(ImmutableSandboxedEnvironment):
         # a value as one word of a shell command, whatever it holds (an SSH step or block; security review of 7. 12.)
         self.filters["shell_quote"] = lambda value: shlex.quote(str(value))
 
+    def is_safe_attribute(self, obj: Any, attr: str, value: Any) -> bool:
+        """Only data is looked into (security audit of 12. 12.): no attribute of any other object."""
+        return _is_data(obj) and super().is_safe_attribute(obj, attr, value)
+
+    def is_safe_callable(self, obj: Any) -> bool:
+        """Only the sandbox's own functions and the methods of data are called."""
+        own = any(obj is one for one in self.globals.values()) \
+            or getattr(obj, "__dict__", {}).get("sandbox_format") is _OWN_FORMAT
+        owner = getattr(obj, "__self__", _NO_OWNER)
+        data = (isinstance(owner, type) and owner in _MAKERS) or (not isinstance(owner, type) and _is_data(owner))
+        return (own or data) and super().is_safe_callable(obj)
+
     def unsafe_undefined(self, obj: Any, attribute: str) -> Undefined:
         raise SecurityError(
             f"access to attribute {attribute!r} of {type(obj).__name__!r} object is not allowed"
@@ -264,6 +307,7 @@ class FlowyardSandbox(ImmutableSandboxedEnvironment):
         wrapped = super().wrap_str_format(value)
         if wrapped is not None:
             _check_str_format(value.__self__)
+            wrapped.__dict__["sandbox_format"] = _OWN_FORMAT  # the sandbox's own: it may be called
         return wrapped
 
     def call_binop(self, context, operator: str, left: Any, right: Any) -> Any:
@@ -354,7 +398,7 @@ class ExpressionEngine:
             return compiled.render(**context)
         except SecurityError as exc:
             raise ExpressionError(f"Not allowed in {self._short(source)}: {exc}") from None
-        except ExpressionError:
+        except (ExpressionError, StepFailed):  # a step's own failure keeps its sentence (vars refused: 13. 12.)
             raise
         except Exception as exc:  # any evaluation failure becomes a node error
             raise ExpressionError(

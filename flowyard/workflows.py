@@ -21,7 +21,7 @@ from sqlalchemy import ColumnElement, Select, String, and_, cast, exists, false,
 from sqlalchemy import update as update_rows
 from sqlalchemy.orm import Session, joinedload, selectinload
 
-from . import audit, i18n, instance_settings, projects, roles, workflow_tags
+from . import audit, authors, i18n, instance_settings, projects, roles, workflow_tags
 from .i18n_keys import N_
 from .models import (EMPTY_DEFINITION, MAX_WORKFLOW_DESCRIPTION, MAX_WORKFLOW_NAME, AuditEvent, Credential, Execution,
                      Project, Tag, User, Workflow, WorkflowTag, WorkflowVersion, utcnow)
@@ -349,6 +349,7 @@ def move(db: Session, actor: User, workflow_id: int, project_id: int, *, ip: str
     with projects.not_found_if_gone(db, (Workflow, workflow.id), (Project, target.id)):
         workflow.project_id, workflow.updated_at, workflow.updated_by = target.id, utcnow(), actor.id
         db.flush()
+    authors.forget_roles(db, workflow.id)  # a deleted author's role was for the old project (plan 82)
     from .credentials.cleanup import move_with_workflow  # the credentials read the workflows
 
     move_with_workflow(db, actor, workflow.id, target.id, ip)  # its own credentials go with it (plan 24)

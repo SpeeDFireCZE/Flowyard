@@ -5530,6 +5530,7 @@ def switch_with_its_cases(b):
     # the focus on the × of the case that took the removed one's place (review of plans 64-67)
     focus_after_remove = b.js("document.activeElement?.closest('[data-row]')?.dataset.row")
     _both_themes_and_a_phone(b, "switch-rows")
+    until(b, f"{edges} === 3", timeout=5)  # the canvas draws its connections again after the phone's width (13. 12.)
     after = [b.js(ids), b.js(edges)]
     for count in range(7, 12):  # ten cases and Other: the step as tall as its outputs (the owner, 9. 12.)
         press(b, "[data-rows=cases] [data-rows-add]")

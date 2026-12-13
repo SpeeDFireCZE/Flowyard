@@ -194,22 +194,26 @@ def test_a_workflow_deleted_for_good_leaves_no_action_naming_its_id(world):
 
 
 def test_a_deleted_account_is_no_chooser_any_more(world):
-    """I-4: users are deleted for good, and SQLite may give a new account the id; the action stays
-    without one who chose it (it starts nothing), and a colleague saves the flow unchanged (minor 3)."""
+    """I-4: users are deleted for good, and SQLite may give a new account the id; the action stays without one who
+    chose it (it starts nothing) while somebody changes other things (minor 3). Plan 82: the workflow then asks to be
+    saved again, and whoever saves it unchanged chooses the action anew, if they may."""
     client, people, ids = world
     save(client, people["otto"], ids["Invoices"], flow({"run": "workflow", "workflow": ids["Handler"]}))
     with client.app.state.database.session() as db:
         users_admin.delete(db, db.get(User, people["owner"].id), people["otto"].id)
     assert start_action(client, ids["Invoices"]) == {"run": "workflow", "workflow": ids["Handler"]}
-    save(client, people["mia"], ids["Invoices"], flow({"run": "workflow", "workflow": ids["Handler"]}))
-    assert start_action(client, ids["Invoices"]) == {"run": "workflow", "workflow": ids["Handler"]}  # not revived
     with client.app.state.database.session() as db:  # Sam edits Invoices alone: he does not see Handler
         sam = add_user(db, "Sam", "member")
         workflow_members.add(db, people["mia"], ids["Invoices"], user_id=sam.id, role="editor")
     seen = flow({"run": "workflow", "workflow": ids["Handler"]})
     seen["nodes"][1]["params"]["fields"][0]["value"] = "3"
-    save(client, sam, ids["Invoices"], seen)
+    save(client, sam, ids["Invoices"], seen)  # something else changed: the action as it was, nobody's
     assert start_action(client, ids["Invoices"]) == {"run": "workflow", "workflow": ids["Handler"]}
+    with pytest.raises(workflow_versions.DefinitionRefused):  # saved again by one who may not choose it: refused
+        save(client, sam, ids["Invoices"], seen)
+    save(client, people["mia"], ids["Invoices"], seen)  # saved again by one who may: hers from now on
+    assert start_action(client, ids["Invoices"]) == {"run": "workflow", "workflow": ids["Handler"],
+                                                     "set_by": people["mia"].id}
 
 
 def test_choosing_and_clearing_an_action_is_in_the_audit_log(world):

@@ -26,7 +26,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .. import instance_settings, maintenance, nodes
+from .. import authors, instance_settings, maintenance, nodes
 from ..credentials import runtime
 from ..db import savepoint
 from ..engine import StepFailed
@@ -62,9 +62,9 @@ def _hash(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def _person(db: Session, saved_by: int | None) -> User | None:
-    found = db.get(User, saved_by) if saved_by is not None else None
-    return found if found is not None and not found.disabled else None
+def _person(db: Session, watcher: dict[str, Any]) -> Any:
+    """Whom a watcher reads its credential for: its version's author (authors.py), or who looks by hand."""
+    return authors.of_kept(db, watcher["workflow"], watcher.get("number"), watcher.get("saved_by"))
 
 
 def _watchers(db: Session) -> list[dict[str, Any]]:
@@ -89,8 +89,8 @@ def _place(db: Session, box: Any, watcher: dict[str, Any]) -> str | None:
     if watcher["kind"] == "discord":
         return f"{watcher['credential']}:{str(watcher['params'].get('channel') or '').strip()}"
     try:
-        values = runtime.values_for(db, box, _person(db, watcher["saved_by"]), watcher["environment"],
-                                    watcher["credential"], watcher["workflow"])
+        values = runtime.values_for(db, box, _person(db, watcher), watcher["environment"],
+                                    watcher["credential"], watcher["workflow"], for_run=True)
     except Exception:  # noqa: BLE001 - a credential gone or no longer usable: the step reads nothing
         return None
     return _hash(str(values.get("token") or ""))
@@ -314,8 +314,8 @@ def _look(database: Any, box: Any, look: dict[str, Any]) -> list[int]:
     watcher = look["watchers"][0]
     try:
         with database.session() as db:
-            values = runtime.values_for(db, box, _person(db, watcher["saved_by"]), watcher["environment"],
-                                        watcher["credential"], watcher["workflow"])
+            values = runtime.values_for(db, box, _person(db, watcher), watcher["environment"],
+                                        watcher["credential"], watcher["workflow"], for_run=True)
             allowed = instance_settings.http_allowed_hosts(db)
         secrets = runtime.secrets_of(values)
         cursor = look["cursor"]

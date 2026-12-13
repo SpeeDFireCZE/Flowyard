@@ -17,15 +17,15 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse, Response
-from sqlalchemy import select
+from sqlalchemy import select, true
 from starlette.concurrency import run_in_threadpool
 
 from .. import audit, i18n, instance_settings
 from ..i18n_keys import N_
 from ..login_throttle import RateLimiter, _keys
-from ..models import Approval, Execution, GroupMember, User, Workflow, utcnow
+from ..models import Approval, Execution, Group, GroupMember, User, Workflow, utcnow
 from ..runs import approvals
-from .base import CSRF_COOKIE, client_ip, render_anonymous_form, through_key
+from .base import CSRF_COOKIE, client_ip, cookie_name, render_anonymous_form, through_key
 from .runs import moment_text
 
 router = APIRouter()
@@ -49,15 +49,20 @@ def answered_by(user: User) -> str:
 
 
 def may_answer(db: Any, approval: Approval, user: User | None) -> bool:
-    """Whether `user` may answer this request of the signed-in mode: a chosen user, or a member of a chosen group."""
+    """Whether `user` may answer this request of the signed-in mode: a chosen user, or a member of a chosen group,
+    there since before the run was queued. The run names them by number in its own copy of the steps, and SQLite gives
+    a new account or group the number of the deleted highest one (code review of the audit of 12. 12.: a run that
+    waited asked the newcomer); who the steps name was there when they were saved, so before any run of them."""
     if user is None or user.disabled:
         return False
+    queued = db.scalar(select(Execution.queued_at).where(Execution.id == approval.execution_id))
     chosen = set(approval.approvers or [])
-    if f"user-{user.id}" in chosen:
+    if f"user-{user.id}" in chosen and (queued is None or user.created_at <= queued):
         return True
     groups = {int(one.split("-", 1)[1]) for one in chosen if one.startswith("group-")}
-    return bool(groups) and db.scalar(select(GroupMember.user_id).where(
-        GroupMember.user_id == user.id, GroupMember.group_id.in_(groups)).limit(1)) is not None
+    older = true() if queued is None else Group.created_at <= queued
+    return bool(groups) and db.scalar(select(GroupMember.user_id).join(Group, Group.id == GroupMember.group_id).where(
+        GroupMember.user_id == user.id, GroupMember.group_id.in_(groups), older).limit(1)) is not None
 
 
 def record(db: Any, approval: Approval, answer: str, *, actor: User | None, ip: str | None) -> None:
@@ -147,7 +152,7 @@ def _show(request: Request, token: str, problem: str | None = None, status_code:
 
 def _answer(request: Request, token: str, data: dict[str, Any]) -> Response:
     if not request.app.state.csrf.verify_before_sign_in(str(data.get("csrf_token") or ""),
-                                                        request.cookies.get(CSRF_COOKIE) or ""):
+                                                        request.cookies.get(cookie_name(request, CSRF_COOKIE)) or ""):
         guarded = _guard(request, token)  # a page it may not see says so first
         return guarded if isinstance(guarded, Response) else _said(request, NOT_FROM_PAGE, 403)
     guarded = _guard(request, token)

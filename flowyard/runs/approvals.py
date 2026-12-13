@@ -11,13 +11,14 @@
 The functions write in the caller's session; the caller commits."""
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import secrets
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from sqlalchemy import select, update
+from sqlalchemy import String, cast, select, update
 from sqlalchemy.orm import Session
 
 from ..i18n_keys import N_
@@ -155,3 +156,31 @@ def close_for_run(db: Session, execution_id: int) -> None:
                .values(state="closed").execution_options(synchronize_session=False))
     db.execute(update(Approval).where(Approval.execution_id == execution_id)
                .values(snapshot=None, wake_reason=None).execution_options(synchronize_session=False))
+
+
+ASKING = ("approval", "formWait")  # the steps whose `approvers` name accounts and groups by number
+
+
+def forget(db: Session, *, user_id: int | None = None, group_id: int | None = None) -> None:
+    """An account or a group deleted for good is named nowhere any more: not by a request still open, not by a step
+    of a version or a draft that asks people (ASKING: Approval and Form). SQLite gives a new row the number of the
+    deleted highest one: security audit of 12. 12., the account made next answered the deleted one's requests, and
+    those of every later run. As failure_actions.forget for the actions on failure; a run already queued goes by its
+    own copy of the steps, so whoever answers must also have been there when it was queued (approval_pages)."""
+    from ..models import WorkflowDraft, WorkflowVersion  # they read the workflows
+
+    mark = f"user-{user_id}" if user_id is not None else f"group-{group_id}"
+    for request in db.scalars(select(Approval).where(Approval.state == "open")):
+        if mark in (request.approvers or []):
+            request.approvers = [one for one in request.approvers if one != mark]
+    for kind in (WorkflowVersion, WorkflowDraft):
+        for held in db.scalars(select(kind).where(cast(kind.definition, String).like(f"%{mark}%"))).all():
+            changed, touched = copy.deepcopy(held.definition), False
+            for node in changed.get("nodes", []):
+                params = node.get("params")
+                if node.get("type") in ASKING and isinstance(params, dict) \
+                        and isinstance(params.get("approvers"), list) and mark in params["approvers"]:
+                    params["approvers"] = [one for one in params["approvers"] if one != mark]
+                    touched = True
+            if touched:
+                held.definition = changed

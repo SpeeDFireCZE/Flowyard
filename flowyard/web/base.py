@@ -396,15 +396,23 @@ def cookie_secure(request: Request) -> bool:
     return configured if configured is not None else request.url.scheme == "https"
 
 
+def cookie_name(request: Any, name: str) -> str:
+    """The session's or the form's cookie as this request names it: with __Host- over https, a name a browser takes
+    only from this very host (never from another site of the domain: security audit of 12. 12., a planted session or
+    form cookie), and only that name is read then; over http a browser refuses the prefix, so the plain name."""
+    return f"__Host-{name}" if cookie_secure(request) else name
+
+
 def set_session_cookie(request: Request, response: Response, token: str, *, max_age: timedelta | None = None) -> None:
     """The session cookie; it lasts max_age (default: the configured session_max_age)."""
     age = request.app.state.settings.session_max_age if max_age is None else max_age
-    response.set_cookie(SESSION_COOKIE, token, max_age=int(age.total_seconds()),
+    response.set_cookie(cookie_name(request, SESSION_COOKIE), token, max_age=int(age.total_seconds()),
                         httponly=True, samesite="lax", secure=cookie_secure(request), path="/")
 
 
 def clear_session_cookie(request: Request, response: Response) -> None:
-    response.delete_cookie(SESSION_COOKIE, path="/", httponly=True, samesite="lax", secure=cookie_secure(request))
+    response.delete_cookie(cookie_name(request, SESSION_COOKIE), path="/", httponly=True, samesite="lax",
+                           secure=cookie_secure(request))
 
 
 def render_anonymous_form(request: Request, name: str, context: dict[str, Any], status_code: int = 200, *,
@@ -413,14 +421,15 @@ def render_anonymous_form(request: Request, name: str, context: dict[str, Any], 
     cookie, which is set here when the browser has none yet."""
     import secrets
 
-    value = request.cookies.get(CSRF_COOKIE)
+    csrf_cookie = cookie_name(request, CSRF_COOKIE)
+    value = request.cookies.get(csrf_cookie)
     new_cookie = not value
     if new_cookie:
         value = secrets.token_urlsafe(32)
     response = render(request, name, {**context, "csrf_token": request.app.state.csrf.issue_before_sign_in(value)},
                       status_code)
     if new_cookie:
-        response.set_cookie(CSRF_COOKIE, value, httponly=True, samesite="lax", secure=cookie_secure(request),
+        response.set_cookie(csrf_cookie, value, httponly=True, samesite="lax", secure=cookie_secure(request),
                             path="/")
     # never kept by the browser (audit of 5. 12., operations M4): the page of a password link holds its token.
     # A form somebody fills (may_be_stored) is left to the browser: Back gives the typed answers again.
@@ -432,7 +441,7 @@ def render_anonymous_form(request: Request, name: str, context: dict[str, Any], 
 def require_pre_session_csrf(request: Request, csrf_token: str = Form("")) -> None:
     """Dependency of the forms shown before sign-in: the token must be the one bound to the
     browser's flowyard_csrf cookie."""
-    value = request.cookies.get(CSRF_COOKIE) or ""
+    value = request.cookies.get(cookie_name(request, CSRF_COOKIE)) or ""
     if not request.app.state.csrf.verify_before_sign_in(csrf_token, value):
         raise StarletteHTTPException(403)
 

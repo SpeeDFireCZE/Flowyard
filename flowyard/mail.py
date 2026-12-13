@@ -150,7 +150,9 @@ def save(db: Session, actor: User, changes: dict[str, object], *, box: SecretBox
     if len(password) > MAX_SECRET:
         found.append(FieldProblem("password", TOO_LONG, {"max": MAX_SECRET}))
     elif (not password and not forget and before is not None and before.password_set
-          and (values["host"], values["user"]) != (before.host, before.user)):
+          and (values["host"], values["user"], values["security"], values["port"])
+          != (before.host, before.user, before.security, str(before.port or ""))):  # in the clear or by another
+        # door too (security audit of 12. 12.: the password was kept when only the security or the port changed)
         found.append(FieldProblem("password", PASSWORD_AGAIN))
     if found:
         order = (*FIELDS, "password")

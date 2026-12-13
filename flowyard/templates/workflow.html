@@ -8,7 +8,7 @@
     the project read the details instead. -#}
 {%- extends "base.html" %}
 {%- from "_icons.html" import icon %}
-{%- from "_macros.html" import field, textarea_field, dialog_button, select_field, dialog, toast, radio_cards %}
+{%- from "_macros.html" import badge, field, textarea_field, dialog_button, select_field, dialog, toast, radio_cards %}
 {%- from "_list_parts.html" import cancel %}
 {%- from "_list_parts.html" import env_pills, move_workflow, delete_workflow %}
 {% block title %}{{ workflow.name }}{% endblock %}
@@ -167,6 +167,10 @@
       <div><dt>{{ _("Created") }}</dt><dd>{{ created }}</dd></div>
       <div><dt>{{ _("Updated") }}</dt><dd>{{ updated }}</dd></div>
     </dl>
+    {%- if author_gone %}
+    {#- plan 82: the author of a version that runs is turned off or deleted; it runs on, and asks for a new author #}
+    <p class="notice">{{ badge(_("Save it again"), "warn") }} <span>{{ _("The account that saved the version in {where} is turned off or deleted. The version goes on running as it was set up; whoever saves the workflow again becomes its author.", where=(_("UAT and production") if author_gone|length > 1 else _("UAT") if author_gone[0] == "uat" else _("production"))) }}</span></p>
+    {%- endif %}
     {#- The switches (design of runs, B4): an editor and up; a webhook and a schedule run only when on. #}
     {%- if may_edit %}
     <form method="post" action="/workflows/{{ workflow.id }}/switches" class="form switches">

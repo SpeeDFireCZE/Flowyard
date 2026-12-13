@@ -96,8 +96,13 @@ def save(db: Any, box: Any, values: dict[str, str], *, actor: Any, ip: str | Non
     if auth == "basic" and not user:
         problems["user"] = NO_USER
     secret = values.get("secret", "")
-    if auth != "none" and not secret and not instance_settings.get_secret(db, SECRET_KEY, box):
-        problems["secret"] = NO_SECRET
+    if auth != "none" and not secret:  # nothing typed: the kept one is used
+        before = load(db)
+        if not instance_settings.get_secret(db, SECRET_KEY, box):
+            problems["secret"] = NO_SECRET
+        elif (url, auth) != (before.url, before.auth):
+            # the kept one is for the address and the way it was entered for (security audit of 12. 12.)
+            problems["secret"] = instance_settings.SECRET_AGAIN
     if problems:
         raise Invalid(problems)
     chosen = Shipping(on=on, url=url, kind=kind, index=index, auth=auth, user=user,

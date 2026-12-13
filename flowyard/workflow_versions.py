@@ -23,7 +23,7 @@ from sqlalchemy import update as update_rows
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import audit, definitions, roles, step_versions, workflows
+from . import audit, authors, definitions, roles, step_versions, workflows
 from .i18n_keys import N_
 from .db import savepoint
 from .models import User, WebhookPath, Workflow, WorkflowDraft, WorkflowVersion, WorkflowVersionNote, utcnow
@@ -208,16 +208,22 @@ def save(db: Session, actor: User, workflow_id: int, *, target: Literal["uat", "
     if newest.number != base_version:
         saver = db.get(User, newest.saved_by) if newest.saved_by is not None else None
         raise Conflict(newest.number, saver.name if saver else None, newest.saved_at)
-    definition, refused = failure_actions.hold(db, actor, workflow, definition, newest.definition)
+    # the same content over an author who is gone (turned off or deleted, or an action on failure nobody chose) is
+    # the saver's from now on (plan 82: the workflow asked to be saved again): a version of its own, every credential
+    # and every action on failure of it chosen anew, by the saver
+    takes_over = newest.definition == definition and authors.gone(db, newest)
+    definition, refused = failure_actions.hold(db, actor, workflow, definition,
+                                               None if takes_over else newest.definition)
     if refused:
         raise DefinitionRefused(refused)
     from .credentials.service import saved_problems  # credentials read the workflows' versions
 
-    refused, cautions = saved_problems(db, actor, definition, newest.definition, workflow.id)
+    same = newest.definition == definition
+    refused, cautions = saved_problems(db, actor, definition, {} if takes_over else newest.definition, workflow.id)
     if refused:
         raise DefinitionRefused(refused)
     _hold_paths(db, actor, workflow, target, definition)
-    if newest.definition == definition:
+    if same and not takes_over:
         chosen, cautions = newest, []  # no new version: its author stays who it was
     else:
         chosen = WorkflowVersion(workflow_id=workflow.id, number=newest.number + 1, definition=copy.deepcopy(definition),

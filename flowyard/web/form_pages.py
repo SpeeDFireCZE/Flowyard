@@ -38,7 +38,7 @@ from ..models import Execution, WebhookPath, Workflow
 from ..runs import form_checks, form_logins, form_sends, webhook_tests
 from ..runs.start import QueueFull, WorkflowGone
 from . import webhooks
-from .base import CSRF_COOKIE, client_ip, cookie_secure, render_anonymous_form, through_key
+from .base import CSRF_COOKIE, client_ip, cookie_name, cookie_secure, render_anonymous_form, through_key
 from .forms import Problem
 
 router = APIRouter()
@@ -346,7 +346,7 @@ async def _send(request: Request, environment: str, path: str) -> Response:
     try:
         token = data.get("csrf_token") if isinstance(data, dict) else None
         if not isinstance(token, str) or not request.app.state.csrf.verify_before_sign_in(
-                token, request.cookies.get(CSRF_COOKIE) or ""):
+                token, request.cookies.get(cookie_name(request, CSRF_COOKIE)) or ""):
             return _gone(request, 403, N_("The form was not sent from its page. Open it again and send it."))
         if data.get("form_step") == "sign_in" and (_params(found).get("auth") or "none") == "password":
             return await run_in_threadpool(_sign_in, request, found, environment, data)

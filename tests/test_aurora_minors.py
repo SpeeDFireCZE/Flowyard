@@ -26,6 +26,8 @@ def test_the_size_s_cookie_is_secure_where_the_others_are(client, owner, monkeyp
     from tests._world import sign_in
     sign_in(client, owner[0])
     monkeypatch.setattr(client.app.state, "settings", dataclasses.replace(client.app.state.settings, cookie_secure=True))
+    # with secure cookies the session's cookie is the host's only (web/base.py cookie_name)
+    client.cookies.set("__Host-flowyard_session", client.cookies.get("flowyard_session"))
     answer = client.get("/?per=25")
     [cookie] = [value for name, value in answer.headers.multi_items() if name == "set-cookie"
                 and value.startswith(overview.SIZE_COOKIE)]

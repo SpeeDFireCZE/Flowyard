@@ -109,6 +109,18 @@
   </form>
 </section>
 {%- endif %}
+<section class="card form-card" id="sign-ins">
+  <div class="card-head"><h2>{{ _("Sign-ins") }}</h2></div>
+  {%- if other_sessions %}
+  <p class="card-text">{{ _n("Your account has {count} other sign-in.", other_sessions) }} {{ _("A phone, another browser, somebody else's computer: sign out there if you no longer use it.") }}</p>
+  <form method="post" action="/account/sessions/end-others" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="form-actions"><button type="submit" class="btn">{{ _("Sign out everywhere else") }}</button></div>
+  </form>
+  {%- else %}
+  <p class="card-text">{{ _("Your account is signed in only in this browser.") }}</p>
+  {%- endif %}
+</section>
 {%- if keys_card %}
 <section class="card form-card table-card" id="api-keys">
   <div class="card-head">

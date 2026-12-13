@@ -91,6 +91,10 @@ def main() -> None:
         context.set("__steps", context.parse_json(json.dumps(setup["steps"])))
         context.set("__env", setup["env"])
         context.set("__vars", context.parse_json(json.dumps(setup.get("vars") or {})))
+        if setup.get("vars_closed"):  # not the run's to read: whatever asks `vars` for anything throws
+            context.eval("__vars = new Proxy({}, Object.fromEntries("
+                         "['get', 'has', 'ownKeys', 'getOwnPropertyDescriptor'].map("
+                         "(trap) => [trap, () => { throw new Error(%s); }])));" % json.dumps(setup["vars_closed"]))
         context.eval(WRAPPER.format(names=", ".join(setup["names"]), code=setup["code"],
                                     max_lines=int(setup.get("max_lines", 200)), max_line=int(setup.get("max_line", 1000)),
                                     max_items=int(setup["max_items"]), max_chars=int(setup["max_chars"])))

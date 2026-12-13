@@ -38,6 +38,9 @@
     {{- field("topic", _("Topic"), value=values.topic, problems=problems, key="ntfy-topic") }}
     {{- field("token", _("Access token (optional)"), type="password", problems=problems, key="ntfy-token",
               autocomplete="new-password", hint=_("Kept; leave it empty to keep it.") if kept.token_set else None) }}
+    {%- if kept.token_set %}
+    {{- check_cards("forget_token", _("Forget"), [("1", _("Forget the stored token"), "")], [], problems=problems, label_hidden=true) }}
+    {%- endif %}
     {{- select_field("priority", _("Priority"), [("min", _("Lowest")), ("low", _("Low")), ("default", _("Normal")),
                                                   ("high", _("High")), ("max", _("Highest"))],
                      value=values.priority or "default", problems=problems, key="ntfy-priority") }}

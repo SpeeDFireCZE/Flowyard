@@ -26,7 +26,7 @@ mdurl==0.1.2
 # FastAPI's call again (checked 11. 12.: get_logger as FastAPI calls it, and the HTTP tests). FastAPI still imports
 # opentelemetry._logs, deprecated since 1.46: before raising the pin again, check FastAPI imports opentelemetry.logs
 opentelemetry-api==1.46.1
-psycopg-binary==3.3.9
+psycopg-binary==3.3.10
 pyasn1==0.6.5
 pycparser==3.12
 pydantic==2.14.4

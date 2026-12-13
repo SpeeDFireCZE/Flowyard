@@ -17,7 +17,7 @@ from typing import Any
 from sqlalchemy import and_, exists, not_, or_, select, true
 from sqlalchemy.orm import Session
 
-from .. import projects, roles
+from .. import authors, projects, roles
 from ..models import Credential, CredentialMember, GroupMember, Project, ProjectMember, User
 from ..net.hosts import ascii_host
 from ..principals import ServiceKeyViewer, Viewer, key_limit_of
@@ -39,24 +39,29 @@ def granted(db: Session, viewer: Viewer, credential: Credential) -> str | None:
         return None
     rows = db.execute(select(CredentialMember.role, CredentialMember.user_id, CredentialMember.added_by)
                       .where(CredentialMember.credential_id == credential.id, _grants(viewer.id)))
-    found = {role for role, user_id, added_by in rows if not lapsed(db, credential, user_id, added_by)}
+    found = {role for role, user_id, added_by in rows if not lapsed(db, credential, user_id, added_by, viewer.id)}
     if "owner" in found:
         return "owner"
     return "user" if "user" in found else None
 
 
-def lapsed(db: Session, credential: Credential, user_id: int | None, added_by: int | None) -> bool:
+def lapsed(db: Session, credential: Credential, user_id: int | None, added_by: int | None,
+           through_group: int | None = None) -> bool:
     """Whether a grant no longer counts (audit of 5. 12., access I2): the one its maker got by making it (nobody
     else gave it), once the maker is no editor of the credential's project: taken out of it, made a viewer, out of
-    the group that gave the role. A grant somebody else gave stays, as any sharing."""
-    if user_id is None or user_id != credential.created_by or added_by != user_id:
+    the group that gave the role. A grant somebody else gave stays, as any sharing. A grant the maker gave a group
+    counts for the others of the group; for the maker (`through_group`: who asks through it) it lapses the same way
+    (security audit of 12. 12.: shared with a group of their own, the maker kept everything after leaving)."""
+    holder = user_id if user_id is not None else through_group
+    if holder is None or holder != credential.created_by or added_by != holder:
         return False
-    maker, project = db.get(User, user_id), db.get(Project, credential.project_id)
+    maker, project = db.get(User, holder), db.get(Project, credential.project_id)
     return maker is None or project is None or not roles.at_least(roles.effective_role(db, maker, project), "editor")
 
 
 def _lapsed_condition(viewer: User) -> Any:
-    """lapsed() of the viewer's own grant, as a condition on CredentialMember and Credential."""
+    """lapsed() of a grant of the viewer's (their own, or a group's they gave), as a condition on CredentialMember
+    and Credential."""
     if projects.is_admin(viewer):
         return ~true()
     editor = or_(exists().where(Project.id == Credential.project_id, Project.kind != "team",
@@ -65,7 +70,9 @@ def _lapsed_condition(viewer: User) -> Any:
                                 ProjectMember.role.in_(("editor", "owner"))))
     # IS NOT NULL first: a giver or a maker since deleted (NULL) is not the viewer, and must give false here, not
     # the unknown that would hide the row (review of the audit, 6)
-    return and_(CredentialMember.user_id == viewer.id, CredentialMember.added_by.is_not(None),
+    # the viewer's own grant, or a group's that the viewer gave (the rows asked are the viewer's and their groups')
+    return and_(or_(CredentialMember.user_id == viewer.id, CredentialMember.user_id.is_(None)),
+                CredentialMember.added_by.is_not(None),
                 CredentialMember.added_by == viewer.id, Credential.created_by.is_not(None),
                 Credential.created_by == viewer.id, not_(editor))
 
@@ -85,18 +92,10 @@ def _selection_condition(viewer: Viewer) -> Any:
     return or_(Credential.project_id.in_(sorted(limit.projects)), Credential.workflow_id.in_(sorted(limit.workflows)))
 
 
-def _own_role(db: Session, user: User, project: Project) -> str | None:
-    """The user's role in the project by membership alone (an admin's override of projects left out)."""
-    if project.kind != "team":
-        return "owner" if project.owner_user_id == user.id else None
-    return roles.highest(db.scalars(select(ProjectMember.role).where(ProjectMember.project_id == project.id,
-                                                                    roles.memberships_of(user.id))))
-
-
 def may_take_secrets(db: Session, user: User, project: Project) -> bool:
     """Whether the user may list and reference a vault's secrets of the project (plan 24): an editor and up by
     their own membership; an admin's override does not count, as for using a credential (review of plan 24)."""
-    return isinstance(user, User) and roles.at_least(_own_role(db, user, project), "editor")
+    return isinstance(user, User) and roles.at_least(roles.own_role(db, user, project), "editor")
 
 
 def may_read(db: Session, viewer: Viewer, credential: Credential) -> bool:
@@ -115,7 +114,20 @@ def may_use(db: Session, viewer: Viewer, credential: Credential) -> bool:
         return False
     if granted(db, viewer, credential) is not None:
         return True
-    return roles.at_least(_own_role(db, viewer, db.get(Project, credential.project_id)), "editor")
+    return roles.at_least(roles.own_role(db, viewer, db.get(Project, credential.project_id)), "editor")
+
+
+def run_may_use(db: Session, person: Any, credential: Credential) -> bool:
+    """Whether a run acting for `person` uses the credential (plan 82: authors.py). An account as may_use says, also
+    one turned off since it saved the version: the run goes on as it was set up. A Standing (the project, in the role
+    a deleted author had there): the credentials of that project, as an editor of it; nothing shared from elsewhere."""
+    if isinstance(person, authors.Standing):
+        return credential.project_id == person.project_id and roles.at_least(person.role, "editor")
+    if not isinstance(person, User):
+        return False
+    if granted(db, person, credential) is not None:
+        return True
+    return roles.at_least(roles.own_role(db, person, db.get(Project, credential.project_id)), "editor")
 
 
 def may_manage(db: Session, viewer: Viewer, credential: Credential) -> bool:

@@ -24,7 +24,7 @@ from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import RedirectResponse, Response
 from sqlalchemy.orm import Session
 
-from .. import nodes, projects, roles, workflow_files, workflow_members, workflows
+from .. import authors, nodes, projects, roles, workflow_files, workflow_members, workflows
 from ..projects import FieldProblem
 from ..runs import service as runs_service
 from ..models import MAX_WORKFLOW_DESCRIPTION, User, Workflow
@@ -60,6 +60,7 @@ def workflow_page(request: Request, db: Session, viewer: User, workflow_id: int,
     runs = runs_context(request, db, viewer, workflow)  # design of runs, B7
     return render(request, "workflow.html", {
         "section": "workflow", "workflow": workflow, "here": f"/workflows/{workflow.id}", "may_edit": may_edit,
+        "author_gone": authors.needing_of(db, workflow),  # plan 82: it asks to be saved again
         "workflow_secret_key": secrets_keys.key_of(db, workflow) if may_edit else None,  # plan 24
         "may_copy": may_copy, "may_manage": may_manage, "open_form": open_form,
         "run_choices": _run_choices(workflow),

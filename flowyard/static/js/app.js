@@ -228,9 +228,11 @@
 
   // --- dialogs ---------------------------------------------------------------------------------
 
-  // A same-site path only: a row's address for its dialog's form.
+  // A same-site path only: a row's address for its dialog's form. As the server's safe_next: no //, no backslash, and
+  // no whitespace or control character (a browser drops a tab or a line break: "/<tab>/host" reads "//host").
   function isPath(value) {
-    return typeof value === "string" && value.charAt(0) === "/" && value.charAt(1) !== "/" && value.indexOf("\\") < 0;
+    return typeof value === "string" && value.charAt(0) === "/" && value.charAt(1) !== "/" && value.indexOf("\\") < 0
+      && !/[\s\u0000-\u001f\u007f]/.test(value);
   }
 
   // The row's values go into the dialog its button opens (move-workflow, delete-workflow).

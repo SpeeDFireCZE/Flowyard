@@ -38,7 +38,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.exc import DataError
 from sqlalchemy.orm import Session
 
-from .. import instance_settings, maintenance, nodes, roles, workflows
+from .. import authors, instance_settings, maintenance, nodes, roles, workflows
 from ..i18n_keys import N_
 from ..projects import FieldProblem, Invalid
 from ..credentials import runtime
@@ -381,9 +381,9 @@ def _look(database: Any, files: Any, box: Any, look: dict[str, Any], stopping: A
     client = None
     try:
         with database.session() as db:
-            saved_by = db.get(User, look["saved_by"]) if look["saved_by"] is not None else None
-            person = saved_by if saved_by is not None and not saved_by.disabled else None
-            values = runtime.values_for(db, box, person, look["environment"], look["credential"], look["workflow"])
+            person = authors.of_kept(db, look["workflow"], look.get("number"), look["saved_by"])  # plan 82
+            values = runtime.values_for(db, box, person, look["environment"], look["credential"], look["workflow"],
+                                        for_run=True)
             allowed = instance_settings.http_allowed_hosts(db)
         secrets = runtime.secrets_of(values)
         if values.kind != "imap":

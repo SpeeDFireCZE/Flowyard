@@ -9,6 +9,10 @@ from ..i18n_keys import N_, Nn_
 
 EDITOR_TEXTS = (
     N_("Steps"), N_("Search steps"), N_("Close"), N_("Back to the workflow"), N_("Add a step"), N_("Fit to view"),
+    # plan 82: a workflow whose version's author is gone
+    N_("Save it again"),
+    N_("The account that saved a version that runs is turned off or deleted. It goes on running as it was set up; "
+       "whoever saves the workflow again becomes its author."),
     N_("Zoom in"), N_("Zoom out"), N_("Read only"), N_("Triggers"), N_("Actions"), N_("Logic"), N_("Data"),
     N_("UAT v{number}"), N_("Production v{number}"), N_("off#an environment"), N_("Production: not deployed"),
     N_("Undo"), N_("Redo"), N_("Delete"), N_("Nothing found."),

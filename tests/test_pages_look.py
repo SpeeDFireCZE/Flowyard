@@ -21,7 +21,8 @@ from tests.test_no_inline_js import inline_problems
 API = {"X-Flowyard": "1"}
 # The headings of My account for an owner: the cards, then the dialog New key of the card API keys.
 # panel: plan 51; motion and background: the owner, 7. 12. (tests/test_look_choices.py)
-ACCOUNT_CARDS = ["Profile", "Language", "Theme", "Side panel", "Motion", "Background", "Password", "API keys", "New key"]
+ACCOUNT_CARDS = ["Profile", "Language", "Theme", "Side panel", "Motion", "Background", "Password", "Sign-ins",
+                 "API keys", "New key"]
 SOURCES = {"local": "Local account", "ldap": "Directory (LDAP)", "oidc": "Single sign-on (OIDC)"}
 
 
@@ -73,7 +74,8 @@ def test_a_directory_account_has_no_password_card(client, owner, source):
     response = client.get("/account")
     page = Page(response.text)
     # The card API keys only says that such an account can't have keys yet (tests/test_my_account_keys.py).
-    assert texts(page.find("h2")) == ["Profile", "Language", "Theme", "Side panel", "Motion", "Background", "API keys"]
+    assert texts(page.find("h2")) == ["Profile", "Language", "Theme", "Side panel", "Motion", "Background", "Sign-ins",
+                                      "API keys"]  # Sign-ins for every kind of account (13. 12.)
     assert not page.find("form", action="/account/password") and not page.find("input", type="password")
 
 

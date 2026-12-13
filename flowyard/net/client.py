@@ -64,6 +64,28 @@ def checked_url(url: Any) -> str:
     return url.strip()
 
 
+HOST_HEADER = "the Host header is taken from the address and cannot name another host"
+
+
+def _own_host_only(headers: list[tuple[str, str]], target: httpx.URL) -> None:
+    """A Host header may only say what the address says (security audit of 12. 12.): where a call may go, and where a
+    credential may go, is checked on the address, and a server behind it routes by Host. The same server however it
+    is written: with its port (the address's, or the scheme's own), an international name either way."""
+    default = {"http": 80, "https": 443}.get(target.scheme)
+    for name, value in headers:
+        if str(name).strip().lower() != "host":
+            continue
+        try:
+            said = httpx.URL(f"{target.scheme}://{str(value).strip()}")
+            same = said.raw_host.lower() == target.raw_host.lower() and bool(said.raw_host) \
+                and (said.port or default) == (target.port or default) \
+                and not said.userinfo and said.raw_path in (b"", b"/")
+        except (httpx.InvalidURL, ValueError, UnicodeError):
+            same = False
+        if not same:
+            raise RequestFailed("blocked", detail=HOST_HEADER)
+
+
 class _Stream:
     """The body of an answer as a file to read, within the deadline."""
 
@@ -190,6 +212,7 @@ def send(method: str, url: str, *, params: list[tuple[str, str]], headers: list[
         with httpx.Client(transport=transport or PinnedTransport(scope, verify=verify), follow_redirects=False,
                           trust_env=False) as client:
             target = httpx.URL(checked_url(url))
+            _own_host_only(headers, target)
             if params:  # after the URL's own query as typed (httpx would put `params` instead of it; M6)
                 added = urlencode(params).encode("ascii")
                 target = target.copy_with(query=target.query + b"&" + added if target.query else added)

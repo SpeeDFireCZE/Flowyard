@@ -140,3 +140,72 @@ def test_right_current_password_does_not_wipe_failed_sign_ins(client, owner):
     assert response.status_code == 422
     throttle.failed("testclient", "user19@example.com")
     assert not throttle.allowed("testclient", "fresh@example.com")
+
+
+# --- signing out everywhere else (the owner, 13. 12., after the audit of 12. 12.) -------------------------------------
+
+def _other_sessions(client, user_id, count):
+    from datetime import timedelta
+
+    from flowyard import web_sessions
+
+    with client.app.state.database.session() as db:
+        return [web_sessions.create_session(db, db.get(User, user_id), max_age=timedelta(hours=1), ip=None,
+                                            user_agent=None) for _ in range(count)]
+
+
+def test_one_signs_out_everywhere_else_and_stays_signed_in_here(client, owner):
+    """Sign out (in the side panel) ends this browser's session only: one signed in on a phone or somebody else's
+    computer stayed signed in there for days, and only a new password ended it. My account says how many other
+    sign-ins there are and ends them."""
+    from flowyard import web_sessions
+
+    login(client, OWNER_EMAIL, OWNER_PASSWORD)
+    page = client.get("/account").text
+    assert 'action="/account/sessions/end-others"' not in page  # nothing else to end
+    others = _other_sessions(client, owner[0].id, 2)
+    page = client.get("/account").text
+    assert 'action="/account/sessions/end-others"' in page and "Your account has 2 other sign-ins." in page
+    assert client.post("/account/sessions/end-others").status_code == 403  # no token: not from the page
+    answer = client.post("/account/sessions/end-others", data={"csrf_token": form_token(client, "/account")})
+    assert answer.status_code == 303 and answer.headers["location"] == "/account?saved=other_sessions_ended"
+    with client.app.state.database.session() as db:
+        assert [web_sessions.resolve(db, token) for token in others] == [None, None]
+        event = db.scalar(select(AuditEvent).where(AuditEvent.action == "user.sessions_revoked"))
+        assert event.actor_id == owner[0].id and event.details == {"sessions_ended": 2}
+    page = client.get("/account?saved=other_sessions_ended")
+    assert page.status_code == 200 and "Signed out everywhere else." in page.text  # still signed in here
+    assert 'action="/account/sessions/end-others"' not in page.text
+
+
+def test_ending_one_s_other_sessions_touches_nobody_else_s(client, owner):
+    from flowyard import web_sessions
+    from tests._world import add_user
+
+    with client.app.state.database.session() as db:
+        other = add_user(db, "Other", "member").id
+    theirs = _other_sessions(client, other, 1)
+    login(client, OWNER_EMAIL, OWNER_PASSWORD)
+    _other_sessions(client, owner[0].id, 1)
+    client.post("/account/sessions/end-others", data={"csrf_token": form_token(client, "/account")})
+    with client.app.state.database.session() as db:
+        assert web_sessions.resolve(db, theirs[0]) is not None
+
+
+def test_a_sign_in_that_ran_out_is_not_counted_as_ended(client, owner):
+    """Code review: the page counted the sign-ins still good, the button every row: one that had run out meanwhile was
+    said to be ended, and written to the audit log."""
+    from datetime import timedelta
+
+    from flowyard import web_sessions
+    from flowyard.models import UserSession, utcnow
+
+    login(client, OWNER_EMAIL, OWNER_PASSWORD)
+    old = _other_sessions(client, owner[0].id, 1)
+    with client.app.state.database.session() as db:
+        row = db.scalar(select(UserSession).where(UserSession.token_hash == web_sessions._hash(old[0])))
+        row.expires_at = utcnow() - timedelta(minutes=1)
+    answer = client.post("/account/sessions/end-others", data={"csrf_token": form_token(client, "/account")})
+    assert answer.headers["location"] == "/account?saved=nothing_changed"
+    with client.app.state.database.session() as db:
+        assert db.scalar(select(AuditEvent).where(AuditEvent.action == "user.sessions_revoked")) is None

@@ -11,7 +11,13 @@
 {%- from "_macros.html" import badge, dialog, dialog_button, field, menu_icon, radio_cards, row_menu_light, select_field %}
 {%- from "_list_parts.html" import cancel %}
 {%- from "_icons.html" import icon %}
-{%- macro left_without_owner(person) -%}
+{%- macro left_without_owner(person, deleting=false) -%}
+{%- if person.running and deleting %}
+  {#- deleted, a version runs for its project in the account's role there: not all it had (the review of plan 82) #}
+  <p class="notice dialog-takeover">{{ icon("info", 18) }}<span>{{ _n("{count} workflow runs a version this account saved. It goes on running for its project, in the role this account has there; what was shared with the account alone stops. It asks to be saved again.", person.running) }}</span></p>
+{%- elif person.running %}
+  <p class="notice dialog-takeover">{{ icon("info", 18) }}<span>{{ _n("{count} workflow runs a version this account saved. It goes on running as it was set up, and asks to be saved again.", person.running) }}</span></p>
+{%- endif %}
 {%- if person.left_without_owner %}
   <p class="notice dialog-takeover">{{ icon("info", 18) }}<span>{{ _("Their team projects that nobody else owns will have no owner: {projects}. Add one in each project's Permissions.", projects=person.left_without_owner|join(", ")) }}</span></p>
 {%- endif %}
@@ -120,7 +126,7 @@
 {%- if person.allowed.delete %}
 {% call dialog(key ~ "-delete", _("Delete “{name}”?", name=slot), name=person.name, return_to=key,
                text=_("Their sessions, API keys of their own and memberships go too. Their personal project and its workflows stay, without an owner. This cannot be undone.")) %}
-  {{- left_without_owner(person) }}
+  {{- left_without_owner(person, deleting=true) }}
   <form method="post" action="/settings/users/{{ person.id }}/delete" class="dialog-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn danger">{{ _("Delete user") }}</button></div>

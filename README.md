@@ -120,7 +120,10 @@ it encrypted (enter them again afterwards) and lets Flowyard start with the new 
 
 Behind an HTTPS reverse proxy, set `FLOWYARD_PUBLIC_URL` to the address people use and
 `FLOWYARD_TRUSTED_PROXIES` to the proxy's address; otherwise sign-in may be refused as a
-cross-origin request.
+cross-origin request. Flowyard believes what the nearest trusted proxy says: of `X-Forwarded-Proto`
+and `X-Forwarded-Host` the last value, of `X-Forwarded-For` the last address that is not a trusted
+proxy's. With several proxies in a row, the inner ones pass the outer one's scheme and host on
+unchanged.
 
 Until the first admin exists, the setup page answers only on IP addresses, `localhost` and the
 host names above, so a web page cannot claim a fresh instance through DNS rebinding.
@@ -163,7 +166,17 @@ In a team project every member, a person or a group, has a role:
 
 A workflow can also be given to a person or a group of its own, with one of these roles. That only
 adds: somebody given one workflow sees that workflow and nothing else of its project, and a
-project's member keeps at least their role in the project on every workflow of it.
+project's member keeps at least their role in the project on every workflow of it. A run acts for
+whoever saved the version that runs (or started their own unsaved content): it uses a credential
+that person may use (an editor of the credential's project, or somebody it was shared with), reads
+the project's variables when they have a role in the project, and writes one when they are an
+editor there. When that account is turned off, its versions go on running with its rights; when
+it is deleted, they run for the workflow's project in the role the account had there (nothing
+shared with the account from elsewhere), until the workflow moves to another project. Such a
+workflow says *Save it again*: whoever saves it becomes its author. An action on failure that
+runs another workflow starts for whoever chose it, also when turned off since; when that account
+is deleted it starts nothing until the workflow is saved again, and the workflow says so. To stop
+what somebody's workflows do, turn the workflows off, not only the account.
 
 Someone in a group gets the group's role; the highest of their roles counts. The admins of the
 instance may do everything an owner of the project may, in every project, without being its

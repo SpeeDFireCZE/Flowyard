@@ -48,7 +48,7 @@ from sqlalchemy import delete as delete_rows
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
-from . import accounts, api_keys, audit, projects, web_sessions
+from . import accounts, api_keys, audit, authors, projects, web_sessions
 from .db import savepoint
 from .i18n_keys import N_
 from .models import (ADMIN_ROLES, API_KEY_OVERRIDES, INSTANCE_ROLES, DirectoryGone, OidcProvider, PasswordLink, Project,
@@ -523,9 +523,11 @@ def delete(db: Session, actor: Actor, user_id: int, *, ip: str | None = None) ->
     ended = web_sessions.revoke_user_sessions(db, target.id)
     details = {"email": target.email, "name": target.name, "role": target.instance_role,
                "projects_left_without_owner": left}
-    from .runs import failure_actions  # it reads the workflows
+    from .runs import approvals, failure_actions  # they read the workflows
 
     failure_actions.forget(db, user_id=target.id)  # no action is chosen by a new account with its id (SQLite)
+    approvals.forget(db, user_id=target.id)  # nor is it asked to approve (security audit of 12. 12.)
+    authors.keep_roles(db, target)  # its versions go on running for their projects, in its role there (plan 82)
     personal = db.scalar(select(Project.id).where(Project.kind == "personal", Project.owner_user_id == target.id))
     # A statement, not db.delete(): the database removes what refers to the account (ON DELETE).
     if not db.execute(delete_rows(User).where(User.id == target.id)).rowcount:

@@ -31,9 +31,10 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
-from .. import instance_settings, webhook_auth
+from .. import authors, instance_settings, webhook_auth
 from ..files import FileTooLarge, RunFilesFull
 from ..models import Execution, ExecutionStep, WebhookPath, WebhookTest, Workflow
+from ..nodes import respond as respond_step
 from ..nodes.services import jira_trigger
 from ..runs import jira_hooks, webhook_tests, webhook_tokens
 from ..runs.start import QueueFull, WorkflowGone, queue_run
@@ -212,16 +213,17 @@ def _saved_by_values(request: Request, found: dict[str, Any], environment: str, 
     it cannot be read."""
     from ..credentials import runtime
     from ..engine import StepFailed
-    from ..models import User
 
     with request.app.state.database.session() as db:
-        person = db.get(User, found["saved_by"]) if found.get("saved_by") is not None else None
-        if person is None or person.disabled:
+        # a test listener's own rights; else the version's author, also turned off or deleted since (plan 82)
+        number = None if found.get("test") is not None else found.get("number")
+        person = authors.of_kept(db, found["workflow_id"], number, found.get("saved_by"))
+        if person is None:
             return None
         try:
             return runtime.values_for(db, request.app.state.secret_box, person,
                                       "production" if environment == "production" else "uat",
-                                      chosen, found["workflow_id"])
+                                      chosen, found["workflow_id"], for_run=True)
         except StepFailed:
             return None
 
@@ -487,8 +489,10 @@ def _answered(database: Any, execution_id: int) -> dict[str, Any] | str | None:
 
 
 def _answer_of(answer: dict[str, Any]) -> Response:
-    """The call's answer as Respond to webhook gave it (its headers are checked by the step)."""
-    headers = {name: value for name, value in answer.get("headers", [])}
+    """The call's answer as Respond to webhook gave it: its headers checked here too, where the answer is made (the
+    step checks them; security audit of 12. 12.: an answer made past the step carried any)."""
+    headers = {name: value for name, value in answer.get("headers", [])
+               if isinstance(name, str) and isinstance(value, str) and respond_step.allowed_header(name, value)}
     if answer.get("kind") == "json":
         return JSONResponse(answer.get("body"), status_code=answer["code"], headers=headers)
     if answer.get("kind") == "text":

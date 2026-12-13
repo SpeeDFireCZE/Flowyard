@@ -44,6 +44,7 @@ PROBLEM_VALUES = {"min": accounts.MIN_PASSWORD_LENGTH, "max": accounts.MAX_NAME_
 SAVED_MESSAGES: dict[str, str] = {
     "language": N_("Language saved."),
     "password": N_("Password changed."),
+    "other_sessions_ended": N_("Signed out everywhere else."),
     "theme": N_("Theme saved."),
     "sidebar": N_("Side panel saved."),  # plan 51
     "motion": N_("Motion saved."),  # the owner, 7. 12.

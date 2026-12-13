@@ -252,7 +252,7 @@ def test_cookies_secure_behind_trusted_https_proxy(make_client):
     # This test client speaks http:// and would not send a Secure cookie back; a browser at
     # https:// would, so the cookie is passed on by hand.
     response = client.post("/login", data={"csrf_token": token, "email": OWNER_EMAIL, "password": OWNER_PASSWORD},
-                           headers={**proxied, "Cookie": f"flowyard_csrf={csrf_cookie}"})
+                           headers={**proxied, "Cookie": f"__Host-flowyard_csrf={csrf_cookie}"})
     assert response.status_code == 303
     assert "secure" in response.headers["set-cookie"].lower()  # the session cookie
 

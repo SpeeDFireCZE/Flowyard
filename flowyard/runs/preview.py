@@ -15,7 +15,8 @@ from sqlalchemy.orm import Session
 from .. import nodes, roles, workflows
 from .. import variables as project_vars
 from ..engine import items as item_tools
-from ..engine.expressions import ExpressionError, default_engine
+from ..engine.expressions import ExpressionError, SafeMapping, default_engine
+from ..i18n import translate
 from ..i18n_keys import N_
 from ..models import Execution, ExecutionStep, utcnow
 from ..projects import FieldProblem, Invalid, NotFound
@@ -48,6 +49,24 @@ def _input_before(definition: dict[str, Any], node_id: str, records: dict[str, A
     return [one for items in by_input.values() for one in items] if gave else None
 
 
+class _NoVariables(SafeMapping):
+    """`vars` for somebody given only the workflow: asking for one says they are not theirs, as a run of theirs."""
+
+    __slots__ = ()
+
+    def _refuse(self) -> Any:
+        raise ExpressionError(translate(project_vars.NOT_THEIRS["read"]))
+
+    def __getitem__(self, name: str) -> Any:
+        return self._refuse()
+
+    def __iter__(self) -> Any:
+        return self._refuse()
+
+    def __len__(self) -> int:
+        return self._refuse()
+
+
 def preview(db: Session, viewer: Any, workflow_id: int, *, expression: str, run_id: int, node_id: str) -> dict[str, Any]:
     """{"ran": whether the step ran in the run, "result": the text it gives, "error": why not}."""
     workflow = workflows.get_visible(db, viewer, workflow_id)
@@ -77,7 +96,9 @@ def preview(db: Session, viewer: Any, workflow_id: int, *, expression: str, run_
                "execution": {"id": run.id, "environment": run.environment,
                              "started_at": (run.started_at or run.queued_at).isoformat()},
                "now": utcnow(),
-               "vars": project_vars.read(db, workflow.project_id, [], run.environment)}  # as now (plan 39)
+               # as now (plan 39), for somebody of the project (the owner, 13. 12.)
+               "vars": (project_vars.read(db, workflow.project_id, [], run.environment)
+                        if project_vars.open_to(db, viewer, workflow.project_id) else _NoVariables())}
     try:
         return {"ran": True, "result": _shown(default_engine.evaluate(expression, context)), "error": None}
     except ExpressionError as error:
