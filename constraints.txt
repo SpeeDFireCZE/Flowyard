@@ -17,7 +17,7 @@ bcrypt==5.1.0
 cffi==2.1.1
 click==8.5.1
 h11==0.16.0
-idna==3.21
+idna==3.22
 invoke==3.0.3
 Mako==1.4.3
 MarkupSafe==3.0.4
