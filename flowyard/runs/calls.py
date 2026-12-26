@@ -20,7 +20,8 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from .. import authors, projects, roles, workflows
+from .. import authors, projects, roles
+from ..db import clock
 from ..engine import StepFailed
 from ..i18n_keys import N_
 from ..models import Execution, User, Workflow, utcnow
@@ -39,62 +40,53 @@ CALL_FAILED = N_("The workflow “{name}” failed (its run {run}).")
 CALL_STOPPED = N_("The run of the workflow “{name}” was stopped.")
 CALL_FILES = N_("The files sent to “{name}” or back are gone or larger than a run may hold.")
 MAY_NOT_RUN = N_("The person this run acts for may not run “{name}”.")
-NOT_HELD = N_("This run is not held by a worker: it cannot run a workflow.")
 
 
 def acts_for(db: Session, run: Execution) -> User | authors.Standing | None:
     """Whom a run acts for. A saved version's: who saved it, also when turned off since, or the project in the role
     kept for a deleted author (plan 82: authors.py). The editor's own content: who started it, never an account
     turned off. None: nobody."""
-    if run.version_number is not None:
-        return authors.of_number(db, db.get(Workflow, run.workflow_id), run.version_number)
-    person = db.get(User, run.triggered_by) if run.triggered_by is not None else None
-    return person if person is not None and not person.disabled else None
+    return authors.of_kept(db, run.workflow_id, run.version_number, run.triggered_by)
 
 
-def _may_call(db: Session, person: User | authors.Standing, found: Workflow) -> str | None:
-    """Why the person may not call the workflow (the sentence), or None. A Standing calls the workflows of its own
-    project, as its role allows; nothing of another project is there for it."""
+def _role(db: Session, person: User | authors.Standing | None, found: Workflow) -> str | None:
+    """The role of whom the run acts for on the called workflow; None: it is not there for them. A Standing has its role
+    on the workflows of its own project, and none of another project is there for it."""
     if isinstance(person, authors.Standing):
-        if found.project_id != person.project_id or person.role is None:
-            return NOT_THERE
-        return None if roles.at_least(person.role, "runner") else MAY_NOT_RUN
-    if person.disabled:  # a version's author turned off: by its memberships and grants, no admin's reach
-        role = roles.standing_role(db, person, found)
-        return NOT_THERE if role is None else None if roles.at_least(role, "runner") else MAY_NOT_RUN
-    try:
-        workflows.get_visible(db, person, found.id)
-    except projects.NotFound:
-        return NOT_THERE
-    return None if roles.at_least(roles.workflow_role(db, person, found), "runner") else MAY_NOT_RUN
+        return person.role if found.project_id == person.project_id else None
+    return roles.standing_role(db, person, found) if person is not None else None
 
 
 def _target(db: Session, caller: Workflow, environment: str, workflow_id: Any,
             person: User | authors.Standing | None) -> tuple[Workflow, Any, dict[str, Any]]:
     """The workflow to call, its version for `environment` and its start; StepFailed with the reason (a
     workflow the person does not see is not there, never named)."""
-    found = db.get(Workflow, workflow_id) if isinstance(workflow_id, int) and 0 < workflow_id < 2**63 else None
-    if found is None or found.deleted_at is not None or person is None:
+    found = projects.by_id(db, Workflow, workflow_id)
+    role = _role(db, person, found) if found is not None and found.deleted_at is None else None
+    if role is None:
         raise StepFailed(NOT_THERE)
-    refused = _may_call(db, person, found)
-    if refused == NOT_THERE:  # never named to somebody who does not see it
-        raise StepFailed(NOT_THERE)
-    if refused is not None:
-        raise StepFailed(refused, name=found.name)
+    called = named(found)
+    if not roles.at_least(role, "runner"):
+        raise StepFailed(MAY_NOT_RUN, **called)
     version = found.production_version if environment == "production" else found.uat_version
     if version is None:
-        raise StepFailed(NO_PRODUCTION_VERSION if environment == "production" else NO_UAT_VERSION, name=found.name)
+        raise StepFailed(NO_PRODUCTION_VERSION if environment == "production" else NO_UAT_VERSION, **called)
     start = next((node for node in version.definition.get("nodes", []) if node.get("type") == "calledByWorkflow"), None)
     if start is None:
-        raise StepFailed(NO_CALL_START, name=found.name)
+        raise StepFailed(NO_CALL_START, **called)
     if (start.get("params") or {}).get("callers") != "any" and found.project_id != caller.project_id:
-        raise StepFailed(ONLY_ITS_PROJECT, name=found.name)
+        raise StepFailed(ONLY_ITS_PROJECT, **called)
     return found, version, start
 
 
-def make(db: Session, parent_id: int, workflow_id: Any, *, worker_id: str | None) -> tuple[Execution, str]:
+def named(workflow: Workflow) -> dict[str, Any]:
+    """The called workflow in the values of an error; service.Errors names it only to who sees it."""
+    return {"name": workflow.name, "workflow": workflow.id}
+
+
+def make(db: Session, parent_id: int, workflow_id: Any, *, worker_id: str | None) -> tuple[Execution, dict[str, Any]]:
     """The run of `workflow_id` that the run `parent_id` calls (queued; with `worker_id`, already held by
-    that worker), and the called workflow's name; StepFailed when it may not be called."""
+    that worker), and the called workflow for an error's values; StepFailed when it may not be called."""
     parent = db.get(Execution, parent_id)
     if parent.call_depth + 1 >= MAX_DEPTH:  # a chain of at most MAX_DEPTH runs (review of plan 20, M2)
         raise StepFailed(TOO_DEEP)
@@ -106,10 +98,10 @@ def make(db: Session, parent_id: int, workflow_id: Any, *, worker_id: str | None
     except WorkflowGone:
         raise StepFailed(NOT_THERE) from None
     except QueueFull:
-        raise StepFailed(CALLS_FULL, name=workflow.name) from None
+        raise StepFailed(CALLS_FULL, **named(workflow)) from None
     child.parent_execution_id, child.call_depth = parent_id, parent.call_depth + 1
     if worker_id is not None:  # with Wait: this worker runs it now, nobody else takes it
-        now = utcnow()
-        child.status, child.started_at, child.worker_id, child.lease_until = "running", now, worker_id, now + LEASE
+        child.status, child.started_at, child.worker_id = "running", utcnow(), worker_id
+        child.lease_until = clock(db) + LEASE
     db.flush()
-    return child, workflow.name
+    return child, named(workflow)

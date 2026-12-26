@@ -1,17 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The preview of expressions in a step's window (spec 2026-11-29-flowyard-regex-and-step-data-design.md;
-// plan 18, Task 9): the parameters of one value (text, number, JSON) whose value holds `{{`, with the
-// text the server works out for the first item of the step's input in a run. Rows (pairs, conditions)
-// are not previewed (a later step).
-const ONE_VALUE = ["text", "number", "json"];
+// plan 18, Task 9): the parameters of one value (a text, JSON) that hold `{{` and are shown, each value as it is stored
+// (the server works out every text in it by itself, as a run does), and the workflow in the editor as the step reads it.
+// Rows (pairs, conditions) are not previewed (a later step).
+import { shown } from "./fields.js";
 
+const ONE_VALUE = ["text", "json"];
+
+// [[name, value], …]
 export function previewed(params, values) {
-  const found = [];
-  for (const param of params) {
-    if (!ONE_VALUE.includes(param.kind)) continue;
-    const value = values?.[param.name];
-    const text = typeof value === "string" ? value : value === undefined || value === null ? "" : JSON.stringify(value);
-    if (text.includes("{{")) found.push([param.name, text]);
-  }
-  return found;
+  return params.filter((param) => ONE_VALUE.includes(param.kind) && shown(param, params, values)
+    && JSON.stringify(values?.[param.name] ?? "").includes("{{")).map((param) => [param.name, values[param.name]]);
+}
+
+// The connections into the step `node`, in the order the engine joins them (its inputs in theirs, a turned-off one and a
+// loop's way back left out), and the steps' names by their ids: runs/preview.Now.
+export function nowOf(node, inputs, edges, steps) {
+  const into = inputs.filter((input) => input !== "back").flatMap((input) => edges
+    .filter((edge) => edge.to === node.id && edge.input === input && !edge.disabled).map((edge) => [edge.from, edge.output]));
+  return { into, names: Object.fromEntries(steps.map((step) => [step.id, step.name])) };
 }

@@ -14,14 +14,15 @@ from sqlalchemy import select
 from flowyard import accounts, i18n, instance_settings
 from flowyard.models import AuditEvent, User
 from flowyard.web import base
+from tests._world import use_language
 from tests.conftest import OWNER_EMAIL, OWNER_PASSWORD, form_token, login, sign_in_cookie
-from tests.test_forms import Page
+from tests.test_forms import Page, page_of, texts
 from tests.test_no_inline_js import inline_problems
 
 API = {"X-Flowyard": "1"}
 # The headings of My account for an owner: the cards, then the dialog New key of the card API keys.
 # panel: plan 51; motion and background: the owner, 7. 12. (tests/test_look_choices.py)
-ACCOUNT_CARDS = ["Profile", "Language", "Theme", "Side panel", "Motion", "Background", "Password", "Sign-ins",
+ACCOUNT_CARDS = ["Profile", "Language", "Theme", "Side panel", "Motion", "Background", "Password", "Where you are signed in",
                  "API keys", "New key"]
 SOURCES = {"local": "Local account", "ldap": "Directory (LDAP)", "oidc": "Single sign-on (OIDC)"}
 
@@ -36,22 +37,8 @@ def add_user(client, *, role="member", auth_source="local", theme=None, name="Mi
         return user.id
 
 
-def page_of(client, path: str) -> Page:
-    response = client.get(path)
-    assert response.status_code == 200, (path, response.status_code)
-    return Page(response.text)
-
-
-def texts(elements) -> list[str]:
-    return [" ".join(element.text.split()) for element in elements]
-
-
 def radios(page: Page, name: str) -> list[tuple[str, bool]]:
     return [(r.attrs.get("value"), "checked" in r.attrs) for r in page.find("input", type="radio", name=name)]
-
-
-def use_language(client, language: str) -> None:
-    assert client.put("/api/v1/me/language", json={"language": language}, headers=API).status_code == 200
 
 
 def forms_to(html: str, action: str) -> list[str]:
@@ -74,7 +61,7 @@ def test_a_directory_account_has_no_password_card(client, owner, source):
     response = client.get("/account")
     page = Page(response.text)
     # The card API keys only says that such an account can't have keys yet (tests/test_my_account_keys.py).
-    assert texts(page.find("h2")) == ["Profile", "Language", "Theme", "Side panel", "Motion", "Background", "Sign-ins",
+    assert texts(page.find("h2")) == ["Profile", "Language", "Theme", "Side panel", "Motion", "Background", "Where you are signed in",
                                       "API keys"]  # Sign-ins for every kind of account (13. 12.)
     assert not page.find("form", action="/account/password") and not page.find("input", type="password")
 
@@ -278,7 +265,7 @@ def test_no_page_has_inline_code(client, language):
         "csrf_token": form_token(client, "/setup"), "email": "x", "name": "", "password": "short"})
     with client.app.state.database.session() as session:
         owner = accounts.create_first_admin(session, email=OWNER_EMAIL, name="Olivia Owner",
-                                            password=OWNER_PASSWORD, language=None)
+                                            password=OWNER_PASSWORD)
     pages["/login"] = client.get("/login")
     pages["anonymous 404"] = client.get("/no-such-page")
     sign_in_cookie(client, owner.id)

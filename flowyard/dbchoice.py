@@ -20,16 +20,16 @@ from typing import Any
 from sqlalchemy.engine import URL
 
 from .i18n_keys import N_
+from .whole_numbers import whole
 
 FILE = "database.json"
 SQLITE_FILE = "flowyard.db"
 KINDS = ("sqlite", "postgresql")
 FIELDS = ("host", "port", "database", "user", "password")
 NAME = re.compile(r"[A-Za-z0-9._-]{1,253}")
-# A database chosen on the page that does not answer later (run.py, the outage page): its choice, not the variable.
 FILL_IN = N_("Fill in the host, the database and the user.")
 BAD_HOST = N_("The host is a name or an IP address.")
-BAD_PORT = N_("The port is a number from 1 to 65535.")
+BAD_PORT = N_("A port is a number from 1 to 65535.")
 MIXED = N_("Choose PostgreSQL, or leave its password empty.")
 # SQLite's file (plan 75; the owner, 9. 12. 2026): relative in the data folder, absolute anywhere; a database's name
 SQLITE_ENDINGS = (".db", ".sqlite", ".sqlite3")
@@ -46,6 +46,7 @@ SQLITE_HERE = N_("Here only a file name in the data folder (flowyard.db): a whol
 SQLITE_WHERE = N_("A file name in the data folder, or a whole path; never in a folder inside the data folder.")
 SQLITE_OWN = N_("SQLite's file and its folder must be Flowyard's own: no link, no file of another user or that others "
                 "may read, no folder others may write into.")
+# A database chosen on the page that does not answer later (run.py, the outage page): its choice, not the variable.
 CHECK_THE_CHOICE = N_("Check that the database server runs, that its user and database exist and that the choice "
                       "in {file} is right.")
 
@@ -66,11 +67,9 @@ def host_of(text: Any) -> str | None:
 
 def port_of(value: Any) -> int | None:
     """A port from 1 to 65535, as a number or its ASCII digits; None for anything else (true is no port)."""
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, str) and value.isascii() and value.isdigit() and len(value) <= 5:
-        value = int(value)
-    return value if isinstance(value, int) and 1 <= value <= 65535 else None
+    if isinstance(value, str):
+        return whole(value, 1, 65535)
+    return value if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 65535 else None
 
 
 def typed_of(form: Any) -> dict[str, str]:
@@ -127,7 +126,7 @@ def _sqlite_choice(text: str, data_dir: Path | None, anywhere: bool = False) -> 
     if data_dir is not None:
         where = given if given.is_absolute() else data_dir / given
         if not bare:
-            if _inside(where.parent, data_dir) and where.parent.resolve() != data_dir.resolve():
+            if data_dir.resolve() in where.parent.resolve().parents:
                 return None, SQLITE_WHERE
             if not where.parent.is_dir() or not os.access(where.parent, os.W_OK):
                 return None, SQLITE_FOLDER
@@ -138,14 +137,6 @@ def _sqlite_choice(text: str, data_dir: Path | None, anywhere: bool = False) -> 
         if _foreign(where):
             return None, SQLITE_FOREIGN
     return {"kind": "sqlite", "path": text}, None
-
-
-def _inside(folder: Path, data_dir: Path) -> bool:
-    try:
-        folder.resolve().relative_to(data_dir.resolve())
-    except ValueError:
-        return False
-    return True
 
 
 def _own_folder(folder: Path) -> bool:
@@ -186,13 +177,6 @@ def sqlite_path(choice: dict[str, Any], data_dir: Path) -> Path:
     """SQLite's file of a choice: its path (relative: in the data folder), or flowyard.db in the data folder."""
     given = Path(choice.get("path") or SQLITE_FILE)
     return given if given.is_absolute() else data_dir / given
-
-
-def described(choice: dict[str, Any], data_dir: Path) -> str:
-    """The choice in a few words, for the page that says what was chosen."""
-    if choice["kind"] == "sqlite":
-        return f"SQLite in {sqlite_path(choice, data_dir)}"
-    return f"PostgreSQL {choice['database']} at {choice['host']}:{choice['port']}"
 
 
 class Damaged(ValueError):
@@ -286,10 +270,3 @@ def check(url: str) -> Any:
         engine.dispose()
         for one in made:
             one.unlink(missing_ok=True)
-
-
-def choice_app(settings: Any, on_chosen: Any) -> Any:
-    """The page that asks for the database (dbchoice_page.py: it imports the web part, which the settings do not need)."""
-    from .dbchoice_page import choice_app as made
-
-    return made(settings, on_chosen)

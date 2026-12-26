@@ -1,16 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The guide of custom steps (plan 61): what a person, or an AI, needs to write a valid step's file. The reference key by
-key, the JSON Schema and the prompt for an AI are all made from the format's own constants (format.py), so they never
-say what the check refuses; the examples are files of their own (examples/*.json), checked when this module loads."""
+key, the JSON Schema and the prompt for an AI are all made from the format's own constants (format.py), and
+tests/test_custom_step_guide.py holds the schema to the check; the examples are files of their own (examples/*.json),
+checked when this module loads."""
 from __future__ import annotations
 
-import copy
 import json
 from pathlib import Path
 from typing import Any
 
+from .. import nodes
 from ..i18n_keys import N_
 from . import format as step_format
+from .runtime import SCRIPT_SECONDS, TIMEOUT_SECONDS
 
 EXAMPLES: dict[str, dict[str, Any]] = {
     path.stem: step_format.check(json.loads(path.read_text(encoding="utf-8")))
@@ -40,7 +42,7 @@ def reference() -> dict[str, Any]:
             _entry("description", "text", False, N_("One sentence on what it does, shown under its name.")),
             _entry("icon", "text", False, N_("custom, or the type of a built-in step whose icon it takes.")),
             _entry("author", "text", False, N_("Who made it.")),
-            _entry("license", "text", False, N_("Under what licence it may be shared.")),
+            _entry("license", "text", False, N_("Under what license it may be shared.")),
             _entry("homepage", "text", False, N_("Where to read more about it.")),
             _entry("allowed", "object", False, N_("Where it may connect, by protocol: lists of host names (for "
                                                   "the protocols other than http also a name or an address of the "
@@ -70,10 +72,11 @@ def reference() -> dict[str, Any]:
             "http": [
                 _entry("use", "http", True, N_("Calls an address on the web.")),
                 _entry("method", ", ".join(f.METHODS), False, N_("GET when left out.")),
-                _entry("url", expression, True, N_("The whole address; its host must be in allowed.http.")),
+                _entry("url", expression, True, N_("The whole address; its host must be in allowed.http. A value in it "
+                                                   "goes through the filter urlencode; a “..” in it is refused.")),
                 _entry("query", N_("pairs"), False, N_("Parameters added to the address.")),
                 _entry("headers", N_("pairs"), False, N_("Headers sent with it.")),
-                _entry("body", "JSON", False, N_("What a POST, PUT or PATCH sends, as JSON.")),
+                _entry("body", "JSON", False, N_("What it sends, as JSON; a GET or HEAD sends none.")),
                 _entry("sign_in", "true / false", False, N_("Sends the step's credential with it (an Akamai "
                                                             "credential signs it with EdgeGrid)."))],
             "items": [
@@ -107,50 +110,68 @@ def reference() -> dict[str, Any]:
             "sql": [
                 _entry("use", "sql", True, N_("Asks a PostgreSQL or MySQL database.")),
                 _entry("query", expression, True, N_("The query, with %s for each of its "
-                                                     "parameters; the answer is its rows.")),
+                                                     "parameters; the answer is its rows, or how many rows a "
+                                                     "statement changed.")),
                 _entry("parameters", N_("a list or an expression"), False, N_("The query's parameters, in order."))],
             "email": [
                 _entry("use", "email", True, N_("Sends an email over SMTP.")),
-                *[_entry(key, expression, key == "to", N_("Addresses, separated by commas.") if key in
+                *[_entry(key, expression, key == "to", N_("Addresses separated by commas.") if key in
                          ("to", "cc", "bcc") else N_("Its text.")) for key in ("to", "cc", "bcc", "subject", "text",
                                                                               "html")]]},
     }
 
 
+def _when(name: str, value: str, then: dict[str, Any]) -> dict[str, Any]:
+    return {"if": {"properties": {name: {"const": value}}}, "then": then}
+
+
 def _block_schema(use: str) -> dict[str, Any]:
     f = step_format
-    text = {"type": "string"}
-    expression = {"type": "string", "maxLength": f.MAX_BODY}
+    needed = {"type": "string", "maxLength": f.MAX_BODY, "pattern": "\\S"}
+    text = {"type": "string", "maxLength": f.MAX_BODY}
+    line = {"type": "string", "maxLength": f.MAX_URL}
+    needed_line = {**line, "pattern": "\\S"}
     shapes: dict[str, dict[str, Any]] = {
-        "method": {"enum": list(f.METHODS)}, "url": {"type": "string", "maxLength": f.MAX_URL},
-        "query": {"type": "array"}, "headers": {"type": "array"}, "body": {}, "sign_in": {"type": "boolean"},
-        "from": {"type": "string", "maxLength": f.MAX_URL}, "name": text,
-        "operation": {"enum": list(f.FILE_OPERATIONS)}, "path": {"type": "string", "maxLength": f.MAX_URL},
-        "new_path": {"type": "string", "maxLength": f.MAX_URL}, "content": expression, "command": expression,
-        "query_text": expression, "parameters": {"type": ["array", "string"]},
-        "to": {"type": "string", "maxLength": f.MAX_URL}, "cc": {"type": "string", "maxLength": f.MAX_URL},
-        "bcc": {"type": "string", "maxLength": f.MAX_URL}, "subject": {"type": "string", "maxLength": f.MAX_URL},
-        "text": expression, "html": expression, "start": {}, "more": {"type": "string", "maxLength": f.MAX_URL},
-        "collect": {"type": "string", "maxLength": f.MAX_URL},
-        "max": {"type": "integer", "minimum": 1, "maximum": f.MAX_PAGES}}
+        "method": {"enum": list(f.METHODS)}, "url": needed_line, "query": {"type": "array"}, "headers": {"type": "array"},
+        "body": {}, "sign_in": {"type": "boolean"}, "from": needed_line, "name": {"type": "string"},
+        "operation": {"enum": list(f.FILE_OPERATIONS)}, "path": needed_line, "new_path": line, "content": text,
+        "command": needed, "parameters": {"type": ["array", "string"]}, "to": needed_line, "cc": line, "bcc": line,
+        "subject": line, "text": text, "html": text, "start": {"maxLength": f.MAX_TEXT}, "more": needed_line,
+        "collect": needed_line, "max": {"type": "integer", "minimum": 1, "maximum": f.MAX_PAGES}}
     required = {"http": ["url"], "items": ["from"], "script": ["name"], "smb": ["operation", "path"],
                 "ftp": ["operation", "path"], "ssh": ["command"], "sql": ["query"], "email": ["to"],
                 "paginate": ["more", "collect", "max"]}[use]
     properties = {"use": {"const": use}}
     for key in sorted(f.BLOCK_KEYS[use] - {"use"}):
-        properties[key] = shapes["query_text"] if use == "sql" and key == "query" else shapes[key]
-    return {"type": "object", "properties": properties, "required": ["use", *required], "additionalProperties": False}
+        properties[key] = needed if use == "sql" and key == "query" else shapes[key]
+    found = {"type": "object", "properties": properties, "required": ["use", *required], "additionalProperties": False}
+    if use in ("smb", "ftp"):
+        found["allOf"] = [_when("operation", "rename", {"required": ["new_path"], "properties": {"new_path": needed_line}}),
+                          _when("operation", "write", {"required": ["content"]})]
+    return found
+
+
+def _signing_in(block: dict[str, Any], kinds: tuple[str, ...]) -> dict[str, Any]:
+    """A file with such a block names a credential of one of the kinds."""
+    has = {"contains": {"properties": {"blocks": {"contains": {"properties": block, "required": list(block)}}},
+                        "required": ["blocks"]}}
+    return {"if": {"properties": {"operations": has}}, "then": {"required": ["credential"], "properties": {
+        "credential": {"type": "object", "properties": {"kind": {"enum": list(kinds)}}}}}}
 
 
 def schema() -> dict[str, Any]:
     """The JSON Schema (2020-12) of a step's file."""
     f = step_format
-    label = {"type": "string", "minLength": 1, "maxLength": f.MAX_NAME, "pattern": "^[^{}]*$"}
+    label = {"type": "string", "minLength": 1, "maxLength": f.MAX_NAME, "pattern": "^[^{}]*[^{}\\s][^{}]*$"}
     name = {"type": "string", "pattern": f"^{f.NAME.pattern}$"}
     host = {"type": "string", "maxLength": 253, "pattern": f"^{f.HOST.pattern}$"}
     # a protocol other than http may also name a host of the local network: one name, or an address
     local = {"type": "string", "maxLength": 253, "pattern": f"^(?:{f.HOST.pattern}|{f.LOCAL_HOST.pattern})$"}
     text = {"type": "string", "maxLength": f.MAX_TEXT, "pattern": "^[^{}]*$"}
+    plain = {"type": ["string", "null"], "maxLength": f.MAX_TEXT, "not": {"type": "string", "pattern": "\\{\\{|\\{%"}}
+    pair = {"type": "object", "properties": {"name": {}, "value": {}}, "additionalProperties": False}
+    defaults = {"text": plain, "choice": plain, "switch": {"type": ["boolean", "null"]},
+                "number": {"type": ["number", "null"]}, "pairs": {"type": ["array", "null"], "items": pair}}
     return {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "https://flowyard.invalid/custom-step.schema.json",
@@ -163,19 +184,22 @@ def schema() -> dict[str, Any]:
             "id": {"type": "string", "maxLength": f.MAX_ID, "pattern": f"^{f.ID.pattern}$"},
             "version": {"type": "string", "pattern": f"^{f.VERSION.pattern}$"},
             "name": label, "description": text, "author": text, "license": text, "homepage": text,
-            "icon": {"type": "string"},
+            "icon": {"enum": ["custom", *sorted(nodes.BUILT_IN)]},
             "allowed": {"type": "object", "additionalProperties": False,
                         "properties": {protocol: {"type": "array", "maxItems": f.MAX_HOSTS,
-                                                  "items": host if protocol == "http" else local}
+                                                  "items": host if protocol == "http" else {"$ref": "#/$defs/host"}}
                                        for protocol in f.PROTOCOLS}},
             "credential": {"oneOf": [{"type": "null"}, {
                 "type": "object", "required": ["kind"], "additionalProperties": False,
                 "properties": {"kind": {"enum": list(f.CREDENTIAL_KINDS)}}}]},
             "fields": {"type": "array", "maxItems": f.MAX_FIELDS, "items": {
                 "type": "object", "required": ["name", "label", "kind"], "additionalProperties": False,
-                "properties": {"name": name, "label": label, "kind": {"enum": list(f.FIELD_KINDS)},
+                "properties": {"name": {**name, "not": {"enum": sorted(f.RESERVED_FIELDS)}}, "label": label,
+                               "kind": {"enum": list(f.FIELD_KINDS)},
                                "choices": {"type": "array", "minItems": 1, "items": label}, "default": {},
-                               "required": {"type": "boolean"}, "hint": text}}},
+                               "required": {"type": "boolean"}, "hint": text},
+                "allOf": [_when("kind", "choice", {"required": ["choices"]}),
+                          *(_when("kind", kind, {"properties": {"default": shape}}) for kind, shape in defaults.items())]}},
             "operations": {"type": "array", "minItems": 1, "maxItems": f.MAX_OPERATIONS, "items": {
                 "type": "object", "required": ["name", "label", "blocks"], "additionalProperties": False,
                 "properties": {"name": name, "label": label, "fields": {"type": "array", "items": {"type": "string"}},
@@ -184,7 +208,9 @@ def schema() -> dict[str, Any]:
             "scripts": {"type": "object", "maxProperties": f.MAX_SCRIPTS, "propertyNames": name,
                         "additionalProperties": {"type": "string", "maxLength": f.MAX_SCRIPT}},
             "signature": {"type": "null"}},
-        "$defs": {"block": {"oneOf": [_block_schema(use) for use in f.BLOCK_KEYS]}},
+        "allOf": [_signing_in({"use": {"const": "http"}, "sign_in": {"const": True}}, f.HTTP_KINDS),
+                  *(_signing_in({"use": {"const": use}}, kinds) for use, kinds in f.BLOCK_KINDS.items())],
+        "$defs": {"block": {"oneOf": [_block_schema(use) for use in f.BLOCK_KEYS]}, "host": local},
     }
 
 
@@ -193,7 +219,7 @@ def ai_prompt() -> str:
     person in their own language)."""
     f = step_format
     kinds = {use: " or ".join(f.BLOCK_KINDS[use]) for use in f.BLOCK_KINDS}
-    example = json.dumps(copy.deepcopy(EXAMPLES["cloudflare"]), indent=1, ensure_ascii=False)
+    example = json.dumps(EXAMPLES["cloudflare"], indent=1, ensure_ascii=False)
     return f"""You write a custom step for Flowyard, a self-hosted workflow automation. A custom step is one JSON file \
 that Flowyard checks and installs; it then appears in the editor like any built-in step.
 
@@ -210,11 +236,13 @@ the step chooses their own credential of that kind in Flowyard.
 - "fields" are the boxes the workflow's author fills in; blocks read them as {{{{ params.<name> }}}}.
 - An operation is a list of blocks run in order for each item. Each block's answer is {{{{ answer }}}} in the next one.
   - http: method, url, query and headers (lists of {{"name", "value"}}), body; "sign_in": true sends the credential \
-(an http kind: {", ".join(f.HTTP_KINDS)}; akamai signs with EdgeGrid). Its answer is {{status, headers, body}}.
+(an http kind: {", ".join(f.HTTP_KINDS)}; akamai signs with EdgeGrid). It has {TIMEOUT_SECONDS} seconds. Its answer is \
+{{status, headers, body}}; a file as the body is {{name, size, text}} (or base64 for binary). A value in the url goes \
+through the filter urlencode ("/zones/{{{{ params.zone | urlencode }}}}"); an address with ".." in it is refused.
   - items: "from" is an expression giving a list of objects; each goes out as an item. Without it the last answer \
 goes out as one item.
-  - script: runs a piece of JavaScript from "scripts" by name; it gets answer, params and json and returns a value. \
-Scripts have no network, files, modules or timers, and never see a credential.
+  - script: runs a piece of JavaScript from "scripts" by name; it gets answer, params, json and page and returns a \
+value within {SCRIPT_SECONDS:g} seconds. Scripts have no network, files, modules or timers, and never see a credential.
   - paginate: right after an http, smb, ftp, ssh or sql block: runs it again while "more" (an expression, or a \
 script's name) gives the next page, at most "max" (1 to {f.MAX_PAGES}) pages; {{{{ page }}}} is "start" at first, \
 then what "more" gave; the answer is what "collect" took from each page, one list.
@@ -223,9 +251,10 @@ write. read answers {{name, size, text}} (or base64 for binary).
   - ssh: "command"; its answer is {{exit_code, stdout, stderr}}. Values from items go into the command as they \
 are: put every one through the filter shell_quote ("ls -- {{{{ json.path | shell_quote }}}}"), never bare (shell \
 injection).
-  - sql: "query" with %s for each parameter (PostgreSQL and MySQL alike; %% for a percent sign), "parameters" a
-    list; never a value pasted into the query; its answer is the rows.
-  - email: "to", "cc", "bcc", "subject", "text", "html".
+  - sql: "query" with %s for each parameter (PostgreSQL and MySQL alike; %% for a percent sign), "parameters" a \
+list; never a value pasted into the query. Its answer is the rows, or [{{"sql": {{"rows_changed": 3}}}}].
+  - email: "to", "cc", "bcc", "subject", "text", "html"; its answer is {{"email": {{"to", "cc", "message_id", \
+"refused"}}}}.
   - The credential kinds a protocol block takes: {"; ".join(f"{use}: {kind}" for use, kind in kinds.items())}.
 - Expressions are {{{{ … }}}} (Jinja-like): they see params, json (the item), answer, page, index and now; never other \
 steps or variables. Names and labels hold no {{ or }}.

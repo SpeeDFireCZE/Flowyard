@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 
-from flowyard import definitions
+from flowyard import definitions, form_fields
 from flowyard.credentials.runtime import Values
 from flowyard.engine import pause, walk
 from flowyard.nodes.services import form_wait
@@ -80,7 +80,7 @@ def test_debugging_pretends_with_its_values(server):  # noqa: F811
 
 def test_a_form_without_fields_is_unfinished():
     problems = [problem.message for problem in definitions.check(_flow({"fields": []}), full=True)[0]]
-    assert definitions.FORM_NEEDS_A_FIELD in problems
+    assert form_fields.FORM_NEEDS_A_FIELD in problems
     assert not definitions.check(_flow({}), full=True)[0]
 
 

@@ -23,11 +23,9 @@ class KeyLimit:
 
 @dataclasses.dataclass(frozen=True)
 class ServiceKeyViewer:
-    """A service key asking: its id, its name (for the log), its scopes (API_SCOPES, or
-    ALL_SCOPES for all of them) and its selection (None: not limited)."""
+    """A service key asking: its scopes (API_SCOPES, or ALL_SCOPES for all of them) and its
+    selection (None: not limited)."""
 
-    key_id: int
-    name: str
     scopes: frozenset[str]
     key_limit: KeyLimit | None = None
 

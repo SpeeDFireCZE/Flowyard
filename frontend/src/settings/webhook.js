@@ -5,13 +5,23 @@
 // server folds it (no "/" at the ends, lower case). None without a path.
 const PREFIXES = [["test", "webhook-test"], ["uat", "webhook-uat"], ["production", "webhook"]];
 // a Form start's (plan 29): its form at each address
-export const FORM_PREFIXES = [["test", "form-test"], ["uat", "form-uat"], ["production", "form"]];
+const FORM_PREFIXES = [["test", "form-test"], ["uat", "form-uat"], ["production", "form"]];
 
-export function addresses(origin, path, switches, prefixes = PREFIXES) {
-  const folded = String(path || "").trim().replace(/^\/+|\/+$/g, "").toLowerCase();
-  if (!folded) return [];
+// The starts that wait for a call or a send of their form: they have addresses, and a test address to listen on.
+export function isCalled(type) {
+  return type === "webhookTrigger" || type === "formTrigger";
+}
+
+export function foldedPath(path) {
+  return String(path || "").trim().replace(/^\/+|\/+$/g, "").toLowerCase();
+}
+
+// A start's addresses: a Form's where its form is, any other's where a call goes.
+export function addressesOf(origin, node, switches = {}) {
+  const path = foldedPath(node.params?.path);
+  if (!path) return [];
   const base = String(origin || "").replace(/\/+$/, "");
-  return prefixes.map(([kind, prefix]) => ({
-    kind, url: `${base}/${prefix}/${folded}`, off: kind === "test" ? false : !switches?.[kind],
+  return (node.type === "formTrigger" ? FORM_PREFIXES : PREFIXES).map(([kind, prefix]) => ({
+    kind, url: `${base}/${prefix}/${path}`, off: kind !== "test" && !switches[kind],
   }));
 }

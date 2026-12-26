@@ -6,22 +6,17 @@ from __future__ import annotations
 import base64
 import json
 
-import pytest
 from sqlalchemy import select
 
 from flowyard import applog, definitions
-from flowyard.credentials import access, runtime, service
-from flowyard.engine import StepFailed, walk
+from flowyard.credentials import access, runtime, service, sharing
+from flowyard.engine import walk
 from flowyard.models import AuditEvent, Credential
+from flowyard.net.hosts import host_allowed
 from flowyard.principals import KeyLimit
 from tests._engine import context, definition, edge, node
-from tests._world import API, build, sign_in
+from tests._world import API, sign_in
 from tests.test_api_log import service_key
-
-@pytest.fixture
-def world(client):
-    people, ids = build(client.app.state.database)
-    return client, people, ids
 
 
 def made(client, people, ids, project="finance", **more):
@@ -43,7 +38,7 @@ def test_a_limited_personal_key_lists_nothing_shared_outside_its_selection(world
     client, people, ids = world
     credential = made(client, people, ids)
     with client.app.state.database.session() as db:
-        service.share(db, people["mia"], credential, user_id=people["otto"].id, role="user")
+        sharing.share(db, people["mia"], credential, user_id=people["otto"].id, role="user")
         otto = db.get(type(people["otto"]), people["otto"].id)
         assert [one.id for one in service.list_visible(db, otto)] == [credential]
         otto.key_limit = KeyLimit(projects=frozenset({ids["otto"]}), workflows=frozenset())
@@ -71,17 +66,30 @@ def test_masking_takes_the_longest_first_and_the_forms_a_value_takes():
 
 def test_hosts_are_read_as_the_client_sends_them():
     assert access.parse_hosts("faß.de") == ["xn--fa-hia.de"]
-    assert not access.host_allowed("xn--fa-hia.de", access.parse_hosts("fass.de"))
-    assert access.host_allowed("API.example.com.", ["api.example.com"])
+    assert not host_allowed("xn--fa-hia.de", access.parse_hosts("fass.de"))
+    assert host_allowed("API.example.com.", ["api.example.com"])
 
 
 def test_a_redirect_from_https_to_http_drops_a_credential():
-    from flowyard.net.client import _keeps_secrets
+    """What a credential puts in goes on to its own hosts only, and never in clear once it was not."""
+    import httpx
 
-    keep = lambda host: host == "api.example.com"  # noqa: E731
-    assert _keeps_secrets("https", "https", "api.example.com", keep)
-    assert not _keeps_secrets("https", "http", "api.example.com", keep)
-    assert not _keeps_secrets("http", "http", "other.example.com", keep)
+    from flowyard.net import client
+    from tests.fakes.http import transport
+
+    def go(address, to):
+        seen = []
+
+        def answer(request):
+            seen.append((str(request.url), request.headers.get("x-key")))
+            return httpx.Response(302, headers={"Location": to}) if len(seen) == 1 else httpx.Response(200, text="{}")
+        client.send("GET", address, params=[], headers=[("X-Key", "s3cret")], timeout=5, allowed=["127.0.0.1", "127.0.0.2"],
+                    transport=transport(answer), secret_headers=("X-Key",), keep_secrets=lambda host: host == "127.0.0.1")
+        return seen[1]
+    assert go("https://127.0.0.1/a", "https://127.0.0.1/b") == ("https://127.0.0.1/b", "s3cret")
+    assert go("http://127.0.0.1/a", "/b") == ("http://127.0.0.1/b", "s3cret")
+    assert go("https://127.0.0.1/a", "http://127.0.0.1/b") == ("http://127.0.0.1/b", None)
+    assert go("https://127.0.0.1/a", "https://127.0.0.2/b") == ("https://127.0.0.2/b", None)
 
 
 def test_an_admin_who_manages_sees_which_values_are_set(world):
@@ -96,7 +104,7 @@ def test_one_it_is_shared_with_does_not_learn_the_project_s_name(world):
     client, people, ids = world
     credential = made(client, people, ids)
     with client.app.state.database.session() as db:
-        service.share(db, people["mia"], credential, user_id=people["otto"].id, role="user")
+        sharing.share(db, people["mia"], credential, user_id=people["otto"].id, role="user")
     sign_in(client, people["otto"])
     assert "Finance" not in client.get(f"/credentials/{credential}").text
     offered = client.get(f"/api/v1/workflows/{ids['List']}/credentials", headers=API).json()["choices"]
@@ -114,9 +122,6 @@ def test_no_values_or_another_kind_fail_the_step_in_words():
         return outcome
     assert run(runtime.Values({"secret": "k"}, ["api.example.com"], "secret", "Key")).error_message == \
         "“{name}” is no credential of a kind this step takes."
-    with pytest.raises(StepFailed) as failed:
-        runtime.check_values(runtime.Values({}, [], "bearer", "Empty"), "production")
-    assert failed.value.message == "“{name}” has no values for production."
 
 
 def test_a_hash_never_asks_for_the_credential():

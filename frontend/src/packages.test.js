@@ -2,6 +2,7 @@
 import { describe, expect, test } from "vitest";
 import * as graphs from "./graph.js";
 import * as packs from "./packages.js";
+import { copySteps, putIn, readSteps } from "./pasting.js";
 
 const TYPES = {
   manualTrigger: { type: "manualTrigger", group: "trigger", inputs: [], outputs: ["main"], label: "Start", params: [] },
@@ -32,8 +33,8 @@ describe("packages of steps in the editor (plan 38)", () => {
   test("pack keeps the flow: the selection's way in and out go to a Run package", () => {
     const graph = line();
     const made = packs.pack(graph, ["a", "b"], TYPES);
-    expect(made.ok).toBe(true);
-    const definition = graphs.toDefinition(graph);
+    expect(made.refused).toBeUndefined();
+    const definition = graph.definition;
     const run = graphs.findNode(graph, made.runId);
     expect(run.type).toBe("runPackage");
     expect(run.params.package).toBe(made.packageId);
@@ -42,30 +43,31 @@ describe("packages of steps in the editor (plan 38)", () => {
     expect(pairs).toEqual([`${input}>a`, `${made.runId}>c`, `b>${output}`, "a>b", `m>${made.runId}`].sort());
     expect(packs.members(graph, made.packageId).sort()).toEqual(["a", "b", input, output].sort());
     expect(definition.packages).toEqual([{ id: made.packageId, name: "Package", folded: false }]);
-    expect(packs.pack(graph, ["c"], TYPES, "Balíček").ok).toBe(true);
-    expect(graphs.toDefinition(graph).packages[1].name).toBe("Balíček");
+    packs.pack(graph, ["c"], TYPES, "Balíček");
+    expect(graph.definition.packages[1].name).toBe("Balíček");
   });
 
   test("pack refuses two ways in or out, a start, and steps of a package", () => {
+    const ONE_WAY = "Packing takes steps with one way in and one way out.";
     const graph = graphs.createGraph({ nodes: [step("m", "manualTrigger", 0), step("i", "if", 200),
       step("a", "set", 400), step("b", "set", 400, 200), step("c", "set", 600)],
     edges: [edge("m", "i"), edge("i", "a", "true"), edge("i", "b", "false"), edge("a", "c"), edge("b", "c")] });
-    expect(packs.pack(graph, ["a", "b"], TYPES)).toEqual({ ok: false, reason: "one_way_in" });
-    expect(packs.pack(graph, ["m", "i"], TYPES)).toEqual({ ok: false, reason: "has_trigger" });
-    expect(packs.pack(graph, [], TYPES)).toEqual({ ok: false, reason: "empty" });
+    expect(packs.pack(graph, ["a", "b"], TYPES)).toEqual({ refused: ONE_WAY });
+    expect(packs.pack(graph, ["m", "i"], TYPES)).toEqual({ refused: "A start cannot go into a package." });
+    expect(packs.pack(graph, [], TYPES)).toEqual({ refused: "Choose the steps to pack first." });
     const two = line();
     two.definition.edges.push(edge("a", "c"));
-    expect(packs.pack(two, ["a", "b"], TYPES)).toEqual({ ok: false, reason: "one_way_out" });
+    expect(packs.pack(two, ["a", "b"], TYPES)).toEqual({ refused: ONE_WAY });
     const packed = line();
     const made = packs.pack(packed, ["a"], TYPES);
-    expect(packs.pack(packed, ["a", made.runId], TYPES)).toEqual({ ok: false, reason: "has_package" });
+    expect(packs.pack(packed, ["a", made.runId], TYPES)).toEqual({ refused: "These steps are in a package already." });
   });
 
   test("unpack with one caller puts the steps back in its place", () => {
     const graph = line();
     const made = packs.pack(graph, ["a", "b"], TYPES);
     expect(packs.unpack(graph, made.packageId)).toEqual({ done: true, callers: 1 });
-    const definition = graphs.toDefinition(graph);
+    const definition = graph.definition;
     expect(definition.edges.map((one) => `${one.from}>${one.to}`).sort()).toEqual(["a>b", "b>c", "m>a"]);
     expect(definition.nodes.map((one) => one.id).sort()).toEqual(["a", "b", "c", "m"]);
     expect(definition.nodes.some((one) => one.package)).toBe(false);
@@ -76,17 +78,17 @@ describe("packages of steps in the editor (plan 38)", () => {
     const graph = line();
     const made = packs.pack(graph, ["b"], TYPES);
     const again = graphs.addNode(graph, TYPES.runPackage, { x: 0, y: 600 });
-    graphs.setParam(graph, again.id, "package", made.packageId);
+    graphs.setParams(graph, again.id, { package: made.packageId });
     expect(packs.unpack(graph, made.packageId)).toEqual({ done: false, callers: 2 });
     expect(packs.unpack(graph, made.packageId, { drop: true })).toEqual({ done: true, callers: 2 });
-    expect(graphs.toDefinition(graph).nodes.some((one) => one.type === "runPackage")).toBe(false);
+    expect(graph.definition.nodes.some((one) => one.type === "runPackage")).toBe(false);
   });
 
   test("fold, a name of its own, and a new empty package with its ends", () => {
     const graph = line();
     const made = packs.pack(graph, ["a"], TYPES);
     packs.fold(graph, made.packageId, true);
-    expect(graphs.toDefinition(graph).packages[0].folded).toBe(true);
+    expect(graph.definition.packages[0].folded).toBe(true);
     const other = packs.newPackage(graph, { x: 0, y: 800 }, TYPES);
     expect(packs.renamePackage(graph, other, "package")).toBe(packs.NAME_TAKEN);
     expect(packs.renamePackage(graph, other, "")).toBe(packs.BAD_NAME);
@@ -98,11 +100,13 @@ describe("packages of steps in the editor (plan 38)", () => {
     const graph = line();
     const made = packs.pack(graph, ["a"], TYPES);
     const loose = graphs.addNode(graph, TYPES.set, { x: 900, y: 900 });
-    expect(packs.joinPackage(graph, loose.id, made.packageId)).toBe(true);
-    expect(packs.joinPackage(graph, loose.id, null)).toBe(true);
-    expect(packs.joinPackage(graph, "c", made.packageId)).toBe(false);  // connected outside
+    expect(packs.joinPackage(graph, loose.id, made.packageId, TYPES)).toBe(true);
+    expect(packs.joinPackage(graph, loose.id, null, TYPES)).toBe(true);
+    expect(packs.joinPackage(graph, "c", made.packageId, TYPES)).toBe(false);  // connected outside
     const [input] = packs.ends(graph, made.packageId);
-    expect(packs.joinPackage(graph, input, null)).toBe(false);
+    expect(packs.joinPackage(graph, input, null, TYPES)).toBe(false);
+    const call = graphs.addNode(graph, TYPES.runPackage, { x: 900, y: 1200 });  // no package holds one: no save took it
+    expect(packs.joinPackage(graph, call.id, made.packageId, TYPES)).toBe(false);
   });
 
   test("the frame holds its steps; folded it is a block", () => {
@@ -190,7 +194,7 @@ describe("packages of steps in the editor (plan 38)", () => {
     const graph = line();
     const made = packs.pack(graph, ["a", "b"], TYPES);
     const before = graph.definition.nodes.length;
-    expect(packs.deletePackage(graph, made.packageId)).toEqual({ steps: 4, callers: 1 });
+    packs.deletePackage(graph, made.packageId);
     expect(graph.definition.nodes.map((node) => node.id).sort()).toEqual(["c", "m"]);
     expect(graph.definition.edges).toEqual([]);  // the connections to what runs it went with it
     expect(graph.definition.packages).toBeUndefined();
@@ -211,14 +215,16 @@ describe("packages of steps in the editor (plan 38)", () => {
     const made = packs.pack(graph, ["a", "b"], TYPES);
     const inside = packs.members(graph, made.packageId);
     const before = graph.definition.nodes.length;
-    expect(packs.removeChosen(graph, [...inside, "c"])).toEqual({ removed: 6, callers: 1 });  // its 4, c and its caller
+    expect(packs.removeChosen(graph, { nodes: [...inside, "c"] })).toBe(true);  // its 4, c and its caller
     expect(graph.definition.nodes.map((node) => node.id)).toEqual(["m"]);
     expect(graph.definition.packages).toBeUndefined();
     graphs.undo(graph);
     expect(graph.definition.nodes.length).toBe(before);
     const ends = inside.filter((id) => !["a", "b"].includes(id));
-    expect(packs.removeChosen(graph, [...ends, "a"])).toEqual({ removed: 1, callers: 0 });
+    expect(packs.removeChosen(graph, { nodes: [...ends, "a"] })).toBe(true);
+    expect(graph.definition.nodes.length).toBe(before - 1);
     expect(graph.definition.nodes.map((node) => node.id)).toEqual(expect.arrayContaining(ends));
+    expect(packs.removeChosen(graph, { nodes: ends })).toBe(false);
   });
 
   test("folding moves the loose steps under the frame too, by the frame as drawn (review of plan 61, M11)", () => {
@@ -240,7 +246,7 @@ describe("packages of steps in the editor (plan 38)", () => {
     const graph = line();
     packs.pack(graph, ["a", "b"], TYPES);
     const edge = graph.definition.edges.find((one) => one.from === "m");  // m to the package's call, not to c
-    packs.removeChosen(graph, ["c"], [graphs.edgeKey(edge)]);
+    packs.removeChosen(graph, { nodes: ["c"], edges: [graphs.edgeKey(edge)] });
     expect(graph.definition.edges.some((one) => one.from === "m")).toBe(false);
     expect(graph.definition.nodes.some((one) => one.id === "c")).toBe(false);
   });
@@ -260,11 +266,10 @@ describe("copy and paste out of a package (plan 38)", () => {
     const graph = line();
     const made = packs.pack(graph, ["a", "b"], TYPES);
     const [input] = packs.ends(graph, made.packageId);
-    const text = graphs.copySteps(graph, [input, "a", "b"], "here");
-    const added = graphs.pasteSteps(graph, text, TYPES, "here");
-    expect(added.length).toBe(2);
-    const ids = new Set(graphs.toDefinition(graph).nodes.map((one) => one.id));
-    expect(graphs.toDefinition(graph).edges.every((one) => ids.has(one.from) && ids.has(one.to))).toBe(true);
+    const { ids: added, left } = putIn(graph, readSteps(copySteps(graph, [input, "a", "b"], "here"), TYPES), TYPES);
+    expect([added.length, left]).toEqual([2, 0]);  // the way from the package's input is nothing lost
+    const ids = new Set(graph.definition.nodes.map((one) => one.id));
+    expect(graph.definition.edges.every((one) => ids.has(one.from) && ids.has(one.to))).toBe(true);
     expect(added.every((id) => !graphs.findNode(graph, id).package)).toBe(true);
   });
 });
@@ -275,29 +280,19 @@ describe("a step dropped on the canvas (plan 38)", () => {
     const made = packs.pack(graph, ["a", "b"], TYPES);
     const box = packs.frameOf(graph, made.packageId);
     const inside = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-    expect(packs.packageAt(graphs.toDefinition(graph), inside)).toBe(made.packageId);
-    expect(packs.packageAt(graphs.toDefinition(graph), { x: box.x - 50, y: box.y - 50 })).toBe(null);
+    expect(packs.packageAt(graph.definition, inside)).toBe(made.packageId);
+    expect(packs.packageAt(graph.definition, { x: box.x - 50, y: box.y - 50 })).toBe(null);
     // as the canvas draws it (part D's review of 7. 12.): a wide step and a long head make the frame larger than
     // the steps' usual size; a point there is in the package
     const wide = () => ({ width: 600, height: 72 });
     const drawn = packs.frameOf(graph, made.packageId, wide, () => 900);
     const far = { x: drawn.x + drawn.width - 5, y: drawn.y + 10 };
-    expect(packs.packageAt(graphs.toDefinition(graph), far)).toBe(null);  // the usual size: outside
-    expect(packs.packageAt(graphs.toDefinition(graph), far, wide, () => 900)).toBe(made.packageId);
+    expect(packs.packageAt(graph.definition, far)).toBe(null);  // the usual size: outside
+    expect(packs.packageAt(graph.definition, far, wide, () => 900)).toBe(made.packageId);
     packs.fold(graph, made.packageId, true);
-    expect(packs.packageAt(graphs.toDefinition(graph), inside)).toBe(null);
+    expect(packs.packageAt(graph.definition, inside)).toBe(null);
   });
 
-  test("a frame's steps move with it", () => {
-    const graph = line();
-    const made = packs.pack(graph, ["a"], TYPES);
-    const before = Object.fromEntries(packs.members(graph, made.packageId)
-      .map((id) => [id, [...graphs.findNode(graph, id).position]]));
-    expect(packs.moveFrame(graph, made.packageId, 40, -10)).toBe(true);
-    for (const [id, [x, y]] of Object.entries(before)) {
-      expect(graphs.findNode(graph, id).position).toEqual([x + 40, y - 10]);
-    }
-  });
 });
 
 describe("the review of plan 38", () => {
@@ -306,14 +301,15 @@ describe("the review of plan 38", () => {
       label: "Loop", params: [] } };
     const graph = graphs.createGraph({ nodes: [step("m", "manualTrigger", 0), step("l", "loop", 200)],
       edges: [edge("m", "l")] });
-    expect(packs.pack(graph, ["l"], types)).toEqual({ ok: false, reason: "has_loop_or_approval" });
+    expect(packs.pack(graph, ["l"], types).refused).toMatch("A Loop, an Approval");
   });
 
-  test("Pack says which expressions name steps across the frame", () => {
+  test("Pack says which steps outside read a packed one: they get nothing from it; a packed one reads those before", () => {
     const graph = line();
     graphs.findNode(graph, "c").params = { fields: [{ name: "x", value: "{{ steps['a'][0].x }}" }] };
+    graphs.findNode(graph, "b").params = { fields: [{ name: "x", value: '{{ steps["m"][0].x ~ steps["a"][0].x }}' }] };
     const made = packs.pack(graph, ["a", "b"], TYPES);
-    expect(made.ok).toBe(true);
+    expect(made.refused).toBeUndefined();
     expect(made.across).toEqual(["c"]);
   });
 
@@ -322,8 +318,53 @@ describe("the review of plan 38", () => {
     const made = packs.pack(graph, ["a"], TYPES);
     const loose = graphs.addNode(graph, TYPES.set, { x: 900, y: 900 });
     const before = graph.past.length;
-    graphs.moveNode(graph, loose.id, { x: 950, y: 950 });
-    expect(packs.joinPackage(graph, loose.id, made.packageId, { quiet: true })).toBe(true);
+    graphs.moveAll(graph, { [loose.id]: [950, 950] });
+    expect(packs.joinPackage(graph, loose.id, made.packageId, TYPES)).toBe(true);
     expect(graph.past.length).toBe(before + 1);
+  });
+});
+
+describe("Unpack leaves the flow as it ran (audit of 24. 12. 2026, area A12)", () => {
+  const ways = (graph) => Object.fromEntries(graph.definition.edges.map((one) => [`${one.from}>${one.to}`, !one.disabled]));
+  const edgeOf = (graph, from, to) => graph.definition.edges.find((one) => one.from === from && one.to === to);
+
+  test("a connection off before or in the package stays off; a package's step runs no more than its call did", () => {
+    const inPackage = line();
+    const made = packs.pack(inPackage, ["a", "b"], TYPES);
+    edgeOf(inPackage, packs.ends(inPackage, made.packageId)[0], "a").disabled = true;
+    packs.unpack(inPackage, made.packageId);
+    expect(ways(inPackage)).toEqual({ "m>a": false, "a>b": true, "b>c": true });
+
+    const outside = line();
+    const other = packs.pack(outside, ["a", "b"], TYPES);
+    edgeOf(outside, other.runId, "c").disabled = true;
+    packs.unpack(outside, other.packageId);
+    expect(ways(outside)).toEqual({ "m>a": true, "a>b": true, "b>c": false });
+
+    const off = line();
+    const third = packs.pack(off, ["a", "b"], TYPES);
+    graphs.switchSteps(off, [third.runId]);
+    packs.unpack(off, third.packageId);
+    expect(off.definition.nodes.map((node) => [node.id, node.settings.disabled === true]))
+      .toEqual([["m", false], ["a", true], ["b", true], ["c", false]]);
+  });
+
+  test("a way straight through a package leads through, and the call's output Error leads nowhere of its own", () => {
+    const graph = line();
+    const made = packs.pack(graph, ["a"], TYPES);
+    const [input, output] = packs.ends(graph, made.packageId);
+    graph.definition.edges = graph.definition.edges.filter((one) => ![one.from, one.to].includes("a"));
+    graph.definition.edges.push(edge(input, output), edge(made.runId, "c", "error"));
+    packs.unpack(graph, made.packageId);
+    expect(ways(graph)).toEqual({ "m>b": true, "b>c": true });
+  });
+
+  test("a full workflow packs nothing more and takes no empty package", () => {
+    const nodes = Array.from({ length: 498 }, (_, n) => step(`s${n}`, "set", n * 300));
+    const graph = graphs.createGraph({ nodes, edges: [] });
+    expect(packs.pack(graph, ["s1"], TYPES)).toEqual({ refused: graphs.TOO_MANY });
+    expect(packs.newPackage(graph, { x: 0, y: 900 }, TYPES)).toBeTruthy();
+    expect(packs.newPackage(graph, { x: 0, y: 1800 }, TYPES)).toBe(null);
+    expect(graph.past.length).toBe(1);
   });
 });

@@ -11,75 +11,75 @@ from sqlalchemy.orm import Session
 
 from .. import variables
 from ..models import User
-from .base import client_ip, get_db, require_csrf, require_user
-from .forms import problems_of
+from .base import DB, client_ip, require_csrf, require_user
+from .forms import NOTHING_CHANGED, problems_of
 from .overview import with_saved
 from .projects import _came_from, project_page
 
 router = APIRouter()
-
-FIELDS = {"name": "variable_name", "type": "variable_type", "production": "variable_production",
-          "uat": "variable_uat", "comment": "variable_comment"}
 
 
 def _back(back: str, code: str) -> RedirectResponse:
     return RedirectResponse(with_saved(back, code) + "#variables", status_code=303)
 
 
+def _typed(variable_name: str = Form(""), variable_type: str = Form("text"), variable_production: str = Form(""),
+           variable_uat_same: str = Form(""), variable_uat: str = Form(""),
+           variable_comment: str = Form("")) -> dict[str, str]:
+    return {"name": variable_name, "type": variable_type, "production": variable_production, "uat": variable_uat,
+            "uat_same": variable_uat_same, "comment": variable_comment}
+
+
 def _refused(request: Request, db: Session, user: User, project_id: int, params: dict[str, str],
-             refused: variables.Invalid, typed: dict[str, str]) -> Response:
+             refused: variables.Invalid, form: int | str, typed: dict[str, str]) -> Response:
+    """The page with the `form` open ("new", or a variable's id) and what was typed. A value a run changed meanwhile is
+    told (variables.CHANGED_SINCE) and counts as shown now, so a second Save puts the person's in its place."""
     db.rollback()
-    at_fields = {field: f"{name}-{typed['form']}" for field, name in FIELDS.items()}  # the form's own fields
-    return project_page(request, db, user, project_id, params, problems=problems_of(refused, at_fields),
-                        open_form="variables", typed_variable=typed, status_code=422)
+    return project_page(request, db, user, project_id, params, open_form="variables",
+                        problems=problems_of(refused, prefix="variable_", suffix=f"-{form}"),
+                        typed_variable={"form": str(form), **typed}, status_code=422)
 
 
 @router.post("/projects/{project_id}/variables")
 def new_variable(request: Request, project_id: int, _csrf: None = Depends(require_csrf),
-                 variable_name: str = Form(""), variable_type: str = Form("text"), variable_production: str = Form(""),
-                 variable_uat_same: str = Form(""), variable_uat: str = Form(""), variable_comment: str = Form(""),
-                 next: str = Form(""),  # noqa: A002 - the form's field
-                 user: User = Depends(require_user), db: Session = Depends(get_db)) -> Response:
+                 typed: dict[str, str] = Depends(_typed), next: str = Form(""),  # noqa: A002 - the form's field
+                 user: User = Depends(require_user), db: Session = DB) -> Response:
     back, params = _came_from(project_id, next)
-    typed = {"form": "new", "name": variable_name, "type": variable_type, "production": variable_production,
-             "uat_same": variable_uat_same, "uat": variable_uat, "comment": variable_comment}
     try:
-        variables.create(db, user, project_id, name=variable_name, type=variable_type, production=variable_production,
-                         uat=variable_uat, uat_same=bool(variable_uat_same), comment=variable_comment,
-                         ip=client_ip(request))
+        variables.create(db, user, project_id, **{**typed, "uat_same": bool(typed["uat_same"])}, ip=client_ip(request))
     except variables.Invalid as refused:
-        return _refused(request, db, user, project_id, params, refused, typed)
+        return _refused(request, db, user, project_id, params, refused, "new", typed)
     db.commit()
     return _back(back, "variable_created")
 
 
 @router.post("/projects/{project_id}/variables/{variable_id}")
 def save_variable(request: Request, project_id: int, variable_id: int, _csrf: None = Depends(require_csrf),
-                  variable_name: str = Form(""), variable_type: str = Form("text"),
-                  variable_production: str = Form(""), variable_uat_same: str = Form(""),
-                  variable_uat: str = Form(""), variable_comment: str = Form(""),
+                  typed: dict[str, str] = Depends(_typed), shown: str = Form(""),
+                  shown_production: str = Form(""), shown_uat: str = Form(""), shown_uat_same: str = Form(""),
                   next: str = Form(""),  # noqa: A002 - the form's field
-                  user: User = Depends(require_user), db: Session = Depends(get_db)) -> Response:
+                  user: User = Depends(require_user), db: Session = DB) -> Response:
+    """`shown_…`: the values as the form showed them (it says so by `shown`: FastAPI gives an empty field as a missing
+    one); the runs write them meanwhile, and what the person left as it was stays as the runs have it."""
     back, params = _came_from(project_id, next)
     if variables.get(db, variable_id).project_id != project_id:
         raise variables.NotFound()
-    typed = {"form": str(variable_id), "name": variable_name, "type": variable_type,
-             "production": variable_production, "uat_same": variable_uat_same, "uat": variable_uat,
-             "comment": variable_comment}
+    same = bool(typed["uat_same"])
+    if shown and bool(shown_uat_same) == same:
+        same = variables.KEEP
     try:
-        variables.update(db, user, variable_id, name=variable_name, type=variable_type,
-                         production=variable_production, uat=variable_uat, uat_same=bool(variable_uat_same),
-                         comment=variable_comment, ip=client_ip(request))
+        changed = variables.update(db, user, variable_id, **{**typed, "uat_same": same}, ip=client_ip(request),
+                                   shown={"production": shown_production, "uat": shown_uat} if shown else None)
     except variables.Invalid as refused:
-        return _refused(request, db, user, project_id, params, refused, typed)
+        return _refused(request, db, user, project_id, params, refused, variable_id, typed)
     db.commit()
-    return _back(back, "variable_saved")
+    return _back(back, "variable_saved" if changed else NOTHING_CHANGED)
 
 
 @router.post("/projects/{project_id}/variables/{variable_id}/delete")
 def delete_variable(request: Request, project_id: int, variable_id: int, _csrf: None = Depends(require_csrf),
                     next: str = Form(""),  # noqa: A002 - the form's field
-                    user: User = Depends(require_user), db: Session = Depends(get_db)) -> Response:
+                    user: User = Depends(require_user), db: Session = DB) -> Response:
     back, _params = _came_from(project_id, next)
     if variables.get(db, variable_id).project_id != project_id:
         raise variables.NotFound()

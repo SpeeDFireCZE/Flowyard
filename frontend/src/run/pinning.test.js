@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, test } from "vitest";
-import { pinOf, renewed, typedPin, withPins } from "./pinning.js";
+import { filesOf, pinOf, renewed, typedPin, withPins } from "./pinning.js";
 
 describe("pinned data (plan 30)", () => {
   test("a step's whole output pins; one the run kept cut does not", () => {
@@ -16,6 +16,13 @@ describe("pinned data (plan 30)", () => {
     expect(withPins({ definition: { nodes: [{ id: "a" }] } }, pins)).toEqual({ definition: { nodes: [{ id: "a" }] },
       pinned: { a: { main: [] } } });
     expect(withPins({ definition: { nodes: [] } }, {})).toEqual({ definition: { nodes: [] } });
+  });
+
+  test("the files of the pins, of every output and item", () => {
+    const file = (id) => ({ json: {}, binary: { a: { id }, b: { id: `${id}-2` } } });
+    expect([...filesOf({ x: { main: [file("m"), { json: {} }], error: [file("e")] }, y: { main: [] } })])
+      .toEqual(["m", "m-2", "e", "e-2"]);
+    expect(filesOf({}).size).toBe(0);
   });
 
   test("after a run the pins take that run's copies, so its files outlive the run they came from (review I4)", () => {

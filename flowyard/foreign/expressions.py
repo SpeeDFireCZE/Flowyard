@@ -2,25 +2,41 @@
 """The expressions of a workflow exported from n8n (plan 79), rewritten as Flowyard's (Jinja; flowyard/engine/
 expressions.py): a value starting with "=" holds them in {{ }}. What has a counterpart is rewritten (the item's data,
 another step's first or last item, the files' names, now, the run, the workflow, the item's index, the operators and a
-few text methods); a part still in JavaScript is said (`rewrite` gives it as `left`), never guessed."""
+few text methods); a part still in JavaScript is said (`rewrite` gives it as `left`), never guessed.
+
+A file is anybody's, and Python's `re` holds the whole server while it matches: every pattern here takes time with the
+length of its text. Eighty thousand braces kept everybody waiting for half a minute, sixty backslashes for ever (audit of
+24. 12. 2026)."""
 from __future__ import annotations
 
 import json
 import re
+import secrets
+from collections.abc import Callable
 from typing import Any
 
-BLOCK = re.compile(r"\{\{(.*?)\}\}", re.DOTALL)
-_NAME = r"""(['"])((?:\\.|(?!\1).)*)\1"""  # a quoted step name
+from .. import definitions, strict_json
+
+# A text in quotes, as written; one whose end is missing reaches to the end of its source
+QUOTED = re.compile(r"""'(?:[^'\\]|\\.)*(?:'|\\?\Z)|"(?:[^"\\]|\\.)*(?:"|\\?\Z)""", re.DOTALL)
+_NAME = r"""(['"])((?:\\.|(?!\1)[^\\])*)\1"""  # a quoted step name; a \\ is read in one way only
+_ESCAPED = re.compile(r"\\(?:u([0-9A-Fa-f]{4})|x([0-9A-Fa-f]{2})|(.))", re.DOTALL)
+_SIGNS = {"n": "\n", "r": "\r", "t": "\t"}
 
 
 def _step(match: re.Match[str], index: int) -> str:
-    return f"steps[{json.dumps(match[2])}][{index}]"
+    """The step by its name as it is: the backslash of 'Joe\\'s list' is JavaScript's, no part of the name."""
+    name = _ESCAPED.sub(lambda sign: chr(int(sign[1] or sign[2], 16)) if sign[1] or sign[2] else _SIGNS.get(sign[3], sign[3]), match[2])
+    return f"steps[{json.dumps(name, ensure_ascii=False)}][{index}]"
 
 
-RULES: tuple[tuple[re.Pattern[str], Any], ...] = (
+# Another step by its name in quotes; then, never in a text in quotes, the rest
+NAMED: tuple[tuple[re.Pattern[str], Any], ...] = (
     (re.compile(r"\$\(\s*" + _NAME + r"\s*\)\s*\.\s*(?:item|first\(\s*\))\s*\.\s*json"), lambda m: _step(m, 0)),
     (re.compile(r"\$\(\s*" + _NAME + r"\s*\)\s*\.\s*last\(\s*\)\s*\.\s*json"), lambda m: _step(m, -1)),
     (re.compile(r"\$node\s*\[\s*" + _NAME + r"\s*\]\s*\.\s*json"), lambda m: _step(m, 0)),
+)
+RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\$input\s*\.\s*item\s*\.\s*json"), "json"),
     (re.compile(r"\$input\s*\.\s*first\(\s*\)\s*\.\s*json"), "items[0]"),
     (re.compile(r"\$input\s*\.\s*last\(\s*\)\s*\.\s*json"), "items[-1]"),
@@ -31,13 +47,12 @@ RULES: tuple[tuple[re.Pattern[str], Any], ...] = (
     (re.compile(r"\$execution\s*\.\s*id\b"), "execution.id"),
     (re.compile(r"\$workflow\s*\.\s*(id|name)\b"), r"workflow.\1"),
     (re.compile(r"\$itemIndex\b"), "index"),
-    (re.compile(r"(\bbinary(?:\.\w+|\[[^\]]+\]))\.fileName\b"), r"\1.name"),
-    (re.compile(r"(\bbinary(?:\.\w+|\[[^\]]+\]))\.mimeType\b"), r"\1.mime"),
-    (re.compile(r"(\bbinary(?:\.\w+|\[[^\]]+\]))\.fileSize\b"), r"\1.size"),
+    *((re.compile(rf"(\bbinary(?:\.\w+|\[[^\]]{{1,200}}\]))\.{theirs}\b"), rf"\1.{ours}")
+      for theirs, ours in (("fileName", "name"), ("mimeType", "mime"), ("fileSize", "size"))),
     (re.compile(r"!=="), "!="),
     (re.compile(r"==="), "=="),
-    (re.compile(r"\s*&&\s*"), " and "),
-    (re.compile(r"\s*\|\|\s*"), " or "),
+    (re.compile(r"(?:(?<!\s)\s+)?&&\s*"), " and "),
+    (re.compile(r"(?:(?<!\s)\s+)?\|\|\s*"), " or "),
     (re.compile(r"\.toLowerCase\(\s*\)"), ".lower()"),
     (re.compile(r"\.toUpperCase\(\s*\)"), ".upper()"),
     (re.compile(r"\.trim\(\s*\)"), ".strip()"),
@@ -52,14 +67,29 @@ LEFT = re.compile(r"\$|=>|\?\.|`|!(?!=)|\?|;|\b(?:new|let|const|var|function|ret
 
 
 def _expression(source: str) -> tuple[str, bool]:
-    for pattern, replacement in RULES:
+    """The expression rewritten, and whether JavaScript is left in it: also one with a quote that has no end."""
+    for pattern, replacement in NAMED:
         source = pattern.sub(replacement, source)
-    return source, bool(LEFT.search(_without_strings(source)))
+    texts: list[str] = []  # 'a && b' in quotes is a text, not two conditions
+
+    def hold(match: re.Match[str]) -> str:
+        texts.append(match[0])
+        return f'"{len(texts) - 1}"'
+
+    code = QUOTED.sub(hold, source)
+    for pattern, put in RULES:
+        code = pattern.sub(put, code)
+    left = LEFT.search(code) or any(len(text) < 2 or text[-1] != text[0] for text in texts)
+    return re.sub(r'"([0-9]+)"', lambda match: texts[int(match[1])], code), bool(left)
 
 
-def _without_strings(source: str) -> str:
-    """The expression without its quoted texts: a "?" or "$" inside one is text, not JavaScript."""
-    return re.sub(r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*\"""", '""', source)
+def in_blocks(text: str, change: Callable[[str], str]) -> str:
+    """The text with what stands in each of its {{ }} changed."""
+    made, at = [], 0
+    while (start := text.find("{{", at)) >= 0 and (end := text.find("}}", start + 2)) >= 0:
+        made += [text[at:start], change(text[start + 2:end])]
+        at = end + 2
+    return "".join([*made, text[at:]])
 
 
 def rewrite(value: Any) -> tuple[Any, bool]:
@@ -69,13 +99,13 @@ def rewrite(value: Any) -> tuple[Any, bool]:
         return value, False
     left = False
 
-    def one(match: re.Match[str]) -> str:
+    def one(source: str) -> str:
         nonlocal left
-        made, still = _expression(match[1])
+        made, still = _expression(source)
         left = left or still
         return "{{" + made + "}}"
 
-    return BLOCK.sub(one, value[1:]), left
+    return in_blocks(value[1:], one), left
 
 
 def json_template(text: Any) -> Any:
@@ -84,27 +114,28 @@ def json_template(text: Any) -> Any:
     place of a whole value stays one expression (its type kept). The text as it is when it is no such JSON."""
     if not isinstance(text, str):
         return text
-    held: list[str] = []
+    held: dict[str, str] = {}
+    sign = secrets.token_hex(8)  # a mark no text of the file can hold
 
-    def hold(match: re.Match[str]) -> str:
-        held.append(match[0])
-        return f"@@{len(held) - 1}@@"
+    def hold(source: str) -> str:
+        held[f"@{sign}-{len(held)}@"] = "{{" + source + "}}"
+        return next(reversed(held))
 
-    marked = BLOCK.sub(hold, text)
-    for candidate in (marked, re.sub(r'(?<!")@@(\d+)@@(?!")', r'"@@\1@@"', marked)):
+    marked, mark = in_blocks(text, hold), re.compile(f"@{sign}-[0-9]+@")
+    for candidate in (marked, re.sub(f'(?<!")({mark.pattern})(?!")', r'"\1"', marked)):
         try:
-            parsed = json.loads(candidate)
+            parsed = strict_json.loads(candidate)
         except ValueError:
             continue
-        return _back(parsed, held)
+        if definitions.too_deep(parsed, definitions.MAX_JSON_DEPTH):
+            break  # no step takes it: it stays the text it was
+        return _back(parsed, lambda source: mark.sub(lambda match: held[match[0]], source))
     return text
 
 
-def _back(value: Any, held: list[str]) -> Any:
+def _back(value: Any, put: Callable[[str], str]) -> Any:
     if isinstance(value, str):
-        return re.sub(r"@@(\d+)@@", lambda match: held[int(match[1])], value)
+        return put(value)
     if isinstance(value, dict):
-        return {_back(key, held): _back(one, held) for key, one in value.items()}
-    if isinstance(value, list):
-        return [_back(one, held) for one in value]
-    return value
+        return {put(key): _back(one, put) for key, one in value.items()}
+    return [_back(one, put) for one in value] if isinstance(value, list) else value

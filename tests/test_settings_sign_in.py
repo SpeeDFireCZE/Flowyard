@@ -66,8 +66,7 @@ def test_turning_local_sign_in_off_says_and_ends_the_sessions(site):
     client, people, _ids = site
     with client.app.state.database.session() as db:
         for key in ("mia", "otto"):
-            web_sessions.create_session(db, db.get(User, people[key].id), max_age=timedelta(days=1), ip=None,
-                                        user_agent=None)
+            web_sessions.create_session(db, db.get(User, people[key].id), max_age=timedelta(days=1))
     with client.app.state.database.session() as db:  # another way stays on (review of plan 05, M4)
         sign_in_settings.save_ldap(db, SYSTEM, {"enabled": True, "base_dn": "dc=demo,dc=flowyard"},
                                    box=client.app.state.secret_box, ip=None, demo=True)
@@ -418,9 +417,9 @@ def test_a_provider_without_allowed_domains_is_said_to_take_only_accounts_that_e
 def idp(monkeypatch):
     fake = fake_idp.FakeIdP()
     monkeypatch.setattr(oidc, "TRANSPORT", fake.transport())
-    oidc.forget_cache()
+    oidc._cache.clear()
     yield fake
-    oidc.forget_cache()
+    oidc._cache.clear()
 
 
 def _new_form(**changes):

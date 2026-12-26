@@ -10,8 +10,8 @@ not, both (an unrestricted part fits every day). A part is restricted when it le
 `1-31` is as `*` and what the editor's buttons show is what runs.
 
 Slots are counted in the instance's time zone: a wall time that does not exist (the hour skipped in spring) is
-skipped; a fixed hour that repeats in autumn runs once, its first time, and every hour (`*`) runs in both. The editor reads the same cases
-(frontend/src/cron.cases.json) only to light its buttons; slots are counted here alone."""
+skipped; a fixed hour that repeats in autumn runs once, its first time, and every hour (`*`) runs in both. The editor
+reads the same cases (frontend/src/cron.cases.json) only to light its buttons; slots are counted here alone."""
 from __future__ import annotations
 
 import dataclasses
@@ -21,6 +21,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from .i18n_keys import N_
+from .whole_numbers import whole
 
 FIVE_PARTS = N_("A cron has five parts: minute, hour, day of the month, month, day of the week.")
 OUT_OF_RANGE = N_("{part_label}: {value} is not from {low} to {high}.")
@@ -69,11 +70,8 @@ class Cron:
 
 def _value(token: str, index: int, item: str) -> int:
     name, low, high, names = PARTS[index]
-    if token.isdigit():
-        number = int(token)
-    elif token in names:
-        number = low + names.index(token)
-    else:
+    number = low + names.index(token) if token in names else whole(token, 0, 10**18)
+    if number is None:
         raise CronError(UNREADABLE, part_label=name, value=item)
     if not low <= number <= high:
         raise CronError(OUT_OF_RANGE, part_label=name, value=token, low=low, high=high)

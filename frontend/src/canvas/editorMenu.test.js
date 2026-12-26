@@ -7,7 +7,8 @@ afterEach(() => vi.useRealTimers());
 
 test("the items by what was clicked; none for one who only reads", () => {
   expect(menuItems({ kind: "canvas" }, false).map((one) => one.action)).toEqual(["add-note"]);
-  expect(menuItems({ kind: "step", id: "a" }, false).map((one) => one.action)).toEqual(["add-note"]);
+  expect(menuItems({ kind: "step", id: "a", packable: false }, false).map((one) => one.action)).toEqual(["add-note"]);
+  expect(menuItems({ kind: "step", id: "a", packable: true }, false).map((one) => one.action)).toEqual(["add-note", "pack"]);
   expect(menuItems({ kind: "note", id: "n1" }, false).map((one) => one.action)).toEqual(["edit-note", "remove-note"]);
   expect(menuItems({ kind: "canvas" }, true)).toEqual([]);
   expect(menuItems({ kind: "note", id: "n1" }, true)).toEqual([]);

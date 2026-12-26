@@ -2,15 +2,15 @@
 """The bar chart of insights (design of runs, B8), drawn on the server as SVG: no JavaScript, and the
 colours come from classes in the style sheets (CSP style-src 'self').
 
-One bar a bucket (an hour or a day), from the baseline up: the successful production runs, then the
-failed ones. They wear the app's states (--ok, --danger): both pass the contrast against both
-surfaces, but their separation for a red-green colour blindness is in the 6-8 floor band, so the
+One bar a bucket (an hour or a day), from the baseline up: the successful runs, then the failed ones.
+They wear the app's states (--ok, --danger): both pass the contrast against both surfaces, but their
+separation for a red-green colour blindness is in the 6-8 floor band, so the
 failed part is hatched as well, the two parts have a 2 px gap, a legend names them, and the numbers
 are a table under the chart too. Bars at most 24 px wide with a 4 px rounded top; every bucket has a
 hit area of the whole height with a native SVG tooltip.
 
-Adapted from the prototype (spike/flowyard_spike/web/chart.py, same author): the geometry; the
-series, the time zone of the labels and the hatching are new."""
+Adapted from Flowyard's prototype (same author): the geometry; the series, the time zone of the labels
+and the hatching are new."""
 from __future__ import annotations
 
 import math
@@ -36,23 +36,8 @@ def nice_ceiling(value: float) -> int:
     """The smallest 1/2/5 x 10^n that is >= value (at least 1)."""
     if value <= 1:
         return 1
-    exponent = math.floor(math.log10(value))
-    for step in (1, 2, 5, 10):
-        candidate = step * 10 ** exponent
-        if candidate >= value:
-            return int(candidate)
-    return int(10 ** (exponent + 1))
-
-
-def tick_step(y_max: int) -> int:
-    """The smallest 1/2/5 x 10^n step that gives at most five intervals up to y_max."""
-    exponent = 0
-    while True:
-        for base in (1, 2, 5):
-            step = base * 10 ** exponent
-            if y_max / step <= 5:
-                return step
-        exponent += 1
+    power = 10 ** math.floor(math.log10(value))
+    return next(step * power for step in (1, 2, 5, 10) if step * power >= value)
 
 
 def when(bucket: Bucket, kind: str, zone: ZoneInfo) -> str:
@@ -114,6 +99,6 @@ def bar_chart(buckets: list[Bucket], kind: str, zone: ZoneInfo) -> dict[str, Any
               for index, bucket in enumerate(buckets) if index % every == 0]
     return {"width": WIDTH, "height": HEIGHT, "left": LEFT, "right": WIDTH - RIGHT, "baseline": round(baseline, 2),
             "ticks": [{"value": tick, "y": round(baseline - tick * scale, 2)}
-                      for tick in range(0, y_max + 1, tick_step(y_max))],
+                      for tick in range(0, y_max + 1, nice_ceiling(y_max / 5))],  # five steps at most
             "bars": bars, "labels": labels, "peak": peak,
             "series": [{"css": css, "label": label} for _key, css, label in SERIES]}

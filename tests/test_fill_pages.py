@@ -7,23 +7,16 @@ from __future__ import annotations
 import html
 import re
 
-import pytest
 from sqlalchemy import select
 
 from flowyard.models import Approval, Execution, RunFile, utcnow
 from flowyard.runs import approvals
-from tests._world import build, sign_in
+from tests._world import sign_in
 from tests.test_run_upkeep import make_run
 
 FIELDS = [{"kind": "text", "label": "City", "name": "city", "required": True, "hint": "", "options": []},
           {"kind": "file", "label": "Photo", "name": "photo", "required": False, "hint": "", "options": []}]
 FORM = {"title": "Your address", "description": "Where to send it.", "send_label": "Done", "fields": FIELDS}
-
-
-@pytest.fixture
-def world(client):
-    people, ids = build(client.app.state.database)
-    return client, people, ids
 
 
 def waiting(client, ids, *, mode="link", approvers=()):
@@ -48,6 +41,7 @@ def test_the_link_shows_the_form_and_a_send_wakes_the_run(world):
     assert "Your address" in page and "Where to send it." in page and 'name="city"' in page and ">Done<" in page
     sent = client.post(f"/fill/{token}", data={"csrf_token": csrf(client, f"/fill/{token}"), "city": "Brno"})
     assert sent.status_code == 200 and "Thanks" in html.unescape(sent.text)
+    assert f'data-form-of="/fill/{token}"' in sent.text  # for Back: the form's page asks the server again (form.js)
     with client.app.state.database.session() as db:
         request = db.scalar(select(Approval).where(Approval.execution_id == run_id))
         assert request.values == {"city": "Brno"} and request.answered_by == "link"

@@ -30,9 +30,13 @@ def test_lines_before_a_throw_are_kept():
 
 
 def test_at_most_200_lines_of_1000_characters():
-    _outcome, record = _run('for (let i = 0; i < 250; i++) console.log("x".repeat(1200)); return items;')
-    assert len(record.log) == 201 and all(len(line) == 1000 for line in record.log[:200])
-    assert record.log[-1] == "… 50 more lines left out"
+    """The lines cut as the worker keeps them, after their secrets are masked (one cut in its middle was masked no more)."""
+    from flowyard.runs.records import kept_log
+
+    _outcome, record = _run('for (let i = 0; i < 250; i++) console.log("x".repeat(990) + "s3cret-token"); return items;')
+    kept = kept_log(record.log, ["s3cret-token"])
+    assert len(kept) == 201 and all(len(line) <= 1000 for line in kept[:200]) and "s3cret" not in "".join(kept[:200])
+    assert record.log[-1] == {"message": "… {count} more lines were left out", "values": {"count": 50}}
 
 
 def test_a_loop_joins_its_lines():

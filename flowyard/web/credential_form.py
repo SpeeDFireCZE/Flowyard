@@ -9,9 +9,8 @@ from collections.abc import Iterable
 from typing import Any
 
 from .. import i18n
-from ..credentials import service
+from ..credentials import kinds
 from ..i18n_keys import N_
-from ..secrets import placing
 from .base import templates
 
 TYPE_NAMES = {"header": N_("Header"), "bearer": N_("Bearer token"), "basic": N_("Basic auth"),
@@ -34,7 +33,7 @@ FIELD_NAMES = {"token": N_("Token"), "user": N_("User"), "password": N_("Passwor
                "grant": N_("Grant"), "authorization_url": N_("Authorization address"), "token_url": N_("Token address"),
                "client_id": N_("Client ID"), "scope": N_("Scopes"),
                # Jira (plan 70)
-               "site": N_("Site"), "email": N_("E-mail of the account"), "api_token": N_("API token"),
+               "site": N_("Site"), "email": N_("Email of the account"), "api_token": N_("API token"),
                "address": N_("Address")}
 # What a field of a service takes, under it (plan 22)
 FIELD_HINTS = {"port": N_("Empty: the service's own."), "private_key": N_("In PEM, instead of a password."),
@@ -70,7 +69,7 @@ CHOICE_NAMES = {("smtp", "security"): {"starttls": N_("STARTTLS, usually port 58
                                       "client_credentials": N_("Client credentials: machine to machine")}}
 AS_IT_IS = N_("As it is")
 # the kinds sent to a list of hosts (a service's host is a value); a secret's are optional, for HTTP Request (plan 80)
-HOSTS_OF = (*service.HOST_KINDS, "secret")
+HOSTS_OF = (*kinds.HOST_KINDS, "secret")
 # The fields of all kinds in one order that keeps each kind's own (the host first, the password before a key)
 VALUE_FIELDS = ("grant", "authorization_url", "token_url", "client_id",  # OAuth2's (plan 45), its secret below
                 "host", "port", "security", "database", "share", "domain", "server", "topic", "base_url", "name", "value",
@@ -78,20 +77,20 @@ VALUE_FIELDS = ("grant", "authorization_url", "token_url", "client_id",  # OAuth
                 "token", "api_key", "api_token", "client_token", "client_secret", "access_token",  # Akamai's (plan 37)
                 "user", "password",
                 "private_key", "host_key", "secret", "from", "ssl", "webhook_url", "scope")
+
+
 def choice_list(kind: str, name: str) -> list[tuple[str, str]]:
-    return [(value, i18n.translate(CHOICE_NAMES[(kind, name)][value])) for value in service.CHOICES[(kind, name)]]
+    return [(value, i18n.translate(CHOICE_NAMES[(kind, name)][value])) for value in kinds.CHOICES[(kind, name)]]
 
 
 # The values typed hidden, on the page (_credential_values.html reads it) and in the editor's window (review of
-# plan 25, M8)
-PASSWORD_FIELDS = ("token", "password", "secret", "value", "webhook_url", "api_key", "client_token", "client_secret",
-                   "access_token",  # Akamai's tokens (plan 37)
-                   "api_token")  # Jira Cloud's (plan 70)
+# plan 25, M8); a private key has lines
+PASSWORD_FIELDS = tuple(name for name in kinds.SECRET_FIELDS if name != "private_key")
 templates.env.globals["password_fields"] = PASSWORD_FIELDS
 
 
 def _input(kind: str, name: str) -> str:
-    if (kind, name) in service.CHOICES:
+    if (kind, name) in kinds.CHOICES:
         return "choice"
     if name == "private_key":
         return "lines"
@@ -104,9 +103,9 @@ def describe_kinds(types: Iterable[str]) -> list[dict[str, Any]]:
     wanted = set(types)
     return [{"kind": kind, "label": i18n.translate(label), "hosts": kind in HOSTS_OF,
              "fields": [{"name": name, "label": i18n.translate(FIELD_NAMES[name]), "input": _input(kind, name),
-                         "choices": [list(one) for one in choice_list(kind, name)] if (kind, name) in service.CHOICES
+                         "choices": [list(one) for one in choice_list(kind, name)] if (kind, name) in kinds.CHOICES
                          else None,
                          "hint": i18n.translate(FIELD_HINTS[name]) if name in FIELD_HINTS else None,
-                         "referable": name in placing.REFERABLE}
-                        for name in VALUE_FIELDS if name in service.FIELDS[kind]]}
+                         "referable": name in kinds.SECRET_FIELDS}
+                        for name in VALUE_FIELDS if name in kinds.FIELDS[kind]]}
             for kind, label in TYPE_NAMES.items() if kind in wanted]

@@ -29,10 +29,10 @@ KEY_ROUTES = {
     "GET /api/v1/workflows/{workflow_id}/test-webhook": "workflows:read",  # plan 18
     "GET /api/v1/workflows/{workflow_id}/versions": "workflows:read",  # plan 30
     "GET /api/v1/workflows/{workflow_id}/versions/{number}": "workflows:read",
-    "GET /api/v1/workflows/{workflow_id}/runs": "workflows:read",
-    "GET /api/v1/runs/{run_id}": "workflows:read",
-    "GET /api/v1/runs/{run_id}/steps/{node_id}": "workflows:read",
-    "GET /api/v1/runs/{run_id}/files/{file_id}": "workflows:read",
+    "GET /api/v1/workflows/{workflow_id}/runs": "executions:read",
+    "GET /api/v1/runs/{run_id}": "executions:read",
+    "GET /api/v1/runs/{run_id}/steps/{node_id}": "executions:read",
+    "GET /api/v1/runs/{run_id}/files/{file_id}": "executions:read",
     "GET /api/v1/tags": "workflows:read",
     "GET /api/v1/insights": "insights:read",
     "GET /api/v1/users": "users:read",

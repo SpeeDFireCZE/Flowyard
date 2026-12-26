@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Plan 73 (the owner, 8. 12.): a long list of choices is picked from a panel with a search, by groups.
 import { expect, test } from "vitest";
-import { pickerGroups, setChosen, usesPicker } from "./choicesPicker.js";
+import { pickerGroups, usesPicker } from "./choicesPicker.js";
 
 const choice = (value, label) => ({ value, label });
 const EVENTS = {
@@ -38,14 +38,4 @@ test("choices without groups are one group without a name; those in none go last
   expect(labels(pickerGroups(plain, ""))).toEqual([["", ["ic", "iu", "cc", "cd", "sc"]]]);
   const partly = { ...EVENTS, choice_groups: [{ label: "Issues", values: ["ic", "iu"] }] };
   expect(labels(pickerGroups(partly, ""))).toEqual([["Issues", ["ic", "iu"]], ["", ["cc", "cd", "sc"]]]);
-});
-
-test("ticking keeps the choices' order; a whole group at once", () => {  // RF 2
-  expect(setChosen(EVENTS, ["sc"], ["ic"], true)).toEqual(["ic", "sc"]);
-  expect(setChosen(EVENTS, ["iu"], ["ic", "iu"], true)).toEqual(["ic", "iu"]);
-  expect(setChosen(EVENTS, ["ic", "iu", "sc"], ["ic", "iu"], false)).toEqual(["sc"]);
-});
-
-test("a value no longer a choice stays kept, after the known ones", () => {  // RF 5
-  expect(setChosen(EVENTS, ["gone", "cc"], ["ic"], true)).toEqual(["ic", "cc", "gone"]);
 });

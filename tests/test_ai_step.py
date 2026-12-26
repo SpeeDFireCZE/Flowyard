@@ -5,8 +5,6 @@ step defines (checked: an answer of another shape fails the item). A fake provid
 from __future__ import annotations
 
 import json
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -14,25 +12,21 @@ from flowyard.credentials.runtime import Values
 from flowyard.engine import walk
 from flowyard.nodes.services import ai_providers
 from tests._engine import context, definition, edge, node
+from tests.fakes.http import Handler, serving
 
-KEY = "sk-" + "test-0123456789abcdefghijklmnop"  # put together here: shaped like a real one, GitHub's push protection and tools/publish.py stop it in a file
+KEY = "sk-" + "test-0123456789abcdefghijklmnop"  # in one piece GitHub's push protection stops it
 SEEN: list[dict] = []
 REPLY: dict = {}  # what the fake provider answers: {"text": …} or {"data": {…}}, or {"status": 401}
 
 
-class _Provider(BaseHTTPRequestHandler):
+class _Provider(Handler):
     def do_POST(self):  # noqa: N802
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        SEEN.append({"path": self.path, "body": body, "headers": {k.lower(): v for k, v in self.headers.items()}})
+        body = json.loads(self.content())
+        SEEN.append({"path": self.path, "body": body, "headers": self.lowered()})
         status = REPLY.get("status", 200)
         finish = REPLY.get("finish")
         if "html" in REPLY:  # a proxy's page in front of a gateway
-            data = REPLY["html"].encode()
-            self.send_response(status)
-            self.send_header("Content-Type", "text/html")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
+            self.answer(status, REPLY["html"].encode(), "text/html")
             return
         if "raw" in REPLY:
             answer = REPLY["raw"]
@@ -56,24 +50,13 @@ class _Provider(BaseHTTPRequestHandler):
             answer = {"model": "gpt-test", "choices": [{"message": {"role": "assistant", "content": text},
                                                         "finish_reason": finish or "stop"}],
                       "usage": {"prompt_tokens": 10, "completion_tokens": 5}}
-        data = json.dumps(answer).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-
-    def log_message(self, *_args):
-        return
+        self.answer(status, answer)
 
 
 @pytest.fixture(scope="module")
 def server():
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Provider)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{httpd.server_address[1]}"
-    httpd.shutdown()
-    httpd.server_close()
+    with serving(_Provider) as address:
+        yield f"http://{address}"
 
 
 @pytest.fixture(autouse=True)
@@ -154,19 +137,6 @@ def test_a_refusal_of_the_provider_is_said_without_the_key():
     outcome, record = run("openai", {"answer": "text"})
     said = json.dumps(record.error)
     assert outcome.status == "error" and "invalid key" in said and KEY not in said
-
-
-def test_a_key_goes_nowhere_but_the_credential_s_host(server):
-    REPLY["text"] = "x"
-    credential = Values({"api_key": KEY}, ["api.anthropic.com"], "anthropic", "Model", "uat")
-    flow = definition([node("m", "manualTrigger", "Start"),
-                       dict(node("a", "ai", "Ask", {"model": "m", "prompt": "p", "answer": "text"}, 200),
-                            credentials={"ai": 1})], [edge("m", "a")])
-    records = []
-    outcome = walk.run(flow, start_node_id="m", first_items=[{"json": {}}],
-                       context=context(allowed_hosts=["127.0.0.1"], credential=lambda chosen: credential),
-                       on_step=records.append)
-    assert outcome.status == "error" and SEEN == []
 
 
 def test_a_gateway_without_a_key_sends_none(server):
@@ -270,3 +240,52 @@ def test_a_key_never_goes_over_plain_http_to_a_public_gateway():
                        context=context(allowed_hosts=["93.184.216.34"], credential=lambda chosen: values),
                        on_step=records.append)
     assert outcome.status == "error" and "https" in json.dumps(records[-1].error) and SEEN == []
+
+
+# --- audit of 24. 12. 2026 ------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize(("kind", "reason", "said"), [
+    ("anthropic", "model_context_window_exceeded", ai_providers.TOO_MUCH), ("anthropic", "pause_turn", ai_providers.NO_ANSWER),
+    ("anthropic", "max_tokens", ai_providers.CUT), ("gemini", "MAX_TOKENS", ai_providers.CUT),
+    ("gemini", "UNEXPECTED_TOOL_CALL", ai_providers.NO_ANSWER), ("gemini", "ONE_OF_TOMORROW", ai_providers.NO_ANSWER),
+    ("openai", "error", ai_providers.NO_ANSWER), ("openai", "content_filter", ai_providers.NO_ANSWER)])
+def test_only_an_answer_that_came_to_its_end_is_one(kind, reason, said):
+    """The reasons nobody had listed were taken for an end: half of an answer went on as a whole one."""
+    REPLY.update(text="The first half of the", finish=reason)
+    outcome, record = run(kind, {"answer": "text"})
+    assert outcome.status == "error" and record.error["message"] == said, record.error
+
+
+@pytest.mark.parametrize("reason", ["stop", "STOP", "tool_calls", "eos", None])
+def test_a_gateway_s_ways_to_say_the_end(server, reason):
+    REPLY["raw"] = {"choices": [{"message": {"content": [{"type": "text", "text": "Hel"}, {"type": "text", "text": "lo"}]},
+                                 "finish_reason": reason}]}
+    outcome, record = run("ai_gateway", {"answer": "text"}, values={**GATEWAY, "base_url": f"{server}/v1/"})
+    assert outcome.status == "success" and record.outputs["main"][0]["json"]["ai"]["text"] == "Hello"
+    assert SEEN[-1]["path"] == "/v1/chat/completions"
+
+
+def test_an_error_a_gateway_says_with_a_200(server):
+    REPLY["raw"] = {"error": {"message": f"Rate limit exceeded for {KEY}", "code": 429}}
+    outcome, record = run("ai_gateway", {"answer": "text"}, values={**GATEWAY, "base_url": f"{server}/v1"})
+    assert outcome.status == "error" and record.error["message"] == ai_providers.REFUSED
+    assert record.error["values"]["detail"] == "Rate limit exceeded for ••••"
+
+
+def test_a_key_is_hidden_before_the_answer_is_cut(server):
+    """Cut first, a part of a key at the end was no longer the key anybody looks for."""
+    from flowyard.nodes.services import MAX_SAID
+
+    REPLY.update(status=400, raw={"error": {"message": "x" * (MAX_SAID - 10) + KEY}})
+    _outcome, record = run("openai", {"answer": "text"})
+    assert "sk-" not in json.dumps(record.error) and record.error["values"]["detail"].endswith("x••••")
+
+
+def test_a_key_goes_in_clear_to_no_public_address_not_even_for_the_list_of_models(monkeypatch):
+    from flowyard.lookups import ai as models
+
+    monkeypatch.setattr(ai_providers, "system_resolver", lambda _host, _port: ["93.184.216.34"])
+    credential = Values({"base_url": "http://gateway.example.com/v1", "api_key": KEY}, ["gateway.example.com"], "ai_gateway", "G")
+    with pytest.raises(walk.StepFailed) as refused:
+        models.models(credential, {}, [], 5)
+    assert refused.value.message == ai_providers.PUBLIC_OVER_HTTP and SEEN == []

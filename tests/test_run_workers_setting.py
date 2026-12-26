@@ -12,6 +12,7 @@ import pytest
 from flowyard import config, instance_settings
 from flowyard.files import DiskFileStore
 from flowyard.runs import idle, queue, workers
+from tests._world import until
 from tests.conftest import OWNER_EMAIL, OWNER_PASSWORD, form_token, login
 from tests import test_run_queue
 from tests.test_run_queue import SLOW_FLOW, Slow, queued, status_of, wait_for
@@ -30,15 +31,6 @@ def slow(monkeypatch):
 
 def alive(pool):
     return sorted(number for number, thread in pool.by_number.items() if thread.is_alive())
-
-
-def until(test, seconds=5.0):
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        if test():
-            return True
-        time.sleep(0.02)
-    return test()
 
 
 def test_the_variable_wins_when_set_and_counts_to_256(tmp_path):
@@ -284,7 +276,8 @@ def test_a_pool_set_by_hand_past_the_room_is_refused(database, monkeypatch):
         with pytest.raises(Invalid) as refused:
             db_pool.save(db, "60", True, workers=4, actor=None, ip=None)
         assert refused.value.problems[0].field == "pool_size"
-        assert db_pool.save(db, "40", True, workers=4, actor=None, ip=None) == (40, True)
+        db_pool.save(db, "40", True, workers=4, actor=None, ip=None)
+        assert db_pool.chosen(db, workers=4) == (40, True)
 
 
 @pytest.mark.database

@@ -64,7 +64,7 @@ def test_login_cookie_secure_with_https_public_url(make_client):
     # Secure cookies travel only over HTTPS, so this browser talks https:// like a real deployment.
     client = make_client(cookie_secure=True, base_url="https://testserver")
     with client.app.state.database.session() as session:
-        accounts.create_first_admin(session, email=OWNER_EMAIL, name="O", password=OWNER_PASSWORD, language=None)
+        accounts.create_first_admin(session, email=OWNER_EMAIL, name="O", password=OWNER_PASSWORD)
     response = login(client, OWNER_EMAIL, OWNER_PASSWORD)
     assert "secure" in response.headers["set-cookie"].lower()
 
@@ -87,7 +87,7 @@ def test_login_throttled_message(client, owner):
     with client.app.state.database.session() as session:
         actions = list(session.scalars(select(AuditEvent.action).where(AuditEvent.action.like("user.login%"))
                                        .order_by(AuditEvent.id)))
-    assert actions == ["user.login_failed"] * 5 + ["user.login_throttled"] * 2
+    assert actions == ["user.login_failed"] * 5 + ["user.login_throttled"]  # once, however often it is tried
 
 
 def test_login_next_open_redirect_blocked(client, owner):
@@ -126,10 +126,9 @@ def test_logout_revokes_server_session(client, owner):
     assert client.get("/").headers["location"] == "/login"
 
 
-def test_logout_ends_the_session_even_when_it_could_not_be_looked_up(client, owner, monkeypatch):
-    """Any database error while the session is looked up leaves the request anonymous. Signing
-    out must still end the session on the server, not only drop the cookie: a copied cookie
-    would go on working until the session expires."""
+def test_logout_never_only_drops_the_cookie_of_a_session_that_could_not_be_looked_up(client, owner, monkeypatch):
+    """The database is locked in the moment of the sign-out: said so, and the session is ended by the next try. A
+    copied cookie would else go on working until the session expires."""
     from sqlalchemy.exc import OperationalError
 
     from flowyard import web_sessions
@@ -142,10 +141,10 @@ def test_logout_ends_the_session_even_when_it_could_not_be_looked_up(client, own
         raise OperationalError("SELECT user_sessions", None, Exception("database is locked"))
 
     monkeypatch.setattr(web_sessions, "resolve", lookup_fails)
-    response = client.post("/logout")  # anonymous at this moment: no CSRF token to check
-    assert (response.status_code, response.headers["location"]) == (303, "/login")
-    assert 'flowyard_session=""' in response.headers["set-cookie"]
+    response = client.post("/logout")
+    assert response.status_code == 503 and "set-cookie" not in response.headers
     monkeypatch.setattr(web_sessions, "resolve", looked_up)
+    assert client.post("/logout", data={"csrf_token": form_token(client, "/account")}).headers["location"] == "/login"
     client.cookies.set("flowyard_session", token)  # the copied cookie is worthless now
     assert client.get("/").headers.get("location") == "/login"
 
@@ -175,7 +174,7 @@ def test_signed_out_form_posts_need_no_token(client, owner):
     # page that needs a user sends to sign-in; neither is a CSRF refusal.
     assert client.post("/logout").headers["location"] == "/login"
     response = client.post("/account/language", data={"language": "cs"})
-    assert (response.status_code, response.headers["location"]) == (303, "/login?next=/account/language")
+    assert (response.status_code, response.headers["location"]) == (303, "/login?next=/")
 
 
 def test_czech_ui(client, owner):
@@ -243,7 +242,7 @@ def test_cookies_secure_behind_trusted_https_proxy(make_client):
 
     client = make_client(address="10.0.0.5", trusted_proxies=("10.0.0.0/8",))
     with client.app.state.database.session() as session:
-        accounts.create_first_admin(session, email=OWNER_EMAIL, name="O", password=OWNER_PASSWORD, language=None)
+        accounts.create_first_admin(session, email=OWNER_EMAIL, name="O", password=OWNER_PASSWORD)
     proxied = {"X-Forwarded-Proto": "https"}
     page = client.get("/login", headers=proxied)
     assert "secure" in page.headers["set-cookie"].lower()   # the CSRF cookie

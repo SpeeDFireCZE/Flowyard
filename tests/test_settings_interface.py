@@ -17,7 +17,7 @@ def test_owner_sets_default_language(client, owner):
     login(client, OWNER_EMAIL, OWNER_PASSWORD)
     response = client.post("/settings/interface", data={"csrf_token": form_token(client, "/settings"),
                                                         "default_language": "cs"})
-    assert (response.status_code, response.headers["location"]) == (303, "/settings?saved=interface")
+    assert (response.status_code, response.headers["location"]) == (303, "/settings?section=interface&saved=interface")
     with client.app.state.database.session() as session:
         assert instance_settings.stored_default_language(session) == "cs"
     assert i18n.translate("Settings", "cs") in client.get("/settings").text
@@ -55,7 +55,7 @@ def test_saving_the_same_default_language_again_records_nothing(client, owner):
     token = form_token(client, "/settings")
     for value in ("en", "en", "cs", "cs"):
         response = client.post("/settings/interface", data={"csrf_token": token, "default_language": value})
-        assert (response.status_code, response.headers["location"]) == (303, "/settings?saved=interface")
+        assert (response.status_code, response.headers["location"]) == (303, "/settings?section=interface&saved=interface")
     assert default_language_events(client) == [{"from": None, "to": "en"}, {"from": "en", "to": "cs"}]
     with client.app.state.database.session() as session:
         assert instance_settings.stored_default_language(session) == "cs"

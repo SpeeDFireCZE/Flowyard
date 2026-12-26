@@ -56,10 +56,10 @@ def test_each_version_lists_the_workflows_that_use_it_and_where(client, world):
     people, ids = world
     with client.app.state.database.session() as db:
         _uses(db, people, ids, "Plan", "1.1.0", production=True)
-        used = store.used_by(db, "custom:community.cloudflare@1.1.0")
+        used = store.users(db)["custom:community.cloudflare@1.1.0"]
         assert [(one["id"], one["name"]) for one in used] == [(ids["Plan"], "Plan")]
         assert {"uat", "production", "newest"} <= set(used[0]["where"])
-        assert store.used_by(db, "custom:community.cloudflare@1.0.0") == []
+        assert "custom:community.cloudflare@1.0.0" not in store.users(db)
     sign_in(client, people["owner"])
     page = client.get("/custom-steps").text
     assert f'href="/workflows/{ids["Plan"]}"' in page
@@ -97,3 +97,105 @@ def test_only_one_who_may_install_deletes_unused(client, world):
     refused = client.post("/custom-steps/by-id/community.cloudflare/delete-unused",
                           data={"csrf_token": form_token(client, "/account")})
     assert refused.status_code == 403
+
+
+# --- audit of 24. 12. 2026 ------------------------------------------------------------------------------------------
+
+def test_the_section_asks_as_many_questions_for_ten_versions_as_for_one(client, world):
+    """One for each version and workflow: 479 of them for 10 and 44."""
+    from sqlalchemy import event
+
+    people, ids = world
+    sign_in(client, people["owner"])
+    database = client.app.state.database
+
+    def asked():
+        statements = []
+        hook = lambda *given: statements.append(given[2])  # noqa: E731
+        event.listen(database.engine, "before_cursor_execute", hook)
+        try:
+            assert client.get("/custom-steps").status_code == 200
+        finally:
+            event.remove(database.engine, "before_cursor_execute", hook)
+        return len(statements)
+
+    before = asked()
+    with database.session() as db:
+        for number in range(3, 10):
+            store.install(db, people["owner"], _version(f"1.{number}.0"), None)
+        registry.refresh(db)
+        _uses(db, people, ids, "Plan", "1.1.0")
+        _uses(db, people, ids, "Notes", "1.4.0")
+    assert asked() <= before
+
+
+def test_two_admins_install_one_file_at_once(client, world, monkeypatch):
+    """Both looked for it, both found none, and the second was told "server error"."""
+    from sqlalchemy.exc import IntegrityError
+
+    from flowyard.projects import Invalid
+
+    people, _ids = world
+    with client.app.state.database.session() as db:
+        real = store.same_there
+        looks = []
+
+        def missed(session, data):
+            looks.append(1)
+            return None if len(looks) == 1 else real(session, data)  # the first look came before the other's install
+
+        monkeypatch.setattr(store, "same_there", missed)
+        before = db.query(CustomStep).count()
+        assert store.install(db, people["owner"], _version("1.1.0"), None).version == "1.1.0" and len(looks) == 2
+        looks.clear()
+        with pytest.raises(Invalid):  # the other's holds something else
+            store.install(db, people["owner"], {**_version("1.1.0"), "description": "Mine"}, None)
+        assert db.query(CustomStep).count() == before and IntegrityError  # the session goes on
+
+
+def test_another_server_s_steps_come_and_go_here_too(client, world):
+    """With two servers on one database a step ran only on the one it was installed on: "This step is unknown."."""
+    from flowyard import nodes
+
+    people, _ids = world
+    database = client.app.state.database
+    name = "custom:community.cloudflare@2.0.0"
+    with database.session() as db:
+        store.install(db, people["owner"], _version("2.0.0"), None)  # what the other server did: nothing refreshed here
+        db.commit()
+        assert name not in nodes.REGISTRY
+        registry.follow(db)
+        assert name in nodes.REGISTRY
+        same = nodes.REGISTRY[name]
+        registry.follow(db)
+        assert nodes.REGISTRY[name] is same  # nothing changed, nothing is made anew
+        row = db.scalar(select(CustomStep).where(CustomStep.version == "2.0.0"))
+        store.delete(db, people["owner"], row.id, None)
+        db.commit()
+        registry.follow(db)
+        assert name not in nodes.REGISTRY and "manualTrigger" in nodes.REGISTRY
+
+
+def test_the_beat_of_the_runs_follows_the_steps(client, world, monkeypatch):
+    from flowyard.runs import workers
+
+    seen = []
+    monkeypatch.setattr(workers.registry, "follow", lambda _db: seen.append(1))
+    monkeypatch.setattr(workers, "FOLLOW_EVERY", 0.0)
+    running = workers.Workers(client.app.state.database, client.app.state.settings, None, count=1, poll=0.02)
+    try:
+        running.start()
+        for _wait in range(250):
+            if seen:
+                break
+            running.stopped.wait(0.02)
+    finally:
+        running.stop()
+    assert seen
+
+
+def test_numbers_no_step_has_are_none(client, world):
+    people, _ids = world
+    sign_in(client, people["owner"])
+    for number in (0, 2**31, 10**30):
+        assert client.get(f"/custom-steps/{number}/export").status_code == 404, number

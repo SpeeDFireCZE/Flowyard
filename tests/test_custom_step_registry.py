@@ -4,11 +4,14 @@ in the registry, in the editor's list of steps, with its fields and its credenti
 from __future__ import annotations
 
 import copy
+import json
+from pathlib import Path
 
 import pytest
 from sqlalchemy.exc import IntegrityError
 
 from flowyard import nodes
+from flowyard.custom_steps import format as step_format
 from flowyard.custom_steps import registry
 from flowyard.models import CustomStep
 from tests.test_custom_step_format import CLOUDFLARE
@@ -64,3 +67,44 @@ def test_a_step_of_one_operation_shows_its_fields_without_a_choice():
     data["operations"] = [data["operations"][1]]
     found = registry.node_type(data)
     assert [param["name"] for param in found.params] == ["zone"] and "shown_when" not in found.params[0]
+
+
+@pytest.mark.parametrize(("block", "kind"), [
+    ({"use": "smb", "operation": "list", "path": "/"}, "smb"), ({"use": "ssh", "command": "uptime"}, "ssh"),
+    ({"use": "sql", "query": "SELECT 1"}, "postgres")])
+def test_a_step_that_connects_by_a_protocol_needs_its_credential(block, kind):
+    """Only an HTTP block that signs in counted: a step of SMB blocks went to production without its credential, and the
+    first run failed (audit of 24. 12. 2026)."""
+    data = {"format": 1, "id": "acme.files", "version": "1.0.0", "name": "Files", "credential": {"kind": kind},
+            "operations": [{"name": "list", "label": "List", "blocks": [block]}]}
+    found = registry.node_type(data)
+    assert found.credential_slots == [{"name": "auth", "label": "Sign-in", "types": [kind]}]
+    data["operations"][0]["blocks"] = [{"use": "http", "method": "GET", "url": "https://x"}]
+    assert registry.node_type(data).credential_slots[0]["optional"] is True
+
+
+def test_only_the_operations_that_sign_in_ask_for_the_credential(monkeypatch):
+    """A workflow that uses the other one could be saved to production no more (review of the audit's changes)."""
+    from flowyard import definitions
+    from tests._engine import definition, edge, node
+
+    data = {"format": 1, "id": "test.nas", "version": "1.0.0", "name": "NAS", "allowed": {"http": ["status.example.com"], "smb": ["nas"]},
+            "credential": {"kind": "smb"}, "operations": [
+                {"name": "status", "label": "Its status", "blocks": [{"use": "http", "url": "https://status.example.com/"}]},
+                {"name": "files", "label": "Files", "blocks": [{"use": "smb", "operation": "list", "path": "/"}]}]}
+    step = registry.node_type(data)
+    monkeypatch.setitem(nodes.REGISTRY, step.type, step)
+
+    def missing(**params):
+        flow = definition([node("m", "manualTrigger", "Start"), node("x", step.type, "NAS", params, 200)], [edge("m", "x")])
+        return [one.field for one in definitions.check(flow, full=True)[0]]
+
+    assert missing(operation="status") == [] and missing(operation="files") == ["auth"]
+
+
+def test_the_editor_s_tests_update_a_step_as_the_server_describes_it():
+    """customUpdates.test.js updated steps of a shape no server sends (choices as plain texts), so nobody saw that an
+    update put every choice back to its first (audit of 24. 12. 2026): its types are those made of its files here."""
+    cases = json.loads((Path(__file__).resolve().parents[1] / "frontend/src/customUpdates.cases.json").read_text(encoding="utf-8"))
+    made = [nodes.describe_one(registry.node_type(step_format.check(data))) for data in cases["files"]]
+    assert json.loads(json.dumps(made)) == cases["types"]

@@ -17,12 +17,11 @@ from tests.test_updates import _git, db, olivia, pip, publish, repo  # noqa: F40
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def release(seed, version, *, name=None, **files):
+def release(seed, version, **files):
     """A commit on the server's main with the annotated tag of a release; its commit."""
     commit = publish(seed, tag=None, **(files or {"app.py": f"VERSION = '{version}'\n"}))
-    tag = name or version
-    _git("tag", "-a", tag, "-m", f"{version} – a release of the test", cwd=seed)
-    _git("push", "origin", tag, cwd=seed)
+    _git("tag", "-a", version, "-m", f"{version} – a release of the test", cwd=seed)
+    _git("push", "origin", version, cwd=seed)
     return commit
 
 
@@ -40,14 +39,6 @@ def test_the_update_installs_the_release_shown_not_the_tip_of_the_branch(db, set
     assert _git("rev-parse", "HEAD", cwd=here) == released != tip
     details = db.query(AuditEvent).filter_by(action="update.installed").one().details
     assert details["to"] == released and details["version"] == "9.1.0"
-
-
-def test_an_older_tag_with_v_is_read_too(db, settings, olivia, repo, pip):  # noqa: F811
-    here, seed = repo
-    released = release(seed, "9.2.0", name="v9.2.0")
-    shown(db, "9.2.0")
-    assert updates.update(db, settings, actor=olivia, ip=None, root=here).ok
-    assert _git("rev-parse", "HEAD", cwd=here) == released
 
 
 def test_a_release_without_its_tag_on_the_branch_changes_nothing(db, settings, olivia, repo, pip):  # noqa: F811

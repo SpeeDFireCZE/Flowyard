@@ -8,7 +8,7 @@ from typing import Any
 
 from ...i18n_keys import N_
 from .. import only_when
-from ..base import NodeType
+from ..base import UAT_TOO, NodeType
 
 AFTER = ["read", "leave", "move"]
 
@@ -34,9 +34,7 @@ class EmailTrigger(NodeType):
          "shown_when": {"after": ["move"]}},
         {"name": "attachments", "label": N_("Attachments as files"), "kind": "switch", "default": True},
         *only_when.params_of("emailTrigger"),  # plan 76: a mail that does not fit is left as it is
-        # Run in UAT too: at the step, saved with the version (plan 28b; the owner, 30. 11.)
-        {"name": "uat_too", "label": N_("Run in UAT too"), "kind": "switch", "default": False,
-         "hint": N_("Production runs it always while it is on; UAT only with this.")},
+        UAT_TOO,
     ]
 
     @classmethod

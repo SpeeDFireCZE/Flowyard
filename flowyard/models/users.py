@@ -14,7 +14,6 @@ from .base import Base, UTCDateTime, utcnow
 INSTANCE_ROLES = ("admin", "member")
 # The roles that run the instance: its settings and its users.
 ADMIN_ROLES = ("admin",)
-AUTH_SOURCES = ("local", "ldap", "oidc")
 THEMES = ("dark", "light")
 # A user's exception to their groups for API keys of their own (None: as the groups say).
 API_KEY_OVERRIDES = ("allow", "deny")
@@ -23,7 +22,9 @@ API_KEY_OVERRIDES = ("allow", "deny")
 class User(Base):
     __tablename__ = "users"
     # One account per entry of a directory or subject of a provider (NULL, the local accounts, repeats).
-    __table_args__ = (UniqueConstraint("auth_source", "external_id", name="uq_users_auth_source_external_id"),)
+    # A step names an account by number: SQLite never gives one again (PostgreSQL never does).
+    __table_args__ = (UniqueConstraint("auth_source", "external_id", name="uq_users_auth_source_external_id"),
+                      {"sqlite_autoincrement": True})
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     # Always stored normalized (flowyard.accounts.normalize_email), so the unique constraint
@@ -33,9 +34,11 @@ class User(Base):
     password_hash: Mapped[str | None] = mapped_column(String(255), default=None)
     instance_role: Mapped[str] = mapped_column(String(20), default="member")
     disabled: Mapped[bool] = mapped_column(Boolean, default=False)
-    auth_source: Mapped[str] = mapped_column(String(20), default="local")
+    auth_source: Mapped[str] = mapped_column(String(20), default="local")  # local, ldap or oidc
     # LDAP: the entry's DN; OIDC: "<issuer>|<subject>".
     external_id: Mapped[str | None] = mapped_column(String(1000), default=None)
+    # LDAP: the directory's own number of the entry, which stays when it is moved (auth/external.py); kept at a sign-in.
+    directory_number: Mapped[str | None] = mapped_column(String(64), default=None, unique=True)
     # An OpenID Connect account an admin created beforehand: the provider it is linked through at its
     # first sign-in (then None again). The provider's deletion sets it to None.
     link_provider_id: Mapped[int | None] = mapped_column(ForeignKey("oidc_providers.id", ondelete="SET NULL"),
@@ -50,9 +53,6 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     last_login_at: Mapped[datetime | None] = mapped_column(UTCDateTime, default=None)
 
-    sessions: Mapped[list[UserSession]] = relationship(back_populates="user", cascade="all, delete-orphan",
-                                                       passive_deletes=True)
-
 
 class UserSession(Base):
     __tablename__ = "user_sessions"
@@ -60,17 +60,14 @@ class UserSession(Base):
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)  # SHA-256 hex of the cookie token
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
-    last_seen_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
-    ip: Mapped[str | None] = mapped_column(String(64), default=None)
-    user_agent: Mapped[str | None] = mapped_column(String(500), default=None)
-    mfa_passed: Mapped[bool] = mapped_column(Boolean, default=False)
+    # What the person sees of it in My account (plan 86)
+    created_at: Mapped[datetime | None] = mapped_column(UTCDateTime, default=utcnow)
+    seen_at: Mapped[datetime | None] = mapped_column(UTCDateTime, default=utcnow)  # written now and then (web_sessions.SEEN_EVERY)
+    ip: Mapped[str | None] = mapped_column(String(64), default=None)  # of its last request
+    agent: Mapped[str | None] = mapped_column(String(300), default=None)  # what the browser says it is
 
-    user: Mapped[User] = relationship(back_populates="sessions")
-
-
-PASSWORD_LINK_KINDS = ("invite", "reset")
+    user: Mapped[User] = relationship()
 
 
 class PasswordLink(Base):
@@ -81,7 +78,7 @@ class PasswordLink(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    kind: Mapped[str] = mapped_column(String(16))  # one of PASSWORD_LINK_KINDS
+    kind: Mapped[str] = mapped_column(String(16))  # invite or reset
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), default=None)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)

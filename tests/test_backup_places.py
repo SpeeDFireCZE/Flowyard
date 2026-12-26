@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from flowyard import backup_places
-from flowyard.backup_places import crypt, webdav
+from flowyard.backup_places import PlaceFailed, azure, crypt, webdav
 
 USER, PASSWORD = "flowyard", "app-password-of-the-test"
 
@@ -141,7 +141,7 @@ class _S3(BaseHTTPRequestHandler):
         headers = {name: self.headers.get(name, "") for name in names}
         parts = urlsplit(self.path)
         query = "&".join(sorted(parts.query.split("&"))) if parts.query else ""
-        wanted = aws.sign(self.command, headers.get("host", ""), parts.path, query, headers, b"", region="eu-test-1",
+        wanted = aws.sign(self.command, parts.path, query, headers, b"", region="eu-test-1",
                           service="s3", access_key=ACCESS, secret_key=SECRET, amz_date=headers.get("x-amz-date", ""),
                           payload_hash=headers.get("x-amz-content-sha256"))
         if given != wanted:
@@ -224,6 +224,28 @@ def test_s3_keeps_lists_in_pages_gives_and_deletes(s3_server, tmp_path):
     assert back.read_bytes() == source.read_bytes()
     place.delete(source.name)
     assert source.name not in {one.name for one in place.files()}
+
+
+def test_a_server_that_repeats_the_request_shows_no_password(tmp_path):
+    """What it says goes into the notifications, too: to a chat, or a topic anybody may read."""
+    from tests.fakes.http import Handler, serving
+
+    class Repeats(Handler):
+        def do_PUT(self):  # noqa: N802
+            said = f"{self.command} {self.path} {self.headers.get('Authorization')}"
+            self.answer(500, f"{said}{' pass &amp; word/1' if self.path.startswith('/dav') else ''}".encode(), "text/plain")
+
+    sas = "sv=2024-01-01&sr=c&sig=q1W%2FeR2%2BtY3s3cret%3D&se=2027-01-01"
+    path = tmp_path / "x.fyb"
+    path.write_bytes(b"x")
+    with serving(Repeats) as address:
+        for place in (webdav.WebDav(f"http://{address}/dav", "ada", "pass & word/1"),
+                      azure.Azure("acme", "backups", "", sas=sas, endpoint=f"http://{address}/acme")):
+            with pytest.raises(PlaceFailed) as failed:
+                place.put(path, "x.fyb")
+            said = failed.value.values["detail"]
+            assert "PUT /" in said and "••••" in said
+            assert not [one for one in ("word", base64.b64encode(b"ada:pass & word/1").decode(), "s3cret") if one in said], said
 
 
 def test_s3_with_a_wrong_secret_says_so_without_it(s3_server):

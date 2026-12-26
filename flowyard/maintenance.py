@@ -9,6 +9,7 @@ import threading
 from typing import Any
 
 from .i18n_keys import N_
+from .models import utcnow
 
 MOVING = N_("Flowyard is moving to another database. Changes are paused; it will be back in a moment.")
 # The phases of a move, as its waiting page says them (plan 55: the move live)
@@ -17,22 +18,13 @@ PHASES = {"waiting": N_("Waiting for the runs that run…"), "copying": N_("Copy
 RETRY_AFTER = "30"
 
 _lock = threading.Lock()
-_IDLE = {"step": "", "phase": None, "table": None, "done": 0, "total": 0}
+_IDLE = {"phase": None, "table": None, "done": 0, "total": 0}
 _state: dict[str, Any] = {"on": False, "reason": None, "since": None, **_IDLE}
-
-
-def begin(reason: str) -> None:
-    from .models import utcnow
-
-    with _lock:
-        _state.update(on=True, reason=reason, since=utcnow(), **_IDLE)
 
 
 def try_begin(reason: str) -> bool:
     """Begin unless a maintenance is on already (a second Move, a second admin): whether it began (review of plans 48
     and 49, I1)."""
-    from .models import utcnow
-
     with _lock:
         if _state["on"]:
             return False
@@ -49,21 +41,14 @@ def on() -> bool:
     return bool(_state["on"])
 
 
-def step(text: str) -> None:
-    """What the maintenance does now (the move's table), for the page."""
-    with _lock:
-        _state["step"] = text
-
-
 def progress(phase: str, *, table: str | None = None, done: int = 0, total: int = 0) -> None:
-    """The move's phase (PHASES) and, while it copies, its table and rows written of all; the pages' bar shows the
-    table and the share."""
+    """The move's phase (PHASES) and, while it copies, its table and rows written of all, for the pages' bar and the
+    move's own page."""
     with _lock:
         _state.update(phase=phase, table=table, done=done, total=total)
-        if phase == "copying" and table:
-            _state["step"] = f"{table} ({done * 100 // total if total else 100} %)"
 
 
 def state() -> dict[str, Any]:
+    """What goes on, `says` its sentence to be translated for the reader (the move's thread has none)."""
     with _lock:
-        return dict(_state)
+        return {**_state, "says": PHASES.get(_state["phase"], "")}

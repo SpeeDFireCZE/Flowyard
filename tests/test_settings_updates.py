@@ -77,8 +77,8 @@ def test_a_member_sees_no_updates(client, world):
 
 
 def test_the_check_stores_what_github_said(client, world, monkeypatch):
-    monkeypatch.setattr(updates, "_fetch", lambda repository, client: (200, [
-        {"tag_name": "v9.9.0", "body": NOTES, "html_url": "https://github.com/x/y", "published_at": ""}]))
+    monkeypatch.setattr(updates, "_fetch", lambda repository, client: [
+        {"tag_name": "v9.9.0", "body": NOTES, "html_url": "https://github.com/x/y", "published_at": ""}])
     sign_in(client, world["owner"])
     assert redirected(post(client, "/settings/updates/check"), "/settings?section=updates&saved=update_checked")
     page = page_of(client, "/settings?section=updates")
@@ -86,7 +86,7 @@ def test_the_check_stores_what_github_said(client, world, monkeypatch):
 
 
 def test_no_release_yet(client, world, monkeypatch):
-    monkeypatch.setattr(updates, "_fetch", lambda repository, client: (404, None))
+    monkeypatch.setattr(updates, "_fetch", lambda repository, client: [])
     sign_in(client, world["owner"])
     post(client, "/settings/updates/check")
     assert "No release yet." in text_of(page_of(client, "/settings?section=updates").find("main")[0])
@@ -218,7 +218,7 @@ def test_an_update_already_running_shows_the_waiting_page(client, world, newer, 
 
 
 def test_the_check_records_where_from(client, world, monkeypatch):
-    monkeypatch.setattr(updates, "_fetch", lambda repository, client: (200, []))
+    monkeypatch.setattr(updates, "_fetch", lambda repository, client: [])
     sign_in(client, world["owner"])
     post(client, "/settings/updates/check")
     with client.app.state.database.session() as db:

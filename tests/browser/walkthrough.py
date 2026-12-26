@@ -22,25 +22,30 @@ horizontal overflow (nothing sticking out of the content or of an open dialog ei
 loaded, a focus ring on every element Tab reaches, no CSP violation and no console error.
 Screenshots are NN-<page>-<theme>-<width>.png, the theme being the one the page shows (the
 sign-in page is always dark). Run through tests/browser/run_live.sh (it starts and stops the
-server)."""
+server); WALK_ONLY=<a function's name>,... walks only those parts after the first sign-in."""
+import html
 import json
 import os
 import re
 import sys
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, quote, urlsplit
 
 import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parents[2]))  # flowyard, to write a found release (a_new_release)
 from cdp import Browser  # noqa: E402
+from tests.fakes.http import Handler  # noqa: E402
 
 base, out = sys.argv[1], Path(sys.argv[2])
 out.mkdir(parents=True, exist_ok=True)
 results = []
+left_out = []  # parts not walked through on this machine, and why
+INSIDE = "127.0.0.1\n" + os.environ.get("FLOWYARD_TEST_PG_HOST", "localhost")  # hosts the runs may reach here
 EMAIL, PASSWORD = "owner@example.com", "owner-password-1"
 WIDE, PHONE, HEIGHT = 1440, 520, 900
 # On a phone: the menu button (a checkbox and its label) has opened the panel below the top row.
@@ -141,11 +146,23 @@ def text(b):
     return b.js("document.body.innerText")
 
 
+def steady(b, expression):
+    """What an expression gives once it has given the same for half a second. The canvas draws in several goes: a look in the
+    middle of them sees some of the connections, and one before them those there were."""
+    ends, since, last = time.monotonic() + 10, time.monotonic(), b.js(expression)
+    while time.monotonic() - since < 0.5 and time.monotonic() < ends:
+        time.sleep(0.05)
+        if (now := b.js(expression)) != last:
+            since, last = time.monotonic(), now
+    return last
+
+
 def press(b, selector):
-    """Click an element after scrolling it into the window (the mouse only reaches what is seen)."""
+    """Click an element after scrolling it into the window (the mouse only reaches what is seen), as a person does: by the
+    wheel, which ends the page's own way back to where it was before a save."""
     if not b.js(f"!!document.querySelector({json.dumps(selector)})"):
         raise RuntimeError(f"nothing to press: {selector}")
-    b.js(f"document.querySelector({json.dumps(selector)}).scrollIntoView({{block: 'center'}})")
+    b.js(f"window.dispatchEvent(new Event('wheel')); document.querySelector({json.dumps(selector)}).scrollIntoView({{block: 'center'}})")
     b.click(selector)
 
 
@@ -160,6 +177,25 @@ def save_to(b, target, title=None):
         b.js(f"(() => {{ const e = document.querySelector('[data-save-title]'); e.value = {json.dumps(title)};"
              " e.dispatchEvent(new Event('input')); })()")
     press(b, "[data-save-confirm]")
+
+
+def press_slowly(b, selector):
+    """A press that lasts as long as a person's: a button that moves away meanwhile gets no click."""
+    x, y = b.centre(selector)
+    b.mouse("mouseMoved", x, y)
+    b.mouse("mousePressed", x, y, buttons=1)
+    time.sleep(0.15)
+    b.mouse("mouseReleased", x, y, buttons=0)
+
+
+def look_away(b):
+    """Another tab of the browser looked at, and back; whether the page was hidden meanwhile."""
+    mine = b.command("Target.getTargetInfo")["targetInfo"]["targetId"]
+    other = b.command("Target.createTarget", url="about:blank")["targetId"]
+    hidden = until(b, "document.visibilityState === 'hidden'")
+    b.command("Target.activateTarget", targetId=mine)
+    b.command("Target.closeTarget", targetId=other)
+    return hidden and until(b, "document.visibilityState === 'visible'")
 
 
 def open_step(b, selector):
@@ -194,21 +230,26 @@ def expected(entry):
     area 422; Chromium logs them as network errors."""
     return ("401" in entry and entry.endswith("/login")) or \
         ("422" in entry and entry.endswith(("/account/password", "/account/language", "/settings/api/keys"))) or \
-        ("409" in entry and entry.endswith("/save")) or \
+        (("409" in entry or "422" in entry) and entry.endswith("/save")) or \
         ("422" in entry and entry.endswith("/api/v1/credentials")) or \
         ("422" in entry and entry.endswith("/runs") and "/api/v1/workflows/" in entry) or \
         ("410" in entry and "/password/set?token=" in entry) or \
         (("422" in entry or "401" in entry) and "/form/" in entry) or \
         ("422" in entry and entry.endswith("/settings/database/test")) or \
         ("422" in entry and entry.endswith("/api/v1/schedule/next-runs")) or \
-        ("422" in entry and "/api/v1/lookups?" in entry)  # a service's refusal said under its field (plan 67)
+        ("422" in entry and "/api/v1/lookups?" in entry) or \
+        (("409" in entry or "401" in entry) and entry.endswith(("/draft", "/check"))) or \
+        ("404" in entry and entry.endswith("/favicon.ico") and base not in entry)
+    # 422 of /api/v1/lookups: a service's refusal said under its field (plan 67)
+    # 409 and 401 of a draft: another window's work, a session that is over, both said (the_editor_loses_nothing)
+    # favicon.ico: of the walk-through's own provider
     # 422 of /form/…: a refused send shown with its problems; 401 of /form/…: a form's sign-in (plan 29)
     # 422 of /settings/database/test: a target refused in words (plan 48)
     # 422 of /api/v1/schedule/next-runs: a cron that does not read, said under it (plan 63)
     # 410 of /password/set: a link that no longer works, said on its page (3. 12.)
     # 422 of /api/v1/workflows/…/runs: Run refused on the workflow's page, said in its window (plan 28b)
-    # 409: the editor's save that met a newer version (E6); 422 of /api/v1/credentials: a name left empty in the
-    # editor's window of a new credential (plan 25)
+    # /save: 409 that met a newer version (E6), 422 with credentials the saver may not use (plan 87)
+    # 422 of /api/v1/credentials: a name left empty in the editor's window of a new credential (plan 25)
 
 
 class Errors:
@@ -583,6 +624,21 @@ def keeps_the_place_after_saving(b, theme):
     errors.fresh(b)
 
 
+def moved_after_saving(b, path, form):
+    """How far, in px, a form's Save moved in the window over saving it: the page came back where it was, for the reader."""
+    save = f"form[action='{form}'] .form-actions button[type=submit]"
+    top = f"document.querySelector({json.dumps(save)}).getBoundingClientRect().top"
+    b.goto(base + path)
+    loaded(b, f"!!document.querySelector({json.dumps(save)})")
+    time.sleep(0.6)  # what a script folds away or draws, before it is measured
+    scrolled_to(b, save)
+    before = b.js(f"window.walkedBefore = true; {top}")
+    b.js(f"document.querySelector({json.dumps(save)}).click()")
+    loaded(b, "!window.walkedBefore && !!document.querySelector('[data-toast]')")
+    time.sleep(0.6)
+    return round(b.js(top) - before)
+
+
 def without_javascript(b):
     """On a phone without JavaScript: the menu opens, the panel's switch changes the theme back to
     dark, the toast stands in the page, and the section select has its Go button."""
@@ -685,6 +741,14 @@ def until(b, condition, timeout=5):
         return True
     except TimeoutError:
         return False
+
+
+def happens(what, timeout=15):
+    """Whether `what()` comes true within `timeout` s: for what no page shows."""
+    ends = time.monotonic() + timeout
+    while not what() and time.monotonic() < ends:
+        time.sleep(0.2)
+    return what()
 
 
 def escape(b, dialog_id):
@@ -1185,7 +1249,7 @@ CARD_PLACE = ("(function () { const c = document.getElementById('new-key-card');
               " return {scrolled: scrollY, card: r && [Math.round(r.top), Math.round(r.bottom)], window: innerHeight}; })()")
 # The focus on the heading of the new key's card (app.js), which a screen reader reads with the warning.
 TITLE_FOCUSED = "document.activeElement && document.activeElement.id === 'new-key-card-title'"
-GONE_NOTE = "Nový klíč už nejde znovu ukázat. Jestli sis ho neuložil, odvolej ho a založ nový."
+GONE_NOTE = "Nový klíč už nejde znovu ukázat. Jestli ho nemáš uložený, odvolej ho a založ nový."
 # The menu items of a row (menu-<key>) as shown.
 MENU_ITEMS = "[...document.querySelectorAll('#menu-{key} .menu-item')].map(e => e.textContent.trim())"
 
@@ -1385,6 +1449,7 @@ def service_key(b, theme):
     copied = [until(b, "document.querySelector('[data-copy-status]').textContent !== ''", timeout=3),
               b.js("document.querySelector('[data-copy-status]').textContent"),
               b.js("navigator.clipboard.readText()") == token]
+    b.command("Emulation.setFocusEmulationEnabled", enabled=False)  # a page that is always looked at is never hidden
     check(copied == [True, "Zkopírováno", True], "Copy puts the key on the clipboard and says so", json.dumps(copied[:2]))
     b.js("document.querySelector(\"a.side-link[href='/']\").click()")
     loaded(b, "location.pathname === '/'")
@@ -1831,7 +1896,7 @@ def users_groups_and_keys(b, team, workflow):
 
 
 
-LOG_SECRET = "Walkthrough-Secret-7"
+LOG_SECRET = "walkthrough-secret-7"
 LOG_LINES = "[...document.querySelectorAll('.log-line')].map(line => line.textContent)"
 LOG_AT_BOTTOM = "(() => { const v = document.getElementById('log-view'); return v.scrollTop + v.clientHeight >= v.scrollHeight - 2; })()"
 
@@ -1867,12 +1932,12 @@ def the_log(b, theme):
     check(shown == ["100", "ERROR", True], "the level and the number of lines come from the form and stay chosen",
           json.dumps(shown))
     b.js("document.getElementById('rotation').scrollIntoView({block: 'center'})")
-    fill(b, "#field-max_mb", "12")
-    fill(b, "#field-backups", "4")
+    fill(b, "#field-rotation-at", "12")
+    fill(b, "#field-rotation-backups", "4")
     press(b, "#rotation button[type=submit]")
     loaded(b, "!!document.querySelector('[data-toast]')")
     b.js("new Promise(r => setTimeout(r, 300))")
-    saved = [b.js("document.getElementById('field-max_mb').value"), b.js("document.getElementById('field-backups').value"),
+    saved = [b.js("document.getElementById('field-rotation-at').value"), b.js("document.getElementById('field-rotation-backups').value"),
              b.js("(() => { const r = document.getElementById('rotation').getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight; })()")]
     check(saved == ["12", "4", True], "the rotation is saved and the page stays at its card", json.dumps(saved))
     for width in (WIDE, PHONE):
@@ -1952,7 +2017,7 @@ def _secret_box():
     from flowyard.config import load_settings
     from flowyard.secret_box import SecretBox
 
-    return SecretBox([load_settings().encryption_key])
+    return SecretBox(load_settings().encryption_key)
 
 
 def _in_the_database(work):
@@ -2610,7 +2675,7 @@ def sticky_notes(b, flow):
     b.click("[data-note-save]")
     loaded(b, f"{NOTES} === 1")
     note = _rect(b, ".editor-canvas .vue-flow__node-note")
-    check(still and items == "add-note" and preselected and note[0] >= step[2],
+    check(still and items == "add-note,pack" and preselected and note[0] >= step[2],
           "a right click on a step opens the editor's menu, Add a sticky note sticks one to the step's right side; a "
           "drag of the right button does not move the canvas (plan 62)", json.dumps([still, items, preselected, note, step]))
     # free on the canvas, where the menu opened, dragged by the mouse
@@ -2829,6 +2894,7 @@ def the_canvas_moves(b, flow):
     try:
         b.goto(base + f"/workflows/{flow}/editor")
         loaded(b, f"{STEPS} === 2")
+        until(b, "!!document.querySelector('.editor-unfinished')")  # what the check says takes a line of its own on a phone
         in_view = b.js(IN_VIEW)
         left, top, width, height = b.js(PANE)
         corner = (left + 30, top + height - 80)
@@ -2914,7 +2980,7 @@ TOOLBAR = "!!document.querySelector('.edge-toolbar')"
 PICTURE = b"\x89PNG\r\n\x1a\n" + bytes(range(256))
 
 
-class _PictureServer(BaseHTTPRequestHandler):
+class _PictureServer(Handler):
     """The web the walk-through's HTTP Request calls: one picture."""
 
     def do_GET(self):  # noqa: N802 - the name http.server calls
@@ -2922,14 +2988,7 @@ class _PictureServer(BaseHTTPRequestHandler):
             import time
 
             time.sleep(6)
-        self.send_response(200)
-        self.send_header("Content-Type", "image/png")
-        self.send_header("Content-Length", str(len(PICTURE)))
-        self.end_headers()
-        self.wfile.write(PICTURE)
-
-    def log_message(self, *_args):
-        return
+        self.answer(200, PICTURE, "image/png")
 
 
 def _flows_for_runs(db, port):
@@ -3530,7 +3589,7 @@ def the_connection_toolbar(b):
     loaded(b, f"{EDGES} === 1")
     loaded(b, TOOLBAR)  # back selected, with its toolbar (review of plan 10, M1)
     pressed = b.js("document.querySelector('.edge-toolbar [data-edge-switch]').hasAttribute('aria-pressed')")
-    check(labels == ["Vypnout propojení", "Odstranit propojení"] and turned == "Zapnout propojení" and not pressed,
+    check(labels == ["Vypnout spojení", "Odstranit spojení"] and turned == "Zapnout spojení" and not pressed,
           "a click on a connection shows Turn off and Delete; turned off it is dashed and the button turns it on;"
           " Delete takes it away and Ctrl+Z brings it back (design of the editor, E7)",
           json.dumps([labels, turned], ensure_ascii=False))
@@ -3612,22 +3671,131 @@ def a_runner_runs_to_a_step(b):
     errors.fresh(other)
 
 
-class _EchoServer(BaseHTTPRequestHandler):
+def _a_flow_that_names_a_step(db):
+    """Start → Order (a total) → Send, an HTTP Request whose body reads Order by its name."""
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions, workflows
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    made = workflows.create(db, owner, name="Keeps what is typed")
+
+    def step(node_id, kind, name, params, x):
+        return {"id": node_id, "name": name, "type": kind, "type_version": 1, "position": [x, 0], "params": params,
+                "credentials": {}, "settings": {}}
+
+    nodes = [step("m", "manualTrigger", "Start", {}, 0),
+             step("o", "set", "Order", {"fields": [{"name": "total", "value": "5"}]}, 240),
+             step("h", "httpRequest", "Send", {"method": "POST", "url": "https://example.com/",
+                                               "body": {"total": "{{ steps['Order'].json.total }}"}}, 480)]
+    edges = [{"from": "m", "output": "main", "to": "o", "input": "main"}, {"from": "o", "output": "main", "to": "h", "input": "main"}]
+    workflow_versions.save(db, owner, made.id, target="uat", base_version=1,
+                           definition={"engine_version": 1, "settings": {}, "nodes": nodes, "edges": edges})
+    return made.id
+
+
+def _draft_of(db, flow):
+    from sqlalchemy import select
+
+    from flowyard.models import WorkflowDraft
+
+    found = db.scalars(select(WorkflowDraft).where(WorkflowDraft.workflow_id == flow)).all()
+    return [{node["id"]: node for node in one.definition["nodes"]} for one in found]
+
+
+def the_editor_loses_nothing(b):
+    """Audit of 24. 12. 2026: a renamed step is renamed where an expression names it; a JSON text with a mistake stays as
+    it was typed; the second window of one person does not write over the first one's draft, and both say so; work that
+    cannot be kept any more is said."""
+    flow = _in_the_database(_a_flow_that_names_a_step)
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 3")
+    change = ("(() => {{ const f = document.querySelector('.settings-window {}'); f.focus(); f.value = {};"
+              " f.dispatchEvent(new Event('input', {{bubbles: true}})); f.dispatchEvent(new Event('change', {{bubbles: true}})); }})()")
+    open_step(b, ".editor-canvas [data-step=o]")
+    loaded(b, "!!document.querySelector('.settings-window #settings-name')")
+    b.js(change.format("#settings-name", json.dumps("Bill")))
+    b.key("Escape", "Escape", 27)
+    until(b, "!document.querySelector('.settings-window')", timeout=5)
+    open_step(b, ".editor-canvas [data-step=h]")
+    loaded(b, "!!document.querySelector('.settings-window [data-param=body] textarea')")
+    BODY = "document.querySelector('.settings-window [data-param=body] textarea').value"
+    renamed = b.js(BODY)
+    check('steps["Bill"].json.total' in json.loads(renamed)["total"] and "Order" not in renamed,
+          "a renamed step is renamed in the expressions that name it (audit of 24. 12.)", renamed)
+    mistyped = '{"total": 5, "note": "typed for a minute" '
+    b.js(change.format("[data-param=body] textarea", json.dumps(mistyped)))
+    b.js("document.querySelector('.settings-window #settings-name').focus()")
+    said = until(b, "!!document.querySelector('.settings-window [data-param=body] .settings-problem')", timeout=5)
+    stays = b.js(BODY)
+    b.key("Escape", "Escape", 27)
+    until(b, "!document.querySelector('.settings-window')", timeout=5)
+    open_step(b, ".editor-canvas [data-step=h]")
+    loaded(b, "!!document.querySelector('.settings-window [data-param=body] textarea')")
+    check(said and stays == mistyped and b.js(BODY) == mistyped, "a JSON text with a mistake stays as it was typed, also after "
+          "the step's window was closed (audit of 24. 12.)", json.dumps([said, stays, b.js(BODY)]))
+    b.js(change.format("[data-param=body] textarea", json.dumps('{"total": 6}')))
+    b.key("Escape", "Escape", 27)
+    kept = False
+    for _ in range(40):
+        drafts = _in_the_database(lambda db: _draft_of(db, flow))
+        kept = bool(drafts) and drafts[0]["h"]["params"]["body"] == {"total": 6} and drafts[0]["o"]["name"] == "Bill"
+        if kept:
+            break
+        time.sleep(0.25)
+    # the same person's second window: it starts from the draft; what it changes after the first one went on is not
+    # written over it
+    other = _fresh_browser()
+    other.goto(base + "/login")
+    loaded(other, "!!document.querySelector('input[name=email]')")
+    sign_in(other, EMAIL, PASSWORD)
+    other.goto(base + f"/workflows/{flow}/editor")
+    loaded(other, f"{STEPS} === 3")
+    for browser, step, name in ((b, "o", "First window"), (other, "h", "Second window")):
+        open_step(browser, f".editor-canvas [data-step={step}]")
+        loaded(browser, "!!document.querySelector('.settings-window #settings-name')")
+        browser.js(change.format("#settings-name", json.dumps(name)))
+        browser.key("Escape", "Escape", 27)
+        time.sleep(2.5)
+    told = until(other, "!!document.querySelector('[data-not-kept] [data-keep-these]')", timeout=10)
+    shoot(other, "editor-not-kept")
+    names = _in_the_database(lambda db: [{node["name"] for node in one.values()} for one in _draft_of(db, flow)])
+    check(kept and told and len(names) == 1 and "First window" in names[0] and "Second window" not in names[0],
+          "two windows of one person do not write over each other's work, and the second one says so (audit of 24. 12.)",
+          json.dumps([kept, told, [sorted(one) for one in names]]))
+    press(other, "[data-keep-these]")
+    taken = False
+    for _ in range(40):
+        names = _in_the_database(lambda db: [{node["name"] for node in one.values()} for one in _draft_of(db, flow)])
+        taken = len(names) == 1 and "Second window" in names[0]
+        if taken:
+            break
+        time.sleep(0.25)
+    check(taken, "Keep these instead takes the work of the window it is pressed in (audit of 24. 12.)",
+          json.dumps([sorted(one) for one in names]))
+    # the session ends: the page alone has the work now, and says so
+    other.command("Network.clearBrowserCookies")
+    open_step(other, ".editor-canvas [data-step=o]")
+    loaded(other, "!!document.querySelector('.settings-window #settings-name')")
+    other.js(change.format("#settings-name", json.dumps("Signed out")))
+    other.key("Escape", "Escape", 27)
+    warned = until(other, "!!document.querySelector('[data-not-kept]')", timeout=20)
+    check(warned, "work that cannot be kept because the session is over is said (audit of 24. 12.)",
+          other.js("(document.querySelector('[data-not-kept]') || {}).textContent"))
+    errors.fresh(other)
+    errors.fresh(b)
+
+
+class _EchoServer(Handler):
     """A service a credential is sent to (plan 21): it says what Authorization it got."""
     seen: list[str] = []
 
     def do_GET(self):  # noqa: N802 - the name http.server calls
         got = self.headers.get("Authorization") or ""
         _EchoServer.seen.append(got)
-        body = json.dumps({"authorization": got}).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, *_args):
-        return
+        self.answer(200, {"authorization": got})
 
 
 def _a_flow_with_a_credential(db, port, credential_id, name="Echo flow"):
@@ -3647,23 +3815,6 @@ def _a_flow_with_a_credential(db, port, credential_id, name="Echo flow"):
         "engine_version": 1, "settings": {}, "nodes": nodes,
         "edges": [{"from": "m", "output": "main", "to": "h", "input": "main"}]})
     return made.id
-
-
-def _with_credential(db, workflow_id, credential_id):
-    """A new UAT version of the echo flow whose HTTP Request takes the credential."""
-    from sqlalchemy import select
-
-    from flowyard import workflow_versions
-    from flowyard.models import User, WorkflowVersion
-
-    owner = db.scalar(select(User).where(User.email == EMAIL))
-    newest = db.scalar(select(WorkflowVersion).where(WorkflowVersion.workflow_id == workflow_id)
-                       .order_by(WorkflowVersion.number.desc()).limit(1))
-    content = json.loads(json.dumps(newest.definition))
-    for node in content["nodes"]:
-        if node["id"] == "h":
-            node["credentials"] = {"auth": credential_id}
-    workflow_versions.save(db, owner, workflow_id, target="uat", base_version=newest.number, definition=content)
 
 
 def _referencing(db, workflow_id, store_id, box, fake):
@@ -3692,22 +3843,13 @@ def _failed_step(db, workflow_id):
     return [step.status, (step.error or {}).get("message")] if step is not None else None
 
 
-class _NtfyServer(BaseHTTPRequestHandler):
+class _NtfyServer(Handler):
     """A fake ntfy server for Approval (plan 35): it keeps the messages it gets."""
     messages: list[dict] = []
 
     def do_POST(self):  # noqa: N802 - the name http.server calls
-        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        _NtfyServer.messages.append(json.loads(body or b"{}"))
-        answer = b'{"id": "1"}'
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(answer)))
-        self.end_headers()
-        self.wfile.write(answer)
-
-    def log_message(self, *_args):
-        return
+        _NtfyServer.messages.append(json.loads(self.content() or b"{}"))
+        self.answer(200, {"id": "1"})
 
 
 def _a_flow_to_approve(db, port, who="link", approvers=()):
@@ -3720,7 +3862,7 @@ def _a_flow_to_approve(db, port, who="link", approvers=()):
 
     owner = db.scalar(select(User).where(User.email == EMAIL))
     made = workflows.create(db, owner, name=f"Approve flow {who}")
-    instance_settings.set(db, "runs.http_allowed_hosts", "127.0.0.1\npostgres")
+    instance_settings.set(db, "runs.http_allowed_hosts", INSIDE)
     phone = service.create(db, owner, _secret_box(), project_id=made.project_id, name=f"Walk ntfy {who}", type="ntfy",
                            production={"server": f"http://127.0.0.1:{port}", "topic": "walk"},
                            production_hosts="127.0.0.1", uat_uses_production=True).id
@@ -3773,7 +3915,7 @@ def an_approval(b):
         shoot(other, "approval-page")
         fill(other, "#approval-comment", "Fine by me")
         press(other, "button[value=approved]")
-        loaded(other, "!!document.querySelector('[data-approval-said]')")
+        loaded(other, "!!document.querySelector('[data-said]')")
         shoot(other, "approval-thanks")
         loaded(b, "!document.querySelector('[data-approval-answer]')")
         ended = _in_the_database(lambda db: _approval_run_of(db, flow))
@@ -3878,6 +4020,17 @@ def project_variables_and_chat_starts(b):
     row = b.js("document.querySelector('#variables [data-variable]').textContent")
     check("region" in row and "eu" in row and "Where invoices go" in row,
           "the dialog Variables makes a variable and lists it with its value and comment (plan 36)", row[:200])
+    press(b, "#variables [data-variable] a[data-list-link=variable]")
+    drawn = until(b, "location.search.includes('variable=') && !!document.querySelector('#variables[open] [data-variable] form')",
+                  timeout=10)
+    b.goto(base + f"/projects/{project}#variables")
+    modal(b, "variables")
+    press(b, "#variables [data-dialog^='variable-']")
+    asked = until(b, "!!document.querySelector('dialog[id^=variable-][open] .btn.danger')", timeout=5)
+    b.key("Escape", "Escape", 27)
+    kept = until(b, "!!document.querySelector('#variables [data-variable]')", timeout=5)
+    check(drawn and asked and kept, "a variable's form comes when Edit is pressed, and Delete asks first (audit of 24. 12.)",
+          json.dumps([drawn, asked, kept]))
     flow = _in_the_database(_a_flow_with_variables)
     b.goto(base + f"/workflows/{flow}/editor")
     loaded(b, f"{STEPS} === 3")
@@ -3987,8 +4140,8 @@ def step_packages(b):
     b.click(".editor-canvas [data-step=b]")
     b.command("Input.dispatchKeyEvent", type="keyUp", key="Control", code="ControlLeft", windowsVirtualKeyCode=17,
               nativeVirtualKeyCode=17)
-    loaded(b, "!!document.querySelector('[data-pack]')")
-    press(b, "[data-pack]")
+    loaded(b, "!!document.querySelector('[data-selection-pack]')")
+    press(b, "[data-selection-pack]")
     loaded(b, "!!document.querySelector('[data-package-frame]')")
     packed = b.js("({frames: document.querySelectorAll('[data-package-frame]').length,"
                   " steps: document.querySelectorAll('.editor-canvas .vue-flow__node-step').length})")
@@ -4000,14 +4153,24 @@ def step_packages(b):
     ran = _in_the_database(lambda db: _last_run_output(db, flow, "c"))
     check(ran[0] == "success" and ran[1]["main"][0]["json"] == {"x": "1", "y": "2", "z": "3"},
           "a run through the package gives what the steps gave before (plan 38)", json.dumps(ran))
+    named = []
+    for text, key in (("Prices", ("Enter", "Enter", 13)), ("Never mind", ("Escape", "Escape", 27))):
+        press(b, "[data-package-rename]")
+        until(b, "document.activeElement?.matches('.package-name-field')", timeout=5)
+        b.type_text(text)
+        b.key(*key)
+        until(b, "!!document.querySelector('[data-package-rename]')", timeout=5)
+        named.append(b.js("document.querySelector('[data-package-rename]')?.textContent"))
+    # both take the field away while the browser still says what was typed into it: an error on the console, once
+    check(named == ["Prices", "Prices"], "Enter keeps a package's new name, Escape the one it had", json.dumps(named))
     lines = "document.querySelectorAll('.editor-canvas .vue-flow__edge path.vue-flow__edge-path').length"
-    lines_before = b.js(lines)
+    lines_before = steady(b, lines)
     press(b, "[data-package-fold]")
     folded = until(b, "document.querySelectorAll('.editor-canvas .vue-flow__node-step:not([style*=\"display: none\"])')"
                       ".length === 3 || !!document.querySelector('.package-folded')", timeout=5)
     press(b, "[data-package-fold]")
     unfolded = until(b, "!document.querySelector('.package-folded')", timeout=5) \
-        and until(b, f"{lines} === {lines_before}", timeout=5)  # its connections drawn again (the owner, 7. 12.)
+        and steady(b, lines) == lines_before  # its connections drawn again (the owner, 7. 12.)
     press(b, "[data-package-unpack]")
     back = until(b, f"{STEPS} === 4 && !document.querySelector('[data-package-frame]')", timeout=5)
     check(folded and unfolded and back, "a package's frame folds and unfolds, and Unpack puts its steps back (plan 38)",
@@ -4092,6 +4255,14 @@ def a_package_chosen_with_steps_outside_it(b):
     check(chosen and during != before and same, "a package chosen with the steps outside it is marked whole, "
           "and its frame goes with them as they are dragged, staying where it was let go (the owner, 7. 12.)",
           json.dumps([chosen, before, during, after]))
+    drawn = b.js(STEPS)  # the steps and the frame
+    b.js("document.querySelector('.editor-canvas .vue-flow__node.selected').dispatchEvent(new ClipboardEvent('cut',"
+         " {clipboardData: new DataTransfer(), bubbles: true}))")
+    cut = until(b, f"{STEPS} === 0 && !document.querySelector('.vue-flow__node-package')", timeout=5)
+    b.key("z", "KeyZ", 90, modifiers=2)
+    check(cut and until(b, f"{STEPS} === {drawn}", timeout=5),
+          "Ctrl+X takes a package chosen whole with its frame, as Delete does, and one undo brings it back (audit of 24. 12.)",
+          json.dumps([cut, b.js(STEPS)]))
 
 
 def a_draft_comes_back_and_a_save_is_named(b):
@@ -4116,6 +4287,7 @@ def a_draft_comes_back_and_a_save_is_named(b):
     press(b, "[data-save-menu]")
     press(b, "[data-save=uat]")
     loaded(b, "!!document.querySelector('[data-save-dialog][open]')")
+    until(b, "document.querySelector('[data-save-note]').value !== ''")  # they come once the version there was read
     offered = b.js("[document.querySelector('[data-save-title]').value, document.querySelector('[data-save-note]').value]")
     look(b, "a save asks for the version's name and notes", "editor-save-dialog", b.js("document.documentElement.dataset.theme"),
          WIDE)
@@ -4135,6 +4307,77 @@ def a_draft_comes_back_and_a_save_is_named(b):
           "a workflow left unsaved comes back as it was; a save asks for the version's name and notes (what changed); "
           "the versions tell what runs where first (the owner, 7. 12.)", json.dumps([back, offered, saved, shown, gone],
                                                                                     ensure_ascii=False))
+
+
+def _a_flow_with_somebody_s_credential(db):
+    """A workflow of the owner's a colleague edits too; its last version is hers, with a credential of her own."""
+    from sqlalchemy import select
+
+    from flowyard import projects, workflow_members, workflow_versions, workflows
+    from flowyard.credentials import service
+    from flowyard.models import User
+    from tests._engine import definition, edge, node
+    from tests._world import add_user
+
+    owner, carol = db.scalar(select(User).where(User.email == EMAIL)), add_user(db, "Carol Colleague")
+    made = workflows.create(db, owner, name="Called with hers")
+    workflow_members.add(db, owner, made.id, user_id=carol.id, role="editor")
+    hers = service.create(db, carol, _secret_box(), name="Carol's bank", type="bearer",
+                          project_id=projects.ensure_personal_project(db, carol).id, production={"token": "x"},
+                          production_hosts="api.example.com").id
+    call = node("c", "httpRequest", "Call the bank", {"url": "https://api.example.com"}, x=280)
+    workflow_versions.save(db, carol, made.id, target="uat", base_version=1, definition=definition(
+        [node("m", "manualTrigger", "Start"), {**call, "credentials": {"auth": hers}}], [edge("m", "c")]))
+    return made.id
+
+
+def _newest_version(db, flow):
+    """[its number, who saved it, the credentials of its last step, its notes]."""
+    from sqlalchemy import select
+
+    from flowyard.models import User, WorkflowVersion, WorkflowVersionNote
+
+    row = db.scalar(select(WorkflowVersion).where(WorkflowVersion.workflow_id == flow).order_by(WorkflowVersion.number.desc()).limit(1))
+    note = db.get(WorkflowVersionNote, row.id)
+    return [row.number, db.get(User, row.saved_by).email, row.definition["nodes"][-1]["credentials"], note.note if note else None]
+
+
+def a_save_without_somebody_s_credential(b):
+    """Plan 87 (the owner, 26. 12.): saving a workflow with a credential one may not use asks whether to save without it.
+    Cancel saves nothing and marks the step; Take off and save takes it off, saves and says so in the version's notes."""
+    flow = _in_the_database(_a_flow_with_somebody_s_credential)
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, "document.querySelectorAll('.editor-canvas .vue-flow__node-step').length === 2")
+    _settled(b, PANE_AT)
+    open_step(b, ".editor-canvas [data-step=m]")
+    loaded(b, "!!document.querySelector('.settings-window #settings-name')")
+    b.js("(() => { const e = document.querySelector('#settings-name'); e.value = 'Begin'; e.dispatchEvent(new Event('change')); })()")
+    b.key("Escape", "Escape", 27)
+    asked = "!!document.querySelector('[data-without-credentials][open]')"
+    save_to(b, "uat")
+    first = until(b, asked, timeout=10)
+    said = b.js("document.querySelector('.without-list').innerText")
+    focused = b.js("document.activeElement.textContent.trim()")
+    look(b, "a save asks whether to go on without a credential", "editor-without-credentials",
+         b.js("document.documentElement.dataset.theme"), WIDE)
+    b.key("Escape", "Escape", 27)
+    closed = until(b, f"!({asked})")
+    kept = _in_the_database(lambda db: _newest_version(db, flow))
+    marked = b.js("[!!document.querySelector('.editor-canvas [data-step=c] .step-warn'), document.activeElement.hasAttribute('data-save-menu')]")
+    check(first and "Call the bank" in said and "Carol's bank" in said and focused in ("Zrušit", "Cancel") and closed
+          and kept[0] == 2 and kept[2] != {} and marked == [True, True],
+          "a save with a credential one may not use asks first, naming the step and it; Cancel saves nothing (plan 87)",
+          json.dumps([first, said, focused, closed, kept, marked], ensure_ascii=False))
+    save_to(b, "uat")
+    second = until(b, asked, timeout=10)
+    press(b, "[data-without-save]")
+    saved = until(b, f"!({asked}) && !document.querySelector('[data-save-menu]').disabled", timeout=10)
+    time.sleep(1)
+    now = _in_the_database(lambda db: _newest_version(db, flow))
+    check(second and saved and now[0] == 3 and now[1] == EMAIL and now[2] == {} and "Call the bank" in (now[3] or "").split("\n")[-1],
+          "Take off and save saves the steps without it, and the version's notes say which", json.dumps([second, saved, now], ensure_ascii=False))
+    check(b.js("document.activeElement.hasAttribute('data-save-menu')"), "the focus is back on Save", b.js("document.activeElement.outerHTML.slice(0, 200)"))
 
 
 def back_and_forward_in_a_step_s_window(b):
@@ -4323,7 +4566,11 @@ def _a_form_in_pages_with_a_check(db):
               field("text", "company", "Company", True, show_if={"field": "who", "is": "company"}),
               field("text", "vat", "VAT number"),  # plan 76: a field shown by a condition
               field("text", "country", "Country", show_if={"field": "vat", "operator": "starts_with", "is": "CZ"}),
-              field("page", "delivery", "Delivery"), field("text", "city", "City", True)]
+              # names the browser's list of a form's fields has for itself (audit of 24. 12.)
+              field("text", "length", "Length"), field("text", "item", "Item"),
+              field("text", "why", "Why so long", True, show_if={"field": "length", "is": "big"}),
+              field("page", "delivery", "Delivery"), field("text", "city", "City", True),
+              field("file", "permit", "Permit", show_if={"field": "vat", "operator": "starts_with", "is": "CZ"}), field("file", "scan", "Scan")]
     nodes = [{"id": "f", "name": "Form", "type": "formTrigger", "type_version": 1, "position": [0, 0],
               "params": {"path": "night-form", "title": "Night order", "fields": fields, "captcha": "check"},
               "credentials": {}, "settings": {}}]
@@ -4387,7 +4634,7 @@ def the_night_of_5_december(b):
     caret = b.js("(() => { const f = document.querySelector('.settings-window [data-code-field] textarea');"
                  " return [document.activeElement === f, f.value.slice(f.selectionStart, f.selectionEnd),"
                  " f.getAttribute('aria-invalid'),"
-                 " document.getElementById(f.getAttribute('aria-describedby'))?.matches('[data-code-marks]')]; })()")
+                 " f.getAttribute('aria-describedby').split(' ').some((id) => document.getElementById(id)?.matches('[data-code-marks]'))]; })()")
     check(syntax and "2" in said and names and caret == [True, "totl", "true", True],
           "the Code step marks its syntax, names nothing declares and n8n's as it is written; a finding puts the "
           "caret there (plan 81)", json.dumps([syntax, said, names, caret]))
@@ -4413,9 +4660,12 @@ def the_night_of_5_december(b):
     b.goto(base + "/settings?section=log")
     loaded(b, "!!document.querySelector('[data-log-shipping]')")
     _both_themes_and_a_phone(b, "log-shipping")
-    check(b.js("!!document.querySelector('form[action=\"/settings/log/shipping\"] select[name=kind]')"),
+    check(b.js("!!document.querySelector('form[action=\"/settings/log/app/shipping\"] select[name=kind]')"),
           "Settings → Log: the log can be sent on to OpenSearch, Elasticsearch or Logstash (plan 42)")
-    _in_the_database(_a_form_in_pages_with_a_check)
+    the_three_logs(b)
+    the_logs_rotate(b)
+    where_one_is_signed_in(b)
+    night = _in_the_database(_a_form_in_pages_with_a_check)
     b.goto(base + "/form/night-form")
     loaded(b, "!!document.querySelector('[data-form-page=\"1\"]')")
     start = b.js("({second: document.querySelector('[data-form-page=\"1\"]').hidden,"
@@ -4434,18 +4684,252 @@ def the_night_of_5_december(b):
     b.js(vat.format("CZ123"))
     by_condition.append(b.js(country))
     _both_themes_and_a_phone(b, "form-pages")
-    press(b, "[data-form-page='0'] [data-form-next]")
-    second = until(b, "!document.querySelector('[data-form-page=\"1\"]').hidden", timeout=5)
+    b.js("(() => { const e = document.querySelector('#field-form-length'); e.value = 'big';"
+         " e.dispatchEvent(new Event('input', {bubbles: true})); })()")
+    named = b.js("!document.querySelector('[data-show-field=length]').hidden")
+    # Enter in a field is Next, never Send: the page is checked, then the next one comes (audit of 24. 12.)
+    b.js("document.querySelector('#field-form-why').focus()")
+    b.enter()
+    stayed = b.js("location.pathname === '/form/night-form' && !document.querySelector('[data-form-page=\"0\"]').hidden")
+    fill(b, "#field-form-why", "It has to hold a door")
+    b.js("document.querySelector('#field-form-why').focus()")
+    b.enter()
+    second = until(b, "location.pathname === '/form/night-form' && !document.querySelector('[data-form-page=\"1\"]').hidden",
+                   timeout=5) and stayed
     check(start == {"second": True, "company": True, "send": True} and shown and second
           and by_condition == [True, False],
           "a form shows one page at a time and a field only when an earlier field has its value, or by a condition "
           "on it (plans 44, 76)", json.dumps([start, by_condition]))
     fill(b, "#field-form-city", "Brno")
+    # a file over the instance's limit is said before it is sent (audit of 24. 12.)
+    chosen = ("(() => {{ const e = document.querySelector('#field-form-{}'), files = new DataTransfer();"
+              " files.items.add(new File([new Uint8Array({})], 'scan.pdf')); e.form.dataset.filesMax = 1000;"
+              " e.files = files.files; e.dispatchEvent(new Event('change', {{bubbles: true}}));"
+              " return e.validationMessage; }})()")
+    too_big, fits = b.js(chosen.format("scan", 2000)), b.js(chosen.format("scan", 500))
+    # one on a field that another answer has hidden is not sent, and counts no more; shown again, it does
+    both = [b.js(chosen.format("permit", 700))]
+    said = "document.querySelector('#field-form-scan').validationMessage"
+    for number in ("SK123", "CZ123", "SK123"):
+        b.js(vat.format(number) + "; document.querySelector('#field-form-vat').dispatchEvent(new Event('change', {bubbles: true}))")
+        both.append(b.js(said))
+    counted = bool(both[0]) and both[1] == "" and bool(both[2]) and both[3] == ""
     checked = until(b, "!!document.querySelector('input[name=pow_nonce]').value", timeout=60)
-    press(b, ".form-actions button[type=submit]")
+    b.js("(() => { const send = document.querySelector('.form-actions button[type=submit]'); send.click(); send.click(); })()")
     sent = until(b, "location.pathname.includes('/sent/')", timeout=20)
     check(checked and sent, "the browser's check that a person sends it lets the form go (plan 44)",
           b.js("location.pathname"))
+    once = _in_the_database(lambda db: _runs_of(db, night))
+    check(named and bool(too_big) and fits == "" and counted and once == 1, "a form: a condition on a field named length, files "
+          "over the limit said before they are sent (one on a hidden field is not), a double click is one send (audit of 24. 12.)",
+          json.dumps([named, too_big, fits, both, once], ensure_ascii=False))
+    until(b, "!!document.querySelector('[data-form-state]:not([data-form-state=working])')", timeout=30)
+    b.js("history.back()")
+    until(b, "location.pathname === '/form/night-form' && !!document.querySelector('[data-form]')", timeout=10)
+    time.sleep(0.5)
+    left = steady(b, "[...document.querySelectorAll('.form-field input:not([type=checkbox]), .form-field select')].map((one) => one.value).join('')")
+    # a check that was solved lets one send through: the form is another one from the server, with a check of its own
+    anew = until(b, "!!document.querySelector('input[name=pow_nonce]').value", timeout=60)
+    check(left == "" and anew, "Back after a send whose run has ended shows the form empty, for another one: the next person at the "
+          "computer reads no answers (audit of 24. 12.)", json.dumps([left, anew]))
+    back_while_the_run_works(b)
+
+
+def _a_form_whose_run_takes_a_while(db):
+    """Form -> Wait (4 s) -> Form ending with what came out."""
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions, workflows
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    made = workflows.create(db, owner, name="Takes a while")
+
+    def step(node_id, kind, name, params, x):
+        return {"id": node_id, "name": name, "type": kind, "type_version": 1, "position": [x, 0], "params": params,
+                "credentials": {}, "settings": {}}
+
+    fields = [{"name": "city", "label": "City", "kind": "text", "required": True, "hint": "", "options": []}]
+    nodes = [step("f", "formTrigger", "Form", {"path": "slow-form", "title": "Slow", "fields": fields}, 0),
+             step("w", "wait", "Wait", {"seconds": 4}, 280),
+             step("e", "formEnding", "Ending", {"mode": "page", "title": "Done", "text": "Your number is 42 for {{ json.city }}"}, 560)]
+    workflow_versions.save(db, owner, made.id, target="production", base_version=1, definition={
+        "engine_version": 1, "settings": {}, "nodes": nodes,
+        "edges": [{"from": one, "output": "main", "to": other, "input": "main"} for one, other in (("f", "w"), ("w", "e"))]})
+    workflows.switch(db, owner, made.id, production=True)
+    return made.id
+
+
+def back_while_the_run_works(b):
+    """Plan 83 (the owner, 26. 12.): Back while the run works would lose what comes out, so it leads to the page that waits
+    for it; once the run has ended it gives an empty form, for another send."""
+    working = "document.querySelector('[data-form-state]')?.dataset.formState === 'working'"
+    city = "document.querySelector('#field-form-city')?.value"
+    page_id = "document.querySelector('[name=form_page]').value"
+
+    def fill_in(name):
+        b.goto(base + "/form/slow-form")
+        loaded(b, "!!document.querySelector('[data-form]')")
+        fill(b, "#field-form-city", name)
+
+    def came_out(said):
+        return until(b, f"document.querySelector('.form-ending-text')?.textContent.includes('{said}')", timeout=20)
+
+    flow = _in_the_database(_a_form_whose_run_takes_a_while)
+    fill_in("Brno")
+    press(b, ".form-actions button[type=submit]")
+    loaded(b, working)
+    b.js("history.back()")
+    kept = until(b, working, timeout=5) and until(b, "location.pathname.includes('/sent/')", timeout=5)
+    out = came_out("Your number is 42 for Brno")
+    b.js("history.back()")
+    empty = until(b, f"location.pathname === '/form/slow-form' && {city} === ''", timeout=8) and steady(b, city) == ""
+    fill(b, "#field-form-city", "Praha")
+    press(b, ".form-actions button[type=submit]")
+    again = came_out("Praha")
+    runs = _in_the_database(lambda db: _runs_of(db, flow))
+    check(kept and out and empty and again and runs == 2, "Back while a form's run works stays with what comes out; once it has "
+          "ended it gives an empty form, sent as a run of its own (plan 83)", json.dumps([kept, out, empty, again, runs]))
+    # "Skip to content" puts a # into the address: the form came back as its heading alone
+    fill_in("Olomouc")
+    b.js("location.hash = 'content'")
+    press(b, ".form-actions button[type=submit]")
+    came_out("Olomouc")
+    b.js("history.back()")
+    time.sleep(1)
+    check(until(b, f"document.querySelector('[data-form]')?.checkVisibility() && {city} === ''", timeout=5),
+          "Back gives an empty form also where the address has a #", b.js("location.href"))
+    # an answer that never came: what was typed stays, and sent again it is the same send
+    fill_in("Plzeň")
+    sent = b.js(page_id)
+    b.js(f"sessionStorage.setItem('flowyard:sent:/form/slow-form', '?' + {page_id})")
+    b.goto(base + "/account")
+    b.js("history.back()")
+    until(b, "location.pathname === '/form/slow-form' && !!document.querySelector('[data-form]')", timeout=8)
+    time.sleep(0.3)
+    same = b.js(page_id)
+    check(same == sent, "a send whose answer never came is the same send when it is sent again after Back", json.dumps([sent, same]))
+
+
+def the_three_logs(b):
+    """Plans 84 and 85 (the owner, 26. 12.): the audit log is the third log of Settings → Log, and each of the three can be sent
+    on: its form shows the fields of the chosen target only, a test goes there and keeps it, what happens then follows by
+    itself, and turned off, its last word is that."""
+    from tests.fakes.http import serving
+
+    got = []
+
+    class Webhook(Handler):
+        def do_POST(self):  # noqa: N802
+            got.extend(json.loads(self.content()))
+            self.answer(200, {})
+
+    address = "/settings?section=log&log_kind=audit"
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + address)
+    loaded(b, "!!document.querySelector('#audit-log [data-audit]')")
+    chips = b.js("[...document.querySelectorAll('.chips .chip')].map((one) => [one.textContent, one.getAttribute('aria-current')])")
+    check([one[1] for one in chips] == [None, None, "page"], "Settings → Log: the audit log is the third log (plan 84)", json.dumps(chips))
+    _both_themes_and_a_phone(b, "audit-log")
+    b.viewport(PHONE, HEIGHT)
+    wide = b.js("[document.documentElement.scrollWidth, innerWidth]")
+    b.viewport(WIDE, HEIGHT)
+    check(wide[0] <= wide[1], "the audit log fits a phone", json.dumps(wide))
+    choose(b, "log-area", "sign_in")
+    fill(b, "#log-who", EMAIL.split("@")[0])
+    submitted(b, "#audit-log .log-controls button", "!!document.querySelector('#audit-log')")
+    events = b.js("[...new Set([...document.querySelectorAll('[data-audit]')].map((one) => one.dataset.audit.split('.')[0]))]")
+    check(events == ["user"] and b.js("location.hash") == "#audit-log", "the audit log is filtered by who and what",
+          json.dumps([events, b.js("location.href")]))
+    shown = ("['url', 'index', 'auth', 'user', 'secret', 'addresses', 'every'].filter((one) =>"
+             " document.querySelector(`#field-shipping-${one}`).checkVisibility())")
+    seen = []
+    for kind, auth in (("bulk", "none"), ("json", "basic"), ("json", "bearer"), ("email", "none"), ("telegram", "none")):
+        choose(b, "field-shipping-kind", kind)
+        choose(b, "field-shipping-auth", auth)
+        seen.append(b.js(shown))
+    check(seen == [["url", "index", "auth"], ["url", "auth", "user", "secret"], ["url", "auth", "secret"], ["addresses", "every"], ["every"]],
+          "Send the log on shows only what the chosen target needs (plan 85)", json.dumps(seen))
+    with serving(Webhook) as host:
+        choose(b, "field-shipping-kind", "json")
+        choose(b, "field-shipping-auth", "none")
+        fill(b, "#field-shipping-url", f"http://{host}/in")
+        b.js("document.querySelector('.log-shipping-form input[name=on]').checked = true")
+        submitted(b, ".log-shipping-form button[formaction]", TOAST_ANNOUNCED)
+        check([one["log"] for one in got] == ["audit"] and b.js("location.href").endswith(f"{address}#shipping"),
+              "Test and save sends one line and stays at the log it was pressed at", json.dumps([got[:2], b.js("location.href")]))
+        shoot(b, "audit-log-sent-on")
+        b.goto(base + "/account")
+        loaded(b)
+        submitted(b, THEME_SWITCH)
+        submitted(b, THEME_SWITCH)
+        check(happens(lambda: any(one.get("action") == "user.theme_changed" and one["actor_email"] == EMAIL for one in got)),
+              "what happens then follows to the webhook by itself", json.dumps([one.get("action") for one in got]))
+        b.goto(base + address)
+        loaded(b, "!!document.querySelector('[data-shipping-status]')")
+        b.js("document.querySelector('.log-shipping-form input[name=on]').checked = false")
+        submitted(b, ".log-shipping-form button:not([formaction])", TOAST_ANNOUNCED)
+        check(happens(lambda: got[-1].get("action") == "log.shipping_changed" and '"on": false' in got[-1]["details"]),
+              "turned off, the audit's last word is that", json.dumps(got[-1:]))
+        check(not b.js("!!document.querySelector('[data-shipping-status]')"), "and the page says nothing of how the sending goes any more")
+
+
+def the_logs_rotate(b):
+    """Plan 88 (the owner, 26. 12.): each of the three logs rotates at so many MB or days, chosen in one row, or now, and the older
+    ones are downloaded in the browser."""
+    from flowyard.models import ApiRequest
+
+    _in_the_database(lambda db: db.add(ApiRequest(key_name="Walk", method="GET", path="/api/v1/walked", status=200, duration_ms=1)))
+    b.viewport(WIDE, HEIGHT)
+    for name, said in (("app", "INFO"), ("api", "/api/v1/walked"), ("audit", "log.rotation_changed")):
+        address, typed = f"/settings?section=log&log_kind={name}", ["30", "mb" if name == "api" else "days", "4"]
+        b.goto(base + address)
+        loaded(b, "!!document.querySelector('#rotation')")
+        fill(b, "#field-rotation-at", typed[0])
+        choose(b, "field-rotation-at-unit", typed[1])
+        fill(b, "#field-rotation-backups", typed[2])
+        submitted(b, "#rotation button[type=submit]", TOAST_ANNOUNCED)
+        kept = b.js("['at', 'at-unit', 'backups'].map((one) => document.getElementById(`field-rotation-${one}`).value)")
+        row = b.js("(() => { const [at, unit] = ['at', 'at-unit'].map((one) => document.getElementById(`field-rotation-${one}`).getBoundingClientRect());"
+                   " return [Math.round(at.top - unit.top), Math.round(at.height - unit.height), unit.left > at.right]; })()")
+        check(kept == typed and row == [0, 0, True] and b.js("location.href").endswith(f"{address}#rotation"),
+              f"the {name} log rotates at a number of MB or days, in one row, saved where one was (plan 88)", json.dumps([kept, row]))
+        press(b, "[data-dialog=rotate-now]")
+        b.wait_for("document.getElementById('rotate-now').open")
+        b.js("new Promise((done) => setTimeout(done, 400))")
+        if name == "audit":
+            shoot(b, "rotate-now")
+        submitted(b, "#rotate-now button.danger", TOAST_ANNOUNCED)
+        told = b.js("document.querySelector('.toast').innerText")
+        older = b.js("(() => { const link = document.querySelector('#older-logs a[download]'); return fetch(link.href).then((one) => one.text()"
+                     ".then((text) => [link.closest('tr').cells[0].innerText, one.headers.get('content-disposition'), text])); })()")
+        check(said in older[2] and older[0] in older[1], f"rotated now, the {name} log stands among the older ones and is downloaded there",
+              json.dumps([told, older[:2], older[2][-300:]], ensure_ascii=False))
+        _both_themes_and_a_phone(b, f"older-logs-{name}")
+    b.goto(base + "/settings?section=log&log_kind=api")
+    check(b.js("!document.querySelector('#api-log .log-row')"), "and a new one began")
+
+
+def where_one_is_signed_in(b):
+    """Plan 86 (the owner, 26. 12.): My account lists where the account is signed in, and one of them can be signed out."""
+    other = _fresh_browser()
+    other.goto(base + "/login")
+    loaded(other, "!!document.querySelector('input[name=email]')")
+    sign_in(other)
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + "/account")
+    loaded(b, "!!document.querySelector('#sign-ins .sign-in-row')")
+    listed = "[...document.querySelectorAll('.sign-in-row')].map((one) => [...one.cells].map((cell) => cell.innerText.trim()))"
+    before = b.js(listed)
+    _both_themes_and_a_phone(b, "sign-ins")
+    submitted(b, ".sign-in-row form button", TOAST_ANNOUNCED)
+    after = b.js(listed)
+    check(before[0][0].startswith("Chrome") and before[0][1] == "127.0.0.1" and len(after) == len(before) - 1 and b.js("location.hash") == "#sign-ins",
+          "My account lists where the account is signed in; one of them is signed out, and the page stays there (plan 86)",
+          json.dumps([before, after]))
+    other.goto(base + "/account")
+    loaded(other)
+    check(other.js("location.pathname") == "/login", "that browser is signed out", other.js("location.href"))
 
 
 def _a_run_waiting_for_a_form(db):
@@ -4475,6 +4959,81 @@ def _form_values(db, run_id):
     from flowyard.models import Approval
 
     return db.scalar(select(Approval.values).where(Approval.execution_id == run_id))
+
+
+def _a_flow_typed_into(db):
+    """Start → Order (id) → Call, a POST; in UAT."""
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions, workflows
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    made = workflows.create(db, owner, name="Typed and pressed")
+    steps = [("m", "manualTrigger", "Start", {}), ("o", "set", "Order", {"fields": [{"name": "id", "value": "7"}]}),
+             ("c", "httpRequest", "Call", {"method": "POST", "url": f"{base}/healthz"})]
+    nodes = [{"id": at, "name": name, "type": kind, "type_version": 1, "position": [260 * number, 0], "params": params,
+              "credentials": {}, "settings": {}} for number, (at, kind, name, params) in enumerate(steps)]
+    edges = [{"from": one, "output": "main", "to": two, "input": "main"} for one, two in (("m", "o"), ("o", "c"))]
+    workflow_versions.save(db, owner, made.id, target="uat", base_version=1,
+                           definition={"engine_version": 1, "settings": {}, "nodes": nodes, "edges": edges})
+    return made.id
+
+
+def typed_then_pressed(b):
+    """The review of the audit of 24. 12.: what the first change puts above the window moves nothing while a press is on its
+    way (Save and Run did nothing, nor did Add a row after a save); after a look at another tab the field has its keyboard;
+    Insert goes into a JSON where the caret is, and the writing goes on there."""
+    flow = _in_the_database(_a_flow_typed_into)
+    value, rows = "[data-param=fields] .settings-row .expr-field input", "document.querySelectorAll('[data-param=fields] .settings-row').length"
+    found = []
+    for width in (1280, 1366, WIDE, 1920):
+        b.viewport(width, HEIGHT)
+        b.goto(base + f"/workflows/{flow}/editor")
+        loaded(b, f"{STEPS} === 3")
+        open_step(b, ".editor-canvas [data-step=o]")
+        until(b, f"!!document.querySelector('{value}')")
+        b.click(value)
+        b.type_text("1")
+        press_slowly(b, "[data-save-menu]")
+        found.append(until(b, "!!document.querySelector('[data-save=uat]') && !!document.querySelector('[data-unsaved]')", timeout=2))
+        press(b, "[data-save=uat]")
+        loaded(b, "!!document.querySelector('[data-save-dialog][open]')")
+        press(b, "[data-save-confirm]")
+        until(b, "/UAT/.test(document.querySelector('.editor-status').textContent) && !document.querySelector('[data-unsaved]')")
+        before = b.js(rows)
+        b.click(value)
+        b.type_text("2")
+        press_slowly(b, "[data-param=fields] [data-add-row]")
+        found.append(until(b, f"{rows} === {before + 1}", timeout=2))
+    check(all(found), "a press right after typing does what it says, at every width: the words above the window push nothing "
+          "(the review of the audit)", json.dumps(found))
+    b.viewport(1920, HEIGHT)
+    b.goto(base + f"/workflows/{_in_the_database(_a_flow_typed_into)}/editor")
+    loaded(b, f"{STEPS} === 3")
+    press(b, "[data-run-button]")
+    until(b, "document.querySelectorAll('.editor-canvas [data-run-status=success]').length >= 2", timeout=30)
+    open_step(b, ".editor-canvas [data-step=c]")
+    until(b, "!!document.querySelector('.settings-window [data-items-view=schema]')", timeout=10)
+    b.click(".settings-window [data-items-view=schema]")
+    b.click("#param-url")
+    b.type_text("?n=")
+    hidden = look_away(b)
+    b.type_text("5")
+    kept = b.js("[document.activeElement.id, document.querySelector('#param-url').value.endsWith('?n=5')]")
+    b.js("(() => { const f = document.querySelector('#param-body'); f.scrollIntoView({block: 'center'}); f.focus(); })()")
+    b.type_text('{"note": "order ", "lines": [1]}')
+    b.js("(() => { const f = document.querySelector('#param-body'), at = f.value.indexOf('order ') + 6; f.setSelectionRange(at, at); })()")
+    until(b, "!!document.querySelector('.settings-window [data-insert=id]')")
+    b.click(".settings-window [data-insert=id]")
+    time.sleep(0.3)
+    b.type_text(" paid")
+    b.js("document.activeElement.blur()")
+    time.sleep(0.3)
+    body = b.js("[JSON.parse(document.querySelector('#param-body').value).note, !document.querySelector('[data-param=body] .settings-problem')]")
+    check(hidden and kept == ["param-url", True] and body == ["order {{ json.id }} paid", True], "after a look at another tab the "
+          "field has the keyboard; Insert puts a field where the caret is in a JSON (the review of the audit)", json.dumps([hidden, kept, body]))
+    errors.fresh(b)
 
 
 def database_move_and_the_form_step(b):
@@ -4536,11 +5095,11 @@ def credentials_in_a_vault(b):
         loaded(b, "!!document.querySelector('[data-dialog=new-store]')")
         press(b, "[data-dialog=new-store]")
         modal(b, "new-store")
-        fill(b, "#new-store #field-name", "Walk Vault")
-        choose(b, "field-kind", "vault")
-        fill(b, "#field-address", vault_address)
-        choose(b, "field-auth", "token")
-        fill(b, "#field-token", fake.token)  # the test server's own, nothing real
+        fill(b, "#field-name-new-store", "Walk Vault")
+        choose(b, "field-kind-new-store", "vault")
+        fill(b, "#field-address-new-store", vault_address)
+        choose(b, "field-auth-new-store", "token")
+        fill(b, "#field-token-new-store", fake.token)  # the test server's own, nothing real
         _both_themes_and_a_phone(b, "secret-store-new")
         press(b, "#new-store form[action='/settings/secret-stores'] button[type=submit]")  # not the dialog's close
         loaded(b, "!!document.querySelector('[data-store-test-button]')")
@@ -4682,6 +5241,40 @@ def _kept_of(db, workflow_id):
                       ensure_ascii=False)  # •••• as it is
 
 
+def the_editor_that_could_not_load(b):
+    """Audit of 24. 12. 2026: Save and Export pressed in an editor whose workflow did not come failed without a word."""
+    flow, other = _in_the_database(_a_flow_that_names_a_step), _fresh_browser()
+    other.goto(base + "/login")
+    loaded(other, "!!document.querySelector('input[name=email]')")
+    sign_in(other, EMAIL, PASSWORD)
+    other.command("Network.enable")
+    other.command("Network.setBlockedURLs", urls=[f"*/api/v1/workflows/{flow}/definition*"])
+    other.goto(base + f"/workflows/{flow}/editor")
+    told = until(other, "!!document.querySelector('.editor-note[role=alert]')", timeout=10)
+    check(told and other.js("!document.querySelector('[data-save-menu], [data-export-menu], [data-import-steps]')"),
+          "an editor whose workflow could not be loaded says so and offers nothing that needs it (audit of 24. 12.)")
+
+
+PLAIN_HOST = "flowyard.test"  # cdp.py leads it to this computer
+
+
+def the_editor_over_plain_http(b):
+    """Audit of 24. 12. 2026: many open Flowyard over http:// in their own network, where a page has no crypto.randomUUID and
+    no clipboard: the editor opens there and takes a step."""
+    flow = _in_the_database(_a_flow_that_names_a_step)
+    plain, other = base.replace("127.0.0.1", PLAIN_HOST), _fresh_browser()
+    other.goto(plain + "/login")
+    loaded(other, "!!document.querySelector('input[name=email]')")
+    sign_in(other, EMAIL, PASSWORD)
+    other.goto(plain + f"/workflows/{flow}/editor")
+    opened = until(other, f"{STEPS} === 3", timeout=15)
+    if opened:
+        press(other, "[data-add-step]")
+        press(other, store_step(other, "set"))
+    check(other.js("window.isSecureContext") is False and opened and until(other, f"{STEPS} === 4", timeout=5),
+          "over plain http:// the editor opens and takes a step (audit of 24. 12.)", json.dumps([opened, other.js(STEPS)]))
+
+
 def credentials_in_a_run(b):
     """Plan 21, Task 8: New credential on its page (a Bearer token with UAT values), its page never showing
     a value; a run of the editor uses its UAT value, which reaches the service and never what the run
@@ -4736,6 +5329,66 @@ def credentials_in_a_run(b):
         server.server_close()
 
 
+class _ProviderServer(Handler):
+    """A fake OAuth2 provider: its page of consent leads back as the person agrees, its token address gives tokens."""
+    asked: list[str] = []
+
+    def do_GET(self):  # noqa: N802 - the name http.server calls
+        query = {name: values[0] for name, values in parse_qs(urlsplit(self.path).query).items()}
+        if self.path == "/favicon.ico":
+            return self.answer(404)
+        _ProviderServer.asked.append(self.path.partition("?")[0])
+        back = f"{query.get('redirect_uri')}?state={quote(query.get('state', ''))}&code=agreed"
+        self.answer(200, f'<!doctype html><title>Provider</title><a id="agree" href="{html.escape(back)}">Agree</a>'.encode(),
+                    kind="text/html")
+        return None
+
+    def do_POST(self):  # noqa: N802
+        _ProviderServer.asked.append(parse_qs(self.content().decode()).get("code", [""])[0])
+        self.answer(200, {"access_token": "walk-access", "refresh_token": "walk-refresh", "expires_in": 3600})
+
+
+def _an_oauth2_credential(db, port, box):
+    from sqlalchemy import select
+
+    from flowyard import instance_settings
+    from flowyard.credentials import service
+    from flowyard.models import Project, User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    project = db.scalar(select(Project.id).where(Project.owner_user_id == owner.id))
+    instance_settings.set(db, "runs.http_allowed_hosts", INSIDE)  # the fake provider is internal
+    return service.create(db, owner, box, project_id=project, name="Walk provider", type="oauth2",
+                          production_hosts="127.0.0.1", uat_uses_production=True, production={
+                              "grant": "authorization_code", "authorization_url": f"http://127.0.0.1:{port}/authorize",
+                              "token_url": f"http://127.0.0.1:{port}/token", "client_id": "walk",
+                              "client_secret": "walk-s3cret"}).id
+
+
+def an_oauth2_credential_is_connected(b):
+    """Connect goes to the provider's page and back in a real browser, which stops a form's redirect to another site
+    (the pages' form-action 'self'; audit of 24. 12. 2026: the button did nothing in Chromium)."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _ProviderServer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        b.viewport(WIDE, HEIGHT)
+        credential = _in_the_database(lambda db: _an_oauth2_credential(db, server.server_address[1], _secret_box()))
+        b.goto(base + f"/credentials/{credential}")
+        loaded(b, "!!document.querySelector('[data-oauth-connect=production]')")
+        press(b, "[data-oauth-connect=production]")
+        loaded(b, "!!document.querySelector('#agree')")
+        press(b, "#agree")
+        loaded(b, "!!document.querySelector('[data-oauth-connected=production]')")
+        check(_ProviderServer.asked == ["/authorize", "agreed"]
+              and "walk-access" not in b.js("document.documentElement.outerHTML"),
+              "Connect of an OAuth2 credential leads to the provider's page and back, connected",
+              json.dumps(_ProviderServer.asked))
+        errors.fresh(b)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def _a_flow_with_a_database(db, credential_id, box):
     from sqlalchemy import select
 
@@ -4744,7 +5397,7 @@ def _a_flow_with_a_database(db, credential_id, box):
     from flowyard.models import User
     from tests.test_sql_steps import _test_password
 
-    instance_settings.set(db, "runs.http_allowed_hosts", "127.0.0.1\npostgres")  # the test database is internal
+    instance_settings.set(db, "runs.http_allowed_hosts", INSIDE)  # the test database is internal
     owner = db.scalar(select(User).where(User.email == EMAIL))
     # the test server's password into the credential here, never through the page (nothing of it in the browser)
     service.update(db, owner, box, credential_id, production={"password": _test_password()})
@@ -4907,6 +5560,9 @@ def debugging_step_by_step(b):
              " && !document.querySelector('.editor-canvas [data-step=d]').dataset.runStatus", timeout=15)
     open_step(b, ".editor-canvas [data-step=d]")
     until(b, "!!document.querySelector('.settings-window [data-pin-last]')", timeout=10)
+    apart = b.js("(() => { const [one, other] = ['last', 'type'].map((name) => document.querySelector(`.settings-window [data-pin-${name}]`)"
+                 ".getBoundingClientRect()); return [Math.round(other.left - one.right), Math.round(other.top - one.bottom)]; })()")
+    check(max(apart) >= 6, "the buttons that pin a step's output do not touch", json.dumps(apart))
     press(b, ".settings-window [data-pin-last]")
     pinned_last = until(b, "!!document.querySelector('.settings-window [data-pinned]')", timeout=10)
     said = b.js(status)
@@ -4941,12 +5597,6 @@ def debugging_step_by_step(b):
     errors.fresh(b)
 
 
-def _typed(b, selector, value):
-    """Type into a field the editor's Vue reads (it hears the input event, not a value set alone)."""
-    b.js(f"(function () {{ const e = document.querySelector({json.dumps(selector)}); e.value = {json.dumps(value)};"
-         " e.dispatchEvent(new Event('input', {bubbles: true})); })()")
-
-
 def _flows_for_plan_28(db):
     """A manual flow saved only to production, one saved to both, and a Webhook that requires a token, saved to both
     and on in both (plan 28)."""
@@ -4967,7 +5617,7 @@ def _flows_for_plan_28(db):
                                                                          "input": "main"}]}
 
     manual = flow(step("m", "manualTrigger", "Start", {}, 0))
-    hook = flow(step("w", "webhookTrigger", "Hook", {"path": "walk/tokened", "method": "POST", "require_token": True}, 0))
+    hook = flow(step("w", "webhookTrigger", "Hook", {"path": "walk/tokened", "method": "POST", "auth": "token"}, 0))
     made = {}
     for key, name, content, targets in (("production_only", "Production only flow", manual, ("production",)),
                                         ("both", "Both environments flow", manual, ("uat", "production")),
@@ -5083,6 +5733,7 @@ def services_in_a_run(b):
     """Plan 22, Task 8: a credential of a service (PostgreSQL) made on its page with its own fields, and the
     step PostgreSQL asking the test database in a run of the editor."""
     if not os.environ.get("PGPASSFILE"):
+        left_out.append("services in a run: no PostgreSQL server for the tests (PGPASSFILE)")
         return
     b.viewport(WIDE, HEIGHT)
     b.goto(base + "/credentials")
@@ -5171,12 +5822,13 @@ def _look_at_the_mailboxes(minutes_on):
     from flowyard.files import DiskFileStore
     from flowyard.models import utcnow
     from flowyard.runs import mailboxes
+    from tests._looks import one_round
 
     settings = load_settings()
     database = Database(settings.database_url)
     try:
-        return mailboxes.look(database, DiskFileStore(settings.data_dir / "files"), _secret_box(),
-                              utcnow() + timedelta(minutes=minutes_on))
+        return one_round(mailboxes.poller(database, DiskFileStore(settings.data_dir / "files"), _secret_box()),
+                         utcnow() + timedelta(minutes=minutes_on))
     finally:
         database.dispose()
 
@@ -5530,8 +6182,7 @@ def switch_with_its_cases(b):
     # the focus on the × of the case that took the removed one's place (review of plans 64-67)
     focus_after_remove = b.js("document.activeElement?.closest('[data-row]')?.dataset.row")
     _both_themes_and_a_phone(b, "switch-rows")
-    until(b, f"{edges} === 3", timeout=5)  # the canvas draws its connections again after the phone's width (13. 12.)
-    after = [b.js(ids), b.js(edges)]
+    after = [b.js(ids), steady(b, edges)]  # the canvas draws its connections again after the phone's width (13. 12.)
     for count in range(7, 12):  # ten cases and Other: the step as tall as its outputs (the owner, 9. 12.)
         press(b, "[data-rows=cases] [data-rows-add]")
         if not until(b, f"{outs} === {count}", timeout=4):  # a press lost on a busy machine (the walk of 1.2.0)
@@ -5776,7 +6427,7 @@ def _typed(b, selector, value, event="input"):
 
 
 def _saved(b):
-    return until(b, "(document.querySelector('[data-maker-state]') || {}).className?.includes('maker-state-saved')",
+    return until(b, "(document.querySelector('[data-maker-state]') || {}).className?.includes('maker-state-kept')",
                  timeout=10)
 
 
@@ -5880,7 +6531,7 @@ def a_custom_step_made_tried_and_installed(b):
     b.js("document.querySelector('[data-maker-preview-window] .settings-backdrop')?.click()")
     press(b, "[data-maker-tab=try]")
     loaded(b, "!!document.querySelector('#try-field_1')")
-    _typed(b, "#try-field_1", "Ada")
+    _typed(b, "#try-field_1", "Ada", "change")
     press(b, "[data-maker-run-once]")
     tried = until(b, "(document.querySelector('[data-maker-items]') || {}).textContent?.includes('Ada')", timeout=20)
     look(b, "Try in the maker", "maker-try", b.js("document.documentElement.dataset.theme"), WIDE)
@@ -5907,9 +6558,13 @@ def a_custom_step_made_tried_and_installed(b):
     press(b, "[data-custom-update-now]")
     marked = until(b, "!!document.querySelector('.editor-canvas .vue-flow__node[data-id=g] .step-badge')", timeout=5)
     b.key("z", "KeyZ", 90, modifiers=2)  # taken back: the workflow stays on 1.0.0 for the rest of the walk
-    check(edited and listed and offered and marked, "Edit makes the next version; installing it switches no workflow: "
-          "the section lists the workflow under its version, its editor offers Update and marks the step (plan 60)",
-          json.dumps([edited, listed, offered, marked]))
+    b.goto(base + f"/workflows/{flow}/editor?version=2")  # the one it was saved with; 1 is the empty one it was made as
+    loaded(b, f"!!document.querySelector('[data-viewing]') && {STEPS} > 0")
+    older = b.js("!document.querySelector('[data-custom-update]')")
+    check(edited and listed and offered and marked and older, "Edit makes the next version; installing it switches no "
+          "workflow: the section lists the workflow under its version, its editor offers Update and marks the step (plan "
+          "60), an older version opened read-only offers none (audit of 24. 12.)",
+          json.dumps([edited, listed, offered, marked, older]))
     b.phone(400, 800)
     try:
         b.goto(base + "/custom-steps")
@@ -6070,12 +6725,16 @@ def versions_in_the_editor(b):
     restored = until(b, f"{STEPS} === 0", timeout=5)  # version 1: the empty workflow it was made as
     b.key("z", "KeyZ", 90, modifiers=2)
     undone = until(b, f"{STEPS} === 2", timeout=5)
+    press(b, "[data-versions-open]")
+    loaded(b, "!!document.querySelector('[data-version]')")
+    press(b, "[data-changes]")
+    one_panel = until(b, "!!document.querySelector('.changes') && !document.querySelector('[data-version]')", timeout=5)
     b.goto(base + f"/workflows/{flow}/editor?version=1")
     loaded(b, "!!document.querySelector('[data-viewing]')")
     read_only = b.js("!document.querySelector('[data-save-menu]') && !!document.querySelector('[data-viewing-back]')")
-    check(listed == ["2", "1"] and restored and undone and read_only,
-          "the editor lists the versions, restores one as an unsaved change and opens one read-only (plan 30)",
-          json.dumps([listed, restored, undone, read_only]))
+    check(listed == ["2", "1"] and restored and undone and one_panel and read_only,
+          "the editor lists the versions, restores one as an unsaved change, gives way to Changes and opens one read-only "
+          "(plan 30)", json.dumps([listed, restored, undone, one_panel, read_only]))
     errors.fresh(b)
 
 
@@ -6099,7 +6758,28 @@ def tasks_and_backups(b):
     folded = b.js("document.querySelector('[data-task=backup] [data-shown-for=hours]').hidden"
                   " && !document.querySelector('[data-task=backup] [data-shown-for~=day]').hidden")
     _both_themes_and_a_phone(b, "settings-tasks")
-    b.viewport(WIDE, HEIGHT)
+    b.phone(390, 844)
+    outside = b.js("[document.documentElement.scrollWidth > 390, ...[...document.querySelectorAll('[data-backup] a, [data-backup] button')]"
+                   ".filter((one) => one.getBoundingClientRect().right > 390).map((one) => one.textContent.trim())]")
+    b.desktop(WIDE, HEIGHT)
+    check(outside == [False], "on a phone Download and Restore of a backup are on the screen (audit of 24. 12.)", json.dumps(outside))
+    moved = [moved_after_saving(b, "/settings?section=tasks", f"/settings/tasks/{task}") for task in ("trash", "ldap_accounts")]
+    flow = _in_the_database(_a_flow_with_code_and_akamai)
+    moved.append(moved_after_saving(b, f"/workflows/{flow}", f"/workflows/{flow}"))
+    check(all(abs(one) <= 2 for one in moved), "after Save the page stays where it was, also when a script folds fields "
+          "away or draws the flow above (audit of 24. 12.)", json.dumps(moved))
+    b.goto(base + "/settings?section=tasks")
+    loaded(b, "!!document.querySelector('[data-task-run]')")
+    # a wrong value under another "how often" stopped Save without a word (audit of 24. 12.)
+    how = ("(() => {{ const s = document.querySelector('[data-task=update_check] select[name=every]'); s.value = '{}';"
+           " s.dispatchEvent(new Event('change', {{bubbles: true}})); }})()")
+    b.js(how.format("days"))
+    b.js("document.querySelector('[data-task=update_check] input[name=days]').value = '1'")
+    for every in ("week", "day"):
+        b.js(how.format(every) + "; window.before = true")
+        press(b, "[data-task=update_check] form .form-actions button[type=submit]")
+        # whole: the page goes to its place after a save once its script runs, and a press before that lands elsewhere
+        listed = until(b, "!window.before && document.readyState === 'complete' && !!document.querySelector('[data-toast]')", timeout=10) and listed
     press(b, "[data-backups] [data-dialog^='restore-']")
     asked = until(b, "!!document.querySelector('dialog[open] input[name=confirm]')", timeout=5)
     shoot(b, "settings-tasks-restore")
@@ -6178,7 +6858,8 @@ def the_fields_of_an_ai_s_data(b):
 
 def a_step_turned_off_from_its_bar(b):
     """The owner, 4. 12.: a pointer over a step shows its bar (Run to this step, Turn off, Edit) without a click; Turn
-    off fades the step and labels it, Turn on brings it back, and Undo takes a change back."""
+    off fades the step and labels it, Turn on brings it back, and Undo takes a change back. The bar over several chosen
+    steps turns them on and off, never a start among them (7. 12.)."""
     flow = _in_the_database(_a_flow_asking_ai)
     b.viewport(WIDE, HEIGHT)
     b.goto(base + f"/workflows/{flow}/editor")
@@ -6221,6 +6902,13 @@ def a_step_turned_off_from_its_bar(b):
     b.mouse("mouseMoved", 5, 5)
     b.js("new Promise((done) => setTimeout(done, 400))")
     bars = b.js("document.querySelectorAll('.step-toolbar').length")  # two chosen: no bar on each (review I1)
+    turned_off = "[...document.querySelectorAll('.editor-canvas [data-step][data-off]')].map((one) => one.dataset.step).join()"
+    together = []
+    for wanted in ("", "a"):  # it is off since the undo above
+        press(b, "[data-selection-switch]")
+        together.append(until(b, f"{turned_off} === '{wanted}'", timeout=5))
+    check(all(together), "the bar over the chosen steps turns them on and off, but the start (the owner, 7. 12.)",
+          json.dumps(together))
     check(shown and off and on and undone and no_switch and bars <= 1 and removed and back,
           "a pointer over a step shows its bar; Turn off and on, and Undo, work; a start step has no Turn off; "
           "two steps chosen show no bar each; Remove and Undo (the owner, 4. 12.)",
@@ -6339,9 +7027,12 @@ def a_schedule_is_built_by_clicking_a_cron(b):
     under = b.js("(() => { const box = s => document.querySelector(s).getBoundingClientRect(); "
                  "return box('[data-cron-says]').top >= box('[data-cron-text]').bottom "
                  "&& box('[data-cron-says]').bottom <= box('[data-cron-row=minute]').top; })()")
-    check(hours == [str(hour) for hour in range(7, 19)] and weekdays == ["1", "2", "3", "4", "5"] and runs == 5 and under,
-          "a cron typed lights its buttons, its rule is said in words right under it, and five next runs follow "
-          "(plan 63)", json.dumps([hours, weekdays, runs, under]))
+    told = b.js("document.querySelector('[data-cron-text]').getAttribute('aria-describedby').split(' ')"
+                ".map(id => document.getElementById(id)?.textContent.trim())")  # what a screen reader says of the field
+    check(hours == [str(hour) for hour in range(7, 19)] and weekdays == ["1", "2", "3", "4", "5"] and runs == 5 and under
+          and said in told and len(told) == 2 and all(told),
+          "a cron typed lights its buttons, its rule is said in words right under it, and five next runs follow; the field "
+          "is told with its hint (plan 63)", json.dumps([hours, weekdays, runs, under, told]))
     press(b, "[data-cron-quick='15']")
     loaded(b, f"{cron_text} === '*/15 7-18 * * 1-5'")
     press(b, "[data-cron-row=weekday] [data-cron-value='6']")
@@ -6423,7 +7114,7 @@ def _reconcile_jira_once():
     settings = load_settings()
     database = Database(settings.database_url)
     try:
-        jira_hooks.reconcile(database, box=SecretBox([settings.encryption_key]), public_origin=base)
+        jira_hooks.reconcile(database, box=SecretBox(settings.encryption_key), public_origin=base)
     finally:
         database.dispose()
 
@@ -6517,7 +7208,7 @@ def _a_flow_of_akamai(db):
     from flowyard.secret_box import SecretBox
 
     owner = db.scalar(select(User).where(User.email == EMAIL))
-    credential = service.create(db, owner, SecretBox([load_settings().encryption_key]),
+    credential = service.create(db, owner, SecretBox(load_settings().encryption_key),
                                 project_id=_personal_project_of_the_owner(db), name="Akamai walk", type="akamai",
                                 production={"host": "akab-walk.luna.akamaiapis.net", "client_token": "akab-ct-walk",
                                             "client_secret": "walk-secret-of-the-client=", "access_token": "akab-at-walk"},
@@ -6720,7 +7411,7 @@ def _a_flow_with_fields(db):
     nodes = [step("m", "manualTrigger", "Start", {}, 0), step("s", "set", "Data", {"fields": data}, 260),
              step("o", "sort", "Sort", {"field1": "total"}, 520, -200), step("p", "splitOut", "Split", {"field": "tags"},
                                                                                520, 0),
-             step("r", "removeDuplicates", "Once", {"fields": ""}, 520, 200),
+             step("r", "removeDuplicates", "Once", {"compare": "fields", "fields": ""}, 520, 200),
              step("x", "set", "Copy", {"fields": [{"name": "copy", "value": ""}]}, 520, 400),
              step("z", "sort", "Not run", {"field1": ""}, 800, 400)]
     edges = [{"from": one, "output": "main", "to": two, "input": "main"}
@@ -6733,7 +7424,7 @@ def _a_flow_with_fields(db):
 def fields_of_the_input_offered(b):
     """Plan 65 (the owner, 8. 12.): a field that names a field of the input offers the names the input has (a list's
     fields for Split out), several names one after another, a field dragged from the Input panel writes its plain name
-    (an expression into a plain field, as before), a step not run has a plain field."""
+    (an expression into a plain field, as before), a step not run offers nothing."""
     flow = _in_the_database(_a_flow_with_fields)
     b.viewport(WIDE, HEIGHT)
     b.goto(base + f"/workflows/{flow}/editor")
@@ -6744,7 +7435,8 @@ def fields_of_the_input_offered(b):
     # Sort: the fields' names, never through the list
     open_step(b, ".editor-canvas .vue-flow__node[data-id=o]")
     sort_field = "#row-order-0-field"  # Sort's field: a cell of its rows (plan 66)
-    loaded(b, f"document.querySelector('{sort_field}')?.getAttribute('role') === 'combobox'")
+    # the field is one that offers from the start; the names come with the input's items
+    loaded(b, "!!document.querySelector('[data-rows=order] [role=option]')")
     sort_names = b.js("[...document.querySelectorAll('[data-rows=order] [role=option]')].map((e) => e.dataset.offeredValue)")
     press(b, ".settings-window [data-items-view=schema]")  # the fields to drag are the schema's
     # a field dragged from the Input panel: its plain name
@@ -6756,12 +7448,12 @@ def fields_of_the_input_offered(b):
     _escape_window(b)
     # Split out: only the fields that hold a list
     open_step(b, ".editor-canvas .vue-flow__node[data-id=p]")
-    loaded(b, "document.querySelector('#param-field')?.getAttribute('role') === 'combobox'")
+    loaded(b, "!!document.querySelector('[data-offered=field] [role=option]')")
     split_names = b.js(f"({offered})('field')")
     _escape_window(b)
     # Remove duplicates: two names, one after another; one chosen is not offered again
     open_step(b, ".editor-canvas .vue-flow__node[data-id=r]")
-    loaded(b, "document.querySelector('#param-fields')?.getAttribute('role') === 'combobox'")
+    loaded(b, "!!document.querySelector('[data-offered=fields] [role=option]')")
     b.js("document.querySelector('#param-fields').focus()")
     b.js("[...document.querySelectorAll('[data-offered=fields] [role=option]')].find((e) => e.dataset.offeredValue === 'total').click()")
     loaded(b, "document.querySelector('#param-fields').value === 'total'")
@@ -6785,17 +7477,17 @@ def fields_of_the_input_offered(b):
     until(b, f"document.querySelector('{value}').value.includes('total')", timeout=5)
     plain = b.js(f"document.querySelector('{value}').value")
     _escape_window(b)
-    # a step not run: a plain field
+    # a step not run: nothing to offer
     open_step(b, ".editor-canvas .vue-flow__node[data-id=z]")
     loaded(b, "!!document.querySelector('[data-rows=order] input[data-cell=field]')")
-    not_run = b.js("document.querySelector('[data-rows=order] input[data-cell=field]').getAttribute('role')")
+    not_run = b.js("document.querySelectorAll('[data-rows=order] [role=option]').length")
     _escape_window(b)
     check({"customer.email", "total", "tags"} <= set(sort_names) and not any("[" in one or one.startswith("tags.")
                                                                              for one in sort_names)
           and dropped == "customer.email" and split_names == ["tags"] and "total" not in again
-          and several == "total, customer.email" and "{{" in plain and not_run is None,
+          and several == "total, customer.email" and "{{" in plain and not_run == 0,
           "a field of the input offers the names the input has (a list's for Split out), several one after another, a "
-          "field dragged in writes its plain name (an expression into a plain field), a step not run a plain field "
+          "field dragged in writes its plain name (an expression into a plain field), a step not run offers nothing "
           "(plan 65)", json.dumps([sort_names, dropped, split_names, again, several, plain, not_run]))
     errors.fresh(b)
 
@@ -6853,7 +7545,7 @@ def choices_loaded_from_the_service(b):
         b.js(f"(() => {{ const s = document.querySelector('#credential-mailbox'); s.value = '{wrong}';"
              " s.dispatchEvent(new Event('change', {bubbles: true})); })()")
         loaded(b, "!document.querySelector('[data-load=folder] [data-loaded]')")
-        gone = b.js("document.querySelector('#param-folder')?.getAttribute('role') !== 'combobox'")
+        gone = b.js("![...document.querySelectorAll('[data-offered=folder] [role=option]')].some((e) => e.dataset.offeredValue === 'Done')")
         press(b, "[data-load=folder] button")
         loaded(b, "!!document.querySelector('[data-load-problem]')")
         refused = b.js("document.querySelector('[data-load-problem]').textContent.trim()")
@@ -7019,11 +7711,41 @@ def log_and_updates(b):
     errors.fresh(b)
 
 
+def report():
+    for label, ok, detail in results:
+        print(("PASS " if ok else "FAIL ") + label + (f": {detail}" if detail else ""))
+    for part in left_out:
+        print("LEFT OUT " + part)
+    sys.exit(0 if all(ok for _, ok, _ in results) else 1)
+
+
+def nothing_unexpected():
+    """What the browsers said on their consoles all the way."""
+    console = [e for browser in browsers for e in browser.console_errors]
+    exceptions = [e for browser in browsers for e in browser.exceptions]
+    for browser in browsers:
+        errors.fresh(browser)
+    csp = [e for e in errors.all if e.startswith("CSP")] + [e for e in console if e.startswith("[security]")]
+    check(not csp, "no CSP violations in any step", json.dumps(csp))
+    unexpected = [e for e in console if not expected(e)]
+    check(exceptions == [] and unexpected == [], "no JS exceptions or unexpected console errors in any step",
+          json.dumps(exceptions + unexpected))
+
+
 b = Browser(1280, 860)
 browsers = [b]
+ONLY = os.environ.get("WALK_ONLY")  # names of steps, separated by commas: only those, after the first sign-in
 try:
     choose_the_database(b)
     foundation(b)
+    if ONLY:
+        for name in ONLY.split(","):
+            try:
+                globals()[name](b)
+            except Exception as error:  # the other parts still tell how they are
+                check(False, f"{name} went on to its end", f"{type(error).__name__}: {error}")
+        nothing_unexpected()
+        report()
     for width in (WIDE, PHONE):
         every_page(b, "dark", width)
     switch_to_light(b)
@@ -7043,7 +7765,11 @@ try:
     the_connection_toolbar(b)
     runs_of_a_workflow(b)
     a_runner_runs_to_a_step(b)
+    the_editor_loses_nothing(b)
+    the_editor_that_could_not_load(b)
+    the_editor_over_plain_http(b)
     credentials_in_a_run(b)
+    an_oauth2_credential_is_connected(b)
     services_in_a_run(b)
     a_mailbox_starts_a_workflow(b)
     the_days_of_a_schedule_are_ticked(b)
@@ -7071,7 +7797,9 @@ try:
     a_package_chosen_with_steps_outside_it(b)
     back_and_forward_in_a_step_s_window(b)
     a_draft_comes_back_and_a_save_is_named(b)
+    a_save_without_somebody_s_credential(b)
     the_night_of_5_december(b)
+    typed_then_pressed(b)
     database_move_and_the_form_step(b)
     the_side_panel_folds(b)
     pins_typed_and_kept(b)
@@ -7089,19 +7817,9 @@ try:
 except Exception as error:  # a step that cannot go on: what was checked so far is still printed
     check(False, "the walk-through went on to the end", f"{type(error).__name__}: {error}")
 else:
-    console = [e for browser in browsers for e in browser.console_errors]
-    exceptions = [e for browser in browsers for e in browser.exceptions]
-    for browser in browsers:
-        errors.fresh(browser)
-    csp = [e for e in errors.all if e.startswith("CSP")] + [e for e in console if e.startswith("[security]")]
-    check(not csp, "no CSP violations in any step", json.dumps(csp))
-    unexpected = [e for e in console if not expected(e)]
-    check(exceptions == [] and unexpected == [], "no JS exceptions or unexpected console errors in any step",
-          json.dumps(exceptions + unexpected))
+    nothing_unexpected()
 finally:
     for browser in browsers:
         browser.close()
 
-for label, ok, detail in results:
-    print(("PASS " if ok else "FAIL ") + label + (f": {detail}" if detail else ""))
-sys.exit(0 if all(ok for _, ok, _ in results) else 1)
+report()

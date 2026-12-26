@@ -2,14 +2,15 @@
 <!-- The maker of a custom step (plan 60; plan 61: a guide in five stages, the owner, 7. 12.: "nobody knows yet what
      is where"): a draft's file made stage by stage, each stage saying first what it is for with an example, every
      input with a hint, Back and Continue, what a stage still lacks counted on it and listed in it, and the step's
-     window beside them as its user will see it. Saved 800 ms after the last change (with its revision: a save made
-     meanwhile elsewhere stops it with a bar); Export and Install (its summary first: where it may connect). -->
+     window beside them as its user will see it. Kept 800 ms after the last change (keeper.js; with its revision: a save
+     made meanwhile elsewhere stops it with a bar); Export and Install (its summary first: where it may connect). -->
 <script setup>
-import { fitsLeaving } from "../draftKeeper.js";
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
+import { copyOf } from "../exact.js";
+import { createKeeper, guardLeaving } from "../keeper.js";
+import { whyRefused } from "../saving.js";
 import { t, tn } from "../texts.js";
 import { makerApi } from "./api.js";
-import { createSaver } from "./saver.js";
 import { shaped } from "./draft.js";
 import { STAGES, problemsBy, stageOf } from "./stages.js";
 import GeneralTab from "./GeneralTab.vue";
@@ -37,6 +38,7 @@ const problems = ref([]);
 const fromVersion = ref(null);
 const tab = ref("what");
 const leftOut = ref([]);
+const loads = ref(0);  // each reading of the draft starts the stages anew: they keep what is typed into them
 const counts = computed(() => problemsBy(problems.value));
 const at = computed(() => STAGES.findIndex((one) => one.key === tab.value));
 const current = computed(() => STAGES[at.value]);
@@ -45,72 +47,65 @@ const previewOpen = ref(false);
 
 // Back and Continue: the stage before or after, its heading in view and focused (a screen reader reads where it is).
 function go(by) {
-  const next = STAGES[at.value + by];
-  if (!next) return;
-  tab.value = next.key;
+  tab.value = STAGES[at.value + by].key;
   window.requestAnimationFrame(() => {
     const heading = document.getElementById("maker-stage-title");
     heading?.scrollIntoView({ block: "nearest" });
     heading?.focus({ preventScroll: true });
   });
 }
-const state = ref("saved");  // saved | changed | saving | conflict | failed
+const state = ref({ name: "kept" });  // the keeper's
+const unread = ref("");  // why the draft could not be read
 const installing = ref(false);
 const installProblem = ref("");
 const box = ref(null);
-let loaded = false;
-let saver = null;
-
-function saverFor(revision) {
-  return createSaver({
-    send: (body, at) => makerApi.save(props.draft, body, at), revision, delay: SAVE_AFTER, data: () => data.value,
-    onState: (name) => (state.value = name), onSaved: (body) => (problems.value = body.problems),
-  });
-}
+let keeper = null;
+let unwatch = () => {};
 
 async function load() {
   const found = await makerApi.read(props.draft);
-  if (found.status !== 200) {
-    state.value = "failed";
-    return;
-  }
-  loaded = false;
+  unread.value = found.status === 200 ? "" : whyRefused(found.status, found.body);
+  if (unread.value) return;
+  unwatch();
+  data.value = found.body.data;  // as the server holds it: what is made of it below is kept there too
+  keeper = createKeeper({ delay: SAVE_AFTER, knows: found.body.revision, read: () => data.value,
+    keep: (work, { knows }) => makerApi.save(props.draft, work, knows),
+    onState: (now) => (state.value = now), onKept: (body) => (problems.value = body.problems) });
+  const held = JSON.stringify(data.value);
   const left = [];
-  data.value = shaped(found.body.data, left);  // a pasted file may leave out what is optional
-  leftOut.value = [...new Set(left)];  // what was no object and is left out, said (review of plan 61)
+  data.value = shaped(copyOf(found.body.data), left);  // a pasted file may leave out what is optional
+  leftOut.value = [...new Set(left)];  // what the maker cannot edit and is left out, said (review of plan 61)
   problems.value = found.body.problems;
   fromVersion.value = found.body.from_version;
-  saver = saverFor(found.body.revision);
-  state.value = "saved";
-  setTimeout(() => (loaded = true));
+  loads.value += 1;
+  state.value = { name: "kept" };
+  if (JSON.stringify(data.value) !== held) keeper.changed();
+  unwatch = watch(data, () => keeper.changed(), { deep: true });
 }
 
-// Saved before Try, Preview, Install or Export, so that they take what is shown: whether it is.
+const notKept = computed(() => ({ elsewhere: t("Somebody saved this draft meanwhile."),
+  failed: t("Your changes are not being kept: {why}", { why: whyRefused(state.value.status, state.value.body) }),
+})[state.value.name] || "");
+
+// Kept before Try, Preview, Install or Export, so that they take what is shown: "" when it is, else why it is not (they
+// went on with an older draft without a word; audit of 24. 12. 2026).
 async function flush() {
-  return saver ? saver.flush() : false;
+  return (await keeper.flush()) ? "" : notKept.value;
 }
 
-watch(data, () => {
-  if (loaded) saver?.changed();
-}, { deep: true });
+const stateText = computed(() => ({ kept: t("Saved"), changed: t("Not saved yet"), keeping: t("Saving…") })[state.value.name]
+  || t("Could not be saved"));
 
-const stateText = computed(() => ({
-  saved: t("Saved"), changed: t("Not saved yet"), saving: t("Saving…"),
-  conflict: t("Changed meanwhile elsewhere"), failed: t("Could not be saved"),
-})[state.value]);
-
-const summary = computed(() => (data.value ? {
+const summary = computed(() => ({
   // every protocol's hosts (review of plan 61, I3), as the section's summary names them
-  hosts: Object.entries(data.value.allowed || {}).flatMap(([protocol, hosts]) => (Array.isArray(hosts) ? hosts : [])
-    .map((host) => (protocol === "http" ? host : `${protocol.toUpperCase()}: ${host}`))),
-  operations: (data.value.operations || []).map((one) => one.label || one.name),
-  credential: data.value.credential?.kind || "",
-} : null));
+  hosts: Object.entries(data.value.allowed).flatMap(([protocol, hosts]) =>
+    hosts.map((host) => (protocol === "http" ? host : `${protocol.toUpperCase()}: ${host}`))),
+  operations: data.value.operations.map((one) => one.label || one.name),
+}));
 
 async function openInstall() {
   installProblem.value = "";
-  if (!(await flush())) return;
-  box.value?.showModal();
+  if (!(await flush())) box.value?.showModal();
 }
 
 async function install() {
@@ -121,7 +116,7 @@ async function install() {
     window.location.assign(`${props.back}?saved=custom_step_installed`);
     return;
   }
-  installProblem.value = found.body?.problems?.map((one) => one.message).join(" ") || t("Could not be installed.");
+  installProblem.value = whyRefused(found.status, found.body);
 }
 
 function onTabKey(event) {
@@ -132,54 +127,21 @@ function onTabKey(event) {
   document.getElementById(`maker-tab-${tab.value}`)?.focus();
 }
 
-// The page left or hidden (a phone switching apps; review of plan 60, I3) with a change not yet saved: it goes anyway
-// (keepalive, without asking) when it is small enough for that; a larger draft asks before the page is left.
-function pendingBody() {
-  const pending = saver?.pending();
-  return pending ? JSON.stringify(pending) : null;
-}
-
-// As the page closes: keepalive, which a browser sends even then (at most 64 KiB).
-function sendNow() {
-  const body = pendingBody();
-  if (!body || !fitsLeaving(body)) return;  // in bytes (part D's review of 7. 12.: it counted letters)
-  const pending = saver.pending();
-  makerApi.save(props.draft, pending.data, pending.revision, true).catch(() => null);
-}
-
-function beforeLeaving(event) {
-  const body = pendingBody();
-  if (!body) return;
-  if (!fitsLeaving(body)) {
-    event.preventDefault();  // too large to go out as the page closes: the browser asks
-    event.returnValue = "";
-  } else sendNow();
-}
-
-function onHidden() {  // the page stays (a phone switched to another app): a usual save
-  if (document.visibilityState === "hidden") saver?.flush();
-}
-
 async function exportFile() {
-  if (await flush()) window.location.assign(makerApi.exportHref(props.draft));
+  if (!(await flush())) window.location.assign(makerApi.exportHref(props.draft));
 }
 
 onMounted(() => {
   load();
-  window.addEventListener("beforeunload", beforeLeaving);
-  window.addEventListener("pagehide", sendNow);
-  document.addEventListener("visibilitychange", onHidden);
-});
-onBeforeUnmount(() => {
-  window.removeEventListener("beforeunload", beforeLeaving);
-  window.removeEventListener("pagehide", sendNow);
-  document.removeEventListener("visibilitychange", onHidden);
+  guardLeaving({ keeper: () => keeper, inOrder: true,
+    send: ({ data: work, page }) => makerApi.save(props.draft, work, page.knows, true) });
 });
 </script>
 
 <template>
   <div class="maker" data-maker>
-    <p v-if="state === 'failed' && !data" class="settings-problem" role="alert">{{ t("This draft could not be read.") }}</p>
+    <p v-if="unread" class="settings-problem" role="alert" data-maker-unread>{{ t("This draft could not be read.") }} {{ unread }}
+      <button type="button" class="btn small" @click="load">{{ t("Try again") }}</button></p>
     <template v-if="data">
       <div class="page-head maker-head">
         <div>
@@ -187,7 +149,7 @@ onBeforeUnmount(() => {
           <p class="subtitle">
             <span>{{ t("Draft {version}", { version: data.version }) }}</span>
             <span v-if="fromVersion"> · {{ t("from {version}", { version: fromVersion }) }}</span>
-            · <span class="maker-state" :class="`maker-state-${state}`" role="status" data-maker-state>{{ stateText }}</span>
+            · <span :class="`maker-state-${state.name}`" role="status" data-maker-state>{{ stateText }}</span>
           </p>
         </div>
         <div class="page-actions">
@@ -196,20 +158,21 @@ onBeforeUnmount(() => {
                   @click="openInstall">{{ t("Install") }}</button>
         </div>
       </div>
-      <div v-if="state === 'conflict'" class="notice notice-warning maker-conflict" role="alert">
+      <div v-if="state.name === 'elsewhere'" class="notice maker-conflict" role="alert">
         {{ t("Somebody saved this draft meanwhile. Reload it to go on; what you changed since is lost.") }}
         <button type="button" class="btn small" @click="load">{{ t("Reload") }}</button>
       </div>
-      <p v-if="leftOut.length" class="notice notice-warning" role="status" data-maker-left-out>
-        {{ t("Some parts of the file were no objects and are left out: {parts}.", { parts: leftOut.join(", ") }) }}</p>
+      <p v-else-if="notKept" class="notice" role="alert" data-maker-not-kept>{{ notKept }}</p>
+      <p v-if="leftOut.length" class="notice" role="status" data-maker-left-out>
+        {{ t("Some parts of the file have a shape the maker cannot edit and are left out: {parts}.", { parts: leftOut.join(", ") }) }}</p>
       <p v-if="problems.length" class="maker-left" data-maker-problems role="status">
         {{ tn("{count} thing is still missing before it can be installed; each stage says its own.", problems.length) }}</p>
       <div class="maker-stages" role="tablist" :aria-label="t('Parts of the step')" @keydown="onTabKey">
         <button v-for="(one, index) in STAGES" :id="`maker-tab-${one.key}`" :key="one.key" type="button" role="tab"
-                :aria-selected="tab === one.key" :aria-controls="`maker-panel-${one.key}`" :tabindex="tab === one.key ? 0 : -1"
+                :aria-selected="tab === one.key" :aria-controls="tab === one.key ? `maker-panel-${one.key}` : null" :tabindex="tab === one.key ? 0 : -1"
                 :data-maker-tab="one.key" @click="tab = one.key">
           <span class="maker-stage-number" aria-hidden="true">{{ index + 1 }}</span>
-          <span class="maker-stage-label">{{ t(one.label) }}</span>
+          <span>{{ t(one.label) }}</span>
           <span v-if="counts[one.key]" class="maker-stage-count" data-maker-stage-count>
             <span aria-hidden="true">{{ counts[one.key] }}</span><span class="sr-only">{{ tn("{count} problem", counts[one.key]) }}</span></span>
         </button>
@@ -224,11 +187,14 @@ onBeforeUnmount(() => {
           <ul v-if="stageProblems.length" class="maker-stage-problems" data-maker-stage-problems>
             <li v-for="(problem, index) in stageProblems" :key="index">{{ problem.message }}</li>
           </ul>
-          <GeneralTab v-if="tab === 'what'" :data="data" :problems="problems" />
-          <FieldsTab v-else-if="tab === 'fields'" :data="data" :draft="draft" :flush="flush" />
-          <ConnectStage v-else-if="tab === 'connect'" :data="data" :kinds="kinds" />
-          <OperationsTab v-else-if="tab === 'does'" :data="data" />
-          <TryTab v-else :data="data" :draft="draft" :flush="flush" :problems="problems" />
+          <!-- each stage kept as it was left: what was typed into Try, a body that is no JSON yet -->
+          <KeepAlive :key="loads">
+            <GeneralTab v-if="tab === 'what'" :data="data" :problems="problems" />
+            <FieldsTab v-else-if="tab === 'fields'" :data="data" :draft="draft" :flush="flush" />
+            <ConnectStage v-else-if="tab === 'connect'" :data="data" :kinds="kinds" />
+            <OperationsTab v-else-if="tab === 'does'" :data="data" />
+            <TryTab v-else :data="data" :draft="draft" :flush="flush" :problems="problems" />
+          </KeepAlive>
           <div class="maker-nav">
             <button v-if="at > 0" type="button" class="btn" data-maker-back @click="go(-1)">← {{ t(STAGES[at - 1].label) }}</button>
             <button v-if="at < STAGES.length - 1" type="button" class="btn primary" data-maker-continue @click="go(1)">
@@ -252,7 +218,7 @@ onBeforeUnmount(() => {
         </div>
         <dl class="facts">
           <div><dt>{{ t("May reach") }}</dt><dd data-summary-hosts>{{ summary.hosts.join(", ") || t("Nothing on the network") }}</dd></div>
-          <div><dt>{{ t("Sign-in") }}</dt><dd>{{ summary.credential || t("None") }}</dd></div>
+          <div><dt>{{ t("Sign-in") }}</dt><dd>{{ data.credential?.kind || t("None") }}</dd></div>
           <div><dt>{{ t("Operations") }}</dt><dd>{{ summary.operations.join(", ") }}</dd></div>
         </dl>
         <p class="dialog-text">{{ t("Every workflow sees an installed step. A version once installed never changes: Edit makes the next one.") }}</p>

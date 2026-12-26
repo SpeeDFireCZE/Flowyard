@@ -173,6 +173,7 @@ def publish(seed, tag=RELEASED, **files):
     """A new commit on the server's main, and (unless tag is None) the release's annotated tag moved to it: an
     update installs the tag of the release shown (tests/test_release_rules.py)."""
     for name, content in files.items():
+        (seed / name).parent.mkdir(exist_ok=True)
         (seed / name).write_text(content)
     _git("add", ".", cwd=seed)
     _git("commit", "-m", "next", cwd=seed)
@@ -222,7 +223,7 @@ def pip(monkeypatch, db):
     instance_settings.set(db, updates.LATEST_KEY, RELEASED)
     calls, answers = [], []
 
-    def fake(*args, limit):
+    def fake(*args):
         calls.append(args)
         return answers.pop(0) if answers else update_steps.Outcome(0, "")
 
@@ -274,6 +275,86 @@ def test_a_failed_install_puts_the_previous_version_back(db, settings, olivia, r
     assert db.query(AuditEvent).filter_by(action="update.failed").count() == 1
 
 
+@pytest.fixture
+def editor(monkeypatch):
+    """The building of the editor, replaced: its folders, and the answers it gives (a list, first first)."""
+    built, answers = [], []
+
+    def fake(root):
+        built.append(root)
+        return answers.pop(0) if answers else update_steps.Outcome(0, "")
+
+    monkeypatch.setattr(update_steps, "build_editor", fake)
+    monkeypatch.setattr(update_steps, "npm_installed", lambda: True)
+    return built, answers
+
+
+def test_a_changed_editor_is_built_with_the_new_version(db, settings, olivia, repo, pip, editor):
+    """static/editor/ is built, not in git: an update left the old editor to talk to the new server."""
+    here, seed = repo
+    built, _answers = editor
+    publish(seed, **{"frontend/main.js": "// new\n"})
+    assert updates.update(db, settings, actor=olivia, ip=None, root=here).ok and built == [here]
+
+
+def test_an_editor_that_stays_the_same_is_not_built(db, settings, olivia, repo, pip, editor):
+    here, seed = repo
+    publish(seed, **{"app.py": "VERSION = 2\n"})
+    assert updates.update(db, settings, actor=olivia, ip=None, root=here).ok and editor[0] == []
+
+
+def test_without_node_a_changed_editor_stops_it_before_the_download(db, settings, olivia, repo, pip, editor, monkeypatch):
+    here, seed = repo
+    before = _git("rev-parse", "HEAD", cwd=here)
+    monkeypatch.setattr(update_steps, "npm_installed", lambda: False)
+    publish(seed, **{"frontend/main.js": "// new\n"})
+    result = updates.update(db, settings, actor=olivia, ip=None, root=here)
+    assert not result.ok and "Node.js" in result.message and _git("rev-parse", "HEAD", cwd=here) == before
+
+
+def test_an_editor_that_cannot_be_built_puts_the_previous_version_back(db, settings, olivia, repo, pip, editor):
+    here, seed = repo
+    before = _git("rev-parse", "HEAD", cwd=here)
+    _built, answers = editor
+    answers.append(update_steps.Outcome(1, "vite: out of memory"))
+    publish(seed, **{"frontend/main.js": "// new\n"})
+    result = updates.update(db, settings, actor=olivia, ip=None, root=here)
+    assert not result.ok and "editor" in result.message and "out of memory" in result.values["output"]
+    assert _git("rev-parse", "HEAD", cwd=here) == before
+
+
+@pytest.mark.parametrize(("machine", "libc", "vendored"), [("x86_64", "glibc", True), ("x86_64", "", False), ("aarch64", "glibc", False)])
+def test_the_editor_is_built_as_the_readme_says(tmp_path, monkeypatch, machine, libc, vendored):
+    """The parts kept beside the code (frontend/vendor) are for Linux x64 with glibc alone: on an Intel Mac or on Alpine no
+    update went through."""
+    commands, folder = [], str(tmp_path / "frontend")
+    monkeypatch.setattr(update_steps, "run", lambda command, **_named: commands.append(command) or update_steps.Outcome(0, ""))
+    monkeypatch.setattr(update_steps.platform, "machine", lambda: machine)
+    monkeypatch.setattr(update_steps.platform, "libc_ver", lambda: (libc, "2.41" if libc else ""))
+    assert update_steps.build_editor(tmp_path).code == 0
+    packages = ["bash", f"{folder}/install.sh"] if vendored else [
+        "npm", "--prefix", folder, "ci", "--ignore-scripts", "--no-audit", "--no-fund"]
+    assert commands == [packages, ["npm", "--prefix", folder, "run", "build"]]
+
+
+@pytest.mark.parametrize(("output", "shown"), [
+    ("npm warn x\n" * 50 + "error during build:\nBuild failed with 1 error:\n[PARSE_ERROR] Expected `,` src/main.js:31:18\n"
+     + "    at async CAC.<anonymous> (file:///cli.js:1032:3)\n" * 40, "error during build:\nBuild failed"),
+    ("x\n" * 900 + "ERROR: No matching distribution found for fastapi==99", "fastapi==99"),
+    ("Error: Cannot find native binding\n" + "    at x\n" * 200, "Error: Cannot find native binding")])
+def test_why_an_update_failed_is_shown_not_a_trace(output, shown):
+    assert shown in update_steps._why(output) and len(update_steps._why(output)) <= 400
+
+
+def test_nothing_of_the_database_is_held_while_an_update_works(db, settings, olivia, repo, pip, monkeypatch):
+    """For minutes: a PostgreSQL that ends quiet transactions ended it, and the new code stayed under the old server."""
+    here, seed = repo
+    publish(seed, **{"app.py": "VERSION = 2\n"})
+    held, fetch = [], update_steps.fetch_release
+    monkeypatch.setattr(update_steps, "fetch_release", lambda *given: held.append(db.in_transaction()) or fetch(*given))
+    assert updates.update(db, settings, actor=olivia, ip=None, root=here).ok and held == [False]
+
+
 def test_local_changes_stop_it(db, settings, olivia, repo, pip):
     here, seed = repo
     publish(seed, **{"app.py": "VERSION = 2\n"})
@@ -323,6 +404,17 @@ def test_a_command_that_hangs_is_stopped(tmp_path):
     outcome = update_steps.run([sys.executable, "-c", "import time; time.sleep(30)"], cwd=tmp_path, limit=1)
     assert outcome.code != 0 and "did not finish" in outcome.output
     assert time.monotonic() - started < 10
+
+
+def test_the_commands_know_none_of_flowyards_own_settings(tmp_path, monkeypatch):
+    """git, pip and npm run what others wrote (a package's build): not beside the encryption key and the database's
+    password."""
+    monkeypatch.setenv("FLOWYARD_ENCRYPTION_KEY", "k3y")
+    monkeypatch.setenv("FLOWYARD_DATABASE_URL", "postgresql+psycopg://f:pa55@db/flowyard")
+    monkeypatch.setenv("PGPASSWORD", "pa55")
+    monkeypatch.setenv("PIP_INDEX_URL", "https://pypi.example.com/simple")  # the admin's own, for these commands
+    said = update_steps.run([sys.executable, "-c", "import os; print(dict(os.environ))"], cwd=tmp_path)
+    assert said.code == 0 and "k3y" not in said.output and "pa55" not in said.output and "pypi.example.com" in said.output
 
 
 def test_git_never_asks_for_a_password():

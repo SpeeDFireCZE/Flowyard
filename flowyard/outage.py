@@ -92,6 +92,11 @@ def problem_for(error: BaseException) -> Problem:
     raise TypeError(f"no explanation for {type(error).__name__}")
 
 
+def language_of(request: Request) -> str:
+    """The language the browser asks for: before Flowyard runs there is no other to go by."""
+    return i18n.best_language(request.headers.get("accept-language")) or i18n.FALLBACK_LANGUAGE
+
+
 def _section(problem: Problem, language: str) -> dict[str, Any]:
     return {"language": language, "title": i18n.translate(TITLE, language),
             "sentence": problem.sentence(language), "advice": problem.advice(language),
@@ -121,8 +126,7 @@ def outage_app(problem: Problem) -> Starlette:
     page explains app.state.problem, which starts as `problem`."""
 
     async def explain(request: Request) -> Response:
-        language = i18n.best_language(request.headers.get("accept-language")) or i18n.FALLBACK_LANGUAGE
-        problem = request.app.state.problem
+        language, problem = language_of(request), request.app.state.problem
         sections = [_section(problem, language)]
         if language != i18n.SOURCE_LANGUAGE:
             sections.append(_section(problem, i18n.SOURCE_LANGUAGE))

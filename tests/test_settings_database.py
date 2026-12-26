@@ -14,6 +14,7 @@ from sqlalchemy import create_engine, func, select, text
 from flowyard import dbchoice, dbmove, maintenance, restart
 from flowyard.web.settings import database as database_page
 from tests.conftest import OWNER_EMAIL, OWNER_PASSWORD, form_token, login
+from tests.test_forms import Page
 
 
 @pytest.fixture
@@ -137,3 +138,19 @@ def test_a_move_to_sqlite_takes_its_path(client, owner, tmp_path):  # plan 75, t
     assert answer.status_code == 200 and str(target) in html.unescape(answer.text)
     refused = post(client, "/settings/database/test", kind="sqlite", path="notes.txt")
     assert refused.status_code == 422 and ".sqlite3" in html.unescape(refused.text)
+
+
+@pytest.mark.parametrize("typed,at", [
+    ({}, "database-host"), ({"host": "db.example.com"}, "database-name"),
+    ({"host": "db.example.com", "database": "flowyard"}, "database-user"),
+    ({"host": "a b", "database": "flowyard", "user": "flowyard"}, "database-host"),
+    ({"host": "db.example.com", "database": "flowyard", "user": "flowyard", "port": "x"}, "database-port"),
+    ({"kind": "sqlite", "path": "elsewhere.txt"}, "database-path"),
+    ({"kind": "sqlite", "password": "typed for the other"}, "database-kind")])
+def test_what_is_wrong_is_said_at_its_field(client, owner, typed, at):
+    login(client, OWNER_EMAIL, OWNER_PASSWORD)
+    refused = post(client, "/settings/database/test", **{"kind": "postgresql", **typed})
+    assert refused.status_code == 422
+    marked = Page(refused.text).by_id(f"field-{at}")
+    assert marked is not None and marked.attrs.get("aria-invalid") == "true", at
+    assert Page(refused.text).described_by(marked).strip()

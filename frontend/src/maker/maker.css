@@ -3,12 +3,10 @@
    The app's own tokens and elements (app.css, the editor's step window) do the rest. */
 .maker { display: grid; gap: 14px; min-width: 0; }
 .maker-head h1 { overflow-wrap: anywhere; }
-.maker-state-saved { color: var(--ok); }
-.maker-state-conflict, .maker-state-failed { color: var(--danger); }
-.maker-state-changed, .maker-state-saving { color: var(--text-muted); }
+.maker-state-kept { color: var(--ok); }
+.maker-state-elsewhere, .maker-state-failed { color: var(--danger); }
+.maker-state-changed, .maker-state-keeping { color: var(--text-muted); }
 .maker-conflict { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.maker-problems ul { margin: 6px 0 0; padding-left: 20px; }
-.maker-problems li { color: var(--danger); }
 .maker-panel { min-width: 0; }
 .maker-form, .maker-list { display: grid; gap: 12px; min-width: 0; }
 .maker-two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 0 14px; }
@@ -70,6 +68,7 @@
 .maker-nav { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; margin-top: 18px;
   padding-top: 14px; border-top: 1px solid var(--line); }
 .maker-nav .btn.primary { margin-left: auto; }
+.maker-nav .btn { height: auto; min-height: 36px; padding-block: 6px; line-height: 1.3; white-space: normal; }  /* a stage's name is long */
 .maker-side { display: grid; gap: 8px; min-width: 0; order: -1; }  /* above the stage on a narrow screen */
 .maker-preview-toggle { justify-self: start; }
 .maker-window { display: none; gap: 10px; padding: 16px; }

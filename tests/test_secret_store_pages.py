@@ -8,6 +8,7 @@ import re
 import pytest
 
 from tests._world import build, sign_in
+from tests.conftest import form_token
 from tests.fakes import vaults
 
 
@@ -20,10 +21,6 @@ def vault():
     server.server_close()
 
 
-def csrf(client, path):
-    return re.search(r'name="csrf_token" value="([^"]+)"', client.get(path).text).group(1)
-
-
 def test_an_admin_makes_tests_edits_and_deletes_a_connection(client, vault):
     _world, address = vault
     people, _ids = build(client.app.state.database)
@@ -33,22 +30,22 @@ def test_an_admin_makes_tests_edits_and_deletes_a_connection(client, vault):
     page = "/settings?section=secret-stores"
     assert "New connection" in client.get(page).text
     answer = client.post("/settings/secret-stores", data={
-        "csrf_token": csrf(client, page), "name": "Company Vault", "kind": "vault", "address": address,
+        "csrf_token": form_token(client, page), "name": "Company Vault", "kind": "vault", "address": address,
         "mount": "secret", "production_path": "flowyard/production", "uat_path": "flowyard/uat", "auth": "token",
         "token": "vault-t0ken"}, follow_redirects=False)
     assert answer.status_code == 303 and "saved=secret_store_created" in answer.headers["location"]
     shown = client.get(page).text
     assert "Company Vault" in shown and "vault-t0ken" not in shown
     store = int(re.search(r'id="store-(\d+)"', shown).group(1))
-    tested = client.post(f"/settings/secret-stores/{store}/test", data={"csrf_token": csrf(client, page)}).text
+    tested = client.post(f"/settings/secret-stores/{store}/test", data={"csrf_token": form_token(client, page)}).text
     assert "It works" in tested
-    client.post(f"/settings/secret-stores/{store}", data={"csrf_token": csrf(client, page), "name": "Company Vault",
+    client.post(f"/settings/secret-stores/{store}", data={"csrf_token": form_token(client, page), "name": "Company Vault",
                                                           "address": address, "auth": "token", "token": ""})
-    assert "It works" in client.post(f"/settings/secret-stores/{store}/test", data={"csrf_token": csrf(client, page)}).text
-    refused = client.post("/settings/secret-stores", data={"csrf_token": csrf(client, page), "name": "Company Vault",
+    assert "It works" in client.post(f"/settings/secret-stores/{store}/test", data={"csrf_token": form_token(client, page)}).text
+    refused = client.post("/settings/secret-stores", data={"csrf_token": form_token(client, page), "name": "Company Vault",
                                                            "kind": "vault", "address": "nowhere", "auth": "token"})
     assert refused.status_code == 422 and "Another connection has this name." in refused.text
-    assert client.post(f"/settings/secret-stores/{store}/delete", data={"csrf_token": csrf(client, page)},
+    assert client.post(f"/settings/secret-stores/{store}/delete", data={"csrf_token": form_token(client, page)},
                        follow_redirects=False).status_code == 303
     assert "Company Vault" not in client.get(page).text
 

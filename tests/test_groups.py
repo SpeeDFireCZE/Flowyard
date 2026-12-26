@@ -5,7 +5,6 @@ their names. A group's name is unique regardless of case and accents (text_keys.
 change records its audit event; a change to the same records nothing. A group's role in a project
 counts for its members at once, and goes with the group or the membership."""
 import dataclasses
-import secrets
 
 import pytest
 from sqlalchemy import func, select
@@ -14,7 +13,7 @@ from flowyard import groups, projects, roles
 from flowyard.models import Group, GroupMember, Project, ProjectMember, User
 from flowyard.principals import ServiceKeyViewer
 from flowyard.text_keys import fold
-from tests._world import delete_meanwhile, events_after, last_event
+from tests._world import add_user, delete_meanwhile, events_after, last_event, problems_of
 
 GROUPS_FORBIDDEN = "You can't change groups."
 MEMBERS_HIDDEN = "Only the admins of the instance see the members of a group."
@@ -22,15 +21,6 @@ NAME_TAKEN = "A group with this name exists already."
 USER_UNKNOWN = "This user does not exist."
 ALREADY_IN_GROUP = "Already a member of the group."
 UNKNOWN_IDS = [0, -1, 999999, 2**40]
-
-
-def _user(db, name, role="member", *, disabled=False) -> User:
-    user = User(email=f"{name.lower()}-{secrets.token_hex(3)}@example.com", name=name, instance_role=role,
-                disabled=disabled)
-    db.add(user)
-    db.flush()
-    projects.ensure_personal_project(db, user)
-    return user
 
 
 def _group(db, name, users=(), *, description="", may_have_api_keys=False) -> int:
@@ -48,7 +38,7 @@ def world(database):
     members. The group Support holds Mia and Otto and is an editor of Finance (Olivia's team
     project); the group "Cafe" with an accent on its e has nobody."""
     with database.session() as db:
-        people = {key: _user(db, name, role, disabled=key == "dora") for key, name, role in (
+        people = {key: add_user(db, name, role, disabled=key == "dora") for key, name, role in (
             ("owner", "Olivia", "admin"), ("admin", "Adam", "admin"), ("dora", "Dora", "admin"),
             ("mia", "Mia", "member"), ("otto", "Otto", "member"))}
     ids = {}
@@ -59,10 +49,6 @@ def world(database):
         ids["cafe"] = _group(db, "Café")
         db.add(ProjectMember(project_id=ids["finance"], group_id=ids["support"], role="editor"))
     return people, ids
-
-
-def _problems(error) -> list[tuple]:
-    return [(problem.field, problem.message, dict(problem.values)) for problem in error.value.problems]
 
 
 def _stored(database, group_id) -> tuple | None:
@@ -108,7 +94,7 @@ def test_the_list_folds_the_names_in_python(database, world):
 def test_anybody_else_reads_only_the_names(database, world, viewer):
     """R16: a member, a disabled admin and a service key learn the id and the name, nothing more."""
     people, ids = world
-    asking = ServiceKeyViewer(1, "backup", frozenset({"users:read"})) if viewer == "key" else people[viewer]
+    asking = ServiceKeyViewer(frozenset({"users:read"})) if viewer == "key" else people[viewer]
     with database.session() as db:
         found = groups.list(db, asking)
         one = groups.get(db, asking, ids["support"])
@@ -192,10 +178,10 @@ def test_a_name_is_taken_regardless_of_case_and_accents(database, world, name):
     people, ids = world
     with database.session() as db, pytest.raises(projects.Invalid) as refused:
         groups.create(db, people["owner"], name=name, description="", may_have_api_keys=False)
-    assert _problems(refused) == [("name", NAME_TAKEN, {})]
+    assert problems_of(refused) == [("name", NAME_TAKEN, {})]
     with database.session() as db, pytest.raises(projects.Invalid) as refused:
         groups.update(db, people["owner"], ids["support" if fold(name) == "cafe" else "cafe"], name=name)
-    assert _problems(refused) == [("name", NAME_TAKEN, {})]
+    assert problems_of(refused) == [("name", NAME_TAKEN, {})]
 
 
 def test_a_group_may_take_another_spelling_of_its_own_name(database, world):
@@ -211,16 +197,15 @@ def test_every_problem_of_a_group_is_listed(database, world):
     with database.session() as db, pytest.raises(projects.Invalid) as refused:
         groups.create(db, people["owner"], name="x" * 101, description="y" * 501, may_have_api_keys=False)
     # The group's own texts, not those of a project or workflow (the note after # tells them apart).
-    assert _problems(refused) == [("name", "The name can have at most {max} characters.#of a group", {"max": 100}),
-                                  ("description", "The description can have at most {max} characters.",
-                                   {"max": 500})]
+    assert problems_of(refused) == [("name", "The name can have at most {max} characters.#of a group", {"max": 100}),
+                                    ("description", "The description can have at most {max} characters.",
+                                     {"max": 500})]
     for name, problem in ((" ", "Enter a name.#of a group"),
                           ("Tab\there", "The name contains characters that are not allowed.#of a group")):
         with database.session() as db, pytest.raises(projects.Invalid) as refused:
             groups.create(db, people["owner"], name=name, description="Bell\x07", may_have_api_keys=False)
-        assert _problems(refused) == [("name", problem, {}), ("description",
-                                                              "The description contains characters that are not "
-                                                              "allowed.", {})]
+        assert problems_of(refused) == [
+            ("name", problem, {}), ("description", "The description contains characters that are not allowed.", {})]
 
 
 def test_a_name_taken_meanwhile_is_a_field_problem_and_the_session_goes_on(database, world, monkeypatch):
@@ -229,7 +214,7 @@ def test_a_name_taken_meanwhile_is_a_field_problem_and_the_session_goes_on(datab
     with database.session() as db:
         with pytest.raises(projects.Invalid) as refused:
             groups.create(db, people["owner"], name="SUPPORT", description="", may_have_api_keys=False)
-        assert _problems(refused) == [("name", NAME_TAKEN, {})]
+        assert problems_of(refused) == [("name", NAME_TAKEN, {})]
         groups.create(db, people["owner"], name="Night shift", description="", may_have_api_keys=False)
     with database.session() as db:
         assert db.scalar(select(func.count()).select_from(Group)) == 3
@@ -310,7 +295,7 @@ def test_a_member_is_added_once_and_only_when_the_user_exists(database, world, u
     user_id = people[user].id if isinstance(user, str) else user
     with database.session() as db, pytest.raises(projects.Invalid) as refused:
         groups.add_member(db, people["owner"], ids["support"], user_id)
-    assert _problems(refused) == [("user_id", problem, {})]
+    assert problems_of(refused) == [("user_id", problem, {})]
     assert events_after(database, last) == []
 
 
@@ -320,7 +305,7 @@ def test_a_member_added_meanwhile_is_a_field_problem_and_the_session_goes_on(dat
     with database.session() as db:
         with pytest.raises(projects.Invalid) as refused:
             groups.add_member(db, people["owner"], ids["support"], people["mia"].id)
-        assert _problems(refused) == [("user_id", ALREADY_IN_GROUP, {})]
+        assert problems_of(refused) == [("user_id", ALREADY_IN_GROUP, {})]
         groups.add_member(db, people["owner"], ids["cafe"], people["mia"].id)
     assert _stored(database, ids["cafe"])[4] == [people["mia"].id]
 
@@ -330,7 +315,7 @@ def test_a_user_deleted_meanwhile_is_a_field_problem(database, world, monkeypatc
     delete_meanwhile(monkeypatch, database, groups, "_name_and_email", User, people["otto"].id)
     with database.session() as db, pytest.raises(projects.Invalid) as refused:
         groups.add_member(db, people["owner"], ids["cafe"], people["otto"].id)
-    assert _problems(refused) == [("user_id", USER_UNKNOWN, {})]
+    assert problems_of(refused) == [("user_id", USER_UNKNOWN, {})]
 
 
 def test_a_group_deleted_meanwhile_is_not_found(database, world, monkeypatch):

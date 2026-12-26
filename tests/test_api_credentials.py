@@ -6,17 +6,9 @@ from __future__ import annotations
 
 import json
 
-import pytest
-
 from flowyard.credentials import service
-from tests._world import API, build, set_role, sign_in
+from tests._world import API, set_role, sign_in
 from tests.test_api_log import service_key
-
-
-@pytest.fixture
-def world(client):
-    people, ids = build(client.app.state.database)
-    return client, people, ids
 
 
 def made(client, people, ids, kind="bearer", name="Payments", values=None):

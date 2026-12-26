@@ -9,12 +9,17 @@ Finance; set_role() gives somebody another role there."""
 from __future__ import annotations
 
 import secrets
+import threading
+import time
+from collections.abc import Callable
+from datetime import timedelta
 from typing import Any
 
 from sqlalchemy import delete, func, select
 
-from flowyard import projects, workflows
-from flowyard.models import AuditEvent, Project, ProjectMember, User, Workflow
+from flowyard import api_keys, projects, web_sessions, workflows
+from flowyard.models import ApiKey, AuditEvent, Group, GroupMember, Project, ProjectMember, User, UserSession, Workflow
+from flowyard.text_keys import fold
 from tests.conftest import sign_in_cookie
 
 API = {"X-Flowyard": "1"}
@@ -24,8 +29,9 @@ WORKFLOWS = (("Plan", "owner", "owner", ["plan"]), ("Invoices", "mia", "finance"
              ("Notes", "mia", "mia", ["mia-only", "shared"]), ("List", "otto", "otto", ["otto-only"]))
 
 
-def add_user(db, name: str, role: str) -> User:
-    user = User(email=f"user-{secrets.token_hex(4)}@example.com", name=name, instance_role=role)
+def add_user(db, name: str, role: str = "member", **fields: Any) -> User:
+    """A person with a personal project of their own, at an address no other test's person has."""
+    user = User(email=f"user-{secrets.token_hex(4)}@example.com", name=name, instance_role=role, **fields)
     db.add(user)
     db.flush()
     projects.ensure_personal_project(db, user)
@@ -69,6 +75,17 @@ def sign_in(client, user: User):
     return client
 
 
+def another_sign_in(client, user_id: int, *, ip: str | None = None, agent: str | None = None, **fields: Any) -> tuple[str, str]:
+    """A sign-in of the account elsewhere, some `fields` of its session as given: (its id, its cookie)."""
+    with client.app.state.database.session() as db:
+        token = web_sessions.create_session(db, db.get(User, user_id), max_age=timedelta(hours=1), ip=ip, agent=agent)
+        db.flush()
+        row = db.scalar(select(UserSession).where(UserSession.token_hash == web_sessions._hash(token)))
+        for name, value in fields.items():
+            setattr(row, name, value)
+        return row.id, token
+
+
 def last_event(database) -> int:
     with database.session() as db:
         return db.scalar(select(func.max(AuditEvent.id))) or 0
@@ -79,6 +96,11 @@ def events_after(database, last: int) -> list[tuple[Any, ...]]:
     with database.session() as db:
         return [(event.action, event.actor_id, event.target_type, event.target_id, event.details, event.ip)
                 for event in db.scalars(select(AuditEvent).where(AuditEvent.id > last).order_by(AuditEvent.id))]
+
+
+def changes_after(database, last: int) -> list[tuple[Any, ...]]:
+    """events_after without the address."""
+    return [event[:5] for event in events_after(database, last)]
 
 
 def delete_meanwhile(monkeypatch, database, module, step: str, model, row_id: int) -> None:
@@ -95,6 +117,34 @@ def delete_meanwhile(monkeypatch, database, module, step: str, model, row_id: in
     monkeypatch.setattr(module, step, step_then_delete)
 
 
+def until(what: Callable[[], Any], seconds: float = 10.0) -> Any:
+    """What `what()` gives once it is true, looked at again and again for so long; else what it gave last."""
+    end = time.monotonic() + seconds
+    while not (found := what()) and time.monotonic() < end:
+        time.sleep(0.02)
+    return found
+
+
+class Beside(threading.Thread):
+    """Somebody else's work at the same moment, in a thread of its own: what it `gave`, or how it `failed`."""
+
+    def __init__(self, work: Callable[[], Any], name: str | None = None) -> None:
+        super().__init__(name=name)
+        self.work, self.gave, self.failed = work, None, None
+
+    def run(self) -> None:
+        try:
+            self.gave = self.work()
+        except Exception as error:  # noqa: BLE001 - the test looks at it
+            self.failed = error
+
+    def end(self) -> Exception | None:
+        """How it failed, once it is over; None when it did its work."""
+        self.join(40)
+        assert not self.is_alive()
+        return self.failed
+
+
 def stored_workflow(database, workflow_id: int) -> tuple | None:
     """(name, project id, description, tag names) as stored; None when it is gone or in the trash
     (design of the trash: nobody sees it there)."""
@@ -102,3 +152,52 @@ def stored_workflow(database, workflow_id: int) -> tuple | None:
         workflow = db.get(Workflow, workflow_id)
         return None if workflow is None or workflow.deleted_at is not None else (
             workflow.name, workflow.project_id, workflow.description, [tag.name for tag in workflow.tags])
+
+
+def personal_id(database, user) -> int:
+    with database.session() as db:
+        return db.scalar(select(Project.id).where(Project.kind == "personal", Project.owner_user_id == user.id))
+
+
+def problems_of(error) -> list[tuple]:
+    return [(problem.field, problem.message, dict(problem.values)) for problem in error.value.problems]
+
+
+def stored_user(database, user_id: int) -> User | None:
+    with database.session() as db:
+        return db.get(User, user_id)
+
+
+def sessions_of(database, user: User) -> int:
+    with database.session() as db:
+        return db.scalar(select(func.count()).select_from(UserSession).where(UserSession.user_id == user.id))
+
+
+def own_keys(database, user_id: int) -> list[str]:
+    with database.session() as db:
+        return list(db.scalars(select(ApiKey.name).where(ApiKey.user_id == user_id).order_by(ApiKey.id)))
+
+
+def add_group(db, name, users=()) -> Group:
+    group = Group(name=name, name_key=fold(name))
+    db.add(group)
+    db.flush()
+    db.add_all([GroupMember(group_id=group.id, user_id=user.id) for user in users])
+    return group
+
+
+def personal_key(client, user, name="Laptop") -> str:
+    with client.app.state.database.session() as db:
+        _key, token = api_keys.create_personal(db, db.get(User, user.id), name=name)
+    return token
+
+
+def service_key(client, scopes=("*",), name="Grafana") -> str:
+    with client.app.state.database.session() as db:
+        actor = db.scalar(select(User).where(User.instance_role == "admin").order_by(User.id).limit(1))
+        _key, token = api_keys.create_service(db, actor, name=name, scopes=list(scopes))
+    return token
+
+
+def use_language(client, language: str) -> None:
+    assert client.put("/api/v1/me/language", json={"language": language}, headers=API).status_code == 200

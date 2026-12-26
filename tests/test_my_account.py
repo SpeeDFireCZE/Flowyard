@@ -1,10 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""My account: language, password, the /api/v1/me endpoints."""
+"""My account: language, password, the /api/v1/me endpoints, where one is signed in."""
+from datetime import timedelta
+
 from sqlalchemy import select
 
-from flowyard import accounts, i18n
-from flowyard.models import AuditEvent, User
+from flowyard import accounts, i18n, web_sessions
+from flowyard.models import AuditEvent, User, UserSession, utcnow
+from flowyard.web import my_account
+from tests._world import add_user, another_sign_in
 from tests.conftest import OWNER_EMAIL, OWNER_PASSWORD, form_token, login
+from tests.test_forms import page_of, rows_of
+from tests.test_login_throttle import allowed, failed
 
 API = {"X-Flowyard": "1"}
 
@@ -134,38 +140,30 @@ def test_right_current_password_does_not_wipe_failed_sign_ins(client, owner):
     login(client, OWNER_EMAIL, OWNER_PASSWORD)
     throttle = client.app.state.throttle
     for i in range(19):
-        throttle.failed("testclient", f"user{i}@example.com")
+        failed(throttle, "testclient", f"user{i}@example.com")
     response = client.post("/account/password", data={"csrf_token": form_token(client, "/account"),
                                                       "current_password": OWNER_PASSWORD, "new_password": "short"})
     assert response.status_code == 422
-    throttle.failed("testclient", "user19@example.com")
-    assert not throttle.allowed("testclient", "fresh@example.com")
+    failed(throttle, "testclient", "user19@example.com")
+    assert not allowed(throttle, "testclient", "fresh@example.com")
 
 
 # --- signing out everywhere else (the owner, 13. 12., after the audit of 12. 12.) -------------------------------------
 
 def _other_sessions(client, user_id, count):
-    from datetime import timedelta
-
-    from flowyard import web_sessions
-
-    with client.app.state.database.session() as db:
-        return [web_sessions.create_session(db, db.get(User, user_id), max_age=timedelta(hours=1), ip=None,
-                                            user_agent=None) for _ in range(count)]
+    return [another_sign_in(client, user_id)[1] for _ in range(count)]
 
 
 def test_one_signs_out_everywhere_else_and_stays_signed_in_here(client, owner):
     """Sign out (in the side panel) ends this browser's session only: one signed in on a phone or somebody else's
-    computer stayed signed in there for days, and only a new password ended it. My account says how many other
-    sign-ins there are and ends them."""
-    from flowyard import web_sessions
-
+    computer stayed signed in there for days, and only a new password ended it. My account lists the other sign-ins and
+    ends them."""
     login(client, OWNER_EMAIL, OWNER_PASSWORD)
     page = client.get("/account").text
     assert 'action="/account/sessions/end-others"' not in page  # nothing else to end
     others = _other_sessions(client, owner[0].id, 2)
     page = client.get("/account").text
-    assert 'action="/account/sessions/end-others"' in page and "Your account has 2 other sign-ins." in page
+    assert 'action="/account/sessions/end-others"' in page and page.count('class="sign-in-row"') == 3
     assert client.post("/account/sessions/end-others").status_code == 403  # no token: not from the page
     answer = client.post("/account/sessions/end-others", data={"csrf_token": form_token(client, "/account")})
     assert answer.status_code == 303 and answer.headers["location"] == "/account?saved=other_sessions_ended"
@@ -179,9 +177,6 @@ def test_one_signs_out_everywhere_else_and_stays_signed_in_here(client, owner):
 
 
 def test_ending_one_s_other_sessions_touches_nobody_else_s(client, owner):
-    from flowyard import web_sessions
-    from tests._world import add_user
-
     with client.app.state.database.session() as db:
         other = add_user(db, "Other", "member").id
     theirs = _other_sessions(client, other, 1)
@@ -195,11 +190,6 @@ def test_ending_one_s_other_sessions_touches_nobody_else_s(client, owner):
 def test_a_sign_in_that_ran_out_is_not_counted_as_ended(client, owner):
     """Code review: the page counted the sign-ins still good, the button every row: one that had run out meanwhile was
     said to be ended, and written to the audit log."""
-    from datetime import timedelta
-
-    from flowyard import web_sessions
-    from flowyard.models import UserSession, utcnow
-
     login(client, OWNER_EMAIL, OWNER_PASSWORD)
     old = _other_sessions(client, owner[0].id, 1)
     with client.app.state.database.session() as db:
@@ -209,3 +199,72 @@ def test_a_sign_in_that_ran_out_is_not_counted_as_ended(client, owner):
     assert answer.headers["location"] == "/account?saved=nothing_changed"
     with client.app.state.database.session() as db:
         assert db.scalar(select(AuditEvent).where(AuditEvent.action == "user.sessions_revoked")) is None
+
+
+# --- where one is signed in (plan 86; the owner, 26. 12.) --------------------------------------------------------------
+
+PHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1"
+DESK = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+
+def _sign_ins(client):
+    """The rows of the card, each as the texts of its cells."""
+    return rows_of(page_of(client, "/account"), "sign-in-row")
+
+
+def test_my_account_lists_where_one_is_signed_in(client, owner):
+    client.headers["user-agent"] = DESK
+    login(client, OWNER_EMAIL, OWNER_PASSWORD)
+    now = utcnow()
+    phone, _token = another_sign_in(client, owner[0].id, ip="192.0.2.9", agent=PHONE, created_at=now - timedelta(days=3),
+                                    seen_at=now - timedelta(hours=2))
+    another_sign_in(client, owner[0].id, created_at=None, seen_at=None)  # one begun before Flowyard kept any of it
+    another_sign_in(client, owner[0].id, agent="<i>x 1", seen_at=now - timedelta(minutes=7))
+    rows = _sign_ins(client)
+    assert rows[0] == ["Chrome on Windows", "testclient", "just now", "just now", "This browser"]
+    assert [row[0] for row in rows] == ["Chrome on Windows", "<i>x", "Safari on iPhone", "Unknown browser"]
+    assert rows[2] == ["Safari on iPhone", "192.0.2.9", "3 days ago", "2 h ago", "Sign out"]
+    assert rows[3][1:] == ["—", "—", "—", "Sign out"]
+    page = client.get("/account").text
+    assert f'action="/account/sessions/{phone}/end"' in page and 'aria-label="Sign out Safari on iPhone, 192.0.2.9"' in page
+    assert "<i>x" not in page and "&lt;i&gt;x" in page
+
+
+def test_one_signs_out_a_single_other_browser(client, owner):
+    login(client, OWNER_EMAIL, OWNER_PASSWORD)
+    phone, theirs = another_sign_in(client, owner[0].id, ip="192.0.2.9", agent=PHONE)
+    _desk, stays = another_sign_in(client, owner[0].id)
+    assert client.post(f"/account/sessions/{phone}/end").status_code == 403  # no token: not from the page
+    answer = client.post(f"/account/sessions/{phone}/end", data={"csrf_token": form_token(client, "/account")})
+    assert answer.status_code == 303 and answer.headers["location"] == "/account?saved=session_ended#sign-ins"
+    with client.app.state.database.session() as db:
+        assert web_sessions.resolve(db, theirs) is None and web_sessions.resolve(db, stays) is not None
+        event = db.scalar(select(AuditEvent).where(AuditEvent.action == "user.sessions_revoked"))
+        assert event.details == {"sessions_ended": 1, "browser": "Safari on iPhone", "address": "192.0.2.9"}
+    assert "Signed out there." in client.get("/account?saved=session_ended").text  # still signed in here
+    again = client.post(f"/account/sessions/{phone}/end", data={"csrf_token": form_token(client, "/account")})
+    assert again.headers["location"] == "/account?saved=nothing_changed#sign-ins"  # it ended meanwhile
+
+
+def test_nobody_ends_another_person_s_sign_in_nor_the_one_they_use(client, owner):
+    with client.app.state.database.session() as db:
+        other = add_user(db, "Other", "member").id
+    number, token = another_sign_in(client, other)
+    login(client, OWNER_EMAIL, OWNER_PASSWORD)
+    with client.app.state.database.session() as db:
+        mine = db.scalar(select(UserSession.id).where(UserSession.user_id == owner[0].id))
+    for one in (number, mine, "nonsense"):
+        answer = client.post(f"/account/sessions/{one}/end", data={"csrf_token": form_token(client, "/account")})
+        assert answer.headers["location"] == "/account?saved=nothing_changed#sign-ins"
+    with client.app.state.database.session() as db:
+        assert web_sessions.resolve(db, token) is not None
+        assert db.scalar(select(AuditEvent).where(AuditEvent.action == "user.sessions_revoked")) is None
+    assert client.get("/account").status_code == 200
+
+
+def test_many_sign_ins_are_not_all_listed(client, owner, monkeypatch):
+    monkeypatch.setattr(my_account, "SHOWN_SIGN_INS", 3)
+    login(client, OWNER_EMAIL, OWNER_PASSWORD)
+    for _ in range(5):
+        another_sign_in(client, owner[0].id)
+    assert len(_sign_ins(client)) == 3 and "3 more sign-ins are not listed." in client.get("/account").text

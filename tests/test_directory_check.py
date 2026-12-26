@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from flowyard import directory_check, workflows
 from flowyard.auth import ldap
-from flowyard.models import AuditEvent, User
+from flowyard.models import AuditEvent, Setting, User
 from flowyard.task_jobs import JobFailed
 
 
@@ -50,15 +50,18 @@ def test_gone_accounts_are_deleted_or_disabled_and_marked(database, directory):
         assert not left["ada"].disabled and db.get(DirectoryGone, left["ada"].id) is None
         actions = {event.action for event in db.scalars(select(AuditEvent))}
         assert {"user.deleted", "user.disabled"} <= actions
+        assert set(db.scalars(select(AuditEvent.actor_email).where(AuditEvent.action.in_(("user.deleted", "user.disabled"))))) \
+            == {"the directory check"}  # not manage.py, which nobody ran
 
 
 def test_a_directory_that_cannot_be_asked_changes_nothing(database, directory):
     class Broken(ldap.DemoDirectory):
-        def exists(self, dn):
+        def look_up(self, people):
             raise ldap.Unavailable("down")
 
-    with database.session() as db, pytest.raises(JobFailed):
+    with database.session() as db, pytest.raises(JobFailed) as failed:
         directory_check.run(db, Broken([]))
+    assert failed.value.values == {"detail": "down"}
     with database.session() as db:
         assert len(list(db.scalars(select(User).where(User.auth_source == "ldap", User.disabled.is_(False))))) == 4
 
@@ -88,6 +91,22 @@ def test_the_task_exists_and_says_when_ldap_is_off(client):
     with database.session() as db:
         state = tasks.state(db, "ldap_accounts")
     assert state["outcome"] == "ok" and state["message"] == directory_check.LDAP_OFF
+
+
+def test_the_task_names_whom_it_leaves_to_the_admins(client, monkeypatch):
+    from flowyard import tasks
+
+    moved = [person("ada", "uid=ada,ou=managers,dc=x"), person("bob", "uid=bob,ou=people,dc=x"), person("cyd", "uid=cyd,ou=people,dc=x")]
+    monkeypatch.setattr(ldap, "directory_for", lambda *given: ldap.DemoDirectory(moved))
+    database, settings = client.app.state.database, client.app.state.settings
+    with database.session() as db:
+        for one in ("ada", "bob", "cyd"):
+            account(db, one, f"uid={one},ou=people,dc=x").email = f"{one}@example.com"
+        db.add(Setting(key="ldap.enabled", value="1"))
+    assert tasks.run(database, settings, "ldap_accounts", owner_id="test")
+    with database.session() as db:
+        state = tasks.state(db, "ldap_accounts")
+    assert (state["outcome"], state["message"], state["values"]["left"]) == ("ok", directory_check.LEFT, "ada")
 
 
 def test_the_users_page_marks_one_gone_from_the_directory(client, owner):

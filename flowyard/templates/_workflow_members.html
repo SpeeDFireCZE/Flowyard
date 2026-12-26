@@ -8,16 +8,8 @@
     of the workflow gets for each of those a choice of the role with its own save and Remove…, a
     dialog of its own that asks first (wmember-<id>-remove, beside this one), and Add: a person or
     a group, and the role. Everything works without JavaScript too. -#}
-{%- from "_icons.html" import icon %}
-{%- from "_macros.html" import badge, dialog, dialog_button, select_field %}
-{%- from "_list_parts.html" import cancel %}
-{%- macro who(member) -%}
-<span class="member-who">
-  <span class="member-icon" aria-hidden="true">{{ icon("users" if member.kind == "group" else "user", 18) }}</span>
-  <span class="member-text"><span class="member-name">{{ member.name }}</span><span class="member-kind">{{ member.kind_name }}</span></span>
-  {%- if member.disabled %}{{ badge(_("Disabled"), "warn") }}{% endif %}
-</span>
-{%- endmacro %}
+{%- from "_macros.html" import badge, dialog, select_field %}
+{%- from "_list_parts.html" import cancel, member_change, member_who, question %}
 {%- set intro = _("A workflow gives these people and groups a role on top of their role in its project. It only adds: nobody gets less than the project gives them.") %}
 {% call dialog("permissions", _("Permissions of “{name}”#of a workflow", name=slot), name=workflow.name, size="wide",
                open=open_form == "permissions", text=intro) %}
@@ -31,7 +23,7 @@
     {%- elif permissions.from_project %}
     <ul class="member-list" aria-label="{{ _('From the project') }}">
       {%- for member in permissions.from_project %}
-      <li class="member-row">{{ who(member) }}{{ badge(member.role_name, "role-" ~ member.role) }}</li>
+      <li class="member-row">{{ member_who(member) }}{{ badge(member.role_name, "role-" ~ member.role) }}</li>
       {%- endfor %}
     </ul>
     {%- else %}
@@ -44,21 +36,13 @@
   <section class="permissions-part" id="permissions-workflow" aria-labelledby="permissions-workflow-title">
     <h3 id="permissions-workflow-title">{{ _("Only this workflow") }}</h3>
     {%- if permissions.entries %}
-    <ul class="member-list workflow-members" aria-label="{{ _('Only this workflow') }}">
+    <ul class="member-list" aria-label="{{ _('Only this workflow') }}">
       {%- for member in permissions.entries %}
       <li class="member-row">
-        {{ who(member) }}
+        {{ member_who(member) }}
         {%- if permissions.manage %}
-        <span class="member-actions">
-          <form method="post" action="/workflows/{{ workflow.id }}/members/{{ member.id }}" class="member-role">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            {{- select_field("role", _("Role of {name}", name=member.name), permissions.roles, member.role, problems=problems,
-                             key="role-" ~ member.id, label_hidden=true) }}
-            <button type="submit" class="btn small" aria-label="{{ _('Change role for {name}', name=member.name) }}">{{ _("Change role") }}</button>
-          </form>
-          {{ dialog_button("wmember-" ~ member.id ~ "-remove", _("Remove…"), "btn small",
-                           aria_label=_("Remove {name}…", name=member.name)) }}
-        </span>
+        {{ member_change(member, "/workflows/" ~ workflow.id ~ "/members/" ~ member.id, "wmember-" ~ member.id ~ "-remove",
+                         permissions.roles, problems, csrf_token) }}
         {%- else %}
         {{ badge(member.role_name, "role-" ~ member.role) }}
         {%- endif %}
@@ -81,7 +65,7 @@
         {{- select_field("role", _("Role"), permissions.roles, permissions.new.role, problems=problems, key="new-role") }}
         <button type="submit" class="btn">{{ _("Add") }}</button>
       </form>
-      <p class="hint member-roles">{{ _("Viewer: sees the workflow. Runner: also runs it, once runs exist. Editor: also changes it. Owner: also its permissions, moving and deleting it. Moving it to another project takes it away from its project's members.") }}</p>
+      <p class="hint member-roles">{{ _("Viewer: sees the workflow and its runs. Runner: also runs it. Editor: also changes it. Owner: also its permissions, moving and deleting it. Moving it to another project takes it away from its project's members.") }}</p>
       {%- else %}
       <p class="dialog-note">{{ _("Every person and group has it already.") }}</p>
       {%- endif %}
@@ -92,12 +76,8 @@
 {% endcall %}
 {%- if permissions.manage %}
 {%- for member in permissions.entries %}
-{% call dialog("wmember-" ~ member.id ~ "-remove", _("Take “{name}” off this workflow?", name=slot), name=member.name,
-               text=_("They keep what its project gives them.")) %}
-  <form method="post" action="/workflows/{{ workflow.id }}/members/{{ member.id }}/remove" class="dialog-form">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn danger">{{ _("Take off") }}</button></div>
-  </form>
-{% endcall %}
+{{ question("wmember-" ~ member.id ~ "-remove", _("Take “{name}” off this workflow?", name=slot),
+            "/workflows/" ~ workflow.id ~ "/members/" ~ member.id ~ "/remove", _("Take off"), csrf_token, name=member.name,
+            text=_("They keep what its project gives them.")) }}
 {%- endfor %}
 {%- endif %}

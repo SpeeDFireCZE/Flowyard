@@ -69,7 +69,7 @@ def resolve(db: Session, header_value: str | None) -> KeyResolution:
     if key.disabled_at is not None:
         return KeyResolution(None, key, "disabled")
     if key.kind == "service":
-        return KeyResolution(ServiceKeyViewer(key.id, key.name, api_keys.scopes_of(key),
+        return KeyResolution(ServiceKeyViewer(api_keys.scopes_of(key),
                                               key_selection.limit_of(db, key)), key, None)
     owner = db.get(User, key.user_id) if key.kind == "personal" and key.user_id is not None else None
     if owner is None or owner.disabled:

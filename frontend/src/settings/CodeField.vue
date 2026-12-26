@@ -9,6 +9,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, useAttrs, watch } 
 import { api } from "../api.js";
 import { t } from "../texts.js";
 import { nameMarks, offsetOf } from "./codeMarks.js";
+import { scrollWith, writeAs } from "./mirror.js";
 
 defineOptions({ inheritAttrs: false });
 const props = defineProps({
@@ -17,12 +18,13 @@ const props = defineProps({
   mode: { type: String, default: "all" },
   locked: { type: Boolean, default: false },
   problems: { type: Array, default: () => [] }, // the check's, with a line: [{line, column, message}]
-  runError: { type: Object, default: null }, // the last run's error of this step: {line, message}
+  runError: { type: Object, default: null }, // the last run's error of this step: {line, message, code: that ran}
 });
 const emit = defineEmits(["change"]);
 const attrs = useAttrs();
 const marksId = computed(() => `${attrs.id || "code"}-marks`); // the findings describe the field (its readers hear them)
-const text = ref(props.value);
+const lines = (value) => value.replaceAll("\r\n", "\n"); // as the field has them: places are counted in its text
+const text = ref(lines(props.value));
 const field = ref(null);
 const mirror = ref(null);
 const gutter = ref(null);
@@ -32,15 +34,15 @@ let timer = null;
 let asked = 0;
 
 watch(() => props.value, (value) => {
-  if (value !== text.value) {
-    text.value = value;
+  if (lines(value) !== text.value) {
+    text.value = lines(value);
     ask();
   }
 });
 
 async function check() {
   const mine = ++asked;
-  const said = await api.codeCheck(text.value, props.mode).catch(() => null);
+  const said = await api.codeCheck(text.value, props.mode);
   if (mine === asked) live.value = said;
 }
 function ask() {
@@ -75,7 +77,7 @@ const marks = computed(() => {
   }
   return found;
 });
-const runMark = computed(() => (props.runError?.line && props.runError.line <= lineCount.value ? props.runError : null));
+const runMark = computed(() => (props.runError?.line && lines(props.runError.code ?? "") === text.value ? props.runError : null));
 const marked = computed(() => new Set([...marks.value.map((one) => one.line), ...(runMark.value ? [runMark.value.line] : [])]));
 // the text in parts, the marked ones apart (marks never overlap: a name is one, the syntax's word another)
 const parts = computed(() => {
@@ -92,26 +94,17 @@ const parts = computed(() => {
   return shown;
 });
 
-const COPIED = ["fontFamily", "fontSize", "fontWeight", "lineHeight", "letterSpacing", "paddingTop", "paddingRight",
-  "paddingBottom", "paddingLeft", "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth",
-  "tabSize"];
 function follow() {
   if (!field.value) return;
-  if (mirror.value) {
-    mirror.value.scrollTop = field.value.scrollTop;
-    mirror.value.scrollLeft = field.value.scrollLeft;
-  }
-  if (gutter.value) gutter.value.scrollTop = field.value.scrollTop;
+  scrollWith(field.value, mirror.value);
+  gutter.value.scrollTop = field.value.scrollTop;
 }
 function measure() {
-  if (!field.value) return;
   const style = window.getComputedStyle(field.value);
-  if (mirror.value) for (const name of COPIED) mirror.value.style[name] = style[name];
-  if (gutter.value) {
-    for (const name of ["fontFamily", "fontSize", "lineHeight", "paddingTop", "paddingBottom", "borderTopWidth"]) {
-      gutter.value.style[name] = style[name];
-    }
+  for (const name of ["fontFamily", "fontSize", "lineHeight", "paddingTop", "paddingBottom", "borderTopWidth"]) {
+    gutter.value.style[name] = style[name];
   }
+  writeAs(field.value, mirror.value);
   follow();
 }
 function typed(event) {
@@ -151,7 +144,8 @@ watch(marks, () => nextTick(follow));
               :class="part.kind ? `code-squiggle code-squiggle-${part.kind}` : null">{{ part.text }}</span>&#8203;
       </div>
       <textarea ref="field" v-bind="$attrs" :rows="rows" class="code" spellcheck="false" wrap="off" :value="text"
-                :readonly="locked" :aria-describedby="marks.length || runMark ? marksId : null"
+                :readonly="locked"
+                :aria-describedby="[$attrs['aria-describedby'], (marks.length || runMark) && marksId].filter(Boolean).join(' ') || null"
                 :aria-invalid="marks.length ? 'true' : $attrs['aria-invalid']" @input="typed" @scroll="follow"
                 @change="emit('change', $event.target.value)"></textarea>
     </div>
@@ -162,7 +156,7 @@ watch(marks, () => nextTick(follow));
               @click="jump(mark)">{{ mark.message }}</button>
     </li>
     <li v-if="runMark">
-      <button type="button" class="code-mark code-mark-run" data-code-mark="run" @click="jump(runMark)">{{
+      <button type="button" class="code-mark" data-code-mark="run" @click="jump(runMark)">{{
         t("Line {line}: the last run failed here. {message}", runMark) }}</button>
     </li>
   </ul>

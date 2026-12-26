@@ -5,8 +5,10 @@
 import { ref } from "vue";
 import { t } from "../texts.js";
 import SettingsWindow from "../settings/SettingsWindow.vue";
+import { vStored } from "../settings/stored.js";
 import { makerApi } from "./api.js";
-import { NAME, addField, moveItem, removeField, renameField } from "./draft.js";
+import JsonText from "./JsonText.vue";
+import { NAME, addField, itemKey, moveItem, removeField, renameField } from "./draft.js";
 import { expression } from "./stages.js";
 
 const props = defineProps({
@@ -20,27 +22,24 @@ const KIND_HINTS = { text: "A line of text; it may hold an expression.", choice:
   switch: "On or off.", number: "A number.", json: "JSON, for a whole object or list.",
   pairs: "Pairs of a name and a value, such as headers." };
 const adding = ref("text");
-const taken = ref("");
+const refused = ref(null); // the field whose new name was not taken
 const preview = ref(null);
 const previewProblem = ref("");
 
-function rename(field, value) {
+function rename(index, value) {
   const name = value.trim();
-  taken.value = NAME.test(name) && renameField(props.data, field.name, name) ? "" : field.name;
+  refused.value = NAME.test(name) && renameField(props.data, index, name) ? null : itemKey(props.data.fields[index]);
 }
 
 function setChoices(field, text) {
-  field.choices = text.split("\n").map((one) => one.trim()).filter(Boolean);
+  field.choices = [...new Set(text.split("\n").map((one) => one.trim()).filter(Boolean))];
   if (!field.choices.includes(field.default)) field.default = field.choices[0];
 }
 
+// `value` as its kind keeps it: undefined or "" for none
 function setDefault(field, value) {
-  if (field.kind === "number") {
-    if (value === "") delete field.default;
-    else if (!Number.isNaN(Number(value))) field.default = Number(value);
-  } else if (field.kind === "switch") field.default = value;
-  else if (value === "") delete field.default;
-  else field.default = value;
+  if (value === undefined || value === "") delete field.default;
+  else field.default = field.kind === "number" ? Number(value) : value;
 }
 
 function setKind(field, kind) {
@@ -58,11 +57,11 @@ function setOptional(field, key, value) {
 }
 
 async function showWindow() {
-  previewProblem.value = "";
-  await props.flush();
+  previewProblem.value = await props.flush();
+  if (previewProblem.value) return;
   const found = await makerApi.preview(props.draft);
   if (found.status !== 200) {
-    previewProblem.value = t("The window shows once the step has no problem left (see Before it can be installed).");
+    previewProblem.value = t("The window shows once the step has no problem left: each stage lists its own.");
     return;
   }
   const type = found.body.type;
@@ -75,7 +74,7 @@ async function showWindow() {
 <template>
   <div class="maker-list" data-maker-fields>
     <p v-if="!data.fields.length" class="hint">{{ t("No field yet. A field is what whoever uses the step fills in.") }}</p>
-    <article v-for="(field, index) in data.fields" :key="index" class="maker-item" :data-maker-field="field.name">
+    <article v-for="(field, index) in data.fields" :key="itemKey(field)" class="maker-item" :data-maker-field="field.name">
       <div class="maker-item-head">
         <strong>{{ field.label || field.name }}</strong>
         <span class="hint">{{ t(KINDS.find((one) => one[0] === field.kind)?.[1] || field.kind) }}</span>
@@ -85,7 +84,7 @@ async function showWindow() {
           <button type="button" class="btn small ghost" :disabled="index === data.fields.length - 1"
                   :aria-label="t('Move down')" @click="moveItem(data.fields, index, 1)">↓</button>
           <button type="button" class="btn small ghost danger" :aria-label="t('Remove {name}', { name: field.label || field.name })"
-                  @click="removeField(data, field.name)">✕</button>
+                  @click="removeField(data, index)">✕</button>
         </span>
       </div>
       <div class="maker-two">
@@ -98,8 +97,8 @@ async function showWindow() {
         <div class="settings-field">
           <label :for="`field-name-${index}`">{{ t("Name in expressions") }}</label>
           <input :id="`field-name-${index}`" class="code" :value="field.name" maxlength="40" spellcheck="false"
-                 @change="rename(field, $event.target.value)">
-          <p v-if="taken === field.name" class="settings-problem" role="alert">{{ t("Small letters, digits and _, starting with a letter, and no other field of that name.") }}</p>
+                 @change="rename(index, $event.target.value)">
+          <p v-if="refused === itemKey(field)" class="settings-problem" role="alert">{{ t("Small letters, digits and _, starting with a letter, and no other field of that name.") }}</p>
           <p v-else class="hint">{{ t("In the blocks: {expression}", { expression: expression(`params.${field.name}`) }) }}</p>
         </div>
       </div>
@@ -120,8 +119,12 @@ async function showWindow() {
           <label v-else-if="field.kind === 'switch'" class="check-line">
             <input type="checkbox" :checked="field.default === true" @change="setDefault(field, $event.target.checked)">
             {{ t("On by default") }}</label>
-          <input v-else-if="field.kind !== 'pairs'" :id="`field-default-${index}`" :type="field.kind === 'number' ? 'number' : 'text'"
-                 :value="field.default ?? ''" @input="setDefault(field, $event.target.value)">
+          <JsonText v-else-if="field.kind === 'json'" :id="`field-default-${index}`" :value="field.default"
+                    @change="(value) => setDefault(field, value)" />
+          <input v-else-if="field.kind === 'number'" :id="`field-default-${index}`" v-stored="field.default" type="number"
+                 @change="$event.target.validity.badInput || setDefault(field, $event.target.value)">
+          <input v-else-if="field.kind === 'text'" :id="`field-default-${index}`" :value="field.default ?? ''"
+                 @input="setDefault(field, $event.target.value)">
           <p v-else class="hint">{{ t("Empty at first.") }}</p>
         </div>
       </div>

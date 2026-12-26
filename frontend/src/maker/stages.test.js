@@ -14,7 +14,7 @@ const BLOCK_KEYS = {
 };
 
 function draft() {
-  return { format: 1, id: "my.step", version: "1.0.0", name: "Mine", fields: [], scripts: {},
+  return { format: 1, id: "my.step", version: "1.0.0", name: "Mine", allowed: { http: [] }, fields: [], scripts: {},
     operations: [{ name: "run", label: "Run", fields: [], blocks: [] }] };
 }
 

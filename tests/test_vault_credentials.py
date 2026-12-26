@@ -16,7 +16,7 @@ from flowyard.secrets import connections, keys
 from tests._world import build
 from tests.fakes import vaults
 
-BOX = SecretBox([Fernet.generate_key().decode()])
+BOX = SecretBox(Fernet.generate_key().decode())
 
 
 @pytest.fixture
@@ -73,7 +73,7 @@ def make(database, people, ids, store, **more):
 
 def run_values(database, people, credential, workflow, environment="production"):
     with database.session() as db:
-        return runtime.values_for(db, BOX, people["mia"], environment, credential, workflow)
+        return runtime.reader(db, BOX, people["mia"], environment, credential, workflow)()
 
 
 def test_typed_values_go_into_the_vault_with_the_project_s_key_never_here(world, vault):
@@ -115,7 +115,7 @@ def test_a_reference_takes_only_a_secret_of_the_project_or_its_workflow(world, v
     fake.entries["flowyard/production/shared/api"]["custom_metadata"] = {}  # its key removed in the vault
     from flowyard.secrets import values as kept
 
-    kept.forget()  # what was read is kept a minute: then the run reads it again
+    kept._CACHE.clear()  # what was read is kept a minute: then the run reads it again
     with pytest.raises(StepFailed) as stopped:
         run_values(database, people, whole, ids["Invoices"])
     assert stopped.value.message == "The secret {secret} does not belong to this project or workflow."
@@ -144,7 +144,7 @@ def test_moving_and_deleting_take_care_of_flowyard_s_own_secrets_only(world, vau
     fake.token = "changed"  # the vault refuses Flowyard now
     with database.session() as db, pytest.raises(projects.Invalid) as refused:
         service.delete(db, people["mia"], own, box=BOX)
-    assert refused.value.problems[0].message == "The vault {name} does not let Flowyard do this: {detail}"  # Vault: 403
+    assert refused.value.problems[0].message == "The vault {name} refused Flowyard's sign-in: {detail}"
     with database.session() as db:
         assert db.get(Credential, own) is not None
 
@@ -264,8 +264,8 @@ def test_a_vault_that_is_down_lets_a_name_change_and_a_deletion_said(world, vaul
         said = [(event.action, event.details) for event in db.scalars(select(AuditEvent).where(
             AuditEvent.target_type == "credential", AuditEvent.target_id == str(made)).order_by(AuditEvent.id))]
     assert [action for action, _details in said] == ["credential.created", "credential.values_in_vault",
-                                                     "credential.updated", "credential.left_in_vault",
-                                                     "credential.deleted"]
+                                                     "credential.updated", "credential.deleted",
+                                                     "credential.left_in_vault"]
     assert said[1][1]["names"] and "s3cret" not in str(said)
 
 
@@ -291,9 +291,9 @@ def test_a_save_says_when_a_step_names_another_workflow_s_credential(world, vaul
 def test_what_a_run_read_is_forgotten_after_its_minute(monkeypatch):
     """Review of plan 24, minor 2: expired values left the memory only past 10 000 entries."""
     from flowyard.secrets import values as kept
+    from flowyard.secrets.base import Secret
 
-    kept.forget()
-    kept._CACHE[(1, "", "production", "old")] = ("old-value", frozenset(), 0.0)  # long expired
-    kept._remember((1, "", "production", "new"), "new-value", frozenset())
-    assert list(kept._CACHE) == [(1, "", "production", "new")]
-    kept.forget()
+    secret = Secret("new", frozenset(), None, "new-value")
+    monkeypatch.setattr(kept, "_CACHE", {("old",): (secret, 0.0)})  # long expired
+    kept._remember(("new",), secret)
+    assert list(kept._CACHE) == [("new",)] and kept._kept(("new",)) == secret and kept._kept(("old",)) is None

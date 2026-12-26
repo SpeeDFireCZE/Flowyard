@@ -6,13 +6,14 @@ Never in a file: the steps' credentials, pinned data, a start step's failure act
 instance), anything outside the definition (runs, versions, members, tags, the project, webhook tokens).
 
 - Only the structure (the default): the steps (id, type, name, position, package, their settings On error and
-  Retry), the connections, the packages; every field empty (its default).
+  Retry), the connections, the packages; every field empty (its default), but for which outputs a step has.
 - With the steps' settings: the fields kept, except what names this instance, its people, its places or a secret: a
   field that names another workflow or people, a webhook's or a form's path, a folder to move mail to, a field or a
-  pair (header, query) named as a secret (key, token, password, …); a text under a key named as an address (host,
-  server, path, to, …) is emptied, any other text loses its URLs, e-mail and IP addresses and host names (its words
-  stay: Code's code). An expression {{ … }} is no address: what it names is data. Only the definition's known parts
-  go; its sticky notes (plan 62) with their text cleaned as a field's, emptied when only the structure goes."""
+  pair (header, query) named as a secret (key, token, password, …), but for a choice, a switch or a number (auth,
+  max_tokens); a text under a key named as an address (host, server, path, to, …) is emptied, any other text loses its
+  URLs, e-mail and IP addresses and host names (its words stay: Code's code). An expression {{ … }} is no address: what it
+  names is data. Only the definition's known parts go; its sticky notes (plan 62) with their text cleaned as a field's,
+  emptied when only the structure goes."""
 from __future__ import annotations
 
 import copy
@@ -20,20 +21,21 @@ import re
 import string
 from typing import Any
 
-from . import definitions, foreign, nodes, step_versions
+from . import __version__, definitions, foreign, nodes, step_versions
+from .engine import listed, settings_of
+from .engine.expressions import split
 from .i18n_keys import N_
 from .projects import FieldProblem, Invalid
 
 FORMAT = 1
 KIND = "flowyard-workflow"
 MAX_NAME = 200
-MAX_BYTES = 2 * 1024 * 1024  # a file, as a request's body at most (web/body_limit.py)
-TOO_BIG = N_("The file is too big: 2 MB at most.")
 NOT_A_FILE = N_("This is no workflow file of Flowyard.")
 UNKNOWN_STEPS = N_("This Flowyard does not know these steps: {types}")
 
 KEPT_KEYS = ("id", "name", "type", "type_version", "position", "params", "credentials", "settings", "package")
 NAMING_KINDS = ("workflow", "people")  # a field that names another workflow, or people of this instance
+CHOSEN_KINDS = ("choice", "choices", "switch", "number")  # no secret, whatever the field is called
 NAMED_PLACES = {("webhookTrigger", "path"), ("formTrigger", "path"), ("emailTrigger", "move_to"),
                 ("jiraTrigger", "path")}  # plan 70
 # only the known parts (review, M7; notes: plan 62)
@@ -75,25 +77,7 @@ MAX_PASSES = 4  # what goes can leave a new one in place: again, a few times at 
 
 def _empty_of(value: Any) -> Any:
     """The empty value of the same kind: "", [] or {}; None for anything else."""
-    if isinstance(value, str):
-        return ""
-    if isinstance(value, list):
-        return []
-    if isinstance(value, dict):
-        return {}
-    return None
-
-
-def _expressions(text: str) -> tuple[list[str], list[str]]:
-    """(the texts between, the {{ }} expressions) as {{.*?}} would split them, by finding, not a pattern: a text of
-    many "{{" never takes time growing with its square (GitHub's code scanning of 1.2.0)."""
-    parts, kept, at = [], [], 0
-    while (start := text.find("{{", at)) >= 0 and (end := text.find("}}", start + 2)) >= 0:
-        parts.append(text[at:start])
-        kept.append(text[start:end + 2])
-        at = end + 2
-    parts.append(text[at:])
-    return parts, kept
+    return type(value)() if isinstance(value, (str, list, dict)) else None
 
 
 def _random(part: str) -> bool:
@@ -208,12 +192,12 @@ def _after_expression(part: str) -> str:
 def _without_addresses(text: str) -> str:
     """The text with each address and each secret in a token's shape taken out, its words kept (review, M6: Code's
     code stays); an expression {{ }} stays whole."""
-    parts, kept = _expressions(text)
+    parts, kept = split(text)
     clean = [_cleaned(_after_expression(part) if at else part) for at, part in enumerate(parts)]
     return "".join(piece for pair in zip(clean, [*kept, ""]) for piece in pair)
 
 
-def _scrubbed(value: Any, key: str | None = None) -> Any:
+def _scrubbed(value: Any, key: str) -> Any:
     """`value` without addresses or secrets, at any depth: a plain text under an address's or a secret's key emptied,
     a pair whose name says secret emptied of its value, any other text without its addresses."""
     if isinstance(value, dict):
@@ -223,8 +207,8 @@ def _scrubbed(value: Any, key: str | None = None) -> Any:
     if isinstance(value, list):
         return [_scrubbed(inner, key) for inner in value]
     if isinstance(value, str) and value:
-        named = (key or "").lower()
-        if (named in ADDRESS_KEYS or SECRET_NAME.search(named)) and not _expressions(value)[1]:
+        named = key.lower()
+        if (named in ADDRESS_KEYS or SECRET_NAME.search(named)) and not split(value)[1]:
             return ""
         return _without_addresses(value)
     return value
@@ -233,21 +217,33 @@ def _scrubbed(value: Any, key: str | None = None) -> Any:
 def _node(node: dict[str, Any], structure_only: bool) -> dict[str, Any]:
     kept = {key: copy.deepcopy(node[key]) for key in KEPT_KEYS if key in node}
     kept["credentials"] = {}
-    settings = kept.get("settings") if isinstance(kept.get("settings"), dict) else {}
-    settings.pop("on_failure", None)
-    kept["settings"] = settings
-    if structure_only:
-        kept["params"] = {}
-        return kept
+    kept["settings"] = settings_of(kept)
+    kept["settings"].pop("on_failure", None)
     step = nodes.REGISTRY.get(node.get("type"))
+    if structure_only:
+        kept["params"] = _outputs(step, node.get("params") or {}) if step else {}
+        return kept
     kinds = {param["name"]: param.get("kind") for param in (step.params if step else [])}
     params = {}
     for name, value in (kept.get("params") or {}).items():
-        if kinds.get(name) in NAMING_KINDS or (node.get("type"), name) in NAMED_PLACES or SECRET_NAME.search(name):
+        if kinds.get(name) in CHOSEN_KINDS:
+            params[name] = _without_addresses(value) if isinstance(value, str) else value
+        elif kinds.get(name) in NAMING_KINDS or (node.get("type"), name) in NAMED_PLACES or SECRET_NAME.search(name):
             params[name] = _empty_of(value)
         else:
             params[name] = _scrubbed(value, name)
     kept["params"] = params
+    return kept
+
+
+def _outputs(step: Any, params: dict[str, Any]) -> dict[str, Any]:
+    """What a step's fields say of its outputs, emptied: Switch's cases, each with its number only, and Other turned off.
+    Its connections go with the structure, and one from a case that is not there no save takes (audit of 24. 12. 2026)."""
+    kept: dict[str, Any] = {name: False for name in step.optional_outputs.values() if params.get(name) is False}
+    param = next((one for one in step.params if one["name"] == step.counted_outputs), None)
+    if param and isinstance(params.get(param["name"]), list):
+        blank = {column["name"]: column["choices"][0] if column["kind"] == "choice" else "" for column in param["columns"]}
+        kept[param["name"]] = [{**blank, "id": row["id"]} for row in params[param["name"]] if isinstance(row, dict) and "id" in row]
     return kept
 
 
@@ -257,7 +253,7 @@ def exported(definition: dict[str, Any], *, structure_only: bool) -> dict[str, A
            if key in DEFINITION_KEYS and key not in ("nodes", "notes")}
     out["nodes"] = [_node(node, structure_only) for node in definition.get("nodes", [])]
     if "notes" in definition:
-        out["notes"] = [_note(note, structure_only) for note in definition["notes"] if isinstance(note, dict)]
+        out["notes"] = [_note(note, structure_only) for note in listed(definition, "notes")]
     return out
 
 
@@ -269,9 +265,19 @@ def _note(note: dict[str, Any], structure_only: bool) -> dict[str, Any]:
     return kept
 
 
-def to_file(name: str, definition: dict[str, Any], *, structure_only: bool, version: str) -> dict[str, Any]:
-    return {"format": FORMAT, "kind": KIND, "exported_with": version, "structure_only": structure_only,
+def to_file(name: str, definition: dict[str, Any], *, structure_only: bool) -> dict[str, Any]:
+    return {"format": FORMAT, "kind": KIND, "exported_with": __version__, "structure_only": structure_only,
             "name": name, "definition": exported(definition, structure_only=structure_only)}
+
+
+def _without_emptied_choices(node: dict[str, Any]) -> None:
+    """The files of 1.2.2 and before have the choices named as a secret empty, which no choice is: each its default, but no
+    Auth is known to have been none, so the start asks for the first there is."""
+    for param in nodes.REGISTRY[node["type"]].params:
+        if param["kind"] == "choice" and node["params"].get(param["name"]) == "":
+            del node["params"][param["name"]]
+            if param["name"] == "auth":
+                node["params"]["auth"] = param["choices"][1]
 
 
 def read_file(data: Any) -> tuple[str, dict[str, Any]]:
@@ -289,10 +295,13 @@ def read_file(data: Any) -> tuple[str, dict[str, Any]]:
     errors, _unfinished = definitions.check(definition, full=False)
     if any(problem.message == definitions.NOT_A_DEFINITION for problem in errors):
         raise refused
+    if any(problem.message == definitions.TOO_MANY for problem in errors):
+        raise Invalid([FieldProblem("file", problem.message, problem.values) for problem in errors])
     unknown = sorted({node["type"] for node in definition["nodes"] if node["type"] not in nodes.REGISTRY})
     if unknown:
         raise Invalid([FieldProblem("file", UNKNOWN_STEPS, {"types": ", ".join(unknown)})])
     definition = step_versions.upgrade(definition)  # a file of an older Flowyard (plan 66)
     for node in definition["nodes"]:  # a credential never comes in, not even from a file written by hand (plan 78)
         node["credentials"] = {}
+        _without_emptied_choices(node)
     return name.strip(), definition

@@ -93,9 +93,7 @@ def is_known_revision(revision: str | None) -> bool:
 
 
 def _refuse_unknown_revision(revision: str | None) -> None:
-    if revision is None:
-        return
-    if not is_known_revision(revision):
+    if revision is not None and not is_known_revision(revision):
         raise DatabaseTooNew(f"Database revision {revision} is newer than this Flowyard; upgrade Flowyard.")
 
 

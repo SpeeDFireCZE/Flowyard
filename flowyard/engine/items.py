@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """What an item is (design of runs, B2, B12): {"json": data, "binary": {name: file}}, where data is
 a JSON object and each file a FileRef as JSON (flowyard.files): only its description, never its
-content. to_data() turns what a step made into JSON; shown() picks the items a run stores."""
+content. to_data() turns what a step made into JSON; by_name() is what a step is read by its name with."""
 from __future__ import annotations
 
 import json
@@ -11,32 +11,39 @@ from datetime import date, datetime
 from typing import Any
 
 from ..i18n_keys import N_
+from ..strict_json import whole
 from . import StepFailed
 
 Item = dict[str, Any]
 MAX_DEPTH = 64
 TOO_DEEP = N_("The data is nested too deeply (more than 64 levels).")
+MAX_BITS = 14_000  # of a whole number: about 4200 digits, a little under what Python writes and reads
+TOO_LONG = N_("A whole number in the data is too long (more than 4200 digits).")
 
 
 def to_data(value: Any, depth: int = 0) -> Any:
     """`value` as JSON: keys become text, bytes text (UTF-8, what does not fit as �), NaN and
     infinity null, times ISO text, sets and tuples lists, anything else its text. Deeper than
-    MAX_DEPTH: StepFailed."""
+    MAX_DEPTH, or a whole number no JSON is read with: StepFailed."""
     if depth > MAX_DEPTH:
         raise StepFailed(TOO_DEEP)
-    if value is None or isinstance(value, (bool, int, str)):
+    if isinstance(value, str):
+        return whole(value)
+    if value is None or isinstance(value, (bool, int)):
+        if value and value.bit_length() > MAX_BITS:
+            raise StepFailed(TOO_LONG)
         return value
     if isinstance(value, float):
         return value if math.isfinite(value) else None
     if isinstance(value, (bytes, bytearray, memoryview)):
         return bytes(value).decode("utf-8", errors="replace")
     if isinstance(value, Mapping):
-        return {str(key): to_data(inner, depth + 1) for key, inner in value.items()}
+        return {whole(str(key)): to_data(inner, depth + 1) for key, inner in value.items()}
     if isinstance(value, (list, tuple, set, frozenset, range)):
         return [to_data(inner, depth + 1) for inner in value]
     if isinstance(value, (datetime, date)):
         return value.isoformat()
-    return str(value)
+    return whole(str(value))
 
 
 def item(data: Any, binary: Mapping[str, Any] | None = None) -> Item:
@@ -60,20 +67,19 @@ def size_of(value: Any) -> int:
     return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
 
-def shown(items: list[Item], max_bytes: int) -> tuple[list[Item], int]:
-    """The items from the start that fit `max_bytes` together, and how many they are."""
-    kept, used = [], 0
-    for one in items:
-        used += size_of(one)
-        if used > max_bytes:
-            break
-        kept.append(one)
-    return kept, len(kept)
-
-
 def data_of(items: list[Item]) -> list[dict[str, Any]]:
     """The data of items, as expressions see them (items, steps)."""
     return [one.get("json", {}) for one in items]
+
+
+def by_name(kind: Any, outputs: Mapping[str, list[Item]], skipped: bool) -> list[Item]:
+    """The items a step is read by its name with (steps["..."]): all its outputs' one after another, a loop's Done; what a
+    step that did not run (turned off) gave on to each output, once."""
+    if kind == "loop":
+        return list(outputs.get("done", []))
+    if skipped:
+        return list(next((items for items in outputs.values() if items), []))
+    return [one for items in outputs.values() for one in items]
 
 
 def files_of(one: Item) -> dict[str, dict[str, Any]]:

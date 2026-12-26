@@ -5,8 +5,8 @@ limit, and the checks made on the new commit before anything is downloaded.
 Adapted from the owner's Jellyscope (jellyscope/updates.py, same author), synchronous here: the
 route that runs an update is a plain function in FastAPI's thread pool.
 
-- Only fixed argument lists run, never a shell: git -C <root> ..., and <this Python> -m pip
-  install. Nothing a person types reaches them.
+- Only fixed argument lists run, never a shell: git -C <root> ..., <this Python> -m pip install, and
+  the build of the editor (npm). Nothing a person types reaches them.
 - git never asks for a password (GIT_TERMINAL_PROMPT=0): nobody is at a terminal to type it.
 - A command that runs longer than its limit is killed with whatever it started (git's helper for
   the network would keep the output open): every command runs in a session of its own.
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import platform
 import re
 import shutil
 import signal
@@ -32,6 +33,7 @@ PIP_TIMEOUT_SECONDS = 1800
 SHA = re.compile(r"[0-9a-f]{7,64}")
 PYTHON_MINIMUM_FILE = "python-minimum"
 PACKAGE_FILES = ("requirements.txt", "constraints.txt")
+EDITOR = "frontend"  # the editor's sources; built into flowyard/static/editor/, which is not in git
 
 NEEDS_PYTHON = N_("The new version needs Python {required} or newer, this server runs {current}. Nothing was "
                   "downloaded, this version keeps running.")
@@ -42,6 +44,10 @@ PUT_BACK = N_("The packages of the new version could not be installed, so the pr
 OLD_PACKAGES_NOT_BACK = N_("The packages of the new version could not be installed. The previous version was put "
                           "back, but not all of its packages: run pip install -r requirements.txt in the Flowyard "
                           "folder before the next restart. What pip says: {output}")
+NEEDS_NODE = N_("The new version changes the workflow editor, which is built with Node.js and npm, and they are not "
+                "installed here. Nothing was downloaded, this version keeps running.")
+EDITOR_NOT_BUILT = N_("The workflow editor of the new version could not be built, so the previous version was put "
+                      "back and keeps running. What npm says: {output}")
 NOT_PUT_BACK = N_("The packages of the new version could not be installed, and the previous version could not be "
                   "put back. Before the next restart run in the Flowyard folder: git reset --keep {commit} - What "
                   "pip says: {output}")
@@ -61,7 +67,11 @@ class Refusal:
 
 
 def environment() -> dict[str, str]:
-    return {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    """What the commands get of this process's environment: not Flowyard's own settings (the encryption key, the
+    database's password), which a package's build would read. npm asks nobody about a newer npm: its notice stood where
+    the reason of a failure is."""
+    given = {name: value for name, value in os.environ.items() if not name.startswith(("FLOWYARD_", "PGPASS"))}
+    return {**given, "GIT_TERMINAL_PROMPT": "0", "NPM_CONFIG_UPDATE_NOTIFIER": "false"}
 
 
 def run(command: list[str], *, cwd: Path, limit: float = GIT_TIMEOUT_SECONDS, merge_errors: bool = True) -> Outcome:
@@ -89,13 +99,34 @@ def git(root: Path, *args: str, content: bool = False) -> Outcome:
     return run(["git", "-C", str(root), *args], cwd=root, merge_errors=not content)
 
 
-def pip(*args: str, limit: float) -> Outcome:
+def pip(*args: str) -> Outcome:
     """pip install with the Python Flowyard runs on: one place for the trial and the installation."""
-    return run([sys.executable, "-m", "pip", "install", "--quiet", *args], cwd=Path.cwd(), limit=limit)
+    return run([sys.executable, "-m", "pip", "install", "--quiet", *args], cwd=Path.cwd(), limit=PIP_TIMEOUT_SECONDS)
 
 
 def git_installed() -> bool:
     return shutil.which("git") is not None
+
+
+def npm_installed() -> bool:
+    return shutil.which("npm") is not None and shutil.which("bash") is not None
+
+
+def editor_differs(root: Path, one: str, other: str) -> bool:
+    return git(root, "diff", "--quiet", one, other, "--", EDITOR).code != 0
+
+
+def build_editor(root: Path) -> Outcome:
+    """The editor of the code now in `root`, as the README's Development builds it. frontend/vendor/ holds the build
+    tools' native parts for Linux x64 only: elsewhere they come from the registry (as in the Dockerfile)."""
+    folder = str(root / EDITOR)
+    vendored = platform.machine() == "x86_64" and platform.libc_ver()[0] == "glibc"  # no Mac, no Alpine
+    packages = ["bash", f"{folder}/install.sh"] if vendored else \
+        ["npm", "--prefix", folder, "ci", "--ignore-scripts", "--no-audit", "--no-fund"]
+    installed = run(packages, cwd=root, limit=PIP_TIMEOUT_SECONDS)
+    if installed.code != 0:
+        return installed
+    return run(["npm", "--prefix", folder, "run", "build"], cwd=root, limit=PIP_TIMEOUT_SECONDS)
 
 
 def follows_a_branch(root: Path) -> bool:
@@ -146,20 +177,17 @@ TAG_NAME = re.compile(r"[0-9][0-9A-Za-z.]{0,40}")
 
 
 def fetch_release(root: Path, version: str) -> str | None:
-    """Fetch once, with the tags, and name the commit of the release's tag: X.Y.Z as releases are tagged (as the
-    owner's Jellyscope; an older vX.Y.Z is read too), and only when it lies on the branch this copy follows. None
-    when the fetch fails, there is no such tag, or it is beside the branch. So an update installs the release the
-    page showed, never whatever the branch's tip holds (audit of 5. 12., operations I2)."""
+    """Fetch once, with the tags, and name the commit of the release's tag, X.Y.Z, only when it lies on the branch
+    this copy follows. None when the fetch fails, there is no such tag, or it is beside the branch. So an update
+    installs the release the page showed, never whatever the branch's tip holds (audit of 5. 12., operations I2)."""
     if not TAG_NAME.fullmatch(version):
         return None
     if git(root, "fetch", "--quiet", "--tags").code != 0:
         return None
-    for name in (version, f"v{version}"):
-        found = git(root, "rev-parse", "--verify", "--quiet", f"refs/tags/{name}^{{commit}}", content=True)
-        commit = found.output.strip()
-        if found.code == 0 and SHA.fullmatch(commit):
-            return commit if git(root, "merge-base", "--is-ancestor", commit, "@{u}").code == 0 else None
-    return None
+    commit = git(root, "rev-parse", "--verify", "--quiet", f"refs/tags/{version}^{{commit}}", content=True).output.strip()
+    if not SHA.fullmatch(commit) or git(root, "merge-base", "--is-ancestor", commit, "@{u}").code != 0:
+        return None
+    return commit
 
 
 def head(root: Path) -> str | None:
@@ -167,17 +195,15 @@ def head(root: Path) -> str | None:
     return running if SHA.fullmatch(running) else None
 
 
-def _running_python() -> str:
-    return "%d.%d" % sys.version_info[:2]
-
-
 def check_new_commit(root: Path, verified: str) -> Refusal | None:
-    """Will the new commit run here? Its Python minimum first, then - when its packages changed - a
-    trial installation of them (pip --dry-run). None: yes, or it cannot be told (an old pip)."""
+    """Will the new commit run here? Its Python minimum first, then npm when its editor changed, then - when its
+    packages changed - a trial installation of them (pip --dry-run). None: yes, or it cannot be told (an old pip)."""
     minimum = git(root, "show", f"{verified}:{PYTHON_MINIMUM_FILE}", content=True)
     required = minimum.output.strip() if minimum.code == 0 else ""
     if re.fullmatch(r"3\.\d{1,2}", required) and tuple(map(int, required.split("."))) > sys.version_info[:2]:
-        return Refusal(NEEDS_PYTHON, {"required": required, "current": _running_python()})
+        return Refusal(NEEDS_PYTHON, {"required": required, "current": "%d.%d" % sys.version_info[:2]})
+    if editor_differs(root, "HEAD", verified) and not npm_installed():
+        return Refusal(NEEDS_NODE)
     if git(root, "diff", "--quiet", "HEAD", verified, "--", *PACKAGE_FILES).code == 0:
         return None
     with tempfile.TemporaryDirectory() as folder:
@@ -187,22 +213,32 @@ def check_new_commit(root: Path, verified: str) -> Refusal | None:
                 (Path(folder) / name).write_text(content.output, encoding="utf-8")
         if not (Path(folder) / "requirements.txt").exists():
             return None
-        trial = pip("--dry-run", "-r", str(Path(folder) / "requirements.txt"), limit=PIP_TIMEOUT_SECONDS)
+        trial = pip("--dry-run", "-r", str(Path(folder) / "requirements.txt"))
     if trial.code == 0 or "no such option: --dry-run" in trial.output:
         return None
     return Refusal(PACKAGES_REFUSED, {"output": trial.output.strip()[-400:]})
 
 
+def _why(output: str) -> str:
+    """What stopped it, in 400 characters: Node.js and vite say it before a trace of themselves, pip and npm at the end."""
+    said = output.strip()
+    begins = re.search(r"^(error during build:|\w*Error: )", said, re.MULTILINE)
+    return said[begins.start():][:400] if begins else said[-400:]
+
+
 def install(root: Path, running: str) -> Refusal | None:
-    """Install the packages of the code now in `root`; when that fails, put the code back to
-    `running` (left there, the new code would start at the next restart with the old packages)."""
-    installed = pip("-r", str(root / "requirements.txt"), limit=PIP_TIMEOUT_SECONDS)
+    """Install the packages of the code now in `root` and build its editor when that changed; when one of the two
+    fails, put the code back to `running` (left there, the new code would start at the next restart with the old
+    packages, or talk to the old editor)."""
+    installed, why = pip("-r", str(root / "requirements.txt")), PUT_BACK
+    if installed.code == 0 and editor_differs(root, running, "HEAD"):
+        installed, why = build_editor(root), EDITOR_NOT_BUILT
     if installed.code == 0:
         return None
-    said = installed.output.strip()[-400:]
+    said = _why(installed.output)
     if git(root, "reset", "--keep", running).code != 0:
         return Refusal(NOT_PUT_BACK, {"output": said, "commit": running})
     # pip installs package by package: some of the new version's may be in already.
-    if pip("-r", str(root / "requirements.txt"), limit=PIP_TIMEOUT_SECONDS).code != 0:
+    if pip("-r", str(root / "requirements.txt")).code != 0:
         return Refusal(OLD_PACKAGES_NOT_BACK, {"output": said})
-    return Refusal(PUT_BACK, {"output": said})
+    return Refusal(why, {"output": said})

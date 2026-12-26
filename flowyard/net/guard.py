@@ -18,38 +18,58 @@ address (IPv4-mapped ::ffff:a.b.c.d, IPv4-compatible ::a.b.c.d, 6to4 2002::/16, 
 64:ff9b::/96). Entries of the instance allow-list let chosen internal targets through.
 
 Pinning: a `GuardScope` resolves each (host, port) once, checks every address and remembers
-the address it approved. The `PinnedTransport` connects to exactly that address (the URL,
-Host header, TLS SNI and certificate check keep the host name), so a DNS answer that
-changes between check and connect (DNS rebinding) cannot swap the target.
+them. The `PinnedTransport` connects to one of exactly those (the URL, Host header, TLS SNI
+and certificate check keep the host name), so a DNS answer that changes between check and
+connect (DNS rebinding) cannot swap the target.
 """
-# Taken from the prototype (spike/flowyard_spike/engine/net_guard.py, same author) with its tests; the
-# guard cannot be switched off any more (B6) and its allow-list comes from Settings → Runs.
+# Taken from Flowyard's prototype (same author) with its tests; the guard cannot be switched off any more (B6) and its
+# allow-list comes from Settings → Runs.
 
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import ipaddress
-import re
+import logging
 import socket
-import threading
+import ssl
+import time
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 import httpcore
 import httpx
+from httpcore._backends.sync import SyncStream  # there is no public one over a connection made before
+
+from .. import i18n
+from ..i18n_keys import N_
+from ..whole_numbers import whole
+from .held import Held
+from .hosts import HOST, ascii_host
+
+log = logging.getLogger("flowyard.net")
 
 Address = ipaddress.IPv4Address | ipaddress.IPv6Address
 Network = ipaddress.IPv4Network | ipaddress.IPv6Network
 Resolver = Callable[[str, int], list[str]]
 
-MAX_PATTERNS = 100
 DEFAULT_PORTS = {"http": 80, "https": 443}
 
 _SHARED_ADDRESS_SPACE = ipaddress.ip_network("100.64.0.0/10")
 _IPV4_COMPATIBLE = ipaddress.ip_network("::/96")
 _NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
-_LABEL = re.compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)$")
+_AZURE = ipaddress.ip_address("168.63.129.16")  # public by its number, inside every machine of Azure
+
+BLOCKED = N_("Blocked by the SSRF guard: {host} is {reason_label}. An admin can add {entry} to the hosts HTTP Request may "
+             "call (Settings → Runs).")
+NO_HOST = N_("{host} is no host.")
+NOT_FOUND = N_("The host {host} was not found.")
+LOOPBACK, PRIVATE = N_("a loopback address"), N_("an address of a private network")
+LINK_LOCAL, MULTICAST = N_("a link-local address"), N_("a multicast address")
+SHARED, UNSPECIFIED = N_("an address shared by a provider's customers"), N_("no address of a server")
+PLATFORM, NOT_PUBLIC = N_("the platform's own address in Azure"), N_("an address the internet does not reach")
 
 
 class HostPatternError(ValueError):
@@ -57,7 +77,15 @@ class HostPatternError(ValueError):
 
 
 class BlockedTarget(Exception):
-    """The request must not be sent (SSRF guard, unresolvable host)."""
+    """The request must not be sent (SSRF guard, unresolvable host): `message` a translation key, `values` fill it."""
+
+    def __init__(self, message: str, **values: Any) -> None:
+        self.message, self.values = message, values
+        super().__init__(i18n.translate_with(message, i18n.SOURCE_LANGUAGE, **values))
+
+    def said(self) -> dict[str, Any]:
+        """As the values of a sentence with a place for {refused_said}."""
+        return {"refused_said": self.message, **self.values}
 
 
 # --- host patterns ---------------------------------------------------------------------------
@@ -65,7 +93,8 @@ class BlockedTarget(Exception):
 
 @dataclass(frozen=True)
 class HostPattern:
-    text: str  # normalized form, as stored
+    """An entry of the allowed hosts: a name, *.name, an address or a network, of one port or any."""
+
     name: str | None = None  # exact host name
     suffix: str | None = None  # "*.example.com" -> ".example.com"
     address: Address | None = None
@@ -77,10 +106,7 @@ class HostPattern:
             return False
         if self.name is not None:
             return host == self.name
-        if self.suffix is not None:
-            return host.endswith(self.suffix) and len(host) > len(self.suffix)
-        literal = _ip_or_none(host)
-        return literal is not None and self.matches_address(literal, port)
+        return self.suffix is not None and host.endswith(self.suffix) and len(host) > len(self.suffix)
 
     def matches_address(self, address: Address, port: int) -> bool:
         if self.port is not None and self.port != port:
@@ -98,10 +124,11 @@ def normalize_host(host: str) -> str:
 
 
 def _ip_or_none(text: str) -> Address | None:
-    """An IP literal (brackets and an IPv6 zone id like %eth0 or %25eth0 are ignored)."""
-    text = text.strip("[]").split("%", 1)[0]
+    """An IP literal (brackets and an IPv6 zone id like %eth0 or %25eth0 are ignored: only IPv6 has one)."""
+    text = text.strip("[]")
+    address, _, _zone = text.partition("%")
     try:
-        return ipaddress.ip_address(text)
+        return ipaddress.ip_address(address if ":" in address else text)
     except ValueError:
         return None
 
@@ -113,20 +140,17 @@ def _unmapped(address: Address) -> Address:
 
 
 def _parse_port(text: str, original: str) -> int:
-    if not (text.isascii() and text.isdigit()) or not 1 <= int(text) <= 65535:
+    port = whole(text, 1, 65535)
+    if port is None:
         raise HostPatternError(f"{original!r}: invalid port")
-    return int(text)
+    return port
 
 
 def _check_host_name(name: str, original: str) -> str:
-    name = normalize_host(name)
-    try:
-        name = name.encode("idna").decode("ascii")  # bücher.de -> xn--bcher-kva.de
-    except UnicodeError:
-        raise HostPatternError(f"{original!r}: not a valid host name") from None
-    if not name or len(name) > 253 or not all(_LABEL.match(label) for label in name.split(".")):
+    found = ascii_host(name)  # as the client sends it: bücher.de is xn--bcher-kva.de
+    if found is None:
         raise HostPatternError(f"{original!r}: not a valid host name")
-    return name
+    return found
 
 
 def parse_host_pattern(raw: Any) -> HostPattern:
@@ -145,7 +169,7 @@ def parse_host_pattern(raw: Any) -> HostPattern:
             network = ipaddress.ip_network(text, strict=False)
         except ValueError:
             raise HostPatternError(f"{original!r}: not a valid network") from None
-        return HostPattern(text=str(network), network=network)
+        return HostPattern(network=network)
     port = None
     host = text
     if text.startswith("["):  # [v6] or [v6]:port
@@ -160,57 +184,28 @@ def parse_host_pattern(raw: Any) -> HostPattern:
         address = _ip_or_none(host)
         if not isinstance(address, ipaddress.IPv6Address):
             raise HostPatternError(f"{original!r}: not an IPv6 address")
-        return HostPattern(text=_pattern_text(f"[{address}]", port), address=address, port=port)
+        return HostPattern(address=address, port=port)
     if text.count(":") > 1:  # bare IPv6 address without brackets (no port possible)
         address = _ip_or_none(text)
         if address is None:
             raise HostPatternError(f"{original!r}: not a valid IPv6 address (use [addr]:port)")
-        return HostPattern(text=f"[{address}]", address=address)
+        return HostPattern(address=address)
     if ":" in text:
         host, port_text = text.rsplit(":", 1)
         port = _parse_port(port_text, original)
     address = _ip_or_none(host)
     if address is not None:
-        return HostPattern(text=_pattern_text(str(address), port), address=address, port=port)
+        return HostPattern(address=address, port=port)
     if host.startswith("*."):
-        suffix = _check_host_name(host[2:], original)
-        return HostPattern(text=_pattern_text(f"*.{suffix}", port), suffix=f".{suffix}", port=port)
+        return HostPattern(suffix=f".{_check_host_name(host[2:], original)}", port=port)
     if "*" in host:
         raise HostPatternError(f"{original!r}: '*' is only allowed as a leading '*.'")
-    name = _check_host_name(host, original)
-    return HostPattern(text=_pattern_text(name, port), name=name, port=port)
+    return HostPattern(name=_check_host_name(host, original), port=port)
 
 
 def _looks_like_network(text: str) -> bool:
     prefix = text.rsplit("/", 1)[1]
     return text.count("/") == 1 and prefix.isascii() and prefix.isdigit()
-
-
-def _pattern_text(host: str, port: int | None) -> str:
-    return host if port is None else f"{host}:{port}"
-
-
-def parse_host_patterns(values: Any, *, label: str = "allowed_hosts") -> list[HostPattern]:
-    """Validate a list of patterns (raises HostPatternError listing the first problem)."""
-    if values is None:
-        return []
-    if not isinstance(values, (list, tuple)):
-        raise HostPatternError(f"{label} must be a list of host patterns")
-    if len(values) > MAX_PATTERNS:
-        raise HostPatternError(f"{label} may have at most {MAX_PATTERNS} entries")
-    patterns: list[HostPattern] = []
-    seen = set()
-    for value in values:
-        pattern = parse_host_pattern(value)
-        if pattern.text not in seen:
-            seen.add(pattern.text)
-            patterns.append(pattern)
-    return patterns
-
-
-def host_allowed(patterns: Iterable[HostPattern], host: str, port: int) -> bool:
-    host = normalize_host(host)
-    return any(p.matches_name(host, port) for p in patterns)
 
 
 def url_host_port(url: httpx.URL) -> tuple[str, int]:
@@ -223,194 +218,217 @@ def url_host_port(url: httpx.URL) -> tuple[str, int]:
 
 
 def blocked_reason(address: Address) -> str | None:
-    """Why this address is not a public unicast target (None = allowed)."""
+    """Why this address is not a public unicast target, a translation key (None = allowed)."""
     if isinstance(address, ipaddress.IPv6Address):
         if address.ipv4_mapped is not None:
-            inner = blocked_reason(address.ipv4_mapped)
-            return f"IPv4-mapped {inner}" if inner else None
+            return blocked_reason(address.ipv4_mapped)
         if address.is_unspecified:
-            return "unspecified address"
+            return UNSPECIFIED
         if address.is_loopback:
-            return "loopback address"
-        if address in _IPV4_COMPATIBLE:
-            return "IPv4-compatible IPv6 address"
+            return LOOPBACK
+        if address in _IPV4_COMPATIBLE or address.teredo is not None:
+            return NOT_PUBLIC
         if address.sixtofour is not None and (inner := blocked_reason(address.sixtofour)):
-            return f"6to4 {inner}"
+            return inner
         if address in _NAT64_WELL_KNOWN:
-            inner = blocked_reason(ipaddress.IPv4Address(int(address) & 0xFFFFFFFF))
-            return f"NAT64 {inner}" if inner else None
-        if address.teredo is not None:
-            return "Teredo address"
+            return blocked_reason(ipaddress.IPv4Address(int(address) & 0xFFFFFFFF))
         if address.is_site_local:  # fec0::/10, deprecated but still routed in some networks
-            return "site-local address"
-    if address.is_unspecified:
-        return "unspecified address"
-    if address.is_loopback:
-        return "loopback address"
-    if address.is_link_local:
-        return "link-local address"
-    if address.is_multicast:
-        return "multicast address"
-    if isinstance(address, ipaddress.IPv4Address) and address in _SHARED_ADDRESS_SPACE:
-        return "shared address space (100.64.0.0/10)"
-    if address.is_private:
-        return "private network address"
-    if address.is_reserved:
-        return "reserved address"
-    if not address.is_global:
-        return "address that is not publicly routable"
+            return PRIVATE
+    elif address == _AZURE:
+        return PLATFORM
+    elif address in _SHARED_ADDRESS_SPACE:
+        return SHARED
+    for wrong, reason in ((address.is_unspecified, UNSPECIFIED), (address.is_loopback, LOOPBACK),
+                          (address.is_link_local, LINK_LOCAL), (address.is_multicast, MULTICAST),
+                          (address.is_private, PRIVATE), (address.is_reserved or not address.is_global, NOT_PUBLIC)):
+        if wrong:
+            return reason
     return None
 
 
 def system_resolver(host: str, port: int) -> list[str]:
-    infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
-    seen: list[str] = []
-    for _family, _type, _proto, _canon, sockaddr in infos:
-        if sockaddr[0] not in seen:
-            seen.append(sockaddr[0])
-    return seen
+    return list(dict.fromkeys(found[4][0] for found in socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)))
 
 
 # --- the guard -------------------------------------------------------------------------------
 
 
-@dataclass
-class HttpGuard:
-    """The policy of outbound requests: every target must be public unless an admin allowed it.
-    One per run; cheap to build."""
-
-    allowed_hosts: list[HostPattern] = field(default_factory=list)
-    resolver: Resolver = system_resolver
-
-    @classmethod
-    def from_hosts(cls, lines: list[str], resolver: Resolver | None = None) -> HttpGuard:
-        """From the stored allow-list; an entry that is no pattern is left out (never fail open)."""
-        patterns = []
-        for line in lines:
-            try:
-                patterns.append(parse_host_pattern(line))
-            except HostPatternError:
-                continue
-        return cls(allowed_hosts=patterns, resolver=resolver or system_resolver)
-
-    def scope(self) -> GuardScope:
-        return GuardScope(self)
-
-
 class GuardScope:
-    """Resolves and checks each (host, port) once and pins the approved address."""
+    """The guard of one call: every target must be public unless an admin allowed it (`allowed`: the stored list; an entry
+    that is no pattern is left out, never open). It resolves and checks each (host, port) once and pins the approved
+    addresses."""
 
-    def __init__(self, guard: HttpGuard) -> None:
-        self.guard = guard
-        self._pins: dict[tuple[str, int], str] = {}
-        self._lock = threading.Lock()
+    def __init__(self, allowed: Iterable[str] = (), resolver: Resolver | None = None) -> None:
+        self.allowed: list[HostPattern] = []
+        for line in allowed:
+            with contextlib.suppress(HostPatternError):
+                self.allowed.append(parse_host_pattern(line))
+        self.resolver = resolver or system_resolver
+        self._pins: dict[tuple[str, int], tuple[str, ...]] = {}
 
-    def check_url(self, url: httpx.URL) -> str:
-        """Raise BlockedTarget or return the address the request will connect to."""
+    def check_url(self, url: httpx.URL) -> tuple[str, ...]:
+        """Raise BlockedTarget or return the addresses the request may connect to."""
         host, port = url_host_port(url)
         return self.pin(host, port)
 
-    def pin(self, host: str, port: int) -> str:
+    def pin(self, host: str, port: int) -> tuple[str, ...]:
+        """The addresses of the host in the order the system gives them; every one is checked."""
         host = normalize_host(host)
-        with self._lock:
-            pinned = self._pins.get((host, port))
-        if pinned is not None:
-            return pinned
-        address = self._approve(host, port)
-        with self._lock:
-            return self._pins.setdefault((host, port), address)
+        if (host, port) not in self._pins:
+            self._pins[host, port] = self._approve(host, port)
+        return self._pins[host, port]
 
-    def _approve(self, host: str, port: int) -> str:
+    def _resolved(self, host: str, port: int) -> list[Address]:
         literal = _ip_or_none(host)
         if literal is not None:
-            addresses = [literal]
-        else:
-            try:
-                answers = self.guard.resolver(host, port)
-            except (OSError, UnicodeError) as exc:
-                raise BlockedTarget(f"Cannot resolve host {host!r}: {exc}") from None
-            addresses = []
-            for answer in answers:
-                parsed = _ip_or_none(str(answer).split("%", 1)[0])
-                if parsed is None:
-                    raise BlockedTarget(f"Host {host!r} resolved to an invalid address")
-                addresses.append(parsed)
-            if not addresses:
-                raise BlockedTarget(f"Cannot resolve host {host!r}")
-        name_allowed = host_allowed(self.guard.allowed_hosts, host, port)
-        for address in addresses:
-            reason = blocked_reason(address)
-            if reason is None or name_allowed:
-                continue
-            if any(p.matches_address(address, port) for p in self.guard.allowed_hosts):
-                continue
-            shown = host if literal is not None else f"{host} ({address})"
-            raise BlockedTarget(
-                f"Blocked by the SSRF guard: {shown} is a {reason}. An instance admin can "
-                f"add '{_pattern_text(host if literal is None else _bracket(literal), port)}' "
-                "to the hosts HTTP Request may call.")
-        return str(addresses[0])
+            return [literal]
+        if not HOST.fullmatch(host):
+            raise BlockedTarget(NO_HOST, host=host[:253])
+        try:
+            answers = self.resolver(host, port)
+        except (OSError, UnicodeError):
+            raise BlockedTarget(NOT_FOUND, host=host) from None
+        found = [_ip_or_none(str(answer)) for answer in answers]
+        if not found or None in found:
+            raise BlockedTarget(NOT_FOUND, host=host)
+        return found
+
+    def _approve(self, host: str, port: int) -> tuple[str, ...]:
+        """An address is let in by an entry that names it or its network; only a name by an entry of names, or
+        "10.0.0.5" under a wildcard's end would open the inside. What a refusal says of a name leaves out the address
+        it has: any account may ask for any name, and only the log tells an admin (audit of 24. 12. 2026)."""
+        addresses = self._resolved(host, port)
+        named = _ip_or_none(host) is None
+        if not (named and any(entry.matches_name(host, port) for entry in self.allowed)):
+            for address in addresses:
+                reason = blocked_reason(address)
+                if reason is not None and not any(entry.matches_address(address, port) for entry in self.allowed):
+                    log.info("a call to %s was refused: %s is %s", host, address, reason)
+                    entry = f"{host if named or address.version == 4 else f'[{address}]'}:{port}"
+                    raise BlockedTarget(BLOCKED, host=host, reason_label=reason, entry=entry)
+        return tuple(str(address) for address in addresses)
 
 
-def _bracket(address: Address) -> str:
-    return f"[{address}]" if address.version == 6 else str(address)
+def checked_address(host: str, port: int, allowed: list[str], resolver: Resolver | None = None) -> str:
+    """The address to connect to for `host`:`port`, for a library that takes one and tries no second: of several an IPv4
+    one, which every server listens on. BlockedTarget when the guard refuses it. Never a second lookup between the check
+    and the connection (DNS rebinding)."""
+    return min(GuardScope(allowed, resolver).pin(host, port), key=lambda address: ":" in address)
 
 
 # --- pinned transport (real network) -------------------------------------------------------
 
 
+PIECE = 2**16  # what is sent at once
+
+
+class _Clock:
+    """How long a call may wait, `seconds` in all. The library gives its timeout to every piece of an answer anew, so a server
+    that sent a byte at a time was waited for without end (audit of 24. 12. 2026). A large body has as long as its pieces go,
+    each within `seconds`, and so has what comes after it: a file over a slow line takes longer than any answer."""
+
+    def __init__(self, seconds: float) -> None:
+        self.seconds, self.written = seconds, 0
+        self.deadline = time.monotonic() + seconds
+
+    def left(self, timeout: float | None) -> float:
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise httpcore.ReadTimeout()
+        return left if timeout is None else min(left, timeout)
+
+    def went(self, size: int) -> None:
+        self.written += size
+        if self.written > PIECE:
+            self.deadline = time.monotonic() + self.seconds
+
+
+class _TimedStream(httpcore.NetworkStream):
+    """A connection that ends with the call it serves."""
+
+    def __init__(self, inner: httpcore.NetworkStream, clock: _Clock) -> None:
+        self._inner, self._clock = inner, clock
+
+    def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        return self._inner.read(max_bytes, self._clock.left(timeout))
+
+    def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        for start in range(0, len(buffer), PIECE):  # one large body is one buffer
+            piece = buffer[start:start + PIECE]
+            self._inner.write(piece, self._clock.left(timeout))
+            self._clock.went(len(piece))
+
+    def close(self) -> None:
+        self._inner.close()
+
+    def start_tls(self, ssl_context: Any, server_hostname: str | None = None,
+                  timeout: float | None = None) -> httpcore.NetworkStream:
+        return _TimedStream(self._inner.start_tls(ssl_context, server_hostname, self._clock.left(timeout)), self._clock)
+
+    def get_extra_info(self, info: str) -> Any:
+        return self._inner.get_extra_info(info)
+
+
+class _HeldBackend(httpcore.SyncBackend):
+    """Connections that end with the run they work for, whatever they wait for (net/held.py)."""
+
+    def __init__(self, held: Held) -> None:
+        self._held = held
+
+    def connect_tcp(self, host: str, port: int, timeout: float | None = None, local_address: str | None = None,
+                    socket_options=None) -> httpcore.NetworkStream:
+        try:
+            sock = self._held.connect(host, port, timeout, copied=True)
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except TimeoutError:
+            raise httpcore.ConnectTimeout() from None
+        except OSError as error:
+            raise httpcore.ConnectError(str(error)) from None
+        return SyncStream(sock)
+
+
 class _PinnedBackend(httpcore.NetworkBackend):
-    def __init__(self, scope: GuardScope, inner: httpcore.NetworkBackend | None = None) -> None:
-        self._scope = scope
-        self._inner = inner or httpcore.SyncBackend()
+    def __init__(self, scope: GuardScope, inner: httpcore.NetworkBackend, clock: _Clock) -> None:
+        self._scope, self._inner, self._clock = scope, inner, clock
 
     def connect_tcp(self, host: str, port: int, timeout: float | None = None,
                     local_address: str | None = None, socket_options=None) -> httpcore.NetworkStream:
+        """To the first of the host's addresses that takes a connection: "localhost" is ::1 first, and most of what
+        runs there listens on 127.0.0.1 only. One that does not answer leaves time for the others."""
         try:
-            address = self._scope.pin(host, port)
+            addresses = self._scope.pin(host, port)
         except BlockedTarget as exc:
             raise httpcore.ConnectError(str(exc)) from None
-        return self._inner.connect_tcp(address, port, timeout=timeout, local_address=local_address,
-                                       socket_options=socket_options)
-
-    def connect_unix_socket(self, path: str, timeout: float | None = None,
-                            socket_options=None) -> httpcore.NetworkStream:
-        raise httpcore.ConnectError("Unix sockets are not allowed")
-
-    def sleep(self, seconds: float) -> None:
-        self._inner.sleep(seconds)
-
-
-_ssl_context = None
-_ssl_lock = threading.Lock()
-_unverified_context = None
+        for more, address in zip(range(len(addresses) - 1, -1, -1), addresses, strict=True):
+            try:
+                return _TimedStream(self._inner.connect_tcp(address, port, timeout=self._clock.left(timeout) / (more + 1),
+                                                            local_address=local_address, socket_options=socket_options),
+                                    self._clock)
+            except (httpcore.ConnectError, httpcore.ConnectTimeout) as failed:
+                problem = failed
+        raise problem
 
 
-def _shared_ssl_context(verify: bool = True):
-    """One verified client SSL context for all node runs (building one costs ~5 ms); `verify` False: one that checks
-    no certificate, for an HTTP Request told so (plan 80: a server of one's own with a self-signed certificate)."""
-    global _ssl_context, _unverified_context
-    with _ssl_lock:
-        if verify:
-            if _ssl_context is None:
-                _ssl_context = httpx.create_ssl_context()
-            return _ssl_context
-        if _unverified_context is None:
-            _unverified_context = httpx.create_ssl_context(verify=False)
-        return _unverified_context
+@functools.cache
+def _ssl_context(verify: bool) -> ssl.SSLContext:
+    """One client SSL context for all calls (building one costs ~5 ms); `verify` False: one that checks no certificate,
+    for an HTTP Request told so (plan 80: a server of one's own with a self-signed certificate)."""
+    return httpx.create_ssl_context(verify=verify)
 
 
 class PinnedTransport(httpx.HTTPTransport):
-    """httpx transport whose connections go to the address the GuardScope approved.
+    """httpx transport whose connections go to the addresses the GuardScope approved, and end within `seconds` (_Clock) or
+    with `held`.
 
     No proxies from the environment (a proxy would resolve the host itself)."""
 
-    def __init__(self, scope: GuardScope, inner_backend: httpcore.NetworkBackend | None = None, *,
-                 verify: bool = True) -> None:
-        context = _shared_ssl_context(verify)
+    def __init__(self, scope: GuardScope, inner_backend: httpcore.NetworkBackend | None = None, *, seconds: float,
+                 verify: bool = True, held: Held | None = None) -> None:
+        context = _ssl_context(verify)
         super().__init__(verify=context)
         self._pool.close()
         # httpx 0.28 has no public hook for the network backend; replace the pool it built
         # (same defaults). tests/test_ssrf.py checks this against a real local server.
-        self._pool = httpcore.ConnectionPool(ssl_context=context,
-                                             network_backend=_PinnedBackend(scope, inner_backend))
+        self._pool = httpcore.ConnectionPool(
+            ssl_context=context, network_backend=_PinnedBackend(
+                scope, inner_backend or (_HeldBackend(held) if held else httpcore.SyncBackend()), _Clock(seconds)))

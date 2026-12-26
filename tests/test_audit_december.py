@@ -5,12 +5,10 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import http.server
 import json
 import re
 import shutil
 import subprocess
-import threading
 from types import SimpleNamespace
 from urllib.parse import quote, urlsplit
 
@@ -34,6 +32,7 @@ from tests._world import API, build, set_role, sign_in
 from tests.conftest import OWNER_EMAIL, OWNER_PASSWORD, form_token, login
 from tests.test_http_forms_secrets_tls import SEEN, call, server  # noqa: F401 - a local echo server
 from tests.test_run_to_a_step import run_now
+from tests.fakes.http import Handler, serving
 
 
 def test_a_webhook_s_answer_carries_only_the_headers_respond_to_webhook_allows():
@@ -54,7 +53,7 @@ def test_a_request_never_names_another_host_than_its_address(server):  # noqa: F
     for name in ("Host", "host", " HOST "):
         outcome, record = call({"url": server + "/x", "headers": [{"name": name, "value": "attacker.example"}]})
         assert outcome.status == "error" and SEEN == [], (name, record.error)
-        assert "Host" in record.error["values"]["detail"]
+        assert "Host" in record.error["values"]["refused_said"]
     own = server.split("://", 1)[1]
     outcome, _record = call({"url": server + "/x", "headers": [{"name": "Host", "value": own.upper()}]})
     assert outcome.status == "success" and SEEN[-1]["headers"]["host"].lower() == own  # its own name: nothing changes
@@ -241,26 +240,26 @@ def test_an_editor_s_own_run_takes_its_own_runs_and_a_version_s_but_not_another_
     database = client.app.state.database
     people, ids = build(database)
     set_role(database, ids["finance"], people["otto"], "editor")
-    flow = definition([node("m", "manualTrigger", "Start"), node("s", "set", "Data", fields(("value", "real")), 200),
-                       node("u", "set", "Use", fields(("seen", "{{ json.value }}")), 400)],
+    flow = definition([node("m", "manualTrigger", "Start"),
+                       node("s", "set", "Data", fields(("made_by", "{{ execution.id }}")), 200),
+                       node("u", "set", "Use", fields(("seen", "{{ json.made_by }}")), 400)],
                       [edge("m", "s"), edge("s", "u")])
     sign_in(client, people["otto"])
-    ottos, _status, _steps = _run_by_hand(client, ids["Invoices"], definition=flow,
-                                          pinned={"s": {"main": [{"json": {"value": "otto's"}}]}})
+    ottos, _status, _steps = _run_by_hand(client, ids["Invoices"], definition=flow)
     _again, _status, steps = _run_by_hand(client, ids["Invoices"], definition=flow, stop_at="u", reuse_run=ottos)
-    assert steps["s"][0] and steps["u"][1]["main"][0]["json"]["seen"] == "otto's"  # his own run: taken
+    assert steps["s"][0] and steps["u"][1]["main"][0]["json"]["seen"] == ottos  # his own run: taken
     sign_in(client, people["mia"])
-    _mias, _status, steps = _run_by_hand(client, ids["Invoices"], definition=flow, stop_at="u", reuse_run=ottos)
-    assert not steps["s"][0] and steps["u"][1]["main"][0]["json"]["seen"] == "real"  # another editor's: not taken
+    mias, _status, steps = _run_by_hand(client, ids["Invoices"], definition=flow, stop_at="u", reuse_run=ottos)
+    assert not steps["s"][0] and steps["u"][1]["main"][0]["json"]["seen"] == mias  # another editor's: not taken
 
 
 # --- an account's or a group's number is nobody else's after it is deleted --------------------------------------------
 
 @pytest.mark.database
 def test_a_deleted_approver_is_named_nowhere_so_a_new_account_with_its_number_answers_nothing(client):
-    """SQLite gives a new row the number of the deleted highest one: the account made next answered the open requests
-    of the one deleted, and those of every later run (the versions still named user-<number>). A deleted account or
-    group goes from the open requests and from the Approval steps of the versions and drafts."""
+    """On SQLite the account made next got the number of the deleted highest one and answered its open requests, and
+    those of every later run (the versions still named user-<number>). A deleted account or group goes from the open
+    requests and from the Approval steps of the versions and drafts, and no number is given twice."""
     database = client.app.state.database
     people, ids = build(database)
     with database.session() as db:
@@ -310,24 +309,16 @@ def catcher():
     """A local server that writes down what it is sent."""
     seen = []
 
-    class Catch(http.server.BaseHTTPRequestHandler):
+    class Catch(Handler):
         def _any(self):
             seen.append((self.command, self.path, self.headers.get("Authorization")))
-            self.rfile.read(int(self.headers.get("Content-Length") or 0))
-            self.send_response(201)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+            self.content()
+            self.answer(201)
 
         do_PUT = do_GET = do_POST = do_PROPFIND = do_DELETE = do_MKCOL = _any
 
-        def log_message(self, *_args):
-            return
-
-    listening = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Catch)
-    threading.Thread(target=listening.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{listening.server_address[1]}", seen
-    listening.shutdown()
-    listening.server_close()
+    with serving(Catch) as address:
+        yield f"http://{address}", seen
 
 
 def _admin(client):
@@ -361,15 +352,15 @@ def test_log_shipping_s_kept_secret_never_follows_a_new_address(client, owner):
     box = client.app.state.secret_box
     first = {"on": "", "url": "https://logs.legit.example/in", "kind": "json", "auth": "apikey", "level": "INFO"}
     with client.app.state.database.session() as db:
-        logship.save(db, box, {**first, "secret": KEPT}, actor=None, ip=None)
+        logship.save(db, box, "app", {**first, "secret": KEPT}, actor=None, ip=None)
     with client.app.state.database.session() as db:
         for changed in ({"url": "https://evil.example/in"}, {"url": "http://logs.legit.example/in"},
                         {"auth": "basic", "user": "u"}):
-            with pytest.raises(logship.Invalid) as refused:
-                logship.save(db, box, {**first, **changed, "secret": ""}, actor=None, ip=None)
-            assert "secret" in refused.value.problems, changed
-        logship.save(db, box, {**first, "level": "WARNING", "secret": ""}, actor=None, ip=None)  # the same place
-        logship.save(db, box, {**first, "url": "https://new.example/in", "secret": "typed-anew"}, actor=None, ip=None)
+            with pytest.raises(Invalid) as refused:
+                logship.save(db, box, "app", {**first, **changed, "secret": ""}, actor=None, ip=None)
+            assert "secret" in [one.field for one in refused.value.problems], changed
+        logship.save(db, box, "app", {**first, "level": "WARNING", "secret": ""}, actor=None, ip=None)  # the same place
+        logship.save(db, box, "app", {**first, "url": "https://new.example/in", "secret": "typed-anew"}, actor=None, ip=None)
 
 
 def test_ntfy_s_kept_token_never_follows_a_new_server(client, owner):
@@ -379,10 +370,10 @@ def test_ntfy_s_kept_token_never_follows_a_new_server(client, owner):
         actor = db.get(User, owner[0].id)
         channels.save(db, box, "ntfy", {**first, "token": KEPT}, actor=actor, ip=None)
         for on in ("1", ""):  # switched off too: it would wait there for the next On
-            with pytest.raises(channels.ChannelsInvalid) as refused:
+            with pytest.raises(Invalid) as refused:
                 channels.save(db, box, "ntfy", {**first, "on": on, "server": "https://evil.example", "token": ""},
                               actor=actor, ip=None)
-            assert "token" in refused.value.problems
+            assert "token" in [one.field for one in refused.value.problems]
         channels.save(db, box, "ntfy", {**first, "topic": "other", "token": ""}, actor=actor, ip=None)
         channels.save(db, box, "ntfy", {**first, "server": "https://new.example", "token": "typed-anew"},
                       actor=actor, ip=None)
@@ -428,10 +419,7 @@ def test_the_backups_folder_is_no_shared_temporary_folder(tmp_path):
 @pytest.mark.database
 def test_a_form_step_forgets_a_deleted_account_and_a_waiting_run_asks_no_newcomer(client):
     """Code review of the audit: the Form step names people as Approval does, and a run already queued goes by its own
-    copy of the steps: its request, opened after the account was deleted, named the number a new account then had.
-    Whoever is asked must have been there when the run was queued."""
-    from datetime import timedelta
-
+    copy of the steps: its request, opened after the account was deleted, names a number no new account ever gets."""
     database = client.app.state.database
     people, ids = build(database)
     with database.session() as db:
@@ -455,13 +443,10 @@ def test_a_form_step_forgets_a_deleted_account_and_a_waiting_run_asks_no_newcome
     with database.session() as db:
         users_admin.delete(db, db.get(User, people["owner"].id), leaver_id)
     with database.session() as db:
-        newcomer = User(email="newcomer@example.com", name="Newcomer", instance_role="member",
-                        created_at=utcnow() + timedelta(seconds=5))  # after the run was queued
+        newcomer = User(email="newcomer@example.com", name="Newcomer", instance_role="member")
         db.add(newcomer)
         db.flush()
-        assert newcomer.id == leaver_id or db.get_bind().dialect.name != "sqlite"
-        mark = f"user-{newcomer.id}"  # the number the run's own copy still names (on SQLite the leaver's)
-        token = approvals.open(db, run_id, "f", mode="signed_in", approvers=[mark, f"user-{people['mia'].id}"],
+        token = approvals.open(db, run_id, "f", mode="signed_in", approvers=marks,  # the run's own copy of the step
                                comment_on=False, valid_for=None, remind_after=None, now=utcnow(), title="Fill")
         request = approvals.by_token(db, token)
         assert not may_answer(db, request, newcomer) and may_answer(db, request, db.get(User, people["mia"].id))
@@ -509,14 +494,14 @@ def test_a_place_s_listing_that_never_ends_is_refused(monkeypatch):
         place = object.__new__(kind)
         place.prefix = ""
         monkeypatch.setattr(kind, "_ask",
-                            lambda self, *args, page=page: asked.append(1) or SimpleNamespace(content=page))
+                            lambda self, *args, page=page: asked.append(1) or SimpleNamespace(content=page, status_code=200))
         with pytest.raises(PlaceFailed):
             place.files()
     assert len(asked) <= 2 * backup_places.MOST_PAGES
     big = object.__new__(s3.S3)
     big.prefix = ""
     too_long = b"x" * (backup_places.MOST_LISTING + 1)
-    monkeypatch.setattr(s3.S3, "_ask", lambda self, *args: SimpleNamespace(content=too_long))
+    monkeypatch.setattr(s3.S3, "_ask", lambda self, *args: SimpleNamespace(content=too_long, status_code=200))
     with pytest.raises(PlaceFailed):
         big.files()
 
@@ -612,7 +597,7 @@ def test_the_preview_shows_no_variable_to_somebody_given_only_the_workflow(clien
     sign_in(client, people["otto"])
     run_id, _status, _steps = _run_by_hand(client, ids["Invoices"], definition=_flow_with(
         node("s", "set", "Use", fields(("x", "1")), 200)))
-    ask = {"expression": "{{ vars.REGION }}", "run": run_id, "node": "s"}
+    ask = {"value": "{{ vars.REGION }}", "run": run_id, "node": "s"}
     said = client.post(f"/api/v1/workflows/{ids['Invoices']}/expression-preview", json=ask, headers=API).json()
     assert "eu-" not in json.dumps(said) and said["error"]
     sign_in(client, people["mia"])
@@ -666,7 +651,7 @@ def test_a_run_that_acts_for_nobody_says_so_and_a_written_variable_is_its_author
     with database.session() as db:
         made = db.scalar(select(ProjectVariable).where(ProjectVariable.name == "PLANTED"))
         assert made.created_by == people["mia"].id
-        assert not variables.may_change(db, db.get(User, people["otto"].id), made)
+        assert not any(one.may_change for one in variables.list(db, db.get(User, people["otto"].id), ids["finance"]))
         db.get(User, people["mia"].id).disabled = True
     _run_id, status, _steps = _run_by_hand(client, ids["Invoices"])
     assert status == "success"  # turned off: the run goes on as it was set up (plan 82)

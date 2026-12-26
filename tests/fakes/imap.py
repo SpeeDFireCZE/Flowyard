@@ -4,7 +4,8 @@ UID FETCH (UID, RFC822.SIZE, FLAGS, BODY.PEEK[]), UID STORE, UID MOVE, UID COPY,
 STARTTLS or TLS from the start (a context of tests/fakes/tls.py), NOOP, LOGOUT. Mail lives in
 `Mailbox.folders`: a folder's UIDVALIDITY and its mails (uid, flags, bytes). Like real servers it names MOVE
 and UIDPLUS only after sign-in (`Mailbox.move`, `uidplus`); `refuse` answers a command NO; `drip` waits that
-long before each line it sends; `bigger` sends a literal that many bytes longer than the mail's size."""
+long before each line it sends; `bigger` sends a literal that many bytes longer than the mail's size; `endless` names a verb
+it never stops answering."""
 from __future__ import annotations
 
 import re
@@ -37,8 +38,10 @@ class Mailbox:
     auth_plain: bool = True
     password: str = PASSWORD
     refuse: dict[str, str] = field(default_factory=dict)  # a verb (e.g. "UID FETCH") -> the text of its NO
+    bad: set[str] = field(default_factory=set)  # the verbs refused with BAD, at which imaplib raises
     drip: float = 0.0
     bigger: int = 0
+    endless: str = ""  # a verb it answers with lines that never end
 
 
 def _uids(spec: str, folder: Folder) -> list[int]:
@@ -104,8 +107,10 @@ class _Handler(socketserver.StreamRequestHandler):
                 verb = f"UID {sub.upper()}"
             self.mailbox.log.append(verb if verb in ("LOGIN", "AUTHENTICATE") else f"{verb} {args}".strip())
             if verb in self.mailbox.refuse:
-                self.say(f"{tag} NO {self.mailbox.refuse[verb]}")
+                self.say(f"{tag} {'BAD' if verb in self.mailbox.bad else 'NO'} {self.mailbox.refuse[verb]}")
                 continue
+            while verb == self.mailbox.endless:
+                self.wfile.write(b'* LIST (\\HasNoChildren) "/" one\r\n' * 1000)
             if verb == "CAPABILITY":
                 self.say(f"* CAPABILITY {self.capabilities(signed_in)}")
                 self.say(f"{tag} OK done")
@@ -124,7 +129,7 @@ class _Handler(socketserver.StreamRequestHandler):
                 self.rfile, self.wfile = self.request.makefile("rb"), self.request.makefile("wb", buffering=0)
             elif verb == "LOGIN":
                 given = re.findall(r'"((?:[^"\\]|\\.)*)"|(\S+)', args)
-                user, password = ("".join(given[0]), "".join(given[1])) if len(given) >= 2 else ("", "")
+                user, password = (re.sub(r"\\(.)", r"\1", "".join(one)) for one in given) if len(given) == 2 else ("", "")
                 signed_in = (user, password) == (USER, self.mailbox.password)
                 self.say(f"{tag} OK signed in" if signed_in else f"{tag} NO [AUTHENTICATIONFAILED] wrong user or password")
             elif not signed_in and verb not in ("NOOP", "LOGOUT"):

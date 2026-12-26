@@ -2,13 +2,16 @@
 <!-- Changes (design of the editor, E6). Two ways (Changes in the bar): how the editor differs from
      the version in production (or UAT). After a refused save, three ways: your changes since the
      version the editor started from, and those of the newer version - Merge then copies yours only.
-     A click on a step shows it on the canvas. After a merge the panel stays as a reminder of your
-     removals, which a merge does not take over. -->
+     UAT against production is a look only. A click on a step shows it on the canvas. After a merge the panel stays as a
+     reminder of what a merge does not take over (changes.notTaken). -->
 <script setup>
+import { nothingIn } from "../changes.js";
 import { t } from "../texts.js";
 
 const props = defineProps({
-  view: { type: Object, required: true }, // {title, sections: [{kind, found}], conflict, number, start} or {merged, removed}
+  // {kind: "compare" | "conflict" | "deployed", title, sections: [{kind, found}], found, number, start} or {kind:
+  // "merged", title, left, number}
+  view: { type: Object, required: true },
   types: { type: Object, default: () => ({}) },
   readOnly: { type: Boolean, default: false },
   packageNames: { type: Object, default: () => ({}) },  // {package id: name} of both sides (plan 38)
@@ -34,10 +37,17 @@ function credential(id) {
   return props.view.credentialNames?.[id] ?? t("Credential (id {id})", { id });
 }
 
-function empty(found) {
-  return !found.added.length && !found.removed.length && !found.changed.length && !found.edgesAdded.length
-    && !found.edgesRemoved.length && !found.edgesOff.length && !found.edgesOn.length && !found.packages?.length
-    && !found.notesAdded?.length && !found.notesChanged?.length && !found.notesRemoved?.length;
+// What a merge left out, one line each
+const NOTE_SHOWN = 80;
+function leftOut(left) {
+  const lines = left.removed.map((node) => t("Removed: {names}", { names: node.name }));
+  const ways = [["edgesAdded", "Connection added: {from} → {to}"], ["edgesRemoved", "Connection removed: {from} → {to}"],
+    ["edgesOff", "Connection turned off: {from} → {to}"], ["edgesOn", "Connection turned on: {from} → {to}"]];
+  for (const [kind, line] of ways) for (const { from, to } of left[kind]) lines.push(t(line, { from, to }));
+  lines.push(...left.packages.map(packageChange));
+  for (const note of left.notesRemoved) lines.push(t("Note removed: {text}", { text: note.text.slice(0, NOTE_SHOWN) }));
+  for (const note of left.notesLost) lines.push(t("Note of a step that is not there: {text}", { text: note.text }));
+  return lines;
 }
 
 // A package added, removed or renamed, in words (plan 38)
@@ -46,6 +56,12 @@ function packageChange(one) {
   if (one.change === "removed") return t("Package removed: {name}", { name: one.name });
   return t("Package renamed: {from} → {to}", { from: one.from, to: one.name });
 }
+
+// The connections and the notes, how many of each
+const COUNTED = [["edgesAdded", "Connections added: {count}"], ["edgesRemoved", "Connections removed: {count}"],
+  ["edgesOff", "Connections turned off: {count}"], ["edgesOn", "Connections turned on: {count}"],
+  ["notesAdded", "Notes added: {count}"], ["notesChanged", "Notes changed: {count}"], ["notesRemoved", "Notes removed: {count}"]];
+const counted = (found) => COUNTED.filter(([kind]) => found[kind].length);
 
 // A package by its id, as the definition shown names it (plan 38)
 function packageName(id) {
@@ -77,19 +93,17 @@ function headings(section) {
       <h2>{{ t("Changes") }}</h2>
       <button type="button" class="btn icon ghost" :aria-label="t('Close')" @click="emit('close')">×</button>
     </div>
-    <p class="store-hint" :class="{ 'changes-conflict': view.conflict }">{{ view.title }}</p>
-    <template v-if="view.merged">
+    <p class="store-hint" :class="{ 'changes-conflict': view.kind === 'conflict' }">{{ view.title }}</p>
+    <template v-if="view.kind === 'merged'">
       <p class="store-hint">{{ t("Merged: your changes stand beside version {number}. Connect them and save.", { number: view.number }) }}</p>
-      <section v-if="view.removed.length || view.edgesOff || view.edgesOn" class="store-group">
+      <section v-if="!nothingIn(view.left)" class="store-group" data-not-taken>
         <h3>{{ t("What the merge did not take over") }}</h3>
-        <p v-for="node in view.removed" :key="node.id" class="changes-item changes-removed">{{ node.name }}</p>
-        <p v-if="view.edgesOff" class="changes-detail">{{ t("Connections turned off: {count}", { count: view.edgesOff }) }}</p>
-        <p v-if="view.edgesOn" class="changes-detail">{{ t("Connections turned on: {count}", { count: view.edgesOn }) }}</p>
+        <p v-for="(line, at) in leftOut(view.left)" :key="at" class="changes-detail">{{ line }}</p>
       </section>
     </template>
     <section v-for="section in view.sections || []" :key="section.kind" class="changes-section">
       <h3 v-if="headings(section).title" class="changes-title">{{ headings(section).title }}</h3>
-      <p v-if="empty(section.found)" class="store-hint">{{ t("No changes.") }}</p>
+      <p v-if="nothingIn(section.found)" class="store-hint">{{ t("No changes.") }}</p>
       <div v-if="section.found.added.length" class="store-group">
         <h3>{{ headings(section).added }}</h3>
         <button v-for="node in section.found.added" :key="node.id" type="button" class="changes-item changes-added"
@@ -105,7 +119,7 @@ function headings(section) {
             {{ change.switched === "off" ? t("Turned off") : t("Turned on") }}</p>
           <p v-if="change.packaged" class="changes-detail" data-changed-package>
             {{ t("Package") }}: {{ packageName(change.packaged.from) }} → {{ packageName(change.packaged.to) }}</p>
-          <p v-for="one in change.credentials || []" :key="`credential-${one.slot}`" class="changes-detail"
+          <p v-for="one in change.credentials" :key="`credential-${one.slot}`" class="changes-detail"
              data-changed-credential>{{ slotLabel(change.node, one.slot) }}: {{ credential(one.from) }} → {{ credential(one.to) }}</p>
         </div>
       </div>
@@ -113,20 +127,17 @@ function headings(section) {
         <h3>{{ headings(section).removed }}</h3>
         <p v-for="node in section.found.removed" :key="node.id" class="changes-item changes-removed">{{ node.name }}</p>
       </div>
-      <p v-for="one in section.found.packages || []" :key="`package-${one.id}`" class="changes-detail"
+      <p v-for="one in section.found.packages" :key="`package-${one.id}`" class="changes-detail"
          data-changed-packages>{{ packageChange(one) }}</p>
-      <p v-if="section.found.edgesAdded.length" class="changes-detail">{{ t("Connections added: {count}", { count: section.found.edgesAdded.length }) }}</p>
-      <p v-if="section.found.edgesRemoved.length" class="changes-detail">{{ t("Connections removed: {count}", { count: section.found.edgesRemoved.length }) }}</p>
-      <p v-if="section.found.edgesOff.length" class="changes-detail">{{ t("Connections turned off: {count}", { count: section.found.edgesOff.length }) }}</p>
-      <p v-if="section.found.edgesOn.length" class="changes-detail">{{ t("Connections turned on: {count}", { count: section.found.edgesOn.length }) }}</p>
-      <p v-if="section.found.notesAdded?.length" class="changes-detail" data-changed-notes>{{ t("Notes added: {count}", { count: section.found.notesAdded.length }) }}</p>
-      <p v-if="section.found.notesChanged?.length" class="changes-detail" data-changed-notes>{{ t("Notes changed: {count}", { count: section.found.notesChanged.length }) }}</p>
-      <p v-if="section.found.notesRemoved?.length" class="changes-detail" data-changed-notes>{{ t("Notes removed: {count}", { count: section.found.notesRemoved.length }) }}</p>
+      <p v-for="[kind, line] in counted(section.found)" :key="kind" class="changes-detail">{{
+        t(line, { count: section.found[kind].length }) }}</p>
     </section>
-    <div v-if="!readOnly && !view.merged" class="changes-actions">
-      <button v-if="!empty(view.found)" type="button" class="btn small primary" data-merge @click="emit('merge')">{{ t("Merge") }}</button>
-      <button v-if="view.conflict" type="button" class="btn small danger" data-discard @click="emit('discard')">{{ t("Discard my changes") }}</button>
-    </div>
-    <p v-if="!readOnly && !view.merged && !empty(view.found)" class="store-hint">{{ t("Merge opens that version with copies of your added and changed steps beside it, for you to connect.") }}</p>
+    <template v-if="!readOnly && ['compare', 'conflict'].includes(view.kind)">
+      <div class="changes-actions">
+        <button v-if="!nothingIn(view.found)" type="button" class="btn small primary" data-merge @click="emit('merge')">{{ t("Merge") }}</button>
+        <button v-if="view.kind === 'conflict'" type="button" class="btn small danger" data-discard @click="emit('discard')">{{ t("Discard my changes") }}</button>
+      </div>
+      <p v-if="!nothingIn(view.found)" class="store-hint">{{ t("Merge opens that version with copies of your added and changed steps beside it, for you to connect.") }}</p>
+    </template>
   </aside>
 </template>

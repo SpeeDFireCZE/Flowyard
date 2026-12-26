@@ -24,7 +24,7 @@ def stopped():
 def test_the_copy_reports_rows_as_it_goes(database, database_url, tmp_path, monkeypatch):
     monkeypatch.setattr(dbmove, "BATCH", 1000)
     with database.session() as db:
-        db.add_all([AuditEvent(action="test.row", details={}, at=utcnow()) for _ in range(2500)])
+        db.add_all([AuditEvent(action="user.login", details={}, at=utcnow()) for _ in range(2500)])
         db.commit()
     target = f"sqlite:///{tmp_path / 'target.db'}"
     dbmove.prepare(target)
@@ -42,7 +42,7 @@ def test_the_progress_answer_follows_the_move(client, owner, stopped):
     login(client, OWNER_EMAIL, OWNER_PASSWORD)
     assert client.get(PROGRESS).json() == {"running": False, "phase": None, "says": "", "table": None, "done": 0,
                                            "total": 0, "seconds": 0, "failed": None}
-    maintenance.begin(maintenance.MOVING)
+    assert maintenance.try_begin(maintenance.MOVING)
     maintenance.progress("copying", table="executions", done=1200, total=4800)
     found = client.get(PROGRESS).json()
     assert found["running"] is True and found["phase"] == "copying" and found["table"] == "executions"

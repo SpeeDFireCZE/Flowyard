@@ -9,16 +9,8 @@ from ..engine import StepFailed
 from ..i18n_keys import N_
 from .base import NodeType, StepContext
 
-NO_PROJECT = N_("This run has no project's variables.")
 NO_NAME = N_("Fill in the variable's name.")
 TYPES = {"text": N_("Text"), "number": N_("Number"), "boolean": N_("Yes or no"), "json": N_("JSON")}
-
-
-def _variables(ctx: StepContext) -> Any:
-    work = getattr(ctx.run, "variables", None)
-    if work is None:
-        raise StepFailed(NO_PROJECT)
-    return work
 
 
 class ReadVariables(NodeType):
@@ -32,8 +24,8 @@ class ReadVariables(NodeType):
     @staticmethod
     def run_batch(ctx: StepContext) -> Any:
         names = [one for one in ctx.node.get("params", {}).get("names") or [] if isinstance(one, str)]
-        found = _variables(ctx)("read", names)
-        return {"main": [{**item, "json": {**item.get("json", {}), "vars": dict(found)}} for item in ctx.items]}
+        found = ctx.run.variables("read", names)  # beside each item one at a time, as the walk counts them
+        return {"main": ({**item, "json": {**item.get("json", {}), "vars": found}} for item in ctx.items)}
 
 
 class WriteVariable(NodeType):
@@ -51,12 +43,12 @@ class WriteVariable(NodeType):
 
     @staticmethod
     def run_batch(ctx: StepContext) -> Any:
-        name = str(ctx.param("name", 0) or "").strip()
+        name = ctx.text("name")
         if not name:
             raise StepFailed(NO_NAME)
-        stored = _variables(ctx)("write", {"name": name, "value": ctx.param("value", 0),
-                                           "type": ctx.node.get("params", {}).get("type") or "text"})
-        known = getattr(ctx.run, "shared", {}).get("vars")
+        stored = ctx.run.variables("write", {"name": name, "value": ctx.param("value", 0),
+                                             "type": ctx.node.get("params", {}).get("type") or "text"})
+        known = ctx.run.shared.get("vars")
         if known is not None:  # `vars` sees the write (plan 39), under the variable's own name
             known[next((one for one in known if one.lower() == name.lower()), name)] = stored
         return {"main": [{**item, "json": {**item.get("json", {}), "variable": {"name": name, "value": stored}}}

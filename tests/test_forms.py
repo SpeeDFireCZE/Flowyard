@@ -18,6 +18,7 @@ import flowyard
 from flowyard import accounts, i18n, web_sessions
 from flowyard.models import User
 from flowyard.web import base, forms
+from tests._world import another_sign_in
 from tests.conftest import OWNER_EMAIL, OWNER_PASSWORD, form_token, login
 
 API = {"X-Flowyard": "1"}
@@ -345,9 +346,10 @@ def test_the_saves_send_known_codes(client, owner):
     login(client, OWNER_EMAIL, OWNER_PASSWORD)
     token = form_token(client, "/account")
     with client.app.state.database.session() as db:  # another sign-in of the account, for Sign out everywhere else
-        web_sessions.create_session(db, db.get(User, owner[0].id), max_age=timedelta(hours=1), ip=None, user_agent=None)
+        web_sessions.create_session(db, db.get(User, owner[0].id), max_age=timedelta(hours=1))
     targets = [client.post("/account/language", data={"csrf_token": token, "language": "en"}),
                client.post("/account/sessions/end-others", data={"csrf_token": token}),  # the owner, 13. 12.
+               client.post(f"/account/sessions/{another_sign_in(client, owner[0].id)[0]}/end", data={"csrf_token": token}),  # plan 86
                client.post("/account/theme", data={"csrf_token": token, "theme": "dark"}),
                client.post("/account/sidebar", data={"csrf_token": token, "sidebar": "folded"}),  # plan 51
                client.post("/account/motion", data={"csrf_token": token, "motion": "off"}),  # the owner, 7. 12.
@@ -358,7 +360,7 @@ def test_the_saves_send_known_codes(client, owner):
     codes = []
     for response in targets:
         assert response.status_code == 303
-        codes.append(re.search(r"[?&]saved=([^&]+)", response.headers["location"]).group(1))
+        codes.append(re.search(r"[?&]saved=([^&#]+)", response.headers["location"]).group(1))
     # The saves of workflows and projects send theirs too, and "nothing_changed" when they change
     # nothing (tests/test_workflow_pages.py, tests/test_overview_pages.py).
     # So do the sections of Settings (Log, Updates and Sign-in too) and the API keys of My account
@@ -379,7 +381,7 @@ def test_saved_message_reads_only_known_codes():
         return Request({"type": "http", "method": "GET", "path": "/", "query_string": query, "headers": []})
 
     assert set(forms.SAVED_MESSAGES) == {"user_invited", "password_link_sent", "password_set_from_link",
-                                         "language", "password", "other_sessions_ended", "theme", "sidebar", "motion",
+                                         "language", "password", "other_sessions_ended", "session_ended", "theme", "sidebar", "motion",
                                          "backdrop", "interface", "database_pool", "custom_step_installed",
                                          "custom_step_deleted", "custom_step_draft_deleted", "run_started", "run_canceled", "run_ended", "switches_saved", "time_zone_saved", "runs_saved",
                                          "workflow_created",
@@ -387,7 +389,7 @@ def test_saved_message_reads_only_known_codes():
                                          "project_created", "project_saved", "project_deleted", "nothing_changed",
                                          "project_member_added", "project_member_role_changed",
                                          "variable_created", "variable_saved", "variable_deleted",  # plan 36
-                                         "credential_created", "credential_saved", "credential_deleted",
+                                         "credential_created", "credential_saved", "credential_deleted", "credential_deleted_left_in_vault",
                                          "credential_saved_left_in_vault", "secret_store_created", "secret_store_saved",
                                          "secret_store_deleted", "credential_moved", "credential_moved_left_in_vault",
                                          "credential_place_saved", "credential_place_gone",  # the owner, 7. 12.
@@ -400,8 +402,8 @@ def test_saved_message_reads_only_known_codes():
                                          "user_deleted_left", "user_api_keys_saved", "own_role_changed",
                                          "group_created", "group_saved", "group_deleted", "group_member_added",
                                          "group_member_removed", "group_admin_saved", "group_left", "api_key_rights_saved", "api_key_disabled",
-                                         "api_key_enabled", "api_key_revoked", "api_limit_saved", "api_retention_saved",
-                                         "own_key_revoked", "log_rotation_saved", "log_shipping_saved", "oauth_connected", "update_checked",
+                                         "api_key_enabled", "api_key_revoked", "api_limit_saved",
+                                         "own_key_revoked", "log_rotation_saved", "log_rotated", "log_rotation_started", "log_not_rotated", "log_shipping_saved", "log_shipping_tested", "oauth_connected", "update_checked",
                                          "sign_in_saved", "email_saved", "email_tested", "email_turned_off", "provider_saved", "provider_deleted",
                                          "update_repository_saved", "update_daily_saved", "own_key_rights_saved",
                                          "trash_restored", "trash_purged", "trash_retention_saved",
@@ -555,16 +557,12 @@ def test_radio_cards_macro_takes_pairs_and_can_hide_its_label():
                        'label_hidden=true) }}'))
     assert [(r.attrs.get("value"), "checked" in r.attrs) for r in page.find("input", type="radio")] == \
         [("cs", False), ("en", True)]
-    assert texts_of(page.find(cls="radio-card-title")) == ["Čeština", "English"]
+    assert texts(page.find(cls="radio-card-title")) == ["Čeština", "English"]
     assert not page.find(cls="radio-card-description")
     label = page.by_id("field-language-label")
     assert label is not None and "sr-only" in label.classes() and label.text.strip() == "Language"
     shown = Page(render('{% from "_macros.html" import radio_cards %}{{ radio_cards("x", "X", [("a", "A")], "a") }}'))
     assert "sr-only" not in shown.by_id("field-x-label").classes()
-
-
-def texts_of(elements) -> list[str]:
-    return [" ".join(e.text.split()) for e in elements]
 
 
 def test_radio_cards_macro_shows_its_problem():
@@ -608,7 +606,7 @@ def test_every_page_loads_app_js_deferred(client):
     expected = [("/static/js/app.js", True)]
     assert scripts("/setup") == expected
     with client.app.state.database.session() as session:
-        accounts.create_first_admin(session, email=OWNER_EMAIL, name="Olivia", password=OWNER_PASSWORD, language=None)
+        accounts.create_first_admin(session, email=OWNER_EMAIL, name="Olivia", password=OWNER_PASSWORD)
     assert scripts("/login") == scripts("/no-such-page") == expected
     login(client, OWNER_EMAIL, OWNER_PASSWORD)
     for path in ("/account", "/settings", "/no-such-page", "/projects"):
@@ -635,8 +633,23 @@ def test_app_js_is_served_and_binds_the_hooks_the_macros_draw(client):
 def test_app_js_keeps_the_place_of_a_post_form_on_a_signed_in_page():
     """A POST form of a signed-in page (body.shell) answers with the page where it was: app.js
     remembers the position in sessionStorage on submit and restores it on the next load of the
-    same path; a form with data-scroll-top starts at the top. The browser walk-through checks the
+    same path. The browser walk-through checks the
     behaviour itself (tests/browser/walkthrough.py)."""
     source = APP_JS.read_text(encoding="utf-8")
-    for hook in ('"submit"', "sessionStorage", "scrollY", "scrollTo(", "data-scroll-top", '"shell"'):
+    for hook in ('"submit"', "sessionStorage", "scrollY", "scrollTo(", '"shell"'):
         assert hook in source, hook
+
+
+def page_of(client, path: str, status: int = 200) -> Page:
+    response = client.get(path)
+    assert response.status_code == status, (path, response.status_code)
+    return Page(response.text)
+
+
+def texts(elements) -> list[str]:
+    return [" ".join(element.text.split()) for element in elements]
+
+
+def rows_of(page: Page, cls: str) -> list[list[str]]:
+    """The rows of a table that have the class, each as the texts of its cells."""
+    return [texts(cell for cell in page.find("td") if cell.inside("tr") is row) for row in page.find("tr", cls=cls)]

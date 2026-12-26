@@ -8,16 +8,9 @@ import pytest
 
 from flowyard.credentials import runtime, service
 from flowyard.projects import Invalid
-from tests._world import build
-from tests.test_credentials import BOX
+from tests.test_credentials import BOX, world  # noqa: F401 - the fixture
 
-KEY = "sk-" + "test-0123456789abcdefghijklmnop"  # put together here: shaped like a real one, GitHub's push protection and tools/publish.py stop it in a file
-
-
-@pytest.fixture
-def world(database):
-    people, ids = build(database)
-    return database, people, ids
+KEY = "sk-" + "test-0123456789abcdefghijklmnop"  # in one piece GitHub's push protection stops it
 
 
 def made(database, people, ids, kind, values):
@@ -28,20 +21,20 @@ def made(database, people, ids, kind, values):
 
 @pytest.mark.parametrize(("kind", "host"), [("anthropic", "api.anthropic.com"), ("openai", "api.openai.com"),
                                             ("gemini", "generativelanguage.googleapis.com")])
-def test_a_provider_s_key_goes_only_to_its_host(world, kind, host):
+def test_a_provider_s_key_goes_only_to_its_host(world, kind, host):  # noqa: F811
     database, people, ids = world
     credential_id = made(database, people, ids, kind, {"api_key": KEY})
     with database.session() as db:
-        values = runtime.values_for(db, BOX, db.merge(people["mia"]), "production", credential_id, None)
+        values = runtime.reader(db, BOX, db.merge(people["mia"]), "production", credential_id, None)()
     assert values.hosts == [host] and values["api_key"] == KEY and KEY in runtime.secrets_of(values)
 
 
-def test_a_gateway_goes_to_its_own_address(world):
+def test_a_gateway_goes_to_its_own_address(world):  # noqa: F811
     database, people, ids = world
     credential_id = made(database, people, ids, "ai_gateway", {"base_url": "https://llm.corp.example/v1",
                                                                "api_key": ""})
     with database.session() as db:
-        values = runtime.values_for(db, BOX, db.merge(people["mia"]), "production", credential_id, None)
+        values = runtime.reader(db, BOX, db.merge(people["mia"]), "production", credential_id, None)()
     assert values.hosts == ["llm.corp.example"]
 
 
@@ -50,18 +43,17 @@ def test_a_gateway_goes_to_its_own_address(world):
     ("ai_gateway", {"base_url": "ftp://x/v1", "api_key": ""}, "production.base_url"),
     ("ai_gateway", {"base_url": "", "api_key": KEY}, "production.base_url"),
 ])
-def test_values_that_do_not_hold_are_refused_at_their_field(world, kind, values, field):
+def test_values_that_do_not_hold_are_refused_at_their_field(world, kind, values, field):  # noqa: F811
     database, people, ids = world
     with pytest.raises(Invalid) as refused:
         made(database, people, ids, kind, values)
     assert field in [problem.field for problem in refused.value.problems]
 
 
-
-def test_a_key_pasted_with_a_space_is_trimmed(world):
+def test_a_key_pasted_with_a_space_is_trimmed(world):  # noqa: F811
     """Review of plan 32, M10."""
     database, people, ids = world
     credential_id = made(database, people, ids, "openai", {"api_key": f" {KEY}\n"})
     with database.session() as db:
-        values = runtime.values_for(db, BOX, db.merge(people["mia"]), "production", credential_id, None)
+        values = runtime.reader(db, BOX, db.merge(people["mia"]), "production", credential_id, None)()
     assert values["api_key"] == KEY

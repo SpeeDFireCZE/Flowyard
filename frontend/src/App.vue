@@ -3,38 +3,44 @@
      canvas and the store of steps. A click on the empty canvas opens the store there; a click on a
      step of the store adds it at that point, a step dragged from it lands where it is let go. Steps
      move by dragging and connect from an output dot to an input dot; Delete removes what is
-     selected (never while one types in a field); Ctrl+Z and Ctrl+Shift+Z undo and redo. Leaving
-     with unsaved changes asks first. Read only: no store, no changes. Two tabs, kept in the address
+     selected (never while one types in a field); Ctrl+Z and Ctrl+Shift+Z undo and redo. Steps are copied, cut and
+     pasted, put in from a file and taken out to one (pasting.js), packed into packages (packages.js) and given sticky
+     notes (notes.js). Unsaved changes are kept for the person on the server as a draft (keeper.js): the bar says when
+     they are not, and leaving asks only then. Read only: no store, no changes. Two tabs, kept in the address
      (run/address.js; plan 16): Editor, and Runs - the list of the workflow's runs and the canvas of
      the chosen one, a click on its step opening the step's window with that run's data. -->
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { api, runs, webhookTests } from "./api.js";
+import BarMenu from "./BarMenu.vue";
 import { Canvas } from "./canvas/index.js";
+import { copyOf } from "./exact.js";
 import * as graphs from "./graph.js";
 import * as packs from "./packages.js";
+import * as pasting from "./pasting.js";
 import * as customUpdates from "./customUpdates.js";
-import { diff, merge } from "./changes.js";
+import { diff, merge, nothingIn, notTaken } from "./changes.js";
 import ChangesPanel from "./changes/ChangesPanel.vue";
 import VersionsPanel from "./changes/VersionsPanel.vue";
 import SaveDialog from "./changes/SaveDialog.vue";
+import WithoutCredentials from "./changes/WithoutCredentials.vue";
 import NoteWindow from "./notes/NoteWindow.vue";
 import * as notes from "./notes.js";
-import { notesOf } from "./versionNotes.js";
-import { createDraftKeeper, fitsLeaving } from "./draftKeeper.js";
+import { MAX_NOTE, notesOf } from "./versionNotes.js";
+import { focusAfter, focusBack } from "./focusBack.js";
+import { createKeeper, guardLeaving } from "./keeper.js";
 import Icon from "./canvas/Icon.vue";
 import ApprovalAnswer from "./run/ApprovalAnswer.vue";
-import { waitingOf } from "./run/approval.js";
 import { FIT, MINUS, PLAY, PLUS, REDO, TIDY, UNDO } from "./canvas/icons.js";
-import { changedPins, pinOf, renewed, typedPin, withPins } from "./run/pinning.js";
-import { byStep, interpret } from "./saving.js";
+import { changedPins, filesOf, pinOf, renewed, typedPin, withPins } from "./run/pinning.js";
+import { NOTHING_SAID, byStep, interpret, onlyTheSaves, problemsOf, saidOf, whyRefused } from "./saving.js";
 import SettingsWindow from "./settings/SettingsWindow.vue";
 import StepStore from "./store/StepStore.vue";
-import { leavesMenu, nextItem } from "./menu.js";
-import { afterSave } from "./run/authorGone.js";
-import { startChoices, startFor } from "./run/reach.js";
-import { listenedWith } from "./run/listening.js";
-import { addresses } from "./settings/webhook.js";
+import { LOOK_AGAIN } from "./run/feed.js";
+import { startsFor } from "./run/reach.js";
+import { useNeighbour } from "./settings/stepNav.js";
+import { unkeptOf } from "./settings/unkept.js";
+import { addressesOf, isCalled } from "./settings/webhook.js";
 import { locationOfTab, tabFromLocation } from "./run/address.js";
 import RunCanvas from "./run/RunCanvas.vue";
 import RunsList from "./run/RunsList.vue";
@@ -59,58 +65,65 @@ const props = defineProps({
   origin: { type: String, default: "" }, // the instance's public address (a Webhook step's addresses; plan 18)
   embed: { type: Boolean, default: false }, // only the tab Runs, framed in the workflow's page (plan 28c)
 });
+// A saved version opened read-only (plan 30: /workflows/<id>/editor?version=<n>): the canvas and each step's window
+// show it, Back to the editor opens the newest again.
+const viewing = Number(new URLSearchParams(window.location.search).get("version")) || null;
+// Read only: the canvas and the windows offer no change then; what comes from elsewhere (a key, a paste, a click on the
+// empty canvas) asks this.
+const locked = props.readOnly || viewing !== null;
 const DRAG_TYPE = "application/x-flowyard-step";
 const state = ref("loading");
 const types = ref([]);
 const loaded = ref({ uat: null, production: null, uatOn: false, productionOn: false, authorGone: [] });
 const tick = ref(0);
-const storeOpen = ref(false);
+const store = ref(null); // Steps, while they are open: {at: where they were opened, link: the connection let go there}
 const selection = ref({ nodes: [], edges: [] });
 const canvas = ref(null);
 const openStep = ref(null); // the id of the step whose settings window is open
-
-// A step's window to its neighbour by its side button or Alt and an arrow: the next window's focus on that side's
-// button, once (a window opened otherwise starts at its first field; review of 7. 12.).
-const arrivedBy = ref("");
-function goNeighbour(id, side, open) {
-  arrivedBy.value = side;
-  open(id);
-  nextTick(() => (arrivedBy.value = ""));
-}
-const found = ref({ steps: {}, workflow: [] }); // problems of the last save, by step
-const warned = ref({ steps: {}, workflow: [] }); // warnings of the last save to UAT
-// What the content misses as it is built (plan 57): the server's check shortly after each change; the newest wins.
-const checked = ref({ steps: {}, workflow: [] });
+const { arrivedBy, goNeighbour } = useNeighbour(openStep);
+const said = ref(NOTHING_SAID); // what the last save said of the content it sent (saving.js)
+// What the content misses as it is built (plan 57), and what in it is odd though a save takes it: the server's check
+// shortly after each change; the newest wins.
+const checked = ref(byStep([]));
+const odd = ref(byStep([]));
 let checkTimer = null;
 let checkNumber = 0;
+// A press on its way: what the check says comes into the bar, and nothing there moves away from under the pointer (the
+// release hit something else, and nothing happened).
+const press = { over: Promise.resolve(), end: () => {} };
 function checkSoon() {
-  if (props.preview || !graph) return;
+  if (props.preview) return;
   window.clearTimeout(checkTimer);
   checkTimer = window.setTimeout(async () => {
     const mine = ++checkNumber;
-    const answer = await api.check(props.workflow, graphs.toDefinition(graph)).catch(() => null);
-    if (mine === checkNumber && answer?.status === 200) checked.value = byStep(answer.body.problems || []);
+    const asked = graphs.now(graph).content;
+    const answer = await api.check(props.workflow, graph.definition);
+    await press.over;
+    if (mine !== checkNumber || answer.status !== 200) return;
+    checked.value = byStep(answer.body.problems);
+    odd.value = byStep(answer.body.warnings);
+    if (asked === said.value.content) said.value = onlyTheSaves(said.value, checked.value);
   }, 600);
 }
 const status = ref("");
 const busy = ref(false);
-const changesView = ref(null); // {title, found, conflict, number, theirs}
+const changesView = ref(null); // what Changes shows (ChangesPanel.vue), with the definitions compared: {theirs, base}
 const mergedMarks = ref({}); // the copies of the last merge, marked as added
 // A newer version of a custom step (plan 60): offered, never switched alone; the steps updated are marked until saved.
 const updatedMarks = ref({});
 const notNow = ref(0);  // Not now changed what is hidden
 const updateOffers = computed(() => {
   notNow.value;  // read: Not now asks for the offers again
-  if (!tick.value || !graph || props.readOnly || props.preview) return [];
+  if (!tick.value || locked || props.preview) return [];
   return customUpdates.offers(graph, typeMap.value).filter((offer) => !customUpdates.hidden(props.workflow, offer.type));
 });
 
 function updateStep(offer) {
-  const done = customUpdates.update(graph, offer, typeMap.value);
-  updatedMarks.value = { ...updatedMarks.value, ...Object.fromEntries(done.nodeIds.map((id) => [id, offer.type])) };
+  const lost = customUpdates.update(graph, offer, typeMap.value);
+  updatedMarks.value = { ...updatedMarks.value, ...Object.fromEntries(offer.nodeIds.map((id) => [id, offer.type])) };
   changed();
-  status.value = t("{name} is on version {version} now: check its settings, then save.", { name: offer.name,
-    version: offer.to });
+  status.value = [t("{name} is on version {version} now: check its settings, then save.", { name: offer.name,
+    version: offer.to }), lost.length && t("Not carried over: {fields}.", { fields: lost.join(", ") })].filter(Boolean).join(" ");
 }
 
 function updateLater(offer) {
@@ -118,32 +131,35 @@ function updateLater(offer) {
   notNow.value += 1;
 }
 const lastRun = ref(null); // the run Run started last, as the API reads it (design of runs, B7)
-const runChoice = ref(false); // several triggers: which one starts the run
-const runToChoice = ref(null); // {step, starts}: several starts lead to the step of Run to this step
+// Several starts, one to choose: {starts} of Run, {starts, step, before} of Run to this step
+const startChoice = ref(null);
 // The tab, Editor or Runs, and the run chosen in it, kept in the address (plan 16, Task 4).
 const where = ref(tabFromLocation(window.location));
 const runsList = ref(null);
 const newestRun = ref(null); // the list's newest run, chosen when the tab Runs opens without one (review I3)
 let runTimer = null;
-let baseVersion = 1;
-// The person's unsaved changes kept as a draft (the owner, 7. 12.): the keeper, the content as last saved, and the bar
-// that says a draft came back.
+// The person's unsaved changes kept as a draft (the owner, 7. 12.): the keeper with what it says, and the bar that says
+// a draft came back.
+const PAGE = graphs.newId();  // this open page among a person's others (flowyard/workflow_drafts.py)
 let keeper = null;
-let savedContent = null;
-let newestVersion = 1;
+const keeping = ref({ name: "kept" });
+const unread = ref(false);  // the draft could not be read: nothing is kept until it was
+const unsaved = ref(false);  // the content is not what is saved
+const newestVersion = ref(1);  // the newest version this page knows
 const draftBack = ref(null);  // {at, newer: a version saved meanwhile, or null}
-const saving = ref(null);  // the save asked for: {target, title, note}
-let graph = null;
-let storeAt = null;
-let storeLink = null; // the connection Steps were opened from (openStore)
+const saving = ref(null);  // the save asked for: {target, same, title, note, asked}
+const without = ref(null);  // a save that waits for a yes to go without some credentials: {target, named, items}
+let graph = null;  // the content with the version it stands on (graph.js)
 
-const typeMap = computed(() => Object.fromEntries(types.value.map((type) => [type.type, type])));
+// no object's own names among them: a step pasted with the type "constructor" stopped the page
+const typeMap = computed(() => Object.assign(Object.create(null),
+  Object.fromEntries(types.value.map((type) => [type.type, type]))));
 // The graph changes in place (graph.js); after each change (tick) the canvas gets a fresh copy, so
 // what it draws follows.
 const definition = computed(() => {
-  if (!tick.value || !graph) return { nodes: [], edges: [] };
-  const current = graphs.toDefinition(graph);
-  return { ...current, nodes: current.nodes.map((node) => ({ ...node })), edges: current.edges.map((edge) => ({ ...edge })) };
+  if (!tick.value) return { nodes: [], edges: [] };
+  const { nodes, edges } = graph.definition;
+  return { ...graph.definition, nodes: nodes.map((node) => ({ ...node })), edges: edges.map((edge) => ({ ...edge })) };
 });
 const pills = computed(() => {
   const found = [];
@@ -159,177 +175,187 @@ const pills = computed(() => {
   return found;
 });
 
+function drawAgain() {
+  tick.value += 1;
+  unsaved.value = graphs.isDirty(graph);
+}
 function changed(done = true) {
-  if (done) tick.value += 1;
+  if (done) drawAgain();
 }
 
 // Sticky notes (plan 62; the owner, 8. 12.): the editor's menu adds, edits and removes them; a free one is dragged.
 const noting = ref(null);  // {note, step, at} while a note's window is open
 function onMenuAction({ action, step, note, at }) {
-  if (locked.value || !graph) return;
   if (action === "add-note") noting.value = { note: null, step: step || "", at };
   else if (action === "edit-note") noting.value = { note: notes.findNote(graph, note), at };
   else if (action === "remove-note") changed(notes.removeNote(graph, note));
+  else if (action === "pack") packSteps(selection.value.nodes.includes(step) ? selection.value.nodes : [step]);
 }
 function saveNote(found) {
   const { note } = noting.value;
+  const made = note ? notes.updateNote(graph, note.id, found) : notes.addNote(graph, found) !== null;
+  if (!note && !made) {
+    noting.value.refused = t("A workflow has at most {count} notes.", { count: graphs.MAX_NOTES });  // what was written stays
+    return;
+  }
   noting.value = null;
-  changed(note ? notes.updateNote(graph, note.id, found) : Boolean(notes.addNote(graph, found)));
+  changed(made);
 }
 function removeNoting() {
-  const { note } = noting.value;
+  changed(notes.removeNote(graph, noting.value.note.id));
   noting.value = null;
-  changed(notes.removeNote(graph, note.id));
-}
-
-function closeStore() {
-  storeOpen.value = false;
-  storeAt = null;
-  storeLink = null;
 }
 
 // `link`: a connection let go on the canvas there (FlowView): the step chosen comes connected to it.
 // Another click on the empty canvas closes Steps again (the owner, 4. 12.); a connection let go opens it anew.
-function openStore(position, link = null) {
-  if (locked.value) return;
-  if (storeOpen.value && !link) {
-    closeStore();
-    return;
-  }
-  storeAt = position;
-  storeLink = link;
-  storeOpen.value = true;
+function openStore(at, link = null) {
+  if (locked) return;
+  store.value = store.value && !link ? null : { at, link };
 }
 
 // A choice on the canvas; Steps closes for it (the owner, 7. 12.: a paste then went into the search of Steps).
 function choose(chosen) {
   selection.value = chosen;
-  if (chosen.nodes.length) closeStore();
+  if (chosen.nodes.length) store.value = null;
 }
 
-// A package chosen whole goes whole (the owner, 7. 12.), asked first when Run package steps not chosen call it.
+// The steps and connections chosen removed. A package chosen whole goes whole (the owner, 7. 12.), asked first when Run
+// package steps not chosen call it.
 function removeChosen() {
-  if (locked.value || !selection.value.nodes.length) return;
   const ids = selection.value.nodes;
   const whole = packs.wholeIn(graph, ids);
   const steps = whole.reduce((sum, id) => sum + packs.members(graph, id).length, 0);
   const calling = whole.flatMap((id) => packs.callers(graph, id)).filter((id) => !ids.includes(id));
   if (calling.length && !window.confirm(
     tn("Delete the package with its {count} steps and the Run package steps that call it?", steps))) return;
-  const done = packs.removeChosen(graph, ids, selection.value.edges);
-  if (done.removed || selection.value.edges.length) changed();
+  changed(packs.removeChosen(graph, selection.value));
   selection.value = { nodes: [], edges: [] };
 }
 
-// About half of a step's size: a step added at a point is centred on it.
-const HALF_STEP = { x: 90, y: 28 };
+const full = () => t(graphs.TOO_MANY, graphs.LIMITS);
 
-function addStep(type, position) {
-  const point = position || storeAt || canvas.value?.centre() || { x: 0, y: 0 };
-  const link = storeOpen.value ? storeLink : null; // Steps opened from a connection let go
-  const node = graphs.addNode(graph, type, { x: point.x - HALF_STEP.x, y: point.y - HALF_STEP.y }, link, typeMap.value);
-  // added from a package's step (when the connection was made: review of plan 60, M8) or in its frame: in it
-  const linked = graph.definition.edges.some((edge) => edge.from === node.id || edge.to === node.id);
-  const into = packs.packageFor(graph, point, linked ? link : null, type, canvas.value?.sizeOf, canvas.value?.headOf);
-  if (into) node.package = into;
-  closeStore();
+// A step added at a point is centred on it.
+function addStep(type, position = null) {
+  const { at = null, link = null } = store.value || {};
+  const point = position || at || canvas.value.centre();
+  // added from a package's step or in its frame: in it, connected
+  const into = packs.packageFor(graph, point, link, type, canvas.value.sizeOf, canvas.value.headOf);
+  const node = graphs.addNode(graph, type, { x: point.x - graphs.STEP_SIZE.width / 2, y: point.y - graphs.STEP_SIZE.height / 2 },
+    { link, types: typeMap.value, into });
+  if (!node) {
+    status.value = full();
+    return;
+  }
+  store.value = null;
   changed();
   openStep.value = node.id; // a step added opens its settings
 }
 
-// A copy at each change: the graph is no reactive object, so the window sees a setting changed only
-// as a new node (review of plan 17: the Action on failure and Retry's wait stayed as they opened).
-// The steps right before and after the open one (the owner, 7. 12.: back and forward in its window).
-const openNeighbours = computed(() => (openStep.value ? graphs.neighbours(definition.value, openStep.value)
-  : { before: [], after: [] }));
-const openNode = computed(() => {
-  const node = tick.value && openStep.value ? graphs.findNode(graph, openStep.value) : null;
-  return node ? { ...node } : null;
-});
-// A step's problems: of its last refused save, of the last save to UAT and of the check as it is built, each once.
-function problemsOf(id) {
-  const all = [...(found.value.steps[id] || []), ...(warned.value.steps[id] || []), ...(checked.value.steps[id] || [])];
-  return all.filter((one, at) => all.findIndex((other) => other.field === one.field && other.message === one.message) === at);
+const openNode = computed(() => definition.value.nodes.find((node) => node.id === openStep.value) || null);
+// The texts in the steps' fields that are no value yet (a JSON with a mistake): in no definition, so nothing is saved or
+// run past them.
+const mistyped = computed(() => byStep(unkeptOf(definition.value.nodes, typeMap.value)));
+function stopsAtMistyped() {
+  const [first] = Object.keys(mistyped.value.steps);
+  if (!first) return false;
+  status.value = t("A field holds a text that is no valid JSON. Mend it first: it is in no version and no run.");
+  openStep.value = first;
+  return true;
 }
-const warnings = computed(() => Object.fromEntries((definition.value.nodes || []).map((node) => node.id)
-  .filter((id) => problemsOf(id).length).map((id) => [id, [...new Set(problemsOf(id).map((item) => item.message))].join(" ")])));
+// Each step's problems (saving.problemsOf), and their sentences for its mark on the canvas.
+const problems = computed(() => Object.fromEntries(definition.value.nodes
+  .map((node) => [node.id, problemsOf(node, said.value, mistyped.value, checked.value, odd.value)]).filter(([, all]) => all.length)));
+const warnings = computed(() => Object.fromEntries(Object.entries(problems.value)
+  .map(([id, all]) => [id, [...new Set(all.map((item) => item.message))].join(" ")])));
 // The label of a step that misses something (plan 57): its fields' and credentials' own labels.
-const missing = computed(() => Object.fromEntries((definition.value.nodes || [])
+const missing = computed(() => Object.fromEntries(definition.value.nodes
   .filter((node) => (checked.value.steps[node.id] || []).length)
   .map((node) => [node.id, missingLabels(checked.value.steps[node.id], typeMap.value[node.type]).join(", ")])));
-const unfinished = computed(() => unfinishedOrder(definition.value.nodes, checked.value.steps));
+const unfinished = computed(() => unfinishedOrder(definition.value.nodes, { ...checked.value.steps, ...mistyped.value.steps }));
 let shownUnfinished = null;
 function showNextUnfinished() {
   shownUnfinished = nextUnfinished(unfinished.value, shownUnfinished);
-  if (shownUnfinished) {
-    canvas.value?.show(shownUnfinished);
-    canvas.value?.select({ nodes: [shownUnfinished] });
-  }
+  if (shownUnfinished) reveal(shownUnfinished);
 }
 
-// One param, or several at once (`values`: a step's "Fill in for", plan 64) in one step of Undo.
-function onChange({ name, value, values }) {
-  changed(values ? graphs.setParams(graph, openStep.value, values, typeMap.value)
-    : graphs.setParam(graph, openStep.value, name, value, typeMap.value));
+// A step shown and chosen; one in a folded package once it is unfolded.
+async function reveal(id) {
+  await canvas.value?.show(id);
+  await canvas.value?.select({ nodes: [id] });
 }
 
-// A step removed from its bar (the owner, 4. 12.): one change, as Delete; Undo takes it back.
+// A step removed from its bar (the owner, 4. 12.) or its window: one change, as Delete; Undo takes it back.
 function removeStep(id) {
-  if (locked.value || !graph) return;
-  changed(graphs.remove(graph, { nodes: [id], edges: [] }));
+  changed(graphs.remove(graph, { nodes: [id] }));
   if (openStep.value === id) openStep.value = null;
 }
 
-function removeOpen() {
-  changed(graphs.remove(graph, { nodes: [openStep.value], edges: [] }));
-  openStep.value = null;
+// The newest version this page knows, and what it holds: what "unsaved" is measured by.
+function knowNewest(number, content) {
+  newestVersion.value = number;
+  if (content) graphs.savedIs(graph, content);
+  draftBack.value = null;
 }
 
-function onRename(name) {
-  changed(graphs.rename(graph, openStep.value, name));
-}
+// The words given to a version, kept until a save took them: a refused one threw them away.
+const typedNames = { uat: {}, production: {} };
 
-async function save(target, named = {}) {
-  if (busy.value || locked.value) return;
+async function save(target, named, again = false) {
+  if (busy.value) return;
   busy.value = true;
   status.value = "";
+  // the draft on its way lands before the save, and the save ends the one this page keeps: none that it could not read
+  const page = { name: PAGE, revision: 0, knows: null, ...(await keeper?.hold()) };
+  let saved = false;
   try {
-    const answer = await api.save(props.workflow, { target, base_version: baseVersion, definition: graphs.toDefinition(graph),
-      ...named });
+    const sent = graphs.now(graph);
+    const answer = await api.save(props.workflow, { target, base_version: graph.base, definition: graph.definition,
+      ...named, page });
     const result = interpret(answer.status, answer.body);
+    saved = Boolean(result.ok);
     if (result.ok) {
-      graphs.markSaved(graph);
-      keeper?.saved();  // the server ended the draft with the save
-      draftBack.value = null;
-      savedContent = graphs.toDefinition(graph);
-      newestVersion = result.version;
+      typedNames[target] = {};
+      graphs.markSaved(graph, sent, result.version);
+      knowNewest(result.version);
+      mergedMarks.value = {};
       updatedMarks.value = {};  // saved: the updated steps are as any
-      baseVersion = result.version;
-      // saved, the environment stands on (the server turned it on; the owner, 7. 12.)
-      loaded.value = { ...loaded.value, [target === "uat" ? "uat" : "production"]: result.version,
-        [target === "uat" ? "uatOn" : "productionOn"]: true,
+      // the environments as the server has them: one turned off by hand stays off
+      loaded.value = { ...loaded.value, [target]: result.version, uatOn: result.uatOn, productionOn: result.productionOn,
         // saved by somebody who is there: this environment asks for no new author any more (plan 82)
-        authorGone: afterSave(loaded.value.authorGone, target) };
-      found.value = { steps: {}, workflow: [] };
-      warned.value = byStep(result.warnings);
+        authorGone: loaded.value.authorGone.filter((one) => one !== target) };
+      said.value = saidOf(result.warnings, sent.content);
       pins.value = {};  // the server dropped them: pins are for trying out (the owner, 11. 12. 2026)
-      status.value = target === "uat" ? t("Saved to UAT as version {number}.", { number: result.version })
-        : t("Saved to production as version {number}.", { number: result.version });
+      const on = target === "uat" ? result.uatOn : result.productionOn;
+      status.value = [target === "uat" ? t("Saved to UAT as version {number}.", { number: result.version })
+        : t("Saved to production as version {number}.", { number: result.version }),
+      on ? "" : t("It stays turned off there: turn it on in the workflow's page."), ...said.value.workflow].filter(Boolean).join(" ");
     } else if (result.problems) {
-      found.value = byStep(result.problems);
-      status.value = [t("It cannot be saved there: see the marked steps."), ...found.value.workflow].join(" ");
-      const first = Object.keys(found.value.steps)[0];
-      if (first) openStep.value = first;
+      said.value = saidOf(result.problems, sent.content);
+      const [first] = Object.keys(said.value.steps);
+      status.value = [first ? t("It cannot be saved there: see the marked steps.") : t("It cannot be saved there."),
+        ...said.value.workflow].join(" ");
+      if (first) {
+        leaveField();  // what is typed on meanwhile, in the window that goes
+        openStep.value = first;
+      }
+    } else if (result.credentials) {
+      said.value = saidOf(result.credentials, sent.content);
+      without.value = { target, named, items: result.credentials.map((one) => ({ ...one,
+        step: graphs.findNode(graph, one.node_id)?.name ?? "?" })) };
     } else if (result.conflict) {
-      onConflict(result.conflict);
+      if (await onConflict(result.conflict) && !again) {
+        busy.value = false;
+        await save(target, named, true);
+      }
+    } else if (answer.status === 0) {
+      status.value = t("No answer came from the server: the version may be saved, or not. Save again.");
     } else {
-      status.value = t("Saving failed. Try again.");
+      status.value = t("Not saved: {why}", { why: whyRefused(answer.status, answer.body) });
     }
-  } catch {
-    status.value = t("Saving failed. Try again.");
   } finally {
     busy.value = false;
-    changed();
+    keeper?.release(saved);
+    drawAgain();
   }
 }
 
@@ -338,7 +364,6 @@ function openEditor() {
 }
 
 // --- Run (design of runs, B3, B7): the editor's content, in UAT ------------------------------------
-const LIVE = ["queued", "running"];
 const triggers = computed(() => definition.value.nodes.filter((node) => typeMap.value[node.type]?.group === "trigger"));
 // The last run on the canvas: what ran, what was taken from the run before (↺), and what changed since
 // it (its data no longer hold; plan 19, Task 3).
@@ -348,14 +373,26 @@ const runLayer = computed(() => {
   for (const id of changedSince(lastRun.value, definition.value)) {
     if (layer.nodes[id]) layer.nodes[id] = { ...layer.nodes[id], status: "changed" };
   }
-  return labelled(layer, t, tn);
+  return labelled(layer);
 });
 const runHref = computed(() => (lastRun.value ? locationOfTab(props.workflow, { tab: "runs", run: lastRun.value.id }) : ""));
+
+// A field typed into but not left yet makes its change now (review of plan 09, I2). `stays`: it keeps the keyboard, the page
+// is only hidden: after a look at another tab letters and pastes went nowhere (audit of 24. 12. 2026).
+function leaveField(stays = false) {
+  const field = document.activeElement;
+  if (!(field instanceof HTMLElement) || field === document.body) return;
+  if (!stays) field.blur();
+  else if (field.matches("textarea, input:not([type=checkbox]):not([type=radio]):not([type=file])")) {
+    field.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+}
 
 // What the other tab left: no window, no store, nothing selected that the canvas no longer shows
 // (review of plan 16, I5, M14: Delete would remove a step selected before the switch).
 function leaveTab() {
-  storeOpen.value = false;
+  leaveField();  // the browser's Back too
+  store.value = null;
   openStep.value = null;
   selection.value = { nodes: [], edges: [] };
 }
@@ -366,7 +403,8 @@ function goTab(tab, run = null, replace = false) {
   where.value = { tab, run: tab === "runs" && run === null ? newestRun.value : run };
   const address = locationOfTab(props.workflow, where.value, props.embed);
   if (address !== window.location.pathname + window.location.search) {
-    window.history[replace ? "replaceState" : "pushState"]({}, "", address);
+    // framed, each run looked at was a step of the history of the page around it
+    window.history[replace || props.embed ? "replaceState" : "pushState"]({}, "", address);
   }
 }
 
@@ -377,18 +415,23 @@ function onPopState() {
   else where.value = found;
 }
 
-// Run or Cancel on a page leads to a run's address with ?saved=<code> (web/runs.py): its message in
-// the status, and the address without it (plan 16, Task 5).
+// A word of the address, taken out of it: a reload says or starts nothing again.
+function takeFromAddress(name) {
+  const query = new URLSearchParams(window.location.search);
+  const word = query.get(name);
+  if (!word) return null;
+  query.delete(name);
+  const rest = query.toString();
+  window.history.replaceState(window.history.state, "", window.location.pathname + (rest ? `?${rest}` : ""));
+  return word;
+}
+
+// Run or Cancel on a page leads to a run's address with ?saved=<code> (web/runs.py): its message in the status (plan 16,
+// Task 5). The workflow's page, which shows the preview, reads its own (review of plan 16, M17).
 const SAVED = { run_started: "Run started.", run_canceled: "Run stopped.", run_ended: "The run had already ended." };
 function sayWhatWasSaved() {
-  if (props.preview) return; // the workflow's page reads its own ?saved= (review of plan 16, M17)
-  const query = new URLSearchParams(window.location.search);
-  const code = query.get("saved");
-  if (!code) return;
+  const code = props.preview ? null : takeFromAddress("saved");
   if (SAVED[code]) status.value = t(SAVED[code]);
-  query.delete("saved");
-  const rest = query.toString();
-  window.history.replaceState({}, "", window.location.pathname + (rest ? `?${rest}` : ""));
 }
 
 // The tab Runs without a run: the newest one, once the list knows it (no new place in the history).
@@ -403,23 +446,25 @@ function runStatus(run) {
   if (run.status === "running") return t("The run is running…");
   if (run.status === "success") return t("The run is done.");
   if (run.status === "canceled") return t("The run was stopped.");
-  if (run.status === "waiting") return t("The run waits for an answer at {step}.", { step: waitingOf(run)?.step || "" });
+  if (run.status === "waiting") return t("The run waits for an answer at {step}.", { step: run.approval?.step || "" });
   return t("The run failed: {error}", { error: run.error || "" });
 }
 
-// `quiet`: the run the editor found when it opened (plan 26): its data shown, the status line left alone.
+// `quiet`: the run the editor found when it opened (plan 26): its data shown, the status line left alone. A look that
+// failed is taken again; one at a run no longer followed changes nothing. `runSaid`: what it said last (Open the run
+// stands beside that, not beside "Saved to UAT").
+let followed = null;
+const runSaid = ref("");
 async function follow(id, quiet = false) {
   window.clearTimeout(runTimer);
-  try {
-    lastRun.value = await runs.read(id);
-    if (!quiet) status.value = runStatus(lastRun.value);
-  } catch {
-    if (!quiet) status.value = t("The run could not be read. Try again.");
-    return;
-  }
-  if (LIVE.includes(lastRun.value.status)) runTimer = window.setTimeout(() => follow(id, quiet), 1000);
-  else if (lastRun.value.status === "waiting") runTimer = window.setTimeout(() => follow(id, quiet), 5000); // plan 35
-  else renewPins(lastRun.value);
+  followed = id;
+  const run = await runs.read(id).catch(() => null);
+  if (followed !== id) return;
+  if (run) lastRun.value = run;
+  if (!quiet) status.value = runSaid.value = run ? runStatus(run) : t("The run could not be read: trying again.");
+  const pause = run ? LOOK_AGAIN[run.status] : 5000;
+  if (pause) runTimer = window.setTimeout(() => follow(id, quiet), pause);
+  else renewPins(run);
 }
 
 // After a run that took the pins, they take its copies of their data (review of plan 30, I4).
@@ -433,82 +478,65 @@ async function renewPins(run) {
   pins.value = Object.fromEntries(Object.entries(next).filter(([id]) => id in pins.value));
   // Kept on the server too: the run they came from goes with the next debug run, its files with it, and after a
   // reload the editor would send pins whose files are gone (review of plans 51-54, I1).
-  const saved = await Promise.all(changedPins(before, pins.value).map((id) =>
-    api.pin(props.workflow, id, pins.value[id]).then((answer) => answer.status === 200, () => false)));
-  if (saved.includes(false)) status.value = t("The pinned data could not be kept. Try again.");
+  const refused = (await Promise.all(changedPins(before, pins.value).map((id) => sendPin(id, pins.value[id])))).find(Boolean);
+  if (refused) status.value = refused;
 }
 
 // The editor opened: the person's newest run of its content, so debugging step by step goes on after a reload.
 // Not on the workflow's page (its preview shows no run; review M8); never over a run started meanwhile (M1).
 async function findLastRun() {
   if (props.preview) return;
-  const found = await runs.editorRun(props.workflow).catch(() => null);
-  if (!found || lastRun.value || busy.value || listening.value) return;
+  const found = await runs.editorRun(props.workflow);
+  if (!found || followed !== null || busy.value || listening.value) return;
+  followed = found.id;
   lastRun.value = found;
-  window.clearTimeout(runTimer);
-  if (LIVE.includes(found.status)) runTimer = window.setTimeout(() => follow(found.id, true), 1000);
-}
-
-// What a refused request says: its problems, else its message, else `fallback`.
-function refusal(body, fallback) {
-  const problems = body.problems || [];
-  return problems.length ? problems.map((problem) => problem.message).join(" ") : body.message || fallback;
+  if (LOOK_AGAIN[found.status]) runTimer = window.setTimeout(() => follow(found.id, true), LOOK_AGAIN[found.status]);
 }
 
 // Listening for a call of a Webhook step's test address (plan 18, Task 2): the editor's content
 // waits there; a call runs it once, and the editor follows that run as it follows Run.
-const listening = ref(null); // {node, until, problem}
+const listening = ref(null); // {node, until, problem: said in the step's window, stopAt, stopBefore}
 let listenTimer = null;
-async function listen(nodeId, stopAt = null, stopBefore = false) {
-  if (!props.mayRun || !graph) return;
+// `again`: it listens already, and what was said meanwhile stays.
+async function listen(nodeId, stopAt = null, stopBefore = false, again = false) {
   window.clearTimeout(listenTimer);
-  try {
-    const answer = await webhookTests.listen(props.workflow, { node_id: nodeId, definition: graphs.toDefinition(graph),
-      stop_at: stopAt, stop_before: Boolean(stopAt && stopBefore) });
-    if (answer.status !== 200) {
-      listening.value = { node: nodeId, until: null, problem: refusal(answer.body, t("Listening could not start.")) };
-      return;
-    }
-    listening.value = { node: nodeId, until: answer.body.expires_at, problem: "", stopAt, stopBefore: Boolean(stopAt && stopBefore) };
-    listenTimer = window.setTimeout(pollListening, 1000);
-  } catch {
-    listening.value = { node: nodeId, until: null, problem: t("Listening could not start.") };
+  const answer = await webhookTests.listen(props.workflow, { node_id: nodeId, definition: graph.definition,
+    stop_at: stopAt, stop_before: stopBefore });
+  if (answer.status !== 200) {
+    status.value = whyRefused(answer.status, answer.body);
+    listening.value = { node: nodeId, until: null, problem: status.value };
+    return;
   }
+  if (!again) status.value = "";
+  listening.value = { node: nodeId, until: answer.body.expires_at, problem: "", stopAt, stopBefore };
+  listenTimer = window.setTimeout(pollListening, 1000);
 }
 async function pollListening() {
   if (!listening.value?.until) return;
-  try {
-    const found = await webhookTests.state(props.workflow);
-    if (found.execution_id) {
-      listening.value = null;
-      await follow(found.execution_id);
-      return;
-    }
-    if (!found.listening) {
-      listening.value = null;
-      return;
-    }
-  } catch {
-    // the next look tries again
+  const found = await webhookTests.state(props.workflow).catch(() => null);
+  if (!found || (found.listening && !found.execution_id)) {  // no answer, or no call yet
+    listenTimer = window.setTimeout(pollListening, 1000);
+    return;
   }
-  listenTimer = window.setTimeout(pollListening, 1000);
+  listening.value = null;
+  if (found.execution_id) await follow(found.execution_id);
 }
 // What the call runs is what the editor holds: an edit while listening sends it again (review of
-// plan 18, M10; the two minutes start again).
+// plan 18, M10; the two minutes start again), up to the same step, and without it when it was so (review of plan 26, I1).
 let relistenTimer = null;
-watch(tick, checkSoon);
-watch(tick, () => {
+function listenAgainSoon() {
   if (!listening.value?.until) return;
   window.clearTimeout(relistenTimer);
-  const node = listening.value.node;
+  const { node } = listening.value;
   relistenTimer = window.setTimeout(() => {
-    if (listening.value?.until && listening.value.node === node) listen(...listenedWith(listening.value));
+    const now = listening.value;
+    if (now?.until && now.node === node) listen(now.node, now.stopAt, now.stopBefore, true);
   }, 600);
-});
+}
 // The test address it listens on, and Copy (plan 19, Task 1).
 const listeningAddress = computed(() => {
   const node = listening.value ? definition.value.nodes.find((one) => one.id === listening.value.node) : null;
-  return node ? addresses(props.origin, node.params?.path, {})[0]?.url || "" : "";
+  return node ? addressesOf(props.origin, node)[0]?.url || "" : "";
 });
 const listeningCopied = ref(false);
 async function copyListening() {
@@ -522,22 +550,14 @@ async function copyListening() {
 }
 // Opened from Run on the workflow's page: ?listen=<step> listens at once, then leaves the address.
 function listenFromAddress() {
-  const params = new URLSearchParams(window.location.search);
-  const step = params.get("listen");
-  if (!step) return;
-  params.delete("listen");
-  const query = params.toString();
-  window.history.replaceState(window.history.state, "", `${window.location.pathname}${query ? `?${query}` : ""}`);
+  const step = takeFromAddress("listen");
   // a runner too: the canvas is read-only for one, Run is not (review of plan 19, I4)
-  if (props.mayRun && definition.value.nodes.some((node) => node.id === step
-      && ["webhookTrigger", "formTrigger"].includes(node.type))) {  // a Form start as a Webhook (plan 29)
-    listen(step);
-  }
+  if (props.mayRun && definition.value.nodes.some((node) => node.id === step && isCalled(node.type))) listen(step);
 }
 async function stopListening() {
   window.clearTimeout(listenTimer);
   listening.value = null;
-  await webhookTests.stop(props.workflow).catch(() => {});
+  await webhookTests.stop(props.workflow);
 }
 
 // Run to a step (plan 19, Task 3): from the start that leads there (the last run's when it can), taking
@@ -545,180 +565,168 @@ async function stopListening() {
 // take listens, and the call runs to the step.
 // `before`: up to the step without it, Run the steps before of a step's window (plan 26).
 async function runTo(step, startId = null, before = false) {
-  if (busy.value || !props.mayRun || !graph) return;
-  const content = graphs.toDefinition(graph);
-  // several starts lead there and none is the last run's: it asks, as Run does (review of plan 19)
-  const choices = startId ? [] : startChoices(content, triggers.value, step, lastRun.value?.start_step);
-  runChoice.value = false;
-  if (choices.length) {
-    runToChoice.value = { step, starts: choices, before };
-    return;
-  }
-  runToChoice.value = null;
-  const start = startId ? triggers.value.find((node) => node.id === startId)
-    : startFor(content, triggers.value, step, lastRun.value?.start_step);
+  if (busy.value || stopsAtMistyped()) return;
+  const starts = startId ? triggers.value.filter((node) => node.id === startId)
+    : startsFor(graph.definition, triggers.value, step, lastRun.value?.start_step);
+  startChoice.value = starts.length > 1 ? { starts, step, before } : null;  // it asks, as Run does (review of plan 19)
+  if (startChoice.value) return;
+  const [start] = starts;
   if (!start) {
     status.value = t("The start does not reach this step.");
     return;
   }
-  busy.value = true;
-  try {
-    const answer = await runs.start(props.workflow, withPins({ definition: content, start_node_id: start.id, stop_at: step,
-      reuse_run: lastRun.value?.id ?? null, stop_before: before }, pins.value));
-    if (answer.status === 202) {
-      await follow(answer.body.id);
-    } else if (answer.status === 422 && (answer.body.problems || []).some((problem) => problem.field === "webhook_call")) {
-      busy.value = false;
-      await listen(start.id, step, before);
-    } else {
-      status.value = refusal(answer.body, t("The run could not start. Try again."));
-    }
-  } catch {
-    status.value = t("The run could not start. Try again.");
-  } finally {
-    busy.value = false;
-  }
+  if (listening.value) await stopListening();  // told to the server too: a call ran, and nobody was shown it
+  await begin({ definition: graph.definition, start_node_id: start.id, stop_at: step, reuse_run: lastRun.value?.id ?? null,
+    stop_before: before }, () => listen(start.id, step, before));
 }
 
 async function startRun(startNode = null) {
-  if (busy.value || !props.mayRun || !graph) return;
-  runToChoice.value = null;
-  if (!startNode && triggers.value.length > 1) {
-    runChoice.value = true;
-    return;
-  }
-  runChoice.value = false;
-  // A Webhook start waits for a call of its test address, never a made-up one (plan 19, Task 1).
+  if (busy.value || !graph || stopsAtMistyped()) return;
+  startChoice.value = !startNode && triggers.value.length > 1 ? { starts: triggers.value } : null;
+  if (startChoice.value) return;
+  // A Webhook or a Form waits for a call of its test address, never a made-up one (plan 19, Task 1).
   const start = startNode ? triggers.value.find((node) => node.id === startNode) : triggers.value[0];
-  if (start?.type === "webhookTrigger" || start?.type === "formTrigger") {  // a form waits for its test send
-    await listen(start.id);
-    return;
-  }
-  busy.value = true;
-  try {
-    const answer = await runs.start(props.workflow, withPins({ definition: graphs.toDefinition(graph),
-      start_node_id: startNode }, pins.value));
-    if (answer.status === 202) {
-      await follow(answer.body.id);
-    } else {
-      status.value = refusal(answer.body, t("The run could not start. Try again."));
-    }
-  } catch {
-    status.value = t("The run could not start. Try again.");
-  } finally {
-    busy.value = false;
-  }
+  if (isCalled(start?.type)) await listen(start.id);
+  else await begin({ definition: graph.definition, start_node_id: startNode });
 }
 
-// The Save menu (plan 17): it closes on a choice, Escape, a click outside or the focus leaving it.
-const saveOpen = ref(false);
-const saveMenu = ref(null);
-async function toggleSave() {
-  saveOpen.value = !saveOpen.value;
-  if (saveOpen.value) {
-    await nextTick();
-    saveMenu.value?.querySelector("[role=menuitem]")?.focus();
-  }
+// A run started as `request` says, and followed. `onCall`: its start has no call to take, so it waits for one.
+async function begin(request, onCall = null) {
+  busy.value = true;
+  const { status: code, body } = await runs.start(props.workflow, withPins(request, pins.value));
+  if (code === 202) await follow(body.id);
+  busy.value = false;
+  if (code === 202) return;
+  if (onCall && (body.problems || []).some((problem) => problem.field === "webhook_call")) await onCall();
+  else status.value = whyRefused(code, body);
 }
-// The focus back on Save (the menu's toggle).
-function focusSave() {
-  saveMenu.value?.querySelector("[data-save-menu]")?.focus();
-}
-function closeSave(focusToggle = false) {
-  saveOpen.value = false;
-  if (focusToggle) nextTick(focusSave);
-}
-function onSaveFocusOut(event) {
-  if (saveOpen.value && leavesMenu(saveMenu.value, event.relatedTarget)) closeSave();
-}
+
+// The choice of the start is put away again by Escape or a press elsewhere.
 function onPointerDown(event) {
-  if (saveOpen.value && !saveMenu.value?.contains(event.target)) closeSave();
-  if (exportOpen.value && !exportMenu.value?.contains(event.target)) exportOpen.value = false;
+  press.end();  // of another finger
+  press.over = new Promise((done) => (press.end = done));
+  if (startChoice.value && !event.target.closest?.("[data-start-choice], [data-run-button]")) startChoice.value = null;
 }
-// Export (plan 58): the workflow's newest saved version as a file, only its structure or with its steps' settings.
-const exportOpen = ref(false);
-const exportMenu = ref(null);
-function exportAddress(structureOnly) {
-  return `/workflows/${props.workflow}/export?structure_only=${structureOnly ? 1 : 0}`;
-}
-// The chosen steps as a file and a file's steps put in (plan 78; the owner, 11. 12.): never a credential either way.
-async function exportChosen(structureOnly) {
-  exportOpen.value = false;
-  const made = await stepsFiles.chosenFile(props.workflow, graphs.chosenDefinition(graph, selection.value.nodes),
-    structureOnly);
+const saveMenu = ref(null);
+// Export (plans 58 and 78): what the canvas shows as a file, all of it (an older version, unsaved changes too) or the
+// chosen steps, only its structure or with the steps' settings; never a credential.
+async function exportShown(structureOnly, chosen = false) {
+  const content = chosen ? pasting.chosenDefinition(graph, selection.value.nodes) : graph.definition;
+  const made = await stepsFiles.fileOf(props.workflow, content, { structureOnly, whole: !chosen });
   if (made.problem) status.value = made.problem;
   else stepsFiles.download(made);
+}
+// What a paste or a file changed on its way in, said (pasting.putIn).
+function saidOfPaste(done) {
+  const all = done.paths.map(({ name, path }) =>
+    t("{name} is at the path {path}: another start has the one it had.", { name, path }));
+  if (done.left) all.push(tn("{count} connection or field does not fit here and is left out.", done.left));
+  return all.join(" ");
+}
+// The steps put in chosen, to move them on together.
+async function chooseNew(ids) {
+  changed();
+  selection.value = { nodes: ids, edges: [] };
+  await canvas.value?.select(selection.value);
 }
 const stepsFileInput = ref(null);
 async function importSteps(event) {
   const file = event.target.files?.[0];
   event.target.value = "";
-  if (!file || locked.value) return;
+  if (!file) return;
   const read = await stepsFiles.readFile(file);
   if (read.problem) {
     status.value = read.problem;
     return;
   }
+  const found = pasting.readSteps(read.definition, typeMap.value);
   // under the workflow's steps, never over them (the owner, 11. 12.); an empty workflow: where the canvas aims
-  const at = roomUnder(graph.definition, read.definition, { types: typeMap.value,
-    sizeOf: (id) => canvas.value?.sizeOf(id) }) ?? canvas.value?.aim();
-  const added = graphs.pasteDefinition(graph, read.definition, typeMap.value, at);
-  if (!added.length) {
-    status.value = t("The file's steps cannot be put in: 200 steps at most at once.");
+  const done = found.problem ? found : pasting.putIn(graph, found, typeMap.value, { at: roomUnder(graph.definition, found,
+    { types: typeMap.value, sizeOf: (id) => canvas.value?.sizeOf(id) }) ?? canvas.value?.aim() });
+  if (done.problem) {
+    status.value = t(...done.problem);
     return;
   }
-  changed();
-  selection.value = { nodes: added, edges: [] }; // the steps put in chosen, to move them on together
-  await canvas.value?.select(selection.value);
+  await chooseNew(done.ids);
   requestAnimationFrame(() => canvas.value?.fitView()); // the whole, the steps put in with it, once they are measured
-  status.value = t("Steps put in from the file: {count}. Their credentials are chosen again.", { count: added.length });
-}
-// The keyboard in the open menu (review of plan 17, minor 3): the arrows, Home and End move along it.
-function onSaveKey(event) {
-  const items = [...(saveMenu.value?.querySelectorAll("[role=menuitem]") || [])];
-  const next = nextItem(items.indexOf(document.activeElement), items.length, event.key);
-  if (next === null) return;
-  event.preventDefault();
-  items[next].focus();
+  status.value = [t("Steps put in from the file: {count}. Their credentials are chosen again.", { count: done.ids.length }),
+    saidOfPaste(done)].join(" ");
 }
 // A save asks for the version's name and notes first (the owner, 7. 12.): the name of the next version, the notes
-// what changed against the version in that environment.
-async function saveFrom(target) {
-  closeSave(false);
-  if (locked.value) return;
+// what changed against the version in that environment. The dialog is there at once, the notes when that version was
+// read: a late answer turned the dialog of one environment into the other's (audit of 24. 12. 2026).
+let asked = 0;
+let notesRead = null;  // the notes still being read, for a save that does not wait for them
+function saveFrom(target) {
+  if (stopsAtMistyped()) return;
+  const mine = ++asked;
   // unchanged content stays on the newest version, with the name and notes it was made with (review of 7. 12.)
   if (!graphs.isDirty(graph)) {
-    saving.value = { target, same: newestVersion, title: "", note: "" };
+    saving.value = { target, same: newestVersion.value, title: "", note: "", asked: mine };
     return;
   }
-  const deployed = target === "uat" ? loaded.value.uat : loaded.value.production;
+  const typed = typedNames[target];
+  const offered = t("Version {number}", { number: newestVersion.value + 1 });
+  saving.value = { target, same: null, title: typed.title ?? offered, offered, note: typed.note ?? "", asked: mine };
+  if (typed.note !== undefined) return;
+  const deployed = loaded.value[target];
+  const content = copyOf(graph.definition);
   // the version there could not be read: no notes rather than "Added" for every step (review of 7. 12.)
-  const theirs = deployed
-    ? await api.version(props.workflow, deployed).then((answer) => answer.definition).catch(() => undefined)
-    : null;
-  saving.value = { target, same: null, title: t("Version {number}", { number: newestVersion + 1 }),
-    note: notesOf(graphs.toDefinition(graph), theirs, t) };
+  notesRead = (deployed ? api.version(props.workflow, deployed).then((answer) => answer.definition, () => undefined)
+    : Promise.resolve(null)).then((theirs) => notesOf(content, theirs));
+  notesRead.then((note) => {
+    if (saving.value?.asked !== mine) return;
+    saving.value = { ...saving.value, note, offeredNote: note };
+    notesRead = null;
+  });
 }
 
 function cancelSave() {
   saving.value = null;
-  nextTick(focusSave);
+  notesRead = null;
+  saveMenu.value?.back();
 }
 
 // After the save the focus goes back to Save, once it may take it again (it is off while saving),
 // unless something the save opened (a conflict's Changes) took it.
-async function saveNamed(named) {
-  const { target } = saving.value;
-  saving.value = null;
+async function saveAndBack(target, named) {
   await save(target, named);
   await nextTick();
-  if (!document.activeElement || document.activeElement === document.body) focusSave();
+  saveMenu.value?.back();
+}
+
+async function saveNamed(named) {
+  const { target, same, offered, offeredNote } = saving.value;
+  const late = notesRead;
+  saving.value = null;
+  notesRead = null;
+  if (!same) {  // what somebody wrote is offered again when the save is refused
+    typedNames[target] = { ...(named.title !== offered && { title: named.title }),
+      ...(named.note !== (offeredNote ?? "").trim() && { note: named.note }) };
+    if (late && !named.note) named = { ...named, note: await late };
+  }
+  await saveAndBack(target, named);
+}
+
+// The save asked whether to go on without the credentials the person may not use (plan 87): they are taken off their steps,
+// and the version's notes say so.
+async function saveWithout() {
+  const { target, named, items } = without.value;
+  without.value = null;
+  changed(graphs.takeOffCredentials(graph, items));
+  const taken = t("Credentials taken off: {names}", { names: [...new Set(items.map((one) => one.step))].join(", ") });
+  await saveAndBack(target, { ...named, note: [named.note, taken].filter(Boolean).join("\n").slice(0, MAX_NOTE) });
+}
+
+function saveNothing() {
+  without.value = null;
+  status.value = t("Not saved: the marked steps have credentials you may not use.");
+  saveMenu.value?.back();
 }
 
 // Tidy up (plan 16, Task 6): the flow laid out again, one change (one Undo), then all of it in view.
 async function tidyUp() {
-  if (locked.value || !graph) return;
-  if (tidy(graph, typeMap.value)) {
+  if (tidy(graph, typeMap.value, canvas.value.sizeOf)) {
     changed();
     await nextTick();
     canvas.value?.fitView();
@@ -727,85 +735,71 @@ async function tidyUp() {
   }
 }
 
-function onSetting({ name, value }) {
-  changed(graphs.setSetting(graph, openStep.value, name, value));
-}
-// A step's credential (plan 21): its id in the node's credentials, by slot.
-function onCredential({ slot, value }) {
-  if (locked.value || !graph) return;
-  changed(graphs.setCredential(graph, openStep.value, slot, value));
-}
-
 // Pinned data (plan 30): {step id: outputs}, kept with the workflow on the server (plan 53): a reload keeps them.
 const pins = ref({});
+const pinnedIn = ref({}); // {the id of a pinned file: the run that holds it}, as the server knows it
 async function loadPins() {
-  if (locked.value) return; // only the editor's runs take pins
-  try {
-    pins.value = (await api.pins(props.workflow)).pins || {};
-  } catch {
-    pins.value = {};
-  }
+  if (locked) return; // only the editor's runs take pins
+  const found = await api.pins(props.workflow).catch(() => ({ pins: {}, files: {} }));
+  pins.value = found.pins;
+  pinnedIn.value = found.files;
 }
-// Whether it was kept; a lost connection says so as a refused pin does (review of plans 51-54, M8).
+// The address of a file shown in a step's window: in the run its pin was taken from, else in the last run; "" when it is
+// in none any more.
+const pinnedFiles = computed(() => filesOf(pins.value));
+function fileAddress(id) {
+  const run = pinnedFiles.value.has(id) ? pinnedIn.value[id] : lastRun.value?.id;
+  return run ? `/workflows/${props.workflow}/runs/${run}/files/${encodeURIComponent(id)}` : "";
+}
+// Pins the output on the server; why it was not kept, "" when it was.
+async function sendPin(nodeId, outputs, fromRun = null) {
+  const { status: code, body } = await api.pin(props.workflow, nodeId, outputs, fromRun);
+  if (code !== 200) return t("The pinned data could not be kept: {why}", { why: whyRefused(code, body) });
+  pinnedIn.value = { ...pinnedIn.value, ...body.files };
+  return "";
+}
+// The same, and in the editor.
 async function keepPin(nodeId, outputs, fromRun = null) {
-  const answer = await api.pin(props.workflow, nodeId, outputs, fromRun).catch(() => null);
-  if (!answer) {
-    status.value = t("The pinned data could not be kept. Try again.");
-    return false;
-  }
-  if (answer.status !== 200) {
-    status.value = answer.body?.problems?.[0]?.message || t("The pinned data could not be kept. Try again.");
-    return false;
-  }
-  pins.value = { ...pins.value, [nodeId]: outputs };
-  status.value = t("Pinned until you unpin it or save.");
-  return true;
+  const refused = await sendPin(nodeId, outputs, fromRun);
+  if (!refused) pins.value = { ...pins.value, [nodeId]: outputs };
+  status.value = refused || t("Pinned until you unpin it or save.");
+  return refused;
 }
 async function pinStep(nodeId) {
-  let outputs;
-  try {
-    outputs = lastRun.value ? pinOf(await runs.step(lastRun.value.id, nodeId)) : null;
-  } catch {
-    status.value = t("The data of the step could not be read. Try again.");
-    return;
+  const run = lastRun.value.id;
+  const record = await runs.step(run, nodeId).catch(() => null);
+  const outputs = pinOf(record);
+  if (outputs) await keepPin(nodeId, outputs, run);
+  else {
+    status.value = record ? t("Only a whole output of a step that succeeded pins.")
+      : t("The data of the step could not be read. Try again.");
   }
-  if (!outputs) {
-    status.value = t("Only a whole output of a step that succeeded pins.");
-    return;
-  }
-  await keepPin(nodeId, outputs, lastRun.value.id);
 }
 // The step's output of the workflow's newest run that gave it whole, any environment (plan 75; the owner, 9. 12.:
 // nobody types it by hand); the status says which run.
 async function pinLastRun(nodeId) {
-  const found = await api.lastRunOf(props.workflow, nodeId).catch(() => null);
-  if (found?.status === 200 && !found.body.run) {
+  const found = await api.lastRunOf(props.workflow, nodeId);
+  if (found.status === 200 && !found.body.run) {
     status.value = t("No run has given this step's whole output yet.");
     return;
   }
-  const outputs = found?.status === 200 ? await runs.step(found.body.run, nodeId).then(pinOf).catch(() => null) : null;
+  const outputs = found.status === 200 ? await runs.step(found.body.run, nodeId).then(pinOf).catch(() => null) : null;
   if (!outputs) {
     status.value = t("The data of the step could not be read. Try again.");
     return;
   }
-  if (await keepPin(nodeId, outputs, found.body.run)) {
+  if (!(await keepPin(nodeId, outputs, found.body.run))) {
     status.value = t("Pinned the output of run {number} of {when} until you unpin it or save.",
       { number: found.body.run, when: when(found.body.at) });
   }
 }
 // Data typed by hand in the step's window (plan 53): the window says a problem; a good one is pinned.
 async function pinTyped(nodeId, text, reply) {
-  const type = typeMap.value[graphs.findNode(graph, nodeId)?.type];
-  const found = typedPin(text, type?.outputs || []);
-  if (found.problem) {
-    reply(t(found.problem));
-    return;
-  }
-  const kept = await keepPin(nodeId, found.outputs);
-  reply(kept ? "" : status.value);
+  const found = typedPin(text, typeMap.value[graphs.findNode(graph, nodeId).type].outputs);
+  reply(found.problem ? t(found.problem) : await keepPin(nodeId, found.outputs));
 }
 async function unpinStep(nodeId) {
-  const answer = await api.unpin(props.workflow, nodeId).catch(() => ({ status: 0 }));
+  const answer = await api.unpin(props.workflow, nodeId);
   if (answer.status !== 204) {
     status.value = t("The pinned data could not be removed. Try again.");
     return;
@@ -820,25 +814,22 @@ const markLabels = computed(() => ({ yours: t("Your change"), pinned: t("Pinned"
 const markActions = computed(() => ({ pinned: t("Unpin") }));
 
 const marks = computed(() => {
-  const found = { ...mergedMarks.value, ...(tick.value && graph ? customUpdates.stillUpdated(graph, updatedMarks.value) : {}) };
+  const found = { ...mergedMarks.value, ...(tick.value ? customUpdates.stillUpdated(graph, updatedMarks.value) : {}) };
   for (const id of Object.keys(pins.value)) found[id] = "pinned";
-  if (changesView.value && changesView.value.found) {
-    for (const node of changesView.value.found.added) found[node.id] = "added";
-    for (const change of changesView.value.found.changed) found[change.node.id] = "changed";
-  }
+  const compared = changesView.value?.found;
+  for (const node of compared?.added || []) found[node.id] = "added";
+  for (const change of compared?.changed || []) found[change.node.id] = "changed";
   return found;
 });
 
-// The versions in UAT and production as the server has them now (after a refused save, a merge or
-// a discard the bar would show old ones; review of plan 09, M2).
-async function refreshVersions() {
-  try {
-    const read = await api.definition(props.workflow);
-    loaded.value = { ...loaded.value, uat: read.uat_version, production: read.production_version, uatOn: read.uat_on,
-      productionOn: read.production_on, authorGone: read.author_gone || [] };
-  } catch {
-    // the bar keeps what it had
-  }
+// The versions in UAT and production, as the server has them (`read`: api.definition).
+function showVersions(read) {
+  loaded.value = { uat: read.uat_version, production: read.production_version, uatOn: read.uat_on,
+    productionOn: read.production_on, authorGone: read.author_gone };
+}
+// As they are now: after a refused save, a merge or a discard the bar would show old ones (review of plan 09, M2).
+function refreshVersions() {
+  api.definition(props.workflow).then(showVersions, () => {});  // refused: the bar keeps what it had
 }
 
 // The saved versions (plan 30): compared with the editor, restored into it as an unsaved change (one Undo), and UAT
@@ -868,10 +859,10 @@ function compareDeployed() {
     const [uat, production] = await Promise.all([api.version(props.workflow, loaded.value.uat),
       api.version(props.workflow, loaded.value.production)]);
     const found = diff(uat.definition, production.definition);
-    changesView.value = { title: t("UAT (version {uat}) against production (version {production}).",
-      { uat: loaded.value.uat, production: loaded.value.production }), conflict: false, number: loaded.value.production,
+    changesView.value = { kind: "deployed", title: t("UAT (version {uat}) against production (version {production}).",
+      { uat: loaded.value.uat, production: loaded.value.production }), number: loaded.value.production,
     uat: loaded.value.uat, theirs: production.definition, found, sections: [{ kind: "deployed", found }] };
-    storeOpen.value = false;
+    store.value = null;
   });
 }
 
@@ -882,9 +873,9 @@ const packageNames = computed(() => Object.fromEntries([...(changesView.value?.t
 // Changes against a version: two ways (the editor and the version in production or UAT).
 async function openChanges(number, title) {
   const theirs = (await api.version(props.workflow, number)).definition;
-  const found = diff(graphs.toDefinition(graph), theirs);
-  changesView.value = { title, conflict: false, number, theirs, found, sections: [{ kind: "compare", found }] };
-  storeOpen.value = false;
+  const found = diff(graph.definition, theirs);
+  changesView.value = { kind: "compare", title, number, theirs, base: theirs, found, sections: [{ kind: "compare", found }] };
+  store.value = null;
   nameCredentials();
 }
 
@@ -893,22 +884,14 @@ async function openChanges(number, title) {
 async function nameCredentials() {
   const view = changesView.value;
   const types = new Set();
-  for (const section of view?.sections || []) {
-    for (const change of section.found.changed) {
-      for (const one of change.credentials || []) {
-        const slot = (typeMap.value[change.node.type]?.credentials || []).find((each) => each.name === one.slot);
-        (slot?.types || []).forEach((type) => types.add(type));
-      }
-    }
+  for (const { node, credentials } of view.sections.flatMap((section) => section.found.changed)) {
+    const slots = typeMap.value[node.type]?.credentials || [];
+    for (const { slot } of credentials) slots.find((one) => one.name === slot)?.types.forEach((type) => types.add(type));
   }
   if (!types.size) return;
-  try {
-    const found = await api.usableCredentials(props.workflow, [...types]);
-    if (changesView.value === view) {
-      changesView.value = { ...view, credentialNames: Object.fromEntries(found.choices.map((one) => [one.id, one.name])) };
-    }
-  } catch {
-    // the ids stay
+  const found = await api.usableCredentials(props.workflow, [...types]).catch(() => null);
+  if (found && changesView.value === view) {
+    changesView.value = { ...view, credentialNames: Object.fromEntries(found.choices.map((one) => [one.id, one.name])) };
   }
 }
 
@@ -919,51 +902,54 @@ async function compare() {
     status.value = t("Nothing to compare with yet.");
     return;
   }
-  try {
-    await openChanges(number, loaded.value.production ? t("Compared with production (version {number}).", { number })
-      : t("Compared with UAT (version {number}).", { number }));
-  } catch {
-    status.value = t("The version could not be loaded. Try again.");
-  }
+  await fromVersions(() => openChanges(number, loaded.value.production
+    ? t("Compared with production (version {number}).", { number }) : t("Compared with UAT (version {number}).", { number })));
 }
 
 // Somebody saved a newer version meanwhile: Changes against it, with Merge and Discard (E6).
 // After a refused save: my changes since the version the editor started from, and theirs in the
-// newer version - so Merge copies mine only, and their removals do not come back (review I4).
+// newer version - so Merge copies mine only, and their removals do not come back (review I4). When the version it
+// started from is gone (the upkeep deletes old ones), all that differs from the newer one. Whether nothing does: the
+// newer version is this content, saved by a call whose answer was lost.
 async function onConflict(conflict) {
   status.value = t("Not saved: a newer version was saved meanwhile.");
-  try {
-    const [base, newer] = await Promise.all([api.version(props.workflow, baseVersion),
-      api.version(props.workflow, conflict.newer)]);
-    const mine = diff(graphs.toDefinition(graph), base.definition);
-    changesView.value = {
-      title: t("{name} saved version {number} meanwhile ({when}).", { name: conflict.savedBy || "?",
-        number: conflict.newer, when: when(conflict.savedAt) }),
-      conflict: true, number: conflict.newer, start: baseVersion, theirs: newer.definition, found: mine,
-      sections: [{ kind: "mine", found: mine }, { kind: "theirs", found: diff(newer.definition, base.definition) }],
-    };
-    storeOpen.value = false;
-    nameCredentials();
-  } catch {
-    status.value = t("The version could not be loaded. Try again.");
-  }
   refreshVersions();
+  const start = graph.base;
+  const [base, newer] = await Promise.all([start, conflict.newer].map((number) =>
+    api.version(props.workflow, number).then((answer) => answer.definition, () => null)));
+  if (!newer) {
+    status.value = t("The version could not be loaded. Try again.");
+    return false;
+  }
+  const mine = graph.definition;
+  if (nothingIn(diff(mine, newer))) {
+    graphs.standOn(graph, conflict.newer);
+    return true;
+  }
+  const found = diff(mine, base || newer);
+  changesView.value = {
+    kind: "conflict", title: t("{name} saved version {number} meanwhile ({when}).", { name: conflict.savedBy || "?",
+      number: conflict.newer, when: when(conflict.savedAt) }),
+    number: conflict.newer, start, theirs: newer, base: base || newer, found,
+    sections: base ? [{ kind: "mine", found }, { kind: "theirs", found: diff(newer, base) }] : [{ kind: "compare", found }],
+  };
+  store.value = null;
+  nameCredentials();
+  return false;
 }
 
 function mergeChanges() {
   const view = changesView.value;
-  const mine = graphs.toDefinition(graph);
-  const merged = merge(view.theirs, mine, view.found, t(" (yours)"));
+  const mine = graph.definition;
+  const found = diff(mine, view.base);  // as it is now: the canvas stays in use beside the panel
+  const merged = merge(view.theirs, mine, found, t(" (yours)"));
   const theirsIds = new Set(view.theirs.nodes.map((node) => node.id));
-  graphs.replace(graph, merged, typeMap.value);
-  if (view.conflict) baseVersion = view.number; // what is saved next builds on that version
+  const newer = view.kind === "conflict";  // what is saved next builds on that version
+  graphs.replace(graph, merged, typeMap.value, newer ? view.number : graph.base);
+  if (newer) knowNewest(view.number, view.theirs);
   mergedMarks.value = Object.fromEntries(merged.nodes.filter((node) => !theirsIds.has(node.id)).map((node) => [node.id, "yours"]));
-  // The panel stays, as a reminder of what the merge did not take over: my removals (E6), and the
-  // connections I turned off or on between steps that were not copied (E7).
-  const copied = new Set([...view.found.added, ...view.found.changed.map((change) => change.node)].map((node) => node.id));
-  const notCopied = (edge) => !(copied.has(edge.from) && copied.has(edge.to));
-  changesView.value = { merged: true, number: view.number, removed: view.found.removed, title: view.title, sections: [],
-    edgesOff: view.found.edgesOff.filter(notCopied).length, edgesOn: view.found.edgesOn.filter(notCopied).length };
+  // The panel stays, as a reminder of what the merge did not take over
+  changesView.value = { kind: "merged", number: view.number, title: view.title, left: notTaken(found, mine, view.theirs) };
   status.value = t("Merged: your changes stand beside version {number}. Connect them and save.", { number: view.number });
   changed();
   refreshVersions();
@@ -972,8 +958,8 @@ function mergeChanges() {
 function discardChanges() {
   const view = changesView.value;
   if (!window.confirm(t("Your changes will be lost. Load version {number}?", { number: view.number }))) return;
-  graph = graphs.createGraph(view.theirs);
-  baseVersion = view.number;
+  graph = graphs.createGraph(view.theirs, view.number);
+  knowNewest(view.number);
   changesView.value = null;
   mergedMarks.value = {};
   status.value = t("Version {number} is loaded.", { number: view.number });
@@ -985,27 +971,24 @@ function onDrop({ type, position }) {
   if (typeMap.value[type]) addStep(typeMap.value[type], position);
 }
 
+// A connection drawn that may not be says why (the server's own words: no save takes it).
 function onConnect({ from, output, to, input }) {
+  const reason = graphs.whyNot(graph, { from, output, to, input }, typeMap.value);
+  if (reason) status.value = t(reason, graphs.LIMITS);
   changed(graphs.connect(graph, from, output, to, input, typeMap.value));
 }
 
 // Packages of steps (plan 38): Pack the selection, a frame's fold, name, move and Unpack, a step dropped in or out.
-const PACK_REFUSED = { one_way_in: "Packing takes steps with one way in and one way out.",
-  one_way_out: "Packing takes steps with one way in and one way out.", has_trigger: "A start cannot go into a package.",
-  has_package: "These steps are in a package already.", empty: "Choose the steps to pack first.",
-  has_loop_or_approval: "A Loop, an Approval or a Run package cannot go into a package." };
-function packSelection() {
-  if (locked.value) return;
-  const made = packs.pack(graph, selection.value.nodes, typeMap.value, t("Package"));
-  if (!made.ok) {
-    status.value = t(PACK_REFUSED[made.reason]);
+function packSteps(ids) {
+  const made = packs.pack(graph, ids, typeMap.value, t("Package"));
+  if (made.refused) {
+    status.value = t(made.refused, graphs.LIMITS);
     return;
   }
   changed();
-  // a package sees only its input and its own steps: say which expressions name a step across its frame
   if (made.across.length) {
     const names = made.across.map((id) => graphs.findNode(graph, id)?.name).filter(Boolean).join(", ");
-    status.value = t("Packed. These steps name a step on the other side of the package frame: {steps}",
+    status.value = t("Packed. These steps read a step that is in the package now and get nothing from it: {steps}",
       { steps: names });
   }
   selection.value = { nodes: [made.runId], edges: [] };
@@ -1013,7 +996,6 @@ function packSelection() {
 }
 // A package deleted whole, its steps and what runs it with it, once asked (the owner, 7. 12.).
 function deletePackage(id) {
-  if (locked.value) return;
   const steps = packs.members(graph, id).length;
   const calling = packs.callers(graph, id).length;
   const asked = calling ? tn("Delete the package with its {count} steps and the Run package steps that call it?", steps)
@@ -1035,22 +1017,16 @@ function renamePackage({ id, name }) {
   else changed();
 }
 function newPackage() {
-  storeOpen.value = false;
-  packs.newPackage(graph, storeAt || canvas.value?.centre() || { x: 0, y: 0 }, typeMap.value, t("Package"));
-  changed();
+  const at = store.value.at || canvas.value.centre();
+  store.value = null;
+  if (packs.newPackage(graph, at, typeMap.value, t("Package"))) changed();
+  else status.value = full();
 }
-// The step window of Run package chooses among this workflow's packages (kind package)
-const packageChoices = computed(() => (definition.value.packages || []).map((one) => ({ value: one.id, label: one.name })));
-function typeOf(node) {
-  const type = typeMap.value[node.type];
-  if (node.type !== "runPackage") return type;
-  return { ...type, params: type.params.map((param) => (param.kind === "package"
-    ? { ...param, kind: "choice", choices: [{ value: "", label: t("Choose a package") }, ...packageChoices.value] }
-    : param)) };
-}
-
-function onMove({ id, position }) {
-  changed(graphs.moveNode(graph, id, position));
+// A step dropped into a frame, or out of one, in the move's own step of undo; one no package holds says why it stays out.
+function onNodePackage({ id, packageId }) {
+  const refused = packageId && packs.whyNotInside(typeMap.value[graphs.findNode(graph, id)?.type]);
+  if (refused) status.value = t(refused);
+  changed(packs.joinPackage(graph, id, packageId, typeMap.value));
 }
 
 function typing(target) {
@@ -1062,16 +1038,12 @@ function typing(target) {
 function onCanvas(target) {
   return target === document.body || (target instanceof Element && Boolean(target.closest(".editor-canvas")));
 }
-
-// The toolbar at a connection (design of the editor, E7): turn it off or on, or delete it.
-function switchConnection(key) {
-  if (!locked.value) changed(graphs.switchEdge(graph, key));
-}
+const panelOpen = () => Boolean(openNode.value || store.value || changesView.value);
 
 let removedByToolbar = null; // { key, depth }: an undo of just that brings it back selected (review M1)
 
+// Delete in the toolbar at a connection (design of the editor, E7)
 function removeConnection(key) {
-  if (locked.value) return;
   changed(graphs.remove(graph, { edges: [key] }));
   selection.value = { nodes: [], edges: [] };
   removedByToolbar = { key, depth: graph.past.length };
@@ -1089,29 +1061,25 @@ function undo() {
 }
 
 function onKey(event) {
-  // a note's window or the editor's menu has the keys: nothing on the canvas behind it (review of plan 62)
-  if (noting.value || event.target?.closest?.("[data-editor-menu]")) return;
+  // a dialog or the editor's menu has the keys: nothing on the canvas behind it (review of plan 62)
+  if (document.querySelector("dialog[open]") || event.target?.closest?.("[data-editor-menu]")) return;
   if (props.preview || where.value.tab !== "edit") return;
-  if (event.key === "Escape" && storeOpen.value) {
-    storeOpen.value = false;
+  if (event.key === "Escape") {
+    if (startChoice.value) startChoice.value = null;
+    else if (store.value) store.value = null;
+    else if (!openStep.value && !changesView.value && selection.value.nodes.length) {
+      selection.value = { nodes: [], edges: [] }; // the bar over the step goes with it (plan 19)
+      canvas.value?.select(selection.value);
+    }
     return;
   }
-  if (event.key === "Escape" && !openStep.value && !changesView.value && selection.value.nodes.length) {
-    selection.value = { nodes: [], edges: [] }; // the bar over the step goes with it (plan 19)
-    canvas.value?.select(selection.value);
-    return;
-  }
-  if (typing(event.target) || locked.value || !graph) return;
+  if (typing(event.target) || locked || !graph) return;
   const mod = event.ctrlKey || event.metaKey;
-  const panelOpen = Boolean(openStep.value || storeOpen.value || changesView.value);
-  if ((event.key === "Delete" || event.key === "Backspace") && !panelOpen && onCanvas(event.target)
+  if ((event.key === "Delete" || event.key === "Backspace") && !panelOpen() && onCanvas(event.target)
       && (selection.value.nodes.length || selection.value.edges.length)) {
     event.preventDefault();
-    if (packs.wholeIn(graph, selection.value.nodes).length) removeChosen();  // a package chosen whole goes whole
-    else {
-      changed(graphs.remove(graph, selection.value));
-      selection.value = { nodes: [], edges: [] };
-    }
+    removeChosen();
+    canvas.value?.focus();  // what had it is gone
   } else if (mod && event.key.toLowerCase() === "z") {
     event.preventDefault();
     if (event.shiftKey) changed(graphs.redo(graph));
@@ -1126,99 +1094,87 @@ function onKey(event) {
 // canvas (a field copies its text as ever) and with no window or panel open.
 function clipboardHere(event) {
   return !props.preview && where.value.tab === "edit" && graph && !typing(event.target) && onCanvas(event.target)
-    && !openStep.value && !storeOpen.value && !changesView.value;
+    && !panelOpen();
 }
 
 function onCopy(event) {
   if (!clipboardHere(event) || !selection.value.nodes.length) return;
-  const text = graphs.copySteps(graph, selection.value.nodes, window.location.origin);
-  if (!text) return;
   event.preventDefault();
-  event.clipboardData.setData("text/plain", text);
-  if (event.type === "cut" && !locked.value) {
-    changed(graphs.remove(graph, { nodes: selection.value.nodes }));
-    selection.value = { nodes: [], edges: [] };
-  }
+  event.clipboardData.setData("text/plain",
+    JSON.stringify(pasting.copySteps(graph, selection.value.nodes, window.location.origin)));
+  if (event.type === "cut" && !locked) removeChosen();
 }
 
 function onPaste(event) {
-  if (!clipboardHere(event) || locked.value) return;
-  const added = graphs.pasteSteps(graph, event.clipboardData?.getData("text/plain") || "", typeMap.value,
-    window.location.origin, canvas.value?.aim());  // where the mouse is on the canvas, else its middle (7. 12.)
-  if (!added.length) return;
+  if (!clipboardHere(event) || locked) return;
+  const copied = pasting.copiedIn(event.clipboardData?.getData("text/plain") || "");
+  if (!copied) return;  // no steps: nothing of the editor's
   event.preventDefault();
-  changed();
-  selection.value = { nodes: added, edges: [] }; // the pasted steps chosen, to move them on together
-  canvas.value?.select(selection.value);
+  const found = pasting.readSteps(copied, typeMap.value);
+  const done = found.problem ? found : pasting.putIn(graph, found, typeMap.value, { origin: window.location.origin,
+    at: canvas.value?.aim() });  // where the mouse is on the canvas, else its middle (7. 12.)
+  status.value = done.problem ? t(...done.problem) : saidOfPaste(done);
+  if (!done.problem) chooseNew(done.ids);
 }
 
-function onLeave(event) {
-  // A field typed into but not left yet makes its change now (review of plan 09, I2).
-  if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
-    document.activeElement.blur();
-    changed();
-  }
-  if (props.preview || !graph) return;
-  if (!graphs.isDirty(graph)) {
-    // back as saved (Undo) a moment ago: the draft the server still holds goes now (review of 7. 12.)
-    if (keeper?.holds()) api.discardDraft(props.workflow, true).catch(() => null);
+// The draft kept for the person, back (the owner, 7. 12.), unless it is what is saved; from then on what is unsaved is
+// kept. Until the draft was read nothing is: it would be written over.
+async function keepUnsaved() {
+  const found = await api.readDraft(props.workflow).catch(() => null);
+  unread.value = !found;
+  if (!found) {
+    window.setTimeout(keepUnsaved, 5000);
     return;
   }
-  // the changes are kept as a draft (the owner, 7. 12.): what waits goes now; only one too large for that asks
-  const content = graphs.toDefinition(graph);
-  const body = { base_version: baseVersion, definition: content };
-  if (!keeper || !fitsLeaving(body)) {
-    event.preventDefault();
-    event.returnValue = ""; // the browser asks with its own words
-    return;
+  const { draft } = found;
+  const untouched = !graphs.isDirty(graph);  // changed before it was read: the draft is another one, as another window's
+  if (draft && untouched && JSON.stringify(draft.definition) !== JSON.stringify(graphs.savedDefinition(graph))) {
+    graphs.openDraft(graph, draft.definition, draft.base_version, typeMap.value);
+    // a version saved meanwhile (here too, while the draft could not be read): a save offers the merge (E6)
+    draftBack.value = { at: draft.updated_at, newer: draft.base_version !== newestVersion.value ? newestVersion.value : null };
   }
-  api.keepDraft(props.workflow, body, true).catch(() => null);
+  keeper = createKeeper({ delay: 1200, knows: draft && untouched ? draft.revision : null,
+    read: () => (graphs.isDirty(graph) ? { base_version: graph.base, definition: graph.definition } : null),
+    keep: (work, page) => sendDraft({ data: work, page }), drop: (page) => sendDraft({ data: null, page }),
+    onState: (now) => (keeping.value = now) });
+  drawAgain();
 }
-
-// The draft the editor had kept, back (the owner, 7. 12.), unless it is what is saved.
-async function restoreDraft(read) {
-  const kept = await api.readDraft(props.workflow).then((answer) => answer.draft).catch(() => null);
-  keeper = createDraftKeeper({ delay: 1200, hadDraft: Boolean(kept),
-    keep: (content, base) => api.keepDraft(props.workflow, { base_version: base, definition: content }),
-    discard: () => api.discardDraft(props.workflow) });
-  if (!kept) return;
-  if (JSON.stringify(kept.definition) === JSON.stringify(read.definition)) {  // what is saved: nothing to bring back
-    keeper.changed({ dirty: false, content: read.definition, base: read.version });
-    return;
-  }
-  graphs.replace(graph, kept.definition, typeMap.value);
-  baseVersion = kept.base_version;  // a version saved meanwhile: a save offers the merge (E6)
-  draftBack.value = { at: kept.updated_at, newer: kept.base_version !== read.version ? read.version : null };
+// The person's unsaved work to the server, or word that there is none any more.
+function sendDraft({ data, page }, leaving = false) {
+  const from = { name: PAGE, ...page };
+  return data ? api.keepDraft(props.workflow, { ...data, page: from }, leaving) : api.discardDraft(props.workflow, from, leaving);
 }
+const notKept = computed(() => (keeping.value.name === "failed"
+  ? t("Your changes are not being kept: {why}", { why: whyRefused(keeping.value.status, keeping.value.body) }) : ""));
 
-// Discard: the draft goes, the editor shows what is saved.
-async function discardDraft() {
-  await keeper?.saved();  // a draft on its way first, so the DELETE comes after it (review of 7. 12.)
-  await api.discardDraft(props.workflow).catch(() => null);
-  graphs.replace(graph, savedContent, typeMap.value);
-  graphs.markSaved(graph);
-  baseVersion = newestVersion;
+// Discard: the editor shows what is saved, the draft goes; Undo brings it back.
+function discardDraft() {
+  graphs.replace(graph, graphs.savedDefinition(graph), typeMap.value, newestVersion.value);
   draftBack.value = null;
   changed();
+  keeper?.flush();
 }
 
+// What a change of the content sets going: its check, the listening anew and the draft.
 watch(tick, () => {
-  if (!keeper || !graph || locked.value || props.preview) return;
-  keeper.changed({ dirty: graphs.isDirty(graph), content: graphs.toDefinition(graph), base: baseVersion });
+  checkSoon();
+  listenAgainSoon();
+  keeper?.changed();
 });
 
-// A saved version opened read-only (plan 30: /workflows/<id>/editor?version=<n>): the canvas and each step's window
-// show it, nothing changes it; Back to the editor opens the newest again.
-const viewing = ref(Number(new URLSearchParams(window.location.search).get("version")) || null);
-const locked = computed(() => props.readOnly || viewing.value !== null);
+focusAfter(openStep, (id) => canvas.value?.focus(id));
+for (const open of [store, noting, changesView, versionsOpen]) focusBack(open, () => canvas.value?.focus());
 
+// The app lives as long as its page: what it listens to and waits for goes with it.
 onMounted(async () => {
-  window.addEventListener("keydown", onKey);
-  for (const kind of ["copy", "cut"]) window.addEventListener(kind, onCopy);
-  window.addEventListener("paste", onPaste);
-  window.addEventListener("beforeunload", onLeave);
-  window.addEventListener("popstate", onPopState);
-  window.addEventListener("pointerdown", onPointerDown);
+  const letGo = () => window.setTimeout(press.end);  // once its click was heard
+  const heard = { keydown: onKey, copy: onCopy, cut: onCopy, paste: onPaste, popstate: onPopState, pointerdown: onPointerDown,
+    pointerup: letGo, pointercancel: letGo };
+  for (const [kind, on] of Object.entries(heard)) window.addEventListener(kind, on);
+  if (!props.preview) {  // the workflow's page has its own fields, and nothing to keep here
+    guardLeaving({ keeper: () => keeper, before: leaveField, send: (left) => sendDraft(left, true),
+      unkept: () => (graph && !keeper && graphs.isDirty(graph)) || Object.keys(mistyped.value.steps).length > 0 });
+  }
   sayWhatWasSaved();
   try {
     const [kinds, read] = await Promise.all([api.nodeTypes(), api.definition(props.workflow)]);
@@ -1226,21 +1182,18 @@ onMounted(async () => {
     // One who may run but not edit runs the UAT version (plan 21): the canvas shows that one, so what
     // runs and Run to this step are what they see.
     let content = read.definition;
-    if (viewing.value !== null) {
-      content = (await api.version(props.workflow, viewing.value)).definition;
-    } else if (locked.value && props.mayRun && read.uat_version && read.uat_version !== read.version) {
+    if (viewing !== null) {
+      content = (await api.version(props.workflow, viewing)).definition;
+    } else if (locked && props.mayRun && read.uat_version && read.uat_version !== read.version) {
       content = (await api.version(props.workflow, read.uat_version)).definition;
       status.value = t("This is the UAT version: the one Run runs.");
     }
-    graph = graphs.createGraph(content);
-    loaded.value = { uat: read.uat_version, production: read.production_version, uatOn: read.uat_on,
-      productionOn: read.production_on, version: read.version, authorGone: read.author_gone || [] };
-    baseVersion = read.version;
-    newestVersion = read.version;
-    savedContent = read.definition;
-    if (!locked.value && !props.preview) await restoreDraft(read);
+    graph = graphs.createGraph(content, read.version);
+    showVersions(read);
+    newestVersion.value = read.version;
+    if (!locked && !props.preview) await keepUnsaved();
     state.value = "ready";
-    changed();
+    drawAgain();
     listenFromAddress();
     findLastRun();
     loadPins();
@@ -1248,31 +1201,25 @@ onMounted(async () => {
     state.value = "failed";
   }
 });
-
-onBeforeUnmount(() => {
-  window.clearTimeout(runTimer);
-  window.removeEventListener("keydown", onKey);
-  for (const kind of ["copy", "cut"]) window.removeEventListener(kind, onCopy);
-  window.removeEventListener("paste", onPaste);
-  window.removeEventListener("beforeunload", onLeave);
-  window.removeEventListener("popstate", onPopState);
-  window.removeEventListener("pointerdown", onPointerDown);
-  window.clearTimeout(listenTimer);
-  window.clearTimeout(relistenTimer);
-});
 </script>
 
 <template>
   <div v-if="preview" class="editor-preview" :title="t('Open the editor')" @click="openEditor">
-    <Canvas v-if="state === 'ready'" class="editor-canvas" :definition="definition" :types="typeMap" :read-only="true"
-            :still="true" :drag-type="DRAG_TYPE" />
+    <Canvas v-if="state === 'ready'" :definition="definition" :types="typeMap" :read-only="true"
+            :still="true" />
     <p v-if="state === 'ready' && !definition.nodes.length" class="editor-empty">{{ t("No steps yet.") }}</p>
   </div>
   <div v-else class="editor" :class="{ 'is-read-only': locked, 'is-embedded': embed }">
     <header v-if="!embed" class="editor-bar">
-      <a class="btn icon ghost editor-back" :href="back" :aria-label="t('Back to the workflow')" :title="t('Back to the workflow')">←</a>
+      <a class="btn icon ghost" :href="back" :aria-label="t('Back to the workflow')" :title="t('Back to the workflow')">←</a>
       <div class="editor-title">
-        <h1>{{ name }}</h1>
+        <!-- the words stand where they push nothing: beside Save they moved it away between a press and its release, and
+             nothing happened -->
+        <div class="editor-name">
+          <h1>{{ name }}</h1>
+          <span v-if="unsaved" class="editor-unsaved" data-unsaved
+                :title="t('Your changes are in no version yet. Flowyard keeps them for you, also when you leave.')">{{ t("Unsaved changes") }}</span>
+        </div>
         <p class="editor-where">
           <a v-if="projectHref" class="project-chip" :href="projectHref">{{ project }}</a>
           <span v-else class="project-chip">{{ project }}</span>
@@ -1282,7 +1229,7 @@ onBeforeUnmount(() => {
                   aria-hidden="true"></span>{{ pill.text }}<template v-if="!pill.on"> · {{ t("off#an environment") }}</template></span>
           </span>
           <!-- plan 82: the author of a version that runs is turned off or deleted; it runs on, and asks for a new one -->
-          <span v-if="loaded.authorGone?.length" class="badge badge-warn" data-author-gone
+          <span v-if="loaded.authorGone.length" class="badge badge-warn" data-author-gone
                 :title="t('The account that saved a version that runs is turned off or deleted. It goes on running as it was set up; whoever saves the workflow again becomes its author.')"><span
                 class="badge-dot" aria-hidden="true"></span>{{ t("Save it again") }}</span>
         </p>
@@ -1293,18 +1240,15 @@ onBeforeUnmount(() => {
         <a :href="locationOfTab(workflow, { tab: 'runs', run: null })" data-tab="runs"
            :aria-current="where.tab === 'runs' ? 'page' : null" @click.prevent="goTab('runs')">{{ t("Runs") }}</a>
       </nav>
-      <div v-if="where.tab === 'edit'" class="editor-tools">
+      <!-- nothing here does anything without the workflow: a press before it came, or when it did not, failed unsaid -->
+      <div v-if="where.tab === 'edit' && state !== 'failed'" class="editor-tools" :inert="state !== 'ready'">
         <span class="editor-run">
           <!-- one main action in the bar (the review of the GUI, 4. 12.): Save; Run is the main one where nothing saves -->
           <button v-if="mayRun" type="button" class="btn small" :class="{ primary: locked }" data-run-button :disabled="busy"
                   @click="startRun()"><Icon :path="PLAY" filled :size="14" /> {{ t("Run") }}</button>
-          <span v-if="runChoice" class="editor-run-choice" role="group" :aria-label="t('Start with')">
-            <button v-for="node in triggers" :key="node.id" type="button" class="btn small" :data-run-start="node.id"
-                    @click="startRun(node.id)">{{ node.name }}</button>
-          </span>
-          <span v-if="runToChoice" class="editor-run-choice" role="group" :aria-label="t('Start with')" data-run-to-choice>
-            <button v-for="node in runToChoice.starts" :key="node.id" type="button" class="btn small"
-                    :data-run-to-start="node.id" @click="runTo(runToChoice.step, node.id, runToChoice.before)">{{ node.name }}</button>
+          <span v-if="startChoice" class="editor-run-choice" role="group" :aria-label="t('Start with')" data-start-choice>
+            <button v-for="node in startChoice.starts" :key="node.id" type="button" class="btn small"
+                    @click="startChoice.step ? runTo(startChoice.step, node.id, startChoice.before) : startRun(node.id)">{{ node.name }}</button>
           </span>
         </span>
         <template v-if="viewing">
@@ -1314,46 +1258,37 @@ onBeforeUnmount(() => {
         <span v-else-if="locked" class="badge">{{ t("Read only") }}</span>
         <template v-else>
           <!-- One Save that drops down: to UAT or to production (the owner, 28. 11.; plan 17). -->
-          <span ref="saveMenu" class="save-menu" @focusout="onSaveFocusOut" @keydown.esc="saveOpen && closeSave(true)">
-            <button type="button" class="btn small primary" data-save-menu aria-haspopup="menu" :aria-expanded="saveOpen"
-                    :disabled="busy" @click="toggleSave">{{ t("Save") }} <span aria-hidden="true">▾</span></button>
-            <span v-if="saveOpen" class="save-menu-list" role="menu" :aria-label="t('Save')" @keydown="onSaveKey">
-              <button type="button" role="menuitem" class="btn small" data-save="uat" :disabled="busy"
-                      @click="saveFrom('uat')">{{ t("Save to UAT") }}</button>
-              <button type="button" role="menuitem" class="btn small primary" data-save="production" :disabled="busy"
-                      @click="saveFrom('production')">{{ t("Save to production") }}</button>
-            </span>
-          </span>
+          <BarMenu ref="saveMenu" class="primary" :label="t('Save')" :disabled="busy" data-save-menu>
+            <button type="button" role="menuitem" class="btn small" data-save="uat"
+                    @click="saveFrom('uat')">{{ t("Save to UAT") }}</button>
+            <button type="button" role="menuitem" class="btn small primary" data-save="production"
+                    @click="saveFrom('production')">{{ t("Save to production") }}</button>
+          </BarMenu>
           <button type="button" class="btn small" data-add-step @click="openStore(null)">+ {{ t("Add a step") }}</button>
           <button type="button" class="btn small ghost" data-import-steps
                   :title="t('Put in the steps of a file: the export of a workflow or of steps, also one of n8n.')"
                   @click="stepsFileInput?.click()">{{ t("Import steps") }}</button>
           <input ref="stepsFileInput" type="file" class="sr-only" accept=".json,application/json" tabindex="-1"
                  aria-hidden="true" data-import-steps-file @change="importSteps">
-          <button v-if="selection.nodes.length" type="button" class="btn small" data-pack
-                  :title="t('Pack the chosen steps into a package: a frame of their own that the step Run package runs.')" @click="packSelection">
-            {{ t("Pack into a package") }}</button>
           <button type="button" class="btn small ghost" data-changes @click="compare">{{ t("Changes") }}</button>
         </template>
-        <span v-if="!preview" ref="exportMenu" class="save-menu" @keydown.esc="exportOpen = false">
-          <button type="button" class="btn small ghost" data-export-menu aria-haspopup="menu" :aria-expanded="exportOpen"
-                  @click="exportOpen = !exportOpen">{{ t("Export") }} <span aria-hidden="true">▾</span></button>
-          <span v-if="exportOpen" class="save-menu-list" role="menu" :aria-label="t('Export')">
-            <a role="menuitem" class="btn small" data-export="structure" :href="exportAddress(true)" download
-               @click="exportOpen = false">{{ t("Only the structure") }}</a>
-            <a role="menuitem" class="btn small" data-export="settings" :href="exportAddress(false)" download
-               @click="exportOpen = false">{{ t("With the settings of the steps") }}</a>
-            <template v-if="selection.nodes.length">
-              <button type="button" role="menuitem" class="btn small" data-export="chosen-structure"
-                      @click="exportChosen(true)">{{ t("The chosen steps, only the structure") }}</button>
-              <button type="button" role="menuitem" class="btn small" data-export="chosen-settings"
-                      @click="exportChosen(false)">{{ t("The chosen steps with their settings") }}</button>
-            </template>
-          </span>
-        </span>
+        <BarMenu class="ghost" :label="t('Export')" data-export-menu>
+          <button type="button" role="menuitem" class="btn small" data-export="structure"
+                  @click="exportShown(true)">{{ t("Only the structure") }}</button>
+          <button type="button" role="menuitem" class="btn small" data-export="settings"
+                  @click="exportShown(false)">{{ t("With the steps' settings") }}</button>
+          <template v-if="selection.nodes.length">
+            <button type="button" role="menuitem" class="btn small" data-export="chosen-structure"
+                    @click="exportShown(true, true)">{{ t("The chosen steps, only the structure") }}</button>
+            <button type="button" role="menuitem" class="btn small" data-export="chosen-settings"
+                    @click="exportShown(false, true)">{{ t("The chosen steps with their settings") }}</button>
+          </template>
+        </BarMenu>
         <button v-if="unfinished.length" type="button" class="btn small ghost editor-unfinished" data-unfinished
                 :title="t('Show the next step that misses something')" @click="showNextUnfinished">
           {{ tn("{count} steps are not finished", unfinished.length) }}</button>
+        <!-- what is wrong with the workflow as a whole: a start is missing -->
+        <span v-if="definition.nodes.length && checked.workflow.length" class="editor-unfinished" data-whole-problems>{{ checked.workflow.join(" ") }}</span>
         <button v-if="!viewing" type="button" class="btn small ghost" data-versions-open
                 @click="versionsOpen = !versionsOpen; changesView = null">{{ t("Versions") }}</button>
       </div>
@@ -1364,12 +1299,22 @@ onBeforeUnmount(() => {
       <button type="button" class="btn small ghost" data-draft-discard @click="discardDraft">{{ t("Discard them") }}</button>
       <button type="button" class="btn small ghost" data-draft-keep @click="draftBack = null">{{ t("Keep them") }}</button>
     </div>
+    <!-- unsaved work that is not being kept: the page is the only one that has it -->
+    <div v-if="unread || notKept || keeping.name === 'elsewhere'" class="editor-update" role="alert" data-not-kept>
+      <span v-if="unread">{{ t("Your unsaved changes from before could not be read yet. What you change now is not kept until they are.") }}</span>
+      <span v-else-if="notKept">{{ notKept }}</span>
+      <template v-else>
+        <span>{{ t("Other unsaved changes of yours are kept for this workflow, from another window. The ones here are not.") }}</span>
+        <button type="button" class="btn small" data-keep-these @click="keeper.takeOver()">{{ t("Keep these instead") }}</button>
+      </template>
+    </div>
     <NoteWindow v-if="noting" :steps="definition.nodes.map((one) => ({ id: one.id, name: one.name }))"
-                :note="noting.note" :step="noting.step" :at="noting.at" @save="saveNote" @remove="removeNoting"
+                :note="noting.note" :step="noting.step" :at="noting.at" :refused="noting.refused" @save="saveNote" @remove="removeNoting"
                 @cancel="noting = null" />
-    <SaveDialog v-if="saving" :target="saving.target" :same="saving.same" :title="saving.title" :note="saving.note"
-                :busy="busy"
-                @save="saveNamed" @cancel="cancelSave" />
+    <SaveDialog v-if="saving" :key="saving.asked" :target="saving.target" :same="saving.same" :title="saving.title"
+                :note="saving.note" @save="saveNamed" @cancel="cancelSave" />
+    <WithoutCredentials v-if="without" :target="without.target" :items="without.items" @save="saveWithout"
+                        @cancel="saveNothing" />
     <div v-for="offer in updateOffers" :key="offer.type" class="editor-update" role="status" data-custom-update>
       <span>{{ t("{name} {from} has a newer version {to}: check its settings after the update.", { name: offer.name,
         from: offer.from, to: offer.to }) }}</span>
@@ -1383,39 +1328,38 @@ onBeforeUnmount(() => {
         <button type="button" class="btn small" data-listening-copy @click="copyListening">{{ listeningCopied ? t("Copied.") : t("Copy") }}</button>
         <button type="button" class="btn small" data-listening-stop @click="stopListening">{{ t("Stop") }}</button>
       </span>
-      <template v-else-if="listening?.problem">{{ listening.problem }}</template>
-      <template v-else>{{ status }}<template v-if="lastRun && status && !lastRun.debug">
-      <a class="editor-run-link" :href="runHref" @click.prevent="goTab('runs', lastRun.id)">{{ t("Open the run") }}</a></template></template></p>
-    <ApprovalAnswer v-if="where.tab === 'edit' && lastRun && waitingOf(lastRun)?.mayAnswer" :run="lastRun.id"
-                    @answered="follow(lastRun.id)" />
+      <!-- nothing but it when there is nothing to say: an empty line is not drawn -->
+      <template v-if="status">{{ status }}<a v-if="lastRun && status === runSaid && !lastRun.debug" class="editor-run-link"
+        :href="runHref" @click.prevent="goTab('runs', lastRun.id)">{{ t("Open the run") }}</a></template></p>
+    <ApprovalAnswer v-if="where.tab === 'edit' && lastRun?.approval?.may_answer" :run="lastRun.id"
+                    :comment-on="lastRun.approval.comment_on" @answered="follow(lastRun.id)" />
     <div class="editor-body">
       <p v-if="state === 'loading'" class="editor-note">{{ t("Loading…") }}</p>
       <p v-else-if="state === 'failed'" class="editor-note" role="alert">{{ t("The editor could not load the workflow. Reload the page.") }}</p>
       <div v-else-if="where.tab === 'runs'" class="runs-tab">
-        <RunsList ref="runsList" :workflow="workflow" :chosen="where.run" @pick="(id) => goTab('runs', id)"
+        <RunsList ref="runsList" :workflow="workflow" :chosen="where.run" :types="typeMap" @pick="(id) => goTab('runs', id)"
                   @loaded="onRunsLoaded" />
         <RunCanvas v-if="where.run" :workflow="workflow" :run="where.run" :types="typeMap"
-                   :may-run="mayRun" :may-edit="!locked" @changed="runsList?.refresh()" />
+                   :may-run="mayRun" :may-edit="!locked" :origin="origin"
+                   :switches="{ uat: loaded.uatOn, production: loaded.productionOn }" @changed="runsList?.refresh()" />
         <!-- no run chosen (none, or none matches): the list says so; here only the way back (the owner, 3. 12.: the two
              sentences were drawn over each other) -->
         <p v-else-if="!embed" class="runs-empty">
           <a :href="locationOfTab(workflow, { tab: 'edit', run: null })" @click.prevent="goTab('edit')">{{ t("Back to the editor") }}</a></p>
       </div>
       <template v-else>
-        <Canvas ref="canvas" class="editor-canvas" :definition="definition" :types="typeMap" :read-only="locked"
+        <Canvas ref="canvas" :definition="definition" :types="typeMap" :read-only="locked"
                 :drag-type="DRAG_TYPE" :may-run-to="mayRun" @node-run-to="runTo"
-                @pane-click="openStore" @drop="onDrop" @connect="onConnect" @node-move="onMove" @nodes-move="(positions) => changed(graphs.moveAll(graph, positions))"
+                @pane-click="openStore" @drop="onDrop" @connect="onConnect" @nodes-move="(places) => changed(graphs.moveAll(graph, places))"
                 :warnings="warnings" :missing="missing" :marks="marks" :mark-labels="markLabels" :mark-actions="markActions"
-                @node-unmark="unpinStep" @node-switch="(id) => !locked && changed(graphs.switchStep(graph, id))"
-                @node-remove="removeStep" @node-open="(id) => { storeOpen = false; openStep = id; }"
-                @selection="choose" @edge-switch="switchConnection"
-                @selection-pack="packSelection" @selection-switch="(ids) => !locked && changed(graphs.switchSteps(graph, ids))"
-                @selection-remove="removeChosen"
+                @node-unmark="unpinStep" @nodes-switch="(ids) => changed(graphs.switchSteps(graph, ids))"
+                @node-remove="removeStep" @node-open="(id) => { store = null; openStep = id; }"
+                @selection="choose" @edge-switch="(key) => changed(graphs.switchEdge(graph, key))"
+                @selection-pack="packSteps(selection.nodes)" @selection-remove="removeChosen"
                 @edge-remove="removeConnection" :run="runLayer"
-                @package-fold="({ id, folded }) => changed(packs.fold(graph, id, folded, canvas?.sizeOf, canvas?.headOf))" @package-rename="renamePackage"
-                @package-unpack="unpackPackage" @package-delete="deletePackage" @package-move="({ id, dx, dy }) => changed(packs.moveFrame(graph, id, dx, dy))"
-                @node-package="({ id, packageId }) => changed(packs.joinPackage(graph, id, packageId, { quiet: true }))"
-                @menu-action="onMenuAction" @note-move="({ id, position }) => !locked && changed(notes.moveNote(graph, id, position))" />
+                @package-fold="({ id, folded, quiet }) => changed(packs.fold(graph, id, folded, canvas?.sizeOf, canvas?.headOf, { quiet }))" @package-rename="renamePackage"
+                @package-unpack="unpackPackage" @package-delete="deletePackage" @node-package="onNodePackage"
+                @menu-action="onMenuAction" @note-move="({ id, position }) => changed(notes.moveNote(graph, id, position))" />
         <!-- The canvas's controls on the canvas (the owner, 28. 11.; plan 17): Undo, Redo, Zoom in and out
              stacked at the top right, Tidy up and Fit to view side by side at the bottom left. -->
         <div class="canvas-corner canvas-corner-top" role="group" :aria-label="t('Canvas')">
@@ -1439,28 +1383,31 @@ onBeforeUnmount(() => {
         </div>
         <p v-if="!definition.nodes.length && !locked" class="editor-empty">
           {{ t("Click the empty canvas to add a step, or drag one here from Steps.") }}</p>
-        <StepStore v-if="storeOpen" :types="customUpdates.newestOnly(types)" :drag-type="DRAG_TYPE"
-                   @add="(type) => addStep(type)" @close="storeOpen = false" @new-package="newPackage" />
-        <VersionsPanel v-if="versionsOpen" :workflow="workflow" :may-edit="!locked" @close="versionsOpen = false"
+        <StepStore v-if="store" :types="customUpdates.newestOnly(types)" :drag-type="DRAG_TYPE"
+                   @add="(type) => addStep(type)" @close="store = null" @new-package="newPackage" />
+        <VersionsPanel v-if="versionsOpen" :key="`${newestVersion}-${loaded.uat}-${loaded.production}`" :workflow="workflow" :may-edit="!locked" @close="versionsOpen = false"
                        @compare="compareVersion" @restore="restoreVersion" @compare-deployed="compareDeployed" />
         <ChangesPanel v-if="changesView" :view="changesView" :read-only="locked" :types="typeMap"
                       :package-names="packageNames" @close="changesView = null"
-                      @show="(id) => canvas?.show(id)" @merge="mergeChanges" @discard="discardChanges" />
+                      @show="reveal" @merge="mergeChanges" @discard="discardChanges" />
         <SettingsWindow v-if="openNode && typeMap[openNode.type]" :key="openNode.id" :node="openNode"
-                        :type="typeOf(openNode)" :read-only="locked"
-                        :problems="problemsOf(openNode.id)"
-                        :run="lastRun" :files="lastRun ? `/workflows/${workflow}/runs/${lastRun.id}/files` : ''"
+                        :type="packs.typeFor(openNode, typeMap, definition.packages, t('Choose a package'))" :read-only="locked"
+                        :problems="problems[openNode.id] || []"
+                        :run="lastRun" :files="fileAddress"
                         :steps="definition.nodes" :workflow="workflow" :origin="origin"
                         :switches="{ uat: loaded.uatOn, production: loaded.productionOn }"
                         :may-listen="mayRun" :listening="listening && listening.node === openNode.id ? listening : null"
                         :may-preview="!locked" :edges="definition.edges"
                         @run-before="runTo(openNode.id, null, true)"
                         @listen="listen(openNode.id)" @stop-listening="stopListening"
-                        @change="onChange" @setting="onSetting" @credential="onCredential" @rename="onRename" @close="openStep = null"
-                        @remove="removeOpen" :pins="pins"
+                        @change="(values) => changed(graphs.setParams(graph, openStep, values, typeMap))"
+                        @setting="({ name, value }) => changed(graphs.setSetting(graph, openStep, name, value, typeMap))"
+                        @credential="({ slot, value }) => changed(graphs.setCredential(graph, openStep, slot, value))"
+                        @rename="(name) => changed(graphs.rename(graph, openStep, name))" @close="openStep = null"
+                        @remove="removeStep(openStep)" :pins="pins"
                         @pin="pinStep(openNode.id)" @pin-last="pinLastRun(openNode.id)" @unpin="unpinStep(openNode.id)"
                         @pin-typed="(text, reply) => pinTyped(openNode.id, text, reply)"
-                        :before="openNeighbours.before" :after="openNeighbours.after" :arrived-by="arrivedBy" @go="(id, side) => goNeighbour(id, side, (one) => (openStep = one))" />
+                        :arrived-by="arrivedBy" @go="goNeighbour" />
       </template>
     </div>
   </div>

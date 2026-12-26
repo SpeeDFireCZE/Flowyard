@@ -12,7 +12,7 @@
   <tbody>
     {%- for entry in entries %}
     <tr><td class="cell-main"><code>{{ entry.key }}</code></td>
-      <td data-label="{{ _('What it holds') }}"><code>{{ _(entry.type) if entry.type in ("an expression", "pairs", "a list or an expression", "an expression or a script's name") else entry.type }}</code></td>
+      <td data-label="{{ _('What it holds') }}"><code>{{ _(entry.type) }}</code></td>
       <td data-label="{{ _('Required') }}">{{ _("Yes") if entry.required else _("No") }}</td>
       <td data-label="{{ _('What it is for') }}">{{ _(entry.says) }}</td></tr>
     {%- endfor %}
@@ -25,7 +25,7 @@
   <div class="page-actions"><a class="btn" href="/custom-steps">{{ _("Back to Custom steps") }}</a></div>
 </div>
 <nav class="card guide-toc" aria-labelledby="guide-toc-title">
-  <h2 id="guide-toc-title" class="card-title-text">{{ _("On this page") }}</h2>
+  <h2 id="guide-toc-title">{{ _("On this page") }}</h2>
   <ul class="plain-list">
     <li><a href="#guide-what">{{ _("What a custom step is") }}</a></li>
     <li><a href="#guide-stages">{{ _("The maker's five stages") }}</a></li>
@@ -39,13 +39,13 @@
   </ul>
 </nav>
 <section class="card" id="guide-what" aria-labelledby="guide-what-title">
-  <h2 id="guide-what-title" class="card-title-text">{{ _("What a custom step is") }}</h2>
+  <h2 id="guide-what-title">{{ _("What a custom step is") }}</h2>
   <p class="card-text">{{ _("A custom step is a step you make yourself, for a service Flowyard has no step for. Once installed, it is in the editor's list of steps like any other: the workflow's author drags it in, fills in its window and chooses a credential.") }}</p>
   <p class="card-text">{{ _("It is made of Flowyard's own building blocks: a call of an address on the web, files on a share or over FTP, a command over SSH, a database query, an email, and small pieces of JavaScript. So it can do only what the blocks allow, and only with the hosts it lists.") }}</p>
   <p class="card-text">{{ _("It is one JSON file: you can export it, share it and import it on another Flowyard. The file never holds a password or token.") }}</p>
 </section>
 <section class="card" id="guide-stages" aria-labelledby="guide-stages-title">
-  <h2 id="guide-stages-title" class="card-title-text">{{ _("The maker's five stages") }}</h2>
+  <h2 id="guide-stages-title">{{ _("The maker's five stages") }}</h2>
   <ol class="guide-stages">
     <li><strong>{{ _("What the step does") }}</strong> — {{ _("its name, a sentence about it and its icon.") }}</li>
     <li><strong>{{ _("What the person using it fills in") }}</strong> — {{ _("the fields of its window.") }}</li>
@@ -56,8 +56,8 @@
   <p class="card-text">{{ _("You can go to any stage at any time; a stage with something missing says how many things.") }}</p>
 </section>
 <section class="card" id="guide-words" aria-labelledby="guide-words-title">
-  <h2 id="guide-words-title" class="card-title-text">{{ _("Glossary") }}</h2>
-  <dl class="facts guide-words">
+  <h2 id="guide-words-title">{{ _("Glossary") }}</h2>
+  <dl class="facts">
     <div><dt>{{ _("Field") }}</dt><dd>{{ _("A box in the step's window that the workflow's author fills in, such as Zone ID. Blocks read it as {code}.", code="{{ params.zone }}") }}</dd></div>
     <div><dt>{{ _("Operation") }}</dt><dd>{{ _("One thing the step can do, such as List the zones or Purge the cache. The author chooses it in the window.") }}</dd></div>
     <div><dt>{{ _("Block") }}</dt><dd>{{ _("One step of an operation: call an address, read a file, run a script… The blocks of an operation run in order.") }}</dd></div>
@@ -70,7 +70,7 @@
   </dl>
 </section>
 <section class="card" id="guide-file" aria-labelledby="guide-file-title">
-  <h2 id="guide-file-title" class="card-title-text">{{ _("The file, key by key") }}</h2>
+  <h2 id="guide-file-title">{{ _("The file, key by key") }}</h2>
   {{ keys(reference.top) }}
   <h3 class="guide-sub">{{ _("A field") }}</h3>
   {{ keys(reference.field) }}
@@ -79,7 +79,7 @@
   <p class="card-text">{{ _("At most {fields} fields, {operations} operations, {blocks} blocks an operation, {scripts} scripts of {script} characters and {hosts} hosts a protocol.", **limits) }}</p>
 </section>
 <section class="card" id="guide-blocks" aria-labelledby="guide-blocks-title">
-  <h2 id="guide-blocks-title" class="card-title-text">{{ _("Blocks") }}</h2>
+  <h2 id="guide-blocks-title">{{ _("Blocks") }}</h2>
   <p class="card-text">{{ _("Every block has use: what kind of block it is. Blocks that connect reach only the hosts the step lists for their protocol, through Flowyard's own code, with the step's credential.") }}</p>
   {%- for use, entries in reference.blocks.items() %}
   <h3 class="guide-sub" id="guide-block-{{ use }}"><code>{{ use }}</code></h3>
@@ -88,7 +88,7 @@
   {%- endfor %}
 </section>
 <section class="card" id="guide-expressions" aria-labelledby="guide-expressions-title">
-  <h2 id="guide-expressions-title" class="card-title-text">{{ _("Expressions and scripts") }}</h2>
+  <h2 id="guide-expressions-title">{{ _("Expressions and scripts") }}</h2>
   <p class="card-text">{{ _("An expression in a block sees only these names; never other steps of the workflow or its variables:") }}</p>
   <dl class="facts">
     <div><dt><code>params</code></dt><dd>{{ _("The step's fields, as the author filled them in.") }}</dd></div>
@@ -115,7 +115,7 @@
   <p class="card-text">{{ _("Akamai EdgeGrid signs each request of an http block with the client token, client secret and access token, and goes only to the credential's own host.") }}</p>
 </section>
 <section class="card" id="guide-examples" aria-labelledby="guide-examples-title">
-  <h2 id="guide-examples-title" class="card-title-text">{{ _("Examples") }}</h2>
+  <h2 id="guide-examples-title">{{ _("Examples") }}</h2>
   <p class="card-text">{{ _("Start a new step from one of them (New step, From an example), or download its file to read it.") }}</p>
   <ul class="plain-list guide-examples">
     {%- for name, title in examples %}
@@ -124,7 +124,7 @@
   </ul>
 </section>
 <section class="card" id="guide-ai" aria-labelledby="guide-ai-title">
-  <h2 id="guide-ai-title" class="card-title-text">{{ _("Have an AI write it") }}</h2>
+  <h2 id="guide-ai-title">{{ _("Have an AI write it") }}</h2>
   <ol class="guide-stages">
     <li>{{ _("Copy the prompt below and put in what the step should do, in place of {slot}.", slot="<<what the step should do>>") }}</li>
     <li>{{ _("Give it to an AI (Claude, ChatGPT…). It answers with the step's file.") }}</li>

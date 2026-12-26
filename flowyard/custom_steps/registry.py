@@ -2,7 +2,7 @@
 """The installed custom steps as step types (plan 59, Task 2): each version a type of its own,
 "custom:<id>@<version>", in nodes.REGISTRY beside the built-in steps, so the editor lists it, a definition names it
 and the engine runs it. `refresh` puts in what is installed and takes out what was deleted: at the start and after
-a change."""
+a change here; `follow` after one of another server on the same database (the beat of the runs, runs/workers.py)."""
 from __future__ import annotations
 
 from typing import Any
@@ -14,6 +14,7 @@ from .. import nodes
 from ..i18n_keys import N_
 from ..models import CustomStep
 from ..nodes.base import NodeType, StepContext
+from . import format as step_format
 
 PREFIX = "custom:"
 DEFAULTS = {"text": "", "choice": None, "switch": False, "number": None, "json": None, "pairs": []}
@@ -29,17 +30,19 @@ class CustomStepType(NodeType):
     """A custom step: its file (`data`) says its fields and what it does (custom_steps.runtime)."""
     group = "action"
     data: dict[str, Any] = {}
+    row_id: int | None = None  # of the installed step it was made of
 
     @classmethod
     def run_item(cls, ctx: StepContext, index: int, item: dict[str, Any]) -> Any:
         from . import runtime  # the runtime reads the network and the sandbox; not at import
 
-        return runtime.run_item(cls, ctx, index, item)
+        return runtime.run_item(cls, ctx, index)
 
 
 def _param(field: dict[str, Any], shown_in: list[str] | None) -> dict[str, Any]:
+    default = field.get("default")  # null as if it were left out: a switch with it could not be saved
     param = {"name": field["name"], "label": field["label"], "kind": field["kind"],
-             "default": field.get("default", DEFAULTS[field["kind"]]), "required": bool(field.get("required"))}
+             "default": DEFAULTS[field["kind"]] if default is None else default, "required": bool(field.get("required"))}
     if field.get("hint"):
         param["hint"] = field["hint"]
     if field["kind"] == "choice":
@@ -65,9 +68,17 @@ def node_type(data: dict[str, Any]) -> type[CustomStepType]:
         if not used_by:
             continue
         params.append(_param(field, used_by if len(operations) > 1 else None))
-    signs_in = any(block.get("sign_in") for one in operations for block in one["blocks"])
-    slots = [{"name": "auth", "label": SIGN_IN_LABEL, "types": [data["credential"]["kind"]],
-              **({} if signs_in else {"optional": True})}] if data.get("credential") else []
+    slots = []
+    if data.get("credential"):
+        slot = {"name": "auth", "label": SIGN_IN_LABEL, "types": [data["credential"]["kind"]]}
+        # an HTTP block that says so, and every block of another protocol: it connects with the credential
+        signing = [one["name"] for one in operations
+                   if any(block.get("sign_in") or block["use"] in step_format.BLOCK_PROTOCOL for block in one["blocks"])]
+        if not signing:
+            slot["optional"] = True
+        elif len(signing) < len(operations):
+            slot["shown_when"] = {"operation": signing}
+        slots.append(slot)
     return type(f"Custom_{data['id']}_{data['version']}", (CustomStepType,), {
         "type": type_of(data["id"], data["version"]), "label": data["name"],
         "description": data.get("description", ""), "params": params, "credential_slots": slots, "data": data})
@@ -83,7 +94,21 @@ def refresh(db: Session) -> None:
     """nodes.REGISTRY with the custom steps installed now."""
     installed = {}
     for row in db.scalars(select(CustomStep).order_by(CustomStep.step_id, CustomStep.id)):
-        installed[type_of(row.step_id, row.version)] = node_type(row.data)
-    for name in [name for name in nodes.REGISTRY if name.startswith(PREFIX) and name not in installed]:
-        del nodes.REGISTRY[name]
+        made = installed[type_of(row.step_id, row.version)] = node_type(row.data)
+        made.row_id = row.id
+    for name in _here():
+        if name not in installed:
+            del nodes.REGISTRY[name]
     nodes.REGISTRY.update(installed)
+
+
+def _here() -> dict[str, int | None]:
+    return {name: step.row_id for name, step in list(nodes.REGISTRY.items()) if name.startswith(PREFIX)}
+
+
+def follow(db: Session) -> None:
+    """refresh() when another server installed or deleted a step: its runs come here too, and failed with "This step is
+    unknown." until this one was started again (audit of 24. 12. 2026)."""
+    rows = db.execute(select(CustomStep.step_id, CustomStep.version, CustomStep.id))
+    if {type_of(step_id, version): row_id for step_id, version, row_id in rows} != _here():
+        refresh(db)

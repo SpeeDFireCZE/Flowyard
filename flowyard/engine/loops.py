@@ -7,6 +7,7 @@ reached from its batch without the ways back and without passing the loop. The c
 and the engine read loops through these functions alone."""
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 LOOP = "loop"
@@ -28,15 +29,25 @@ def forward(definition: dict[str, Any]) -> list[dict[str, Any]]:
     return [edge for edge in definition.get("edges", []) if not is_back(edge, loops)]
 
 
-def body(definition: dict[str, Any], loop_id: str, edges: list[dict[str, Any]] | None = None) -> set[str]:
-    """The steps reached from the loop's batch along `edges` (the forward ones), never through the loop."""
-    edges = forward(definition) if edges is None else edges
-    found: set[str] = set()
-    frontier = [edge["to"] for edge in edges if edge["from"] == loop_id and edge["output"] == BATCH]
+def reached(starts: Iterable[str], edges: Iterable[dict[str, Any]], *, back: bool = False) -> set[str]:
+    """The steps the connections lead to from `starts`, and those; `back`: the ones they lead from. In time with the
+    size of the workflow: asked for every step over every connection, five hundred loops one in another kept the whole
+    server busy for minutes with one save (audit of 24. 12. 2026)."""
+    begin, end = ("to", "from") if back else ("from", "to")
+    next_to: dict[str, list[str]] = {}
+    for edge in edges:
+        next_to.setdefault(edge[begin], []).append(edge[end])
+    found = set(starts)
+    frontier = list(found)
     while frontier:
-        current = frontier.pop()
-        if current == loop_id or current in found:
-            continue
-        found.add(current)
-        frontier += [edge["to"] for edge in edges if edge["from"] == current]
+        for one in next_to.get(frontier.pop(), ()):
+            if one not in found:
+                found.add(one)
+                frontier.append(one)
     return found
+
+
+def body(loop_id: str, edges: list[dict[str, Any]]) -> set[str]:
+    """The steps reached from the loop's batch along `edges` (the forward ones), never through the loop."""
+    batch = [edge["to"] for edge in edges if edge["from"] == loop_id and edge["output"] == BATCH]
+    return reached(batch, (edge for edge in edges if edge["from"] != loop_id)) - {loop_id}

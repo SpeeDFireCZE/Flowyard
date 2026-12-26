@@ -6,17 +6,18 @@ names it, the workflow in the trash too, or a run that has not finished carries 
 The editor's step types follow only what is committed: the web section refreshes the registry after its commit."""
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import String, cast, func, select
+from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.orm import Session
 
-from .. import audit
+from .. import audit, strict_json
+from ..db import added, removed
+from ..engine import listed
 from ..i18n_keys import N_
 from ..models import CustomStep, Execution, User, Workflow, WorkflowVersion
-from ..projects import FieldProblem, Invalid, NotFound
+from ..projects import FieldProblem, Invalid, NotFound, by_id
 from . import format as step_format
 from . import registry
 
@@ -27,64 +28,67 @@ IN_USE = N_("{name} is used by these workflows: {workflows}. Take it out of them
 @dataclass(frozen=True)
 class Installed:
     row: CustomStep
-    used_by: list[dict[str, Any]]  # used_by(): {"id", "name", "where"}
+    used_by: list[dict[str, Any]]  # users(): {"id", "name", "where"}
 
 
 UNFINISHED = ("queued", "running", "waiting")  # a run that still carries its copy of the definition
+PLACES = ("uat", "production", "newest", "trash", "run")
 
 
-def _holds(definition: Any, step_type: str) -> bool:
-    return isinstance(definition, dict) and any(
-        isinstance(node, dict) and node.get("type") == step_type for node in definition.get("nodes", []))
+def _types_of(definition: dict[str, Any]) -> set[str]:
+    """The custom steps a definition names."""
+    kinds = {node.get("type") for node in listed(definition, "nodes")}
+    return {one for one in kinds if isinstance(one, str) and one.startswith(registry.PREFIX)}
 
 
-def used_by(db: Session, step_type: str) -> list[dict[str, Any]]:
-    """The workflows that use `step_type` ({"id", "name", "where"}, by name), and where: its "uat", "production" or
+def users(db: Session) -> dict[str, list[dict[str, Any]]]:
+    """{step type: the workflows that use it ({"id", "name", "where"}, by name)}, and where: its "uat", "production" or
     "newest" version, a "run" not finished carrying it, "trash" (in the trash: it may come back; review of plans
-    55-59, M8). The section shows them by version (plan 60, the owner, 7. 12.)."""
-    newest = select(WorkflowVersion.workflow_id, func.max(WorkflowVersion.id).label("id")) \
-        .group_by(WorkflowVersion.workflow_id).subquery()
-    like = f'%"{step_type}"%'
-    found: dict[int, dict[str, Any]] = {}
+    55-59, M8). The section shows them by version (plan 60, the owner, 7. 12.). Two questions in all: one for each
+    version and workflow was 479 of them for 10 and 44 (audit of 24. 12. 2026)."""
+    newest = select(func.max(WorkflowVersion.id).label("id")).group_by(WorkflowVersion.workflow_id).subquery()
+    found: dict[str, dict[int, tuple[str, set[str]]]] = {}
 
-    def mark(workflow: Workflow, where: str) -> None:
-        entry = found.setdefault(workflow.id, {"id": workflow.id, "name": workflow.name, "where": []})
-        if where not in entry["where"]:
-            entry["where"].append(where)
+    def mark(definition: Any, workflow: Any, where: set[str]) -> None:
+        for step_type in _types_of(definition):
+            found.setdefault(step_type, {}).setdefault(workflow.id, (workflow.name, set()))[1].update(where)
 
-    for workflow, newest_id in db.execute(select(Workflow, newest.c.id).join(newest, newest.c.workflow_id == Workflow.id)):
-        places = {"uat": workflow.uat_version_id, "production": workflow.production_version_id, "newest": newest_id}
-        holding = {version.id for version in db.scalars(select(WorkflowVersion).where(
-            WorkflowVersion.id.in_([one for one in places.values() if one]),
-            cast(WorkflowVersion.definition, String).like(like))) if _holds(version.definition, step_type)}
-        for where, version_id in places.items():
-            if version_id in holding:
-                mark(workflow, where)
-        if workflow.id in found and workflow.deleted_at is not None:
-            mark(workflow, "trash")
-    for workflow, carried in db.execute(select(Workflow, Execution.definition).join(
-            Execution, Execution.workflow_id == Workflow.id).where(
-            Execution.status.in_(UNFINISHED), cast(Execution.definition, String).like(like))):
-        if _holds(carried, step_type):
-            mark(workflow, "run")
-    return sorted(found.values(), key=lambda one: (one["name"].lower(), one["id"]))
+    def named(definition: Any) -> Any:
+        return cast(definition, String).like(f'%"{registry.PREFIX}%')
+
+    columns = Workflow.id, Workflow.name, Workflow.uat_version_id, Workflow.production_version_id, Workflow.deleted_at
+    for row in db.execute(select(*columns, WorkflowVersion.id.label("version_id"), newest.c.id.label("newest_id"),
+                                 WorkflowVersion.definition).join(WorkflowVersion, WorkflowVersion.workflow_id == Workflow.id)
+                          .outerjoin(newest, newest.c.id == WorkflowVersion.id).where(
+            or_(WorkflowVersion.id.in_((Workflow.uat_version_id, Workflow.production_version_id)), newest.c.id.is_not(None)),
+            named(WorkflowVersion.definition))):
+        at = {"uat": row.uat_version_id, "production": row.production_version_id, "newest": row.newest_id}
+        mark(row.definition, row, {place for place, version_id in at.items() if version_id == row.version_id}
+             | ({"trash"} if row.deleted_at is not None else set()))
+    for row in db.execute(select(Workflow.id, Workflow.name, Execution.definition).join(
+            Execution, Execution.workflow_id == Workflow.id).where(Execution.status.in_(UNFINISHED), named(Execution.definition))):
+        mark(row.definition, row, {"run"})
+    return {step_type: sorted(({"id": number, "name": name, "where": [one for one in PLACES if one in where]}
+                               for number, (name, where) in workflows.items()), key=lambda one: (one["name"].lower(), one["id"]))
+            for step_type, workflows in found.items()}
+
+
+def _uses(among: dict[str, list[dict[str, Any]]], row: CustomStep) -> list[dict[str, Any]]:
+    return among.get(registry.type_of(row.step_id, row.version), [])
 
 
 def installed(db: Session) -> list[Installed]:
-    return [Installed(row, used_by(db, registry.type_of(row.step_id, row.version)))
+    among = users(db)
+    return [Installed(row, _uses(among, row))
             for row in db.scalars(select(CustomStep).order_by(CustomStep.step_id, CustomStep.id))]
-
-
-PROTOCOL_NAMES = {"smb": "SMB", "ftp": "FTP", "ssh": "SSH", "sql": "SQL", "smtp": "SMTP"}
 
 
 def hosts_of(step: dict[str, Any]) -> list[str]:
     """Every host the step may reach: those of HTTP as they are, the others with their protocol (review of plan 61, I3:
     a step that reached only SSH said Nothing on the network before it was installed)."""
     allowed = step.get("allowed") or {}
-    return [*allowed.get("http", []), *(f"{PROTOCOL_NAMES.get(protocol, protocol)}: {host}"
-                                        for protocol in step_format.PROTOCOLS if protocol != "http"
-                                        for host in allowed.get(protocol, []))]
+    return [*allowed.get("http", []), *(f"{protocol.upper()}: {host}" for protocol in step_format.PROTOCOLS
+                                        if protocol != "http" for host in allowed.get(protocol, []))]
 
 
 def recipients_of(step: dict[str, Any]) -> list[str]:
@@ -108,32 +112,29 @@ def summary(data: Any) -> dict[str, Any]:
             "credential": (step.get("credential") or {}).get("kind")}
 
 
-def _row(db: Session, step_id: str, version: str) -> CustomStep | None:
-    return db.scalar(select(CustomStep).where(CustomStep.step_id == step_id, CustomStep.version == version))
-
-
-def refuse_other_content(db: Session, data: dict[str, Any]) -> None:
-    there = _row(db, data["id"], data["version"])
-    if there is not None and json.dumps(there.data, sort_keys=True) != json.dumps(data, sort_keys=True):
+def same_there(db: Session, data: dict[str, Any]) -> CustomStep | None:
+    """The version of the step as it is installed; Invalid when it is with other content."""
+    there = db.scalar(select(CustomStep).where(CustomStep.step_id == data["id"], CustomStep.version == data["version"]))
+    if there is not None and not strict_json.same_after_a_browser(there.data, data):
         raise Invalid([FieldProblem("file", OTHER_CONTENT, {"name": data["name"], "version": data["version"]})])
+    return there
 
 
 def install(db: Session, actor: User, data: Any, ip: str | None) -> CustomStep:
     step = step_format.check(data)
-    refuse_other_content(db, step)
-    row = _row(db, step["id"], step["version"])
-    if row is None:
-        row = CustomStep(step_id=step["id"], version=step["version"], data=step, installed_by=actor.id)
-        db.add(row)
-        db.flush()
-        audit.record(db, "custom_step.installed", actor=actor, target_type="custom_step", target_id=row.id,
-                     details={"id": step["id"], "version": step["version"], "hosts": hosts_of(step),
-                              "recipients": recipients_of(step)}, ip=ip)  # every host (security review, L5)
+    if (there := same_there(db, step)) is not None:
+        return there
+    row = CustomStep(step_id=step["id"], version=step["version"], data=step)
+    if not added(db, row):  # another admin installed it meanwhile
+        return same_there(db, step) or row
+    audit.record(db, "custom_step.installed", actor=actor, target_type="custom_step", target_id=row.id,
+                 details={"id": step["id"], "version": step["version"], "hosts": hosts_of(step),
+                          "recipients": recipients_of(step)}, ip=ip)  # every host (security review, L5)
     return row
 
 
 def get(db: Session, row_id: int) -> CustomStep:
-    row = db.get(CustomStep, row_id)
+    row = by_id(db, CustomStep, row_id)
     if row is None:
         raise NotFound()
     return row
@@ -148,14 +149,19 @@ def exported(db: Session, actor: User, row_id: int, ip: str | None) -> CustomSte
 
 def delete(db: Session, actor: User, row_id: int, ip: str | None) -> None:
     row = get(db, row_id)
-    users = [one["name"] for one in used_by(db, registry.type_of(row.step_id, row.version))]
-    if users:
+    if using := [one["name"] for one in _uses(users(db), row)]:
         raise Invalid([FieldProblem(None, IN_USE, {"name": f"{row.data.get('name')} {row.version}",
-                                                   "workflows": ", ".join(users[:10])})])
+                                                   "workflows": ", ".join(using[:10])})])
+    if not _delete(db, actor, row, ip):
+        raise NotFound()
+
+
+def _delete(db: Session, actor: User, row: CustomStep, ip: str | None) -> bool:
+    if not removed(db, row):
+        return False
     audit.record(db, "custom_step.deleted", actor=actor, target_type="custom_step", target_id=row.id,
                  details={"id": row.step_id, "version": row.version}, ip=ip)
-    db.delete(row)
-    db.flush()
+    return True
 
 
 def version_key(version: str) -> tuple[int, ...]:
@@ -168,9 +174,5 @@ def delete_unused(db: Session, actor: User, step_id: str, ip: str | None) -> lis
     deleted, each audited as Delete is."""
     rows = sorted(db.scalars(select(CustomStep).where(CustomStep.step_id == step_id)),
                   key=lambda row: version_key(row.version))
-    gone = []
-    for row in rows[:-1]:
-        if not used_by(db, registry.type_of(row.step_id, row.version)):
-            delete(db, actor, row.id, ip)
-            gone.append(row.version)
-    return gone
+    among = users(db)
+    return [row.version for row in rows[:-1] if not _uses(among, row) and _delete(db, actor, row, ip)]

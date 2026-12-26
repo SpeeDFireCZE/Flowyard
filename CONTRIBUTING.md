@@ -48,7 +48,8 @@ Releases are cut as the same author's Jellyscope cuts them.
 - **Version numbers:** a new feature raises the minor version, an improvement or a fix of an existing one the patch
   version, also when it is big.
 - **The steps of a release:**
-  1. set `__version__` in `flowyard/__init__.py`;
+  1. set `__version__` in `flowyard/__init__.py` and the same version of the editor (`npm version X.Y.Z
+     --no-git-tag-version` in `frontend/`, which writes `package.json` and its lock);
   2. turn `## Unreleased` of `CHANGELOG.md` into `## X.Y.Z` (and start a new, empty `## Unreleased`);
   3. run the whole suite on both databases (`./run_tests.sh --full`) and `tools/check_vulnerabilities.py`;
   4. commit `Release X.Y.Z`;

@@ -181,10 +181,10 @@ def test_rights_can_be_changed_later_with_an_audit(world):
         api_keys.set_rights(db, olivia, key.id, scopes=["workflows:read"], project_ids=[ids["ops"]], workflow_ids=[])
         db.commit()
         stored = db.get(type(key), key.id)
-        assert api_keys.limit_of(db, stored) == KeyLimit(frozenset({ids["ops"]}), frozenset())
+        assert key_selection.limit_of(db, stored) == KeyLimit(frozenset({ids["ops"]}), frozenset())
         assert db.scalar(select(AuditEvent.action).where(AuditEvent.action == "api_key.rights_changed")) is not None
         api_keys.set_rights(db, olivia, key.id, scopes=["*"], project_ids=[], workflow_ids=[])
-        assert api_keys.limit_of(db, db.get(type(key), key.id)) is None
+        assert key_selection.limit_of(db, db.get(type(key), key.id)) is None
 
 
 # --- after the final review ----------------------------------------------------------------------
@@ -199,14 +199,14 @@ def test_saving_rights_keeps_the_choices_the_dialog_cannot_show(world):
                                               workflow_ids=[ids["Backups"], ids["Invoices"]])
         workflows.delete(db, olivia, ids["Backups"])
         api_keys.set_rights(db, olivia, key.id, scopes=["*"], project_ids=[], workflow_ids=[ids["Invoices"]])
-        assert api_keys.limit_of(db, key) == KeyLimit(frozenset(), frozenset({ids["Backups"], ids["Invoices"]}))
+        assert key_selection.limit_of(db, key) == KeyLimit(frozenset(), frozenset({ids["Backups"], ids["Invoices"]}))
         # "Only selected" with nothing ticked that it can show: the hidden choice keeps it limited.
         api_keys.set_rights(db, olivia, key.id, scopes=["workflows:read"], project_ids=[], workflow_ids=[])
-        assert api_keys.limit_of(db, key) == KeyLimit(frozenset(), frozenset({ids["Backups"]}))
+        assert key_selection.limit_of(db, key) == KeyLimit(frozenset(), frozenset({ids["Backups"]}))
         assert key_selection.hidden(db, olivia, key) == 1
         # "Everything (read)" is said in so many words: then it reads everything.
         api_keys.set_rights(db, olivia, key.id, scopes=["*"], project_ids=[], workflow_ids=[])
-        assert api_keys.limit_of(db, key) is None
+        assert key_selection.limit_of(db, key) is None
 
 
 def test_an_own_key_with_only_selected_needs_an_area(world):

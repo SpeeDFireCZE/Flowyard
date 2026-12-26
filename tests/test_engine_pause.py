@@ -27,7 +27,7 @@ class _Asks(NodeType):
     def run_batch(ctx):
         if ctx.wake is None:
             ctx.kept["asked"] = True
-            raise WaitForAnswer(said={"n": 1})
+            raise WaitForAnswer()
         assert ctx.kept == {"asked": True}
         return {"yes" if ctx.wake["reason"] == "answered" else "no": list(ctx.items)}
 
@@ -56,7 +56,7 @@ def test_a_step_that_waits_pauses_the_walk():
     outcome, records = _run(_flow())
     assert outcome.status == "waiting" and outcome.paused["node_id"] == "a"
     assert [record.node_id for record in records] == ["m", "f"]
-    assert outcome.paused["kept"] == {"asked": True} and outcome.paused["said"] == {"n": 1}
+    assert outcome.paused["kept"] == {"asked": True}
 
 
 def test_a_resumed_walk_goes_on_from_the_step():
@@ -85,7 +85,7 @@ def test_a_branch_after_the_waiting_step_in_order_waits_with_it():
 
 
 def test_too_large_a_snapshot_fails_the_step(monkeypatch):
-    monkeypatch.setattr(pause, "size_ok", lambda snapshot: False)
+    monkeypatch.setattr(pause, "MAX_BYTES", 100)
     outcome, records = _run(_flow())
     assert outcome.status == "error" and outcome.error_message == pause.TOO_MUCH_TO_WAIT
     assert records[-1].node_id == "a" and records[-1].status == "error"
@@ -111,7 +111,28 @@ def test_a_loop_before_the_waiting_step_is_not_walked_again():
     assert len(records[-1].outputs["main"]) == 3
 
 
+def test_a_step_of_a_loop_is_read_after_the_pause_as_before_it():
+    """An IF that got nothing in one batch counted as turned off for good, so only its first output was read then
+    (review of the audit's changes)."""
+    known = node("f", "filter", "Known", {"conditions": [{"left": "{{ json.q }}", "operator": "greater", "right": "1"}]}, 200, 200)
+    which = node("w", "if", "Which", {"conditions": [{"left": "{{ json.q % 2 }}", "operator": "equals", "right": "0"}]}, 300, 200)
+    read = fields(("read", "{{ steps['Which'] | map(attribute='q') | list }}"))
+    flow = definition([node("m", "manualTrigger", "Start"), node("l", "loop", "Loop", {"batch_size": 2}, 100), known, which,
+                       node("x", "set", "Before", read, 200), node("a", "testAsks", "Ask", None, 300), node("e", "set", "After", read, 400)],
+                      [edge("m", "l"), edge("l", "f", "batch"), edge("f", "w"), edge("l", "x", "done"), edge("x", "a"), edge("a", "e", "yes")])
+
+    def run(resume=None):
+        records = []
+        outcome = walk.run(flow, start_node_id="m", first_items=[{"json": {"q": number}} for number in range(4)],
+                           context=context(), on_step=records.append, resume=resume)
+        return outcome, records[-1].outputs["main"][0]["json"]["read"]
+
+    paused, before = run()
+    _outcome, after = run({"paused": json.loads(json.dumps(paused.paused)), "wake": {"reason": "answered"}})
+    assert before == after == [2, 3]
+
+
 def test_the_snapshot_keeps_sets_as_lists():
     """Review of plans 34-36, minor: a set in kept became its text through JSON."""
-    made = pause.snapshot(walk._Walk(_flow(), context(), lambda _record: None), "a", {}, {"sent": {"ntfy", "email"}}, {})
+    made = pause.snapshot(walk._Walk(_flow(), context(), lambda _record: None), "a", {"sent": {"ntfy", "email"}})
     assert made["kept"] == {"sent": ["email", "ntfy"]}

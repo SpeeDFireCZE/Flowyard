@@ -4,20 +4,22 @@
      both may be changed or left. Save saves with them, Cancel saves nothing. Content as saved (`same`: the newest
      version's number) stays on that version with the name and notes it was made with: the dialog only says so. -->
 <script setup>
-import { computed, nextTick, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { t } from "../texts.js";
+import { MAX_NOTE } from "../versionNotes.js";
 
 const props = defineProps({
   target: { type: String, required: true },  // uat | production
   same: { type: Number, default: null },  // the content is this version already
   title: { type: String, default: "" },
   note: { type: String, default: "" },
-  busy: { type: Boolean, default: false },
 });
 const emit = defineEmits(["save", "cancel"]);
 const box = ref(null);
 const typedTitle = ref(props.title);
 const typedNote = ref(props.note);
+// the notes come a moment after the dialog (the version there is read first): not over what was typed meanwhile
+watch(() => props.note, (note, before) => { if (typedNote.value === before) typedNote.value = note; });
 const saveTo = computed(() => (props.target === "uat" ? t("Save to UAT") : t("Save to production")));
 
 onMounted(async () => {
@@ -33,7 +35,7 @@ function save() {
 </script>
 
 <template>
-  <dialog ref="box" class="dialog dialog-narrow save-dialog" closedby="closerequest" aria-labelledby="save-dialog-title"
+  <dialog ref="box" class="dialog dialog-narrow" closedby="closerequest" aria-labelledby="save-dialog-title"
           data-save-dialog @cancel.prevent="emit('cancel')">
     <form class="dialog-form" @submit.prevent="save">
       <div class="dialog-head">
@@ -48,14 +50,14 @@ function save() {
       </div>
       <div class="field">
         <label for="save-note">{{ t("Notes") }}</label>
-        <textarea id="save-note" v-model="typedNote" rows="6" maxlength="2000" aria-describedby="save-note-hint"
+        <textarea id="save-note" v-model="typedNote" rows="6" :maxlength="MAX_NOTE" aria-describedby="save-note-hint"
                   data-save-note />
         <p id="save-note-hint" class="hint">{{ t("What changed, as Flowyard found it against the version in this environment: change it as you like. It is shown in the history of versions.") }}</p>
       </div>
       </template>
       <div class="dialog-foot">
         <button type="button" class="btn" @click="emit('cancel')">{{ t("Cancel") }}</button>
-        <button type="submit" class="btn primary" :disabled="busy" data-save-confirm>{{ saveTo }}</button>
+        <button type="submit" class="btn primary" data-save-confirm>{{ saveTo }}</button>
       </div>
     </form>
   </dialog>

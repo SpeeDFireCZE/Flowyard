@@ -23,5 +23,4 @@ def section_of(step: Any, *, custom: bool) -> str:
     """The section a step is listed in."""
     if custom:
         return "custom"
-    section = getattr(step, "section", None)
-    return section if section in ORDER else step.group
+    return step.section if step.section in ORDER else step.group

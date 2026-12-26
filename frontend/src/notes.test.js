@@ -3,6 +3,7 @@
 import { describe, expect, test } from "vitest";
 import * as graphs from "./graph.js";
 import * as notes from "./notes.js";
+import { copySteps, putIn, readSteps } from "./pasting.js";
 
 const TYPES = {
   manualTrigger: { type: "manualTrigger", group: "trigger", inputs: [], outputs: ["main"], label: "Start", params: [] },
@@ -33,7 +34,7 @@ describe("sticky notes in the editor (plan 62)", () => {
       { id: "n2", text: "Free", position: [10, 300] }]);
     graphs.undo(graph);
     expect(notes.notesOf(graph).map((one) => one.id)).toEqual(["n1"]);
-    expect(notes.stuckTo(graph, "a").map((one) => one.id)).toEqual(["n1"]);
+    expect(notes.notesOf(graph).filter((one) => one.step === "a").map((one) => one.id)).toEqual(["n1"]);
   });
 
   test("a note's text and place change; the same values change nothing", () => {
@@ -79,13 +80,12 @@ describe("sticky notes in the editor (plan 62)", () => {
   test("copied steps carry their notes, stuck to the pasted steps (Review Focus 4)", () => {
     const graph = flow();
     notes.addNote(graph, { text: "about a", step: "a", side: "bottom" });
-    const text = graphs.copySteps(graph, ["a"]);
+    const copied = readSteps(copySteps(graph, ["a"]), TYPES);
     const other = flow();
-    const [pasted] = graphs.pasteSteps(other, text, TYPES);
+    const [pasted] = putIn(other, copied, TYPES).ids;
     expect(notes.notesOf(other)).toEqual([{ id: "n1", text: "about a", step: pasted, side: "bottom" }]);
-    const [again] = graphs.pasteSteps(graph, text, TYPES);
-    expect(notes.stuckTo(graph, again).map((one) => one.id)).toEqual(["n2"]);
-    expect(notes.stuckTo(graph, "a").map((one) => one.id)).toEqual(["n1"]);
+    const [again] = putIn(graph, copied, TYPES).ids;
+    expect(notes.notesOf(graph).map((one) => [one.id, one.step])).toEqual([["n1", "a"], ["n2", again]]);
   });
 });
 
@@ -100,7 +100,7 @@ describe("review of plan 62", () => {
     const packs = await import("./packages.js");
     const graph = flow();
     notes.addNote(graph, { text: "on a", step: "a", side: "right" });
-    packs.removeChosen(graph, ["a"], []);
+    packs.removeChosen(graph, { nodes: ["a"] });
     expect(notes.notesOf(graph)).toEqual([]);
     const other = flow();
     const made = packs.pack(other, ["a"], PACK_TYPES);

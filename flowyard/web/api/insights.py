@@ -6,22 +6,22 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import Depends, Query
 from sqlalchemy.orm import Session
 
 from ... import insights, instance_settings
 from ...models import utcnow
 from ...principals import Viewer
-from ...projects import FieldProblem, Invalid
-from ..base import get_db, require_principal
+from ..base import DB, require_principal
+from . import routes
 
-router = APIRouter(prefix="/api/v1")
+router = routes()
 
 
 def numbers_json(numbers: insights.Numbers) -> dict[str, Any]:
     return {"runs": numbers.runs, "succeeded": numbers.succeeded, "failed": numbers.failed,
             "canceled": numbers.canceled, "failure_rate": numbers.failure_rate, "average_ms": numbers.average_ms,
-            "time_saved_minutes": numbers.time_saved_minutes, "other_runs": numbers.other_runs}
+            "time_saved_minutes": numbers.time_saved_minutes}
 
 
 @router.get("/insights")
@@ -30,13 +30,9 @@ def read_insights(period: str | None = None, start: str | None = Query(None, ali
                   environment: Literal["production", "uat", "all"] = "production",  # plan 30
                   sort: str = insights.DEFAULT_SORT, order: str | None = None,
                   viewer: Viewer = Depends(require_principal("insights:read")),
-                  db: Session = Depends(get_db)) -> dict[str, Any]:
-    try:
-        the_period = insights.resolve_period(period, start, end, now=utcnow(), zone=instance_settings.time_zone(db))
-    except insights.InvalidPeriod as refused:
-        raise Invalid([FieldProblem(refused.field, refused.message, refused.values)]) from None
-    sort = sort if sort in insights.SORTS else insights.DEFAULT_SORT
-    descending = order != "asc" if order in ("asc", "desc") else sort != "name"
+                  db: Session = DB) -> dict[str, Any]:
+    the_period = insights.resolve_period(period, start, end, now=utcnow(), zone=instance_settings.time_zone(db))
+    sort, descending = insights.order_of(sort, order)
     found = insights.compute(db, viewer, the_period, project_id=project, workflow_id=workflow, sort=sort,
                              descending=descending, environment=environment)
     return {"period": {"preset": the_period.preset, "start": the_period.start.isoformat(),

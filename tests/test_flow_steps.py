@@ -188,12 +188,12 @@ def test_the_steps_that_take_their_items_at_once_say_so():
     described = {step["type"]: step for step in nodes.describe()}
     assert {kind for kind, step in described.items() if step["batch"]} == \
         {"noOp", "stopAndError", "wait", "merge", "respondToWebhook",
-         "sort", "limit", "removeDuplicates", "aggregate", "summarize", "toFile", "loop", "runWorkflow",  # plans 19, 20: all items
+         "sort", "limit", "removeDuplicates", "aggregate", "summarize", "toFile", "runWorkflow",  # plans 19, 20: all items
          "formEnding", "notify",  # plan 29: one page for the send; plan 30: one message an execution
          "compare",  # plan 32: A's and B's items together
          "approval", "formWait", "readVariables", "writeVariable",  # plans 35, 36: one request, one read or write a run
          "code",  # plan 37: once for all items by default (For each item runs item by item)
-         "packageInput", "packageOutput", "runPackage"}  # plan 38: a package's call takes the items together
+         "packageOutput", "runPackage"}  # plan 38: a package's call takes the items together
 
 
 def test_a_turned_off_step_passes_its_items_to_every_output():

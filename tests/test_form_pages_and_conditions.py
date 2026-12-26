@@ -11,7 +11,6 @@ import pytest
 from flowyard import definitions
 from flowyard.runs import form_sends
 from tests._engine import definition, edge, node
-from tests._world import build
 from tests.test_form_pages import token
 from tests.test_webhooks import deploy, runs
 
@@ -31,12 +30,6 @@ FIELDS = [field("choice", "who", "I am", True, ["person", "company"]),
           field("long_text", "card", "Card text", True, show_if={"field": "gift", "is": "on"})]
 FORM = definition([node("f", "formTrigger", "Form", {"path": "order", "title": "Order", "fields": FIELDS}),
                    node("s", "set", "Set", {"fields": [{"name": "seen", "value": "1"}]}, 200)], [edge("f", "s")])
-
-
-@pytest.fixture
-def world(client):
-    people, ids = build(client.app.state.database)
-    return client, people, ids
 
 
 def test_pages_and_conditions_fit_the_definition():

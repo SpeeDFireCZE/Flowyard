@@ -8,10 +8,10 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, CheckConstraint, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
-from .base import Base, UTCDateTime, code_point_string, utcnow
+from .base import JSON, Base, UTCDateTime, code_point_string, utcnow
 
 MAX_CREDENTIAL_NAME = 100
 MAX_CREDENTIAL_NAME_KEY = 4 * MAX_CREDENTIAL_NAME
@@ -51,9 +51,10 @@ class Credential(Base):
     # project. CASCADE: a workflow purged takes it along, never leaving it to the whole project.
     workflow_id: Mapped[int | None] = mapped_column(ForeignKey("workflows.id", ondelete="CASCADE"), default=None,
                                                     index=True)
-    # Where its values are kept (plan 24): NULL in Flowyard (the columns above); a connection to Infisical or
-    # Vault, refs saying for each environment and field the secret there and whether Flowyard made it:
-    # {"production": {"token": {"ref": "7#token", "own": true}}}. RESTRICT: a connection in use stays.
+    # Where its values are kept (plan 24): NULL in Flowyard (the columns above); a connection to a vault, refs
+    # saying for each environment and field the secret there and whether Flowyard made it, and under which mark:
+    # {"production": {"token": {"ref": "7#token", "own": true}}, "_mark": {"production": "7"}} (secrets/placing.py).
+    # RESTRICT: a connection in use stays.
     store_id: Mapped[int | None] = mapped_column(ForeignKey("secret_stores.id", ondelete="RESTRICT"), default=None,
                                                  index=True)
     refs: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
@@ -63,15 +64,15 @@ class Credential(Base):
 
 
 class SecretStore(Base):
-    """A connection to Infisical or Vault (plan 24): its own settings (addresses, paths, names), and how
-    Flowyard signs in there (`secret`: the client secret, token or secret ID, encrypted as credentials' values
-    are, never shown again)."""
+    """A connection to a vault (plans 24 and 46): its own settings (addresses, paths, names), and how
+    Flowyard signs in there (`secret`: the client secret, token, secret ID or access key, encrypted as credentials'
+    values are, never shown again)."""
     __tablename__ = "secret_stores"
     __table_args__ = (UniqueConstraint("name", name="uq_secret_stores_name"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String(100))
-    kind: Mapped[str] = mapped_column(String(16))  # infisical or vault
+    kind: Mapped[str] = mapped_column(String(16))  # infisical, vault, aws or azure
     settings: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     secret: Mapped[str | None] = mapped_column(Text, default=None)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), default=None)
@@ -132,4 +133,3 @@ class OAuthToken(Base):
     expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime, default=None)
     connected_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), default=None)
     connected_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)

@@ -3,26 +3,27 @@
 keys, R8 and R16). The routes only call flowyard.groups, which decides who may do what.
 
 Anybody signed in reads the ids and names of the groups, for choosing the members of a project;
-their details and members only an admin of the instance reads (403 for the members). An
-API key with the scope users:read reads the ids and names only (R16), the members not at all. The
-admins create, change and delete groups and choose their members; anybody else gets
+their details only an admin of the instance reads, their members also a group admin of theirs (by
+name; 403 for anybody else). An API key with the scope users:read reads the ids and names only
+(R16), the members not at all. The admins create, change and delete groups, they and the group admins
+choose the members; anybody else gets
 403 {"error": "forbidden", "message": "You can't change groups."}. PATCH sets what its body names
 (a key left out, or null, keeps its value)."""
 from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import Depends, Request
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from ... import groups
 from ...models import User
 from ...principals import Viewer
-from ..base import client_ip, get_db, require_principal, require_user, through_key
-from . import Body, listing, timestamp
+from ..base import DB, client_ip, require_principal, require_user, through_key
+from . import Body, listing, routes, timestamp
 
-router = APIRouter(prefix="/api/v1")
+router = routes()
 
 
 class NewGroup(Body):
@@ -64,13 +65,13 @@ def member_json(member: groups.MemberRow) -> dict[str, Any]:
 
 @router.get("/groups")
 def list_groups(request: Request, viewer: Viewer = Depends(require_principal("users:read")),
-                db: Session = Depends(get_db)) -> dict[str, Any]:
+                db: Session = DB) -> dict[str, Any]:
     return listing([group_json(_readable(request, entry)) for entry in groups.list(db, viewer)])
 
 
 @router.post("/groups", status_code=201)
 def create_group(request: Request, body: NewGroup, user: User = Depends(require_user),
-                 db: Session = Depends(get_db)) -> dict[str, Any]:
+                 db: Session = DB) -> dict[str, Any]:
     created = groups.create(db, user, name=body.name, description=body.description,
                             may_have_api_keys=body.may_have_api_keys, ip=client_ip(request))
     db.commit()
@@ -79,13 +80,13 @@ def create_group(request: Request, body: NewGroup, user: User = Depends(require_
 
 @router.get("/groups/{group_id}")
 def get_group(request: Request, group_id: int, viewer: Viewer = Depends(require_principal("users:read")),
-              db: Session = Depends(get_db)) -> dict[str, Any]:
+              db: Session = DB) -> dict[str, Any]:
     return group_json(_readable(request, groups.get(db, viewer, group_id)))
 
 
 @router.patch("/groups/{group_id}")
 def change_group(request: Request, group_id: int, body: GroupChanges, user: User = Depends(require_user),
-                 db: Session = Depends(get_db)) -> dict[str, Any]:
+                 db: Session = DB) -> dict[str, Any]:
     changed = groups.update(db, user, group_id, name=body.name, description=body.description,
                             may_have_api_keys=body.may_have_api_keys, ip=client_ip(request))
     db.commit()
@@ -94,7 +95,7 @@ def change_group(request: Request, group_id: int, body: GroupChanges, user: User
 
 @router.delete("/groups/{group_id}", status_code=204)
 def delete_group(request: Request, group_id: int, user: User = Depends(require_user),
-                 db: Session = Depends(get_db)) -> Response:
+                 db: Session = DB) -> Response:
     groups.delete(db, user, group_id, ip=client_ip(request))
     db.commit()
     return Response(status_code=204)
@@ -102,13 +103,13 @@ def delete_group(request: Request, group_id: int, user: User = Depends(require_u
 
 @router.get("/groups/{group_id}/members")
 def list_group_members(group_id: int, user: User = Depends(require_user),
-                       db: Session = Depends(get_db)) -> dict[str, Any]:
+                       db: Session = DB) -> dict[str, Any]:
     return listing([member_json(member) for member in groups.members(db, user, group_id)])
 
 
 @router.post("/groups/{group_id}/members", status_code=201)
 def add_group_member(request: Request, group_id: int, body: NewGroupMember, user: User = Depends(require_user),
-                     db: Session = Depends(get_db)) -> dict[str, Any]:
+                     db: Session = DB) -> dict[str, Any]:
     member = groups.add_member(db, user, group_id, body.user_id, ip=client_ip(request))
     db.commit()
     return member_json(member)
@@ -116,7 +117,7 @@ def add_group_member(request: Request, group_id: int, body: NewGroupMember, user
 
 @router.delete("/groups/{group_id}/members/{user_id}", status_code=204)
 def remove_group_member(request: Request, group_id: int, user_id: int, user: User = Depends(require_user),
-                        db: Session = Depends(get_db)) -> Response:
+                        db: Session = DB) -> Response:
     groups.remove_member(db, user, group_id, user_id, ip=client_ip(request))
     db.commit()
     return Response(status_code=204)

@@ -1,12 +1,10 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* Look C "Calm": the dialogs (templates/_macros.html dialog; app.js opens them with showModal()).
-   A floating surface 520 px (narrow) or 760 px (wide) wide with radius 18 and the shadow of what
-   floats, near the top of the window over the backdrop; the heading (18 px / 600) with the cross
+/* The dialogs (templates/_macros.html dialog; app.js opens them with showModal()).
+   A floating surface 520 px (narrow) or 760 px (wide) wide with the shadow of what floats, near the top of the window over the backdrop; the heading (18 px / 600) with the cross
    on the right, a sentence that says what happens, the fields, and a foot with the buttons on
    the right, the main action last. Without JavaScript noscript.css draws the same dialog as a
    card in the page. Every colour from tokens.css. */
 .dialog {
-  width: min(520px, calc(100vw - 32px));
   max-width: none;
   max-height: calc(100dvh - 32px);
   margin: auto;
@@ -66,7 +64,9 @@
   border-top: 1px solid var(--line);
 }
 .dialog-text + .dialog-foot, .dialog-text + .dialog-form > .dialog-foot { margin-top: 0; }
-/* A toast that came back with its dialog (app.js) stands under the heading, in the dialog's flow. */
+/* The reasons of a refused form and a toast that came back with its dialog (app.js) stand under the heading, in the
+   dialog's flow. */
+.dialog > .problems { margin: -2px 0 16px; }
 .dialog .toast.is-in-dialog { position: static; width: auto; max-width: none; margin: -2px 0 16px; box-shadow: none; }
 
 @media (max-width: 860px) {

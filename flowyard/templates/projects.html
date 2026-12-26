@@ -1,7 +1,7 @@
 {# SPDX-License-Identifier: AGPL-3.0-or-later #}
 {#- Every project one can open (web/projects.py): one's personal project and the team projects,
     each with its colour, description and number of workflows; for admins also the
-    personal projects of the others (R5) and "New project" (R2), a dialog (the side panel's
+    personal projects of the others (R5). "New project" is a dialog (the side panel's
     "New project" opens it through the address, /projects#new). -#}
 {%- extends "base.html" %}
 {%- from "_macros.html" import dialog, dialog_button %}
@@ -27,12 +27,9 @@
     <h1>{{ _("Projects") }}</h1>
     <p class="subtitle">{{ _("Every project you can open, with its workflows.") }}</p>
   </div>
-  {%- if may_create %}
   <div class="page-actions">{{ dialog_button("new", _("New project"), "btn primary", "plus") }}</div>
-  {%- endif %}
 </div>
 {% include "_problems.html" %}
-{%- if may_create %}
 {% call dialog("new", _("New project"), size="wide", open=open_form == "new", closedby="closerequest",
                text=_("A team project: you become its first owner. Add its members on its page.")) %}
   <form method="post" action="/projects" class="dialog-form">
@@ -41,7 +38,6 @@
     <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn primary">{{ _("Create project") }}</button></div>
   </form>
 {% endcall %}
-{%- endif %}
 {#- Search and filters (the owner, 3. 12.): a form of the page, so they work without JavaScript. #}
 <form method="get" action="/projects" class="projects-filters" role="search">
   <label for="projects-q">{{ _("Search") }}</label>

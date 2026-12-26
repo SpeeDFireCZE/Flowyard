@@ -366,8 +366,7 @@ def test_every_page_links_the_new_style_sheets(client):
     from flowyard import accounts
 
     with client.app.state.database.session() as session:
-        owner = accounts.create_first_admin(session, email=OWNER_EMAIL, name="Olivia", password=OWNER_PASSWORD,
-                                            language=None)
+        owner = accounts.create_first_admin(session, email=OWNER_EMAIL, name="Olivia", password=OWNER_PASSWORD)
     pages.update({"/login": client.get("/login").text, "anonymous 404": client.get("/no-such-page").text,
                   "outage": outage_page()})
     sign_in_cookie(client, owner.id)

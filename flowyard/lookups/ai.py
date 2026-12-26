@@ -5,14 +5,15 @@ from __future__ import annotations
 from typing import Any
 
 from ..nodes.services import ai_providers
+from ..nodes.values import as_dict
 from . import loader
 from .fetch import get_json
 
 
-def _ask(kind: str, values: Any, allowed: list[str], timeout: float) -> Any:
-    base = ai_providers.api_base(kind, str(values.get("base_url") or "")).rstrip("/")
+def _ask(values: Any, allowed: list[str], timeout: float) -> Any:
+    kind, base = values.kind, ai_providers.api_base(values)
     key = str(values.get("api_key") or "")
-    service = ai_providers.SERVICES.get(kind, kind)
+    service = ai_providers.SERVICES[kind]
     if kind == "anthropic":
         return get_json(f"{base}/v1/models?limit=1000", values, allowed, timeout, service,
                         [("x-api-key", key), ("anthropic-version", ai_providers.ANTHROPIC_VERSION)])
@@ -26,8 +27,7 @@ def _ask(kind: str, values: Any, allowed: list[str], timeout: float) -> Any:
 
 @loader("ai", "model")
 def models(values: Any, _params: dict[str, Any], allowed: list[str], timeout: float) -> list[dict[str, str]]:
-    found = _ask(values.kind, values, allowed, timeout)
-    found = found if isinstance(found, dict) else {}
+    found = as_dict(_ask(values, allowed, timeout))
     if values.kind == "gemini":  # those that write text, by their names without "models/"
         writers = [one for one in found.get("models") or [] if isinstance(one, dict)
                    and "generateContent" in (one.get("supportedGenerationMethods") or [])]

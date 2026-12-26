@@ -8,6 +8,8 @@
     ["HH:mm:ss", "America/New_York", "01:05:09"],
     ["MM/DD/YYYY", "UTC", "12/08/2026"],
     ["at HH h", "UTC", "at 06 h"],
-    ["YYYYMMDD", "Asia/Tokyo", "20261208"]
+    ["YYYYMMDD", "Asia/Tokyo", "20261208"],
+    ["DDMMmm", "UTC", "081205"],
+    ["100 % of YYYY%Y", "UTC", "100 % of 2026%Y"]
   ]
 }

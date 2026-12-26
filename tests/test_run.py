@@ -18,6 +18,7 @@ from flowyard.db import DatabaseUnavailable, describe_database_error
 from flowyard.dbmigrate import current_revision, head_revision
 from flowyard.models import User
 from flowyard.web import create_app
+from tests.conftest import needs_pg
 
 
 @pytest.fixture
@@ -227,7 +228,7 @@ def _store_a_secret(database_url, data_dir) -> None:
     key = (data_dir / "encryption_key").read_text(encoding="utf-8").strip()
     database = Database(database_url)
     with database.session() as session:
-        instance_settings.set_secret(session, "smtp_password", "hunter2-long", SecretBox([key]))
+        instance_settings.set_secret(session, "smtp_password", "hunter2-long", SecretBox(key))
     database.dispose()
 
 
@@ -348,7 +349,7 @@ def test_startup_lines_without_owner_point_to_setup(settings, app):
     assert first == f"Flowyard {__version__} starts at {address}"
     assert summary["Database"] == redact_url(settings.database_url)
     assert summary["Schema"] == f"created at revision {head_revision()}"
-    assert summary["Accounts"] == f"none yet – open {address}/setup or run: python manage.py create-owner"
+    assert summary["Accounts"] == f"none yet – open {address}/setup or run: python manage.py create-admin"
 
 
 @pytest.mark.parametrize(("host", "public_origin", "setup"), [
@@ -362,13 +363,12 @@ def test_setup_hint_gives_an_address_a_browser_opens(settings, app, host, public
     """Browsers refuse http://0.0.0.0 (Docker sets FLOWYARD_HOST=0.0.0.0); people use the
     public address when there is one."""
     _, summary = _summary(dataclasses.replace(settings, host=host, port=8460, public_origin=public_origin), app)
-    assert summary["Accounts"] == f"none yet – open {setup} or run: python manage.py create-owner"
+    assert summary["Accounts"] == f"none yet – open {setup} or run: python manage.py create-admin"
 
 
 def test_startup_lines_count_accounts_and_report_the_schema(settings, app):
     with app.state.database.session() as session:
-        accounts.create_first_admin(session, email="owner@example.com", name="Olivia", password="owner-password-1",
-                                    language=None)
+        accounts.create_first_admin(session, email="owner@example.com", name="Olivia", password="owner-password-1")
     again = create_app(settings)
     try:
         _, summary = _summary(settings, again)
@@ -631,17 +631,15 @@ def test_a_chosen_postgresql_that_does_not_answer_says_its_choice(monkeypatch, t
     assert outages[0].problem.advice_values == {"file": str(tmp_path / "data" / "database.json")}
 
 
+@needs_pg
 def test_a_postgresql_chosen_on_the_page_starts(monkeypatch, tmp_path, started):
     """Review M18: Flowyard starts on a PostgreSQL saved through the page (the test server, a database of its own)."""
-    import os
     import re
     import secrets
 
     import sqlalchemy
     from starlette.testclient import TestClient
 
-    if not os.environ.get("PGPASSFILE"):
-        pytest.skip("no PostgreSQL test server")
     from tests.conftest import _pg_host, _pg_user, pg_admin_url, pg_password
 
     password = pg_password()

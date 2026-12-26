@@ -6,17 +6,15 @@ goes). Edit of an installed step makes a draft of the next patch version: instal
 from __future__ import annotations
 
 import copy
-import json
-import math
 from typing import Any
 
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from .. import definitions, strict_json
 from ..i18n_keys import N_
 from ..models import CustomStep, CustomStepDraft, User, utcnow
-from ..projects import FieldProblem, Invalid, NotFound
-from ..workflow_files import MAX_BYTES, TOO_BIG
+from ..projects import FieldProblem, Invalid, NotFound, by_id
 from . import format as step_format
 from . import rights, store
 
@@ -31,32 +29,6 @@ TOO_DEEP = N_("The file is nested too deep: a step's file is a few levels deep."
 MAX_DEPTH = 40  # a step's file is about 8 levels deep (review of plan 61, I2: deeper ones broke the parser and copy)
 
 
-def _no_constant(name: str) -> Any:
-    raise ValueError(name)  # NaN, Infinity: no JSON number (a JSON column refuses them)
-
-
-def _finite(text: str) -> float:
-    number = float(text)
-    if not math.isfinite(number):
-        raise ValueError(text)  # 1e999: inf, no JSON number (security review of 7. 12., L4)
-    return number
-
-
-def _too_deep(value: Any) -> bool:
-    """Deeper than MAX_DEPTH, or a number that is no JSON number (NaN, inf: the drafts' API reads them; security review
-    of 7. 12., L4), looked at without recursion."""
-    waiting = [(value, 1)]
-    while waiting:
-        found, depth = waiting.pop()
-        if depth > MAX_DEPTH or (isinstance(found, float) and not math.isfinite(found)):
-            return True
-        if isinstance(found, dict):
-            waiting.extend((one, depth + 1) for one in found.values())
-        elif isinstance(found, list):
-            waiting.extend((one, depth + 1) for one in found)
-    return False
-
-
 class Changed(Exception):
     """The draft was saved meanwhile on another revision."""
 
@@ -68,8 +40,7 @@ def _next_patch(version: str) -> str:
 
 def new(db: Session, actor: User, data: dict[str, Any] | None = None) -> CustomStepDraft:
     """A new draft: the skeleton, or a copy of `data` (an example, a pasted file; plan 61), as it is, valid or not."""
-    draft = CustomStepDraft(data=copy.deepcopy(SKELETON if data is None else data), created_by=actor.id,
-                            updated_by=actor.id)
+    draft = CustomStepDraft(data=copy.deepcopy(SKELETON if data is None else data), created_by=actor.id)
     db.add(draft)
     db.flush()
     return draft
@@ -77,17 +48,12 @@ def new(db: Session, actor: User, data: dict[str, Any] | None = None) -> CustomS
 
 def read_json(text: str | bytes, field: str, not_json: str = NOT_JSON) -> Any:
     """A step's file as text, read once for every way in (a pasted text, an import, an install; security review of
-    7. 12., L4): Invalid when it is over the file's limit, no JSON (`not_json` at `field`), holds NaN, Infinity or a
-    number too large for a float, or is too deep."""
-    if len(text if isinstance(text, bytes) else text.encode("utf-8")) > MAX_BYTES:
-        raise Invalid([FieldProblem(field, TOO_BIG)])
+    7. 12., L4): Invalid when it is no JSON (`not_json` at `field`) or too deep. A request brings at most 2 MB."""
     try:
-        data = json.loads(text, parse_constant=_no_constant, parse_float=_finite)
-    except RecursionError:
-        raise Invalid([FieldProblem(field, TOO_DEEP)]) from None
+        data = strict_json.loads(text)
     except ValueError:  # UnicodeDecodeError too
         raise Invalid([FieldProblem(field, not_json)]) from None
-    if _too_deep(data):
+    if definitions.too_deep(data, MAX_DEPTH):
         raise Invalid([FieldProblem(field, TOO_DEEP)])
     return data
 
@@ -106,11 +72,8 @@ def from_installed(db: Session, actor: User, row_id: int) -> CustomStepDraft:
     (review of plan 60, M3: Edit of an older one made a version installed already)."""
     row = store.get(db, row_id)
     versions = db.scalars(select(CustomStep.version).where(CustomStep.step_id == row.step_id)).all()
-    newest = max(versions, key=store.version_key)
-    data = copy.deepcopy(row.data)
-    data["version"] = _next_patch(newest)
-    draft = CustomStepDraft(data=data, from_version=row.version, created_by=actor.id, updated_by=actor.id)
-    db.add(draft)
+    draft = new(db, actor, {**row.data, "version": _next_patch(max(versions, key=store.version_key))})
+    draft.from_version = row.version
     db.flush()
     return draft
 
@@ -124,25 +87,23 @@ def listed(db: Session, viewer: User) -> list[CustomStepDraft]:
 
 
 def get(db: Session, viewer: User, draft_id: int) -> CustomStepDraft:
-    draft = db.get(CustomStepDraft, draft_id) if isinstance(draft_id, int) and 0 < draft_id < 2**63 else None
+    draft = by_id(db, CustomStepDraft, draft_id)
     if draft is None or not (rights.sees_all_drafts(viewer) or draft.created_by == viewer.id):
         raise NotFound()
     return draft
 
 
 def save(db: Session, actor: User, draft_id: int, data: Any, revision: int) -> CustomStepDraft:
-    """The draft's content as typed, on `revision`: Changed on another one, Invalid when it is no object or over the
-    file's limit."""
+    """The draft's content as typed, on `revision`: Changed on another one, Invalid when it is no object or nested too
+    deep. A request brings at most 2 MB."""
     draft = get(db, actor, draft_id)
     if not isinstance(data, dict):
         raise Invalid([FieldProblem("data", step_format.NOT_A_STEP)])
-    if _too_deep(data):
+    if definitions.too_deep(data, MAX_DEPTH):
         raise Invalid([FieldProblem("data", TOO_DEEP)])
-    if len(json.dumps(data, ensure_ascii=False).encode("utf-8")) > MAX_BYTES:
-        raise Invalid([FieldProblem("data", TOO_BIG)])
     # One conditional UPDATE (review of plan 60, M2): of two saves on one revision at the same time, one passes
     done = db.execute(update(CustomStepDraft).where(CustomStepDraft.id == draft.id, CustomStepDraft.revision == revision)
-                      .values(data=data, revision=revision + 1, updated_by=actor.id, updated_at=utcnow())
+                      .values(data=data, revision=revision + 1, updated_at=utcnow())
                       .execution_options(synchronize_session=False))
     if done.rowcount != 1:
         raise Changed()

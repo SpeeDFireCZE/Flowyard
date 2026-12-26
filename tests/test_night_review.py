@@ -2,9 +2,6 @@
 """The review of the night's plans 39-47 (5. 12.): each finding pinned by a test."""
 from __future__ import annotations
 
-import json
-import logging
-
 import pytest
 from sqlalchemy import select
 
@@ -18,18 +15,19 @@ from tests.test_directory_check import account, person
 
 # --- I1: OAuth2's token address goes through the network guard as any step's address -----------------------------
 
-def test_the_token_address_is_guarded_like_a_step_s(database, monkeypatch):
+def test_the_token_address_is_guarded_like_a_step_s(database, monkeypatch, settings):
     from flowyard.credentials import oauth2
+    from flowyard.credentials.runtime import Values
+    from flowyard.secret_box import SecretBox
 
     asked = []
-    monkeypatch.setattr(oauth2, "_send", lambda *args, **given: asked.append(given["allowed"])
+    monkeypatch.setattr(oauth2.http, "send", lambda *args, **given: asked.append(given["allowed"])
                         or Answer(200, {}, {"access_token": "t", "expires_in": 60}))
-    oauth2._token_request({"token_url": "http://169.254.169.254/token"}, {"grant_type": "client_credentials"}, "X",
-                          allowed=["internal.example"])
-    assert asked == [["internal.example"]]
     with database.session() as db:
         instance_settings.set(db, "runs.http_allowed_hosts", "auth.internal")
-        assert oauth2.allowed_hosts(db) == ["auth.internal"]
+    values = Values({"token_url": "http://169.254.169.254/token", "grant": "client_credentials"}, [], "oauth2", "X")
+    assert oauth2.access_token(database, SecretBox(settings.encryption_key), 1, values) == "t"
+    assert asked == [["auth.internal"]]
 
 
 def test_a_token_without_its_lifetime_is_renewed_within_an_hour(database):
@@ -46,7 +44,7 @@ def test_a_token_without_its_lifetime_is_renewed_within_an_hour(database):
 # --- I2: a signed webhook reads at most MAX_BODY before it checks, unless the body is a form with files ------------
 
 def test_a_signed_webhook_refuses_a_big_body_before_its_check(client, monkeypatch):
-    from flowyard.web import webhooks
+    from flowyard.web import call_bodies
     from tests.test_webhook_auth import credential, hooked
     from tests.test_webhooks import deploy, runs
     from tests._world import build
@@ -54,7 +52,7 @@ def test_a_signed_webhook_refuses_a_big_body_before_its_check(client, monkeypatc
     people, ids = build(client.app.state.database)
     made = credential(client, people, ids, "secret", {"secret": "k"})
     deploy(client, people, ids, hooked("hmac", "signature", made))
-    monkeypatch.setattr(webhooks, "MAX_BODY", 1000)
+    monkeypatch.setattr(call_bodies, "MAX_BODY", 1000)
     # with a signature header: without one the call is refused before its body is read (audit of 5. 12.)
     answer = client.post("/webhook/orders/new", content=b"x" * 5000,
                          headers={"Content-Type": "application/json", "X-Signature-256": "00"})
@@ -111,28 +109,6 @@ def test_an_account_enabled_again_loses_its_mark(database):
         assert db.get(DirectoryGone, made.id) is None
 
 
-def test_a_directory_failing_on_the_marked_ones_changes_nothing(database):
-    from flowyard.task_jobs import JobFailed
-
-    class Flaky(ldap.DemoDirectory):
-        calls = 0
-
-        def exists(self, dn):
-            Flaky.calls += 1
-            if Flaky.calls > 1:
-                raise ldap.Unavailable("down")
-            return True
-
-    with database.session() as db:
-        made = account(db, "eve", "uid=eve,dc=example,dc=org")
-        gone = account(db, "fay", "uid=fay,dc=example,dc=org")
-        gone.disabled = True
-        db.add(DirectoryGone(user_id=gone.id))
-        assert made is not None
-    with database.session() as db, pytest.raises(JobFailed):
-        directory_check.run(db, Flaky([]))
-
-
 # --- I4: a restore unpacks the files before it writes the database back --------------------------------------------
 
 def test_files_that_cannot_be_unpacked_leave_the_database_as_it_was(client, owner, make_client, monkeypatch):
@@ -177,7 +153,6 @@ def test_a_solved_check_belongs_to_its_form(monkeypatch):
     import hashlib
 
     monkeypatch.setattr(form_checks, "POW_BITS", 8)
-    form_checks.forget()
     made = form_checks.challenge("key", "production:contact")
     nonce = next(str(one) for one in range(100000)
                  if int.from_bytes(hashlib.sha256(f"{made['challenge']}:{one}".encode()).digest(), "big") >> 248 == 0)
@@ -187,50 +162,38 @@ def test_a_solved_check_belongs_to_its_form(monkeypatch):
 
 def test_the_run_s_list_of_steps_leaves_the_console_out(client):
     from flowyard.models import ExecutionStep
+    from flowyard.runs.service import Errors
     from flowyard.web.api.runs import step_json
 
     step = ExecutionStep(position=0, node_id="c", node_name="C", node_type="code", status="success", started_at=None,
                          finished_at=None, duration_ms=1, input=[], input_count=0, input_shown=0, outputs={},
                          output_counts={}, outputs_shown={}, error=None, log=["x"])
-    assert "log" not in step_json(step) and step_json(step, data=True)["log"] == ["x"]
-
-
-def test_turning_the_shipping_off_drops_what_waits(client):
-    from flowyard import logship
-    from tests.test_log_shipping import Target, record, shipper
-
-    made = shipper(client, Target())
-    try:
-        made.handler.emit(record("waiting", logging.WARNING))
-        assert made.lines.qsize() == 1
-        with client.app.state.database.session() as db:
-            logship.save(db, client.app.state.secret_box, {"on": "", "url": "http://logs.internal:9200"},
-                         actor=None, ip=None)
-        made.configure()
-        assert made.lines.qsize() == 0
-    finally:
-        made.stop()
-    assert json  # (imported for the fixtures' bodies)
+    errors = Errors(None, None)
+    assert "log" not in step_json(errors, step) and step_json(errors, step, data=True)["log"] == ["x"]
 
 
 def test_a_token_got_with_other_settings_is_not_used(database, settings):
     """Review of the night, minor: a token kept before the token address, client, grant or scopes changed."""
     from flowyard.credentials import oauth2
+    from flowyard.credentials.runtime import Values
     from flowyard.engine import StepFailed
     from flowyard.models import Credential, OAuthToken
     from flowyard.secret_box import SecretBox
     from tests._world import build
 
-    box = SecretBox([settings.encryption_key])
+    box = SecretBox(settings.encryption_key)
     _people, ids = build(database)
     with database.session() as db:
         credential = Credential(project_id=ids["finance"], name="P", name_key="p", type="oauth2", production_hosts="", uat_hosts="")
         db.add(credential)
         db.flush()
-        values = {"grant": "authorization_code", "token_url": "https://id.example/token", "client_id": "a"}
+        values = Values({"grant": "authorization_code", "token_url": "https://id.example/token", "client_id": "a"}, [],
+                        "oauth2", "P", "production")
         db.add(OAuthToken(credential_id=credential.id, environment="production", access_token=oauth2.sealed(
             box, "tok-1", values), refresh_token=None, expires_at=None))
         db.flush()
-        assert oauth2.access_token(db, box, credential, values, "production") == "tok-1"
-        with pytest.raises(StepFailed):
-            oauth2.access_token(db, box, credential, {**values, "client_id": "b"}, "production")
+        credential_id = credential.id
+    assert oauth2.access_token(database, box, credential_id, values) == "tok-1"
+    values["client_id"] = "b"
+    with pytest.raises(StepFailed):
+        oauth2.access_token(database, box, credential_id, values)

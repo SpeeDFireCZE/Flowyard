@@ -48,7 +48,7 @@ def end(database, run_id, status, *, seconds=2, worker="w-1"):
 
 def sums(database, workflow_id):
     with database.session() as db:
-        return [(row.span, row.bucket_start, row.succeeded, row.failed, row.canceled, row.duration_ms, row.other_runs)
+        return [(row.span, row.bucket_start, row.succeeded, row.failed, row.canceled, row.duration_ms)
                 for row in db.scalars(select(InsightsRollup).where(InsightsRollup.workflow_id == workflow_id)
                                       .order_by(InsightsRollup.bucket_start))]
 
@@ -61,7 +61,7 @@ def test_the_end_of_a_production_run_adds_it_to_the_hour_of_its_start(database, 
     assert end(database, running(database, workflow_id), "success", seconds=2)
     assert end(database, running(database, workflow_id, trigger="scheduleTrigger"), "error", seconds=4)
     assert end(database, running(database, workflow_id, trigger="errorTrigger"), "canceled", seconds=9)
-    assert sums(database, workflow_id) == [("hour", HOUR, 1, 1, 1, 6000, 0)]
+    assert sums(database, workflow_id) == [("hour", HOUR, 1, 1, 1, 6000)]
 
 
 def test_every_run_counts_in_its_environment_by_hand_too(database, made):
@@ -71,9 +71,9 @@ def test_every_run_counts_in_its_environment_by_hand_too(database, made):
     end(database, running(database, workflow_id, environment="uat", trigger="manualTrigger"), "error", seconds=3)
     end(database, running(database, workflow_id, trigger="manualTrigger"), "error", seconds=5)  # by hand in production
     with database.session() as db:
-        found = sorted((row.environment, row.succeeded, row.failed, row.duration_ms, row.other_runs)
+        found = sorted((row.environment, row.succeeded, row.failed, row.duration_ms)
                        for row in db.scalars(select(InsightsRollup).where(InsightsRollup.workflow_id == workflow_id)))
-    assert found == [("production", 0, 1, 5000, 0), ("uat", 1, 1, 4000, 0)]
+    assert found == [("production", 0, 1, 5000), ("uat", 1, 1, 4000)]
 
 
 def test_a_run_that_never_started_or_whose_end_did_not_happen_adds_nothing(database, made):
@@ -89,7 +89,7 @@ def test_a_run_that_never_started_or_whose_end_did_not_happen_adds_nothing(datab
     assert not end(database, run_id, "success", worker="w-other")  # no longer its own
     assert end(database, run_id, "success")
     assert not end(database, run_id, "error")  # ended already
-    assert sums(database, workflow_id) == [("hour", HOUR, 1, 0, 0, 2000, 0)]
+    assert sums(database, workflow_id) == [("hour", HOUR, 1, 0, 0, 2000)]
 
 
 def test_two_runs_ending_at_once_in_one_hour_are_both_counted(database, made):
@@ -107,7 +107,7 @@ def test_two_runs_ending_at_once_in_one_hour_are_both_counted(database, made):
         thread.start()
     for thread in threads:
         thread.join(20)
-    assert sums(database, workflow_id) == [("hour", HOUR, 2, 0, 0, 4000, 0)]
+    assert sums(database, workflow_id) == [("hour", HOUR, 2, 0, 0, 4000)]
 
 
 def test_the_sums_go_with_the_workflow_and_stay_when_its_runs_go(database, made):

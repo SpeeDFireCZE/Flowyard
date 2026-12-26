@@ -5,24 +5,23 @@ never with the token; only the services' own hosts are called."""
 from __future__ import annotations
 
 import json
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from flowyard.credentials import runtime
+from flowyard.credentials import kinds
 from flowyard.credentials.runtime import Values
 from flowyard.engine import walk
 from flowyard.nodes.services import chat
 from tests._engine import context, definition, edge, node
+from tests.fakes.http import Handler, serving
 
 TOKEN = "123456:ABC-secret_token_0123456789abcdefgh"
 SEEN: list[dict] = []
 
 
-class _Service(BaseHTTPRequestHandler):
+class _Service(Handler):
     def do_POST(self):  # noqa: N802 - the name http.server calls
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])) or b"{}")
+        body = json.loads(self.content() or b"{}")
         SEEN.append({"path": self.path, "body": body})
         if "refuse" in self.path or body.get("chat_id") == "nobody":
             status, answer = 400, {"ok": False, "description": "Bad Request: chat not found"}
@@ -30,24 +29,13 @@ class _Service(BaseHTTPRequestHandler):
             status, answer = 200, {"ok": True, "result": {"message_id": 41, "chat": {"id": body.get("chat_id")}}}
         else:
             status, answer = 200, {"id": "9001", "channel_id": "77"}
-        data = json.dumps(answer).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-
-    def log_message(self, *_args):
-        return
+        self.answer(status, answer)
 
 
 @pytest.fixture(scope="module")
 def server():
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Service)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{httpd.server_address[1]}"
-    httpd.shutdown()
-    httpd.server_close()
+    with serving(_Service) as address:
+        yield f"http://{address}"
 
 
 def run(step, params, kind, values, items=({"json": {"name": "Ada"}},)):
@@ -104,12 +92,12 @@ def test_an_empty_text_is_refused_before_anything_is_sent(server, monkeypatch):
 
 
 def test_the_services_hosts_are_fixed_and_their_values_are_secrets():
-    assert runtime.FIXED_HOSTS == {"telegram": ["api.telegram.org"], "discord": ["discord.com", "discordapp.com"],
+    assert kinds.FIXED_HOSTS == {"telegram": ["api.telegram.org"], "discord": ["discord.com", "discordapp.com"],
                                    "discord_bot": ["discord.com", "discordapp.com"],  # plan 36: a bot reads a channel
                                    # the step AI (plan 32): a provider's key to the provider only
                                    "anthropic": ["api.anthropic.com"], "openai": ["api.openai.com"],
                                    "gemini": ["generativelanguage.googleapis.com"]}
-    assert "webhook_url" in runtime.SECRET_FIELDS
+    assert "webhook_url" in kinds.SECRET_FIELDS
 
 
 @pytest.mark.parametrize(("kind", "values", "field", "ok"), [

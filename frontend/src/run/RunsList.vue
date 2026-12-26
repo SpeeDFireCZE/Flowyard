@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- The list of the tab Runs (plan 16, Task 4): the runs of the workflow, newest first - number, a mark
-     and a word of how it ended, how it started, where, when and how long (history.js rowOf); filters of
-     state and environment; Load more. While a run of it waits or runs, the list is read again every
-     2 s (feed.js: a late answer to an older question is dropped, a failure keeps the runs it had and
+<!-- The list of the tab Runs (plan 16, Task 4): the runs of the workflow, newest first - when it began, a mark
+     and a word of how it ended, how it started, where and how long (history.js rowOf); filters of
+     state and environment; Load more. While a run of it goes on, the list is read again every 2 s, every 5 s while one
+     waits for an answer (feed.js: a late answer to an older question is dropped, a failure keeps the runs it had and
      offers Try again; review of plan 16, I4, M5, M6). A click chooses a run (the parent puts it in the
      address); `loaded` tells the parent the newest run and whether a filter is on. -->
 <script setup>
@@ -15,6 +15,7 @@ import { rowOf } from "./history.js";
 const props = defineProps({
   workflow: { type: String, required: true },
   chosen: { type: Number, default: null },
+  types: { type: Object, default: () => ({}) }, // by type: how a run started, in a step's own words
 });
 const emit = defineEmits(["pick", "loaded"]);
 const STATES = [["", "Every state"], ["success", "Done"], ["error", "Failed"], ["running", "Running"],
@@ -28,18 +29,24 @@ const feed = createFeed({
 }, reactive({ items: [], page: 1, pages: 1, failed: false, loaded: false }));
 const state = feed.state;
 let timer = null;
-const rows = computed(() => state.items.map((run) => rowOf(run, t)));
+const rows = computed(() => state.items.map((run) => rowOf(run, props.types)));
+let gone = false;
 
 async function after(loading) {
   window.clearTimeout(timer);
   await loading;
+  if (gone) return;  // the tab was left meanwhile: a look on its way went on for good
   if (state.loaded) emit("loaded", { newest: state.items[0]?.id ?? null, filtered: Boolean(status.value || environment.value) });
-  if (feed.live() || state.failed) timer = window.setTimeout(() => after(feed.load(true)), 2000);
+  const pause = state.failed ? 2000 : feed.pause();
+  if (pause) timer = window.setTimeout(() => after(feed.load(true)), pause);
 }
 
 watch([status, environment], () => after(feed.setFilters({ status: status.value, environment: environment.value })));
 onMounted(() => after(feed.load(true)));
-onBeforeUnmount(() => window.clearTimeout(timer));
+onBeforeUnmount(() => {
+  gone = true;
+  window.clearTimeout(timer);
+});
 defineExpose({ refresh: () => after(feed.load(true)) });
 </script>
 

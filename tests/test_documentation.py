@@ -69,3 +69,13 @@ def test_every_variable_of_the_code_is_in_the_readme():
 
 def test_every_variable_of_the_readme_is_read_by_the_code():
     assert sorted(variables_in_readme() - variables_read()) == []
+
+
+def test_the_readme_names_every_tab_of_the_settings_and_no_plan_of_ours():
+    """The plans are not published; their numbers say nothing to a reader."""
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    assert re.findall(r"\bplans? \d+\w*", readme) == []
+    page = (REPO_ROOT / "flowyard" / "templates" / "settings" / "page.html").read_text(encoding="utf-8")
+    tabs = [name.split("#")[0] for name in re.findall(r'\("[\w-]+", _\("([^"]+)"\)\)', page)]
+    listed = re.search(r"\*Settings\* \(admins\) has the tabs (.+?):\n", readme, re.S).group(1)
+    assert len(tabs) > 10 and re.findall(r"\*([^*]+)\*", listed) == tabs

@@ -12,8 +12,6 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base, UTCDateTime
 
-ROLLUP_SPANS = ("hour", "day")
-
 
 class InsightsRollup(Base):
     __tablename__ = "insights_rollups"
@@ -25,13 +23,11 @@ class InsightsRollup(Base):
     workflow_id: Mapped[int] = mapped_column(ForeignKey("workflows.id", ondelete="CASCADE"))
     # production | uat (plan 30: Insights by environment; the rows before it are production's)
     environment: Mapped[str] = mapped_column(String(12), default="production", server_default="production")
-    span: Mapped[str] = mapped_column(String(4))
+    span: Mapped[str] = mapped_column(String(4))  # hour | day
     bucket_start: Mapped[datetime] = mapped_column(UTCDateTime)
-    # Production runs (a webhook, a schedule or On error in production) by how they ended ...
+    # The runs by how they ended ...
     succeeded: Mapped[int] = mapped_column(BigInteger, default=0)
     failed: Mapped[int] = mapped_column(BigInteger, default=0)
     canceled: Mapped[int] = mapped_column(BigInteger, default=0)
-    # ... the time of the finished ones (succeeded and failed) together ...
+    # ... and the time of the finished ones (succeeded and failed) together
     duration_ms: Mapped[int] = mapped_column(BigInteger, default=0)
-    # ... and every other run (UAT, by hand), one number.
-    other_runs: Mapped[int] = mapped_column(BigInteger, default=0)

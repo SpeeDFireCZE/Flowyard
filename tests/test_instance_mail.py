@@ -16,7 +16,7 @@ from flowyard.secret_box import SecretBox
 from tests._world import add_user
 from tests.fakes import smtp
 
-BOX = SecretBox([Fernet.generate_key().decode()])
+BOX = SecretBox(Fernet.generate_key().decode())
 PASSWORD = "s3cret-mail-pass"
 
 
@@ -111,7 +111,7 @@ def test_a_test_email_goes_through_the_server(database, people, server):
     save(database, people["admin"], host="127.0.0.1", port=str(server), security="none", user="robot",
          password=PASSWORD, sender='"Flowyard" <flowyard@example.com>')
     with database.session() as db:
-        mail.send_test(db, people["admin"], "admin@example.com", box=BOX, ip=None)
+        mail.deliver(db, mail.test_letter(db, people["admin"], "admin@example.com", ip=None), box=BOX)
     assert len(smtp.RECEIVED) == 1
     got = smtp.RECEIVED[0]
     assert got["to"] == ["admin@example.com"] and "Subject: Flowyard: a test email" in got["data"]
@@ -125,15 +125,15 @@ def test_a_failed_test_says_the_server_s_words_never_the_password(database, peop
     save(database, people["admin"], host="127.0.0.1", port=str(server), security="none", user="robot",
          password=PASSWORD, sender="flowyard@example.com")
     with database.session() as db, pytest.raises(mail.MailFailed) as failed:
-        mail.send_test(db, people["admin"], "nobody@refused.example.com", box=BOX, ip=None)
+        mail.deliver(db, mail.test_letter(db, people["admin"], "nobody@refused.example.com", ip=None), box=BOX)
     assert failed.value.detail and PASSWORD not in failed.value.detail
     with database.session() as db, pytest.raises(Invalid):
-        mail.send_test(db, people["admin"], "not an address", box=BOX, ip=None)
+        mail.test_letter(db, people["admin"], "not an address", ip=None)
 
 
 def test_without_a_server_nothing_is_sent(database, people):
     with database.session() as db, pytest.raises(mail.NotConfigured):
-        mail.send(db, "a@example.com", "Subject", "Text", box=BOX)
+        mail.deliver(db, mail.Letter("a@example.com", "Subject", "Text"), box=BOX)
 
 
 def test_the_settings_page_has_the_section_and_never_the_password(client, people):

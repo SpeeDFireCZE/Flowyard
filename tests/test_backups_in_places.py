@@ -4,19 +4,25 @@ there by Backups kept, encrypted with the backups' password when there is one; a
 data folder and says so; the list, Download and Restore read the place."""
 from __future__ import annotations
 
+import base64
+import dataclasses
 import io
+import json
 import tarfile
+import tempfile
+import threading
+from pathlib import Path
 
+import pytest
 from sqlalchemy import select
 
-from flowyard import backup_remote, backups
+from flowyard import backup_remote, backups, instance_settings
 from flowyard.backup_places import crypt
 from flowyard.models import AuditEvent
 from flowyard.task_jobs import JobFailed, Tools
-from tests.conftest import OWNER_EMAIL, OWNER_PASSWORD, form_token, login
-import pytest
-
 from tests import test_backup_places
+from tests._world import Beside
+from tests.conftest import OWNER_EMAIL, OWNER_PASSWORD, form_token, login
 from tests.test_backup_places import PASSWORD, USER, _Dav
 
 
@@ -101,10 +107,100 @@ def test_a_restore_is_fetched_from_the_place(client, owner, dav, monkeypatch):
         "csrf_token": form_token(client, "/settings?section=tasks"), "confirm": "1"})
     assert answer.status_code == 200
     asked = client.app.state.settings.data_dir / backups.PENDING_FILE
-    import json
 
     fetched = json.loads(asked.read_text())["path"]
-    assert fetched.endswith(name) and not crypt.is_encrypted(__import__("pathlib").Path(fetched))
+    assert fetched.endswith(name) and not crypt.is_encrypted(Path(fetched))
+
+
+def test_a_download_that_cannot_be_packed_leaves_no_decrypted_copy(client, owner, dav, monkeypatch, tmp_path):
+    _place(client, dav, backups_password="heslo")
+    _backup(client)
+    name = next(one for one in _Dav.files if not one.endswith(".json"))
+    data = client.app.state.settings.data_dir
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+
+    def full(*_args, **_named):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(backups.tarfile.TarFile, "add", full)
+    assert client.get(f"/settings/backups/{name}").status_code == 500
+    assert not list(data.glob("flowyard-fetched-*")) and not list(tmp_path.glob("flowyard-download-*"))
+
+
+def test_a_fetched_backup_goes_once_the_restore_is_done(client, owner, dav, monkeypatch, make_client):
+    """Decrypted for the restore, the copy stayed in the data folder for good."""
+    from flowyard import restart
+
+    monkeypatch.setattr(restart, "schedule", lambda app, delay=1.0: None)
+    _place(client, dav, backups_password="heslo")
+    _backup(client)
+    name = next(one for one in _Dav.files if not one.endswith(".json"))
+    client.post(f"/settings/backups/{name}/restore", data={
+        "csrf_token": form_token(client, "/settings?section=tasks"), "confirm": "1"})
+    data = client.app.state.settings.data_dir
+    assert list((data / backups.FETCHED).glob(f"*/{name}"))  # in a folder of its own
+    again = make_client()  # the restart restores it
+    with again.app.state.database.session() as db:
+        assert '"outcome": "ok"' in instance_settings.get(db, backups.LAST_RESTORE_KEY)
+    assert not (data / backups.FETCHED).exists()
+
+
+def test_a_fetched_backup_that_is_refused_is_not_left_behind(client, owner, dav, monkeypatch):
+    """Of another instance, or of a newer Flowyard: decrypted, it lay in the data folder until the next restore."""
+    _place(client, dav, backups_password="heslo")
+    _backup(client)
+    name = next(one for one in _Dav.files if not one.endswith(".json"))
+
+    def refused(*_given):
+        raise backups.RestoreRefused(backups.OTHER_KEY, {"theirs": "a", "ours": "b"})
+
+    monkeypatch.setattr(backups, "check", refused)
+    answer = client.post(f"/settings/backups/{name}/restore", data={
+        "csrf_token": form_token(client, "/settings?section=tasks"), "confirm": "1"})
+    data = client.app.state.settings.data_dir
+    assert answer.status_code == 422 and not (data / backups.PENDING_FILE).exists()
+    assert [one for one in data.rglob("*") if one.is_file() and backups.FETCHED in str(one)] == []
+
+
+def test_two_restores_from_the_place_at_once(client, owner, dav, monkeypatch):
+    """One took the other's backup away, and answered 500."""
+    from flowyard import restart
+
+    monkeypatch.setattr(restart, "schedule", lambda app, delay=1.0: None)
+    _place(client, dav, backups_password="heslo")
+    _backup(client)
+    name = next(one for one in _Dav.files if not one.endswith(".json"))
+    fetch, both = backup_remote.fetch, threading.Barrier(2, timeout=10)
+
+    def fetched(*given):
+        both.wait()
+        found = fetch(*given)
+        both.wait()
+        return found
+
+    monkeypatch.setattr(backup_remote, "fetch", fetched)
+    form = {"csrf_token": form_token(client, "/settings?section=tasks"), "confirm": "1"}
+
+    two = [Beside(lambda: client.post(f"/settings/backups/{name}/restore", data=form).status_code) for _ in range(2)]
+    for one in two:
+        one.start()
+    assert [(one.end(), one.gave) for one in two] == [(None, 200)] * 2
+    waits = json.loads((client.app.state.settings.data_dir / backups.PENDING_FILE).read_text())
+    assert Path(waits["path"]).exists()
+
+
+def test_with_a_place_the_backups_made_here_are_kept_by_number_too(client, owner, dav):
+    """Those before an update or a migration always stay in the data folder: with a place chosen nothing ever
+    deleted the old ones."""
+    _place(client, dav)
+    settings, database = client.app.state.settings, client.app.state.database
+    for _ in range(3):
+        backups.make(settings, database, kind="before-update", folder=settings.data_dir / "backups")
+    with database.session() as db:
+        kept = backups.schedule(db)
+        instance_settings.set(db, backups.SCHEDULE_KEY, json.dumps({**dataclasses.asdict(kept), "keep": 2}))
+    _backup(client)
+    assert len(backups.listing(settings.data_dir / "backups")) == 2
 
 
 def test_the_backups_in_the_data_folder_stay_listed_and_usable(client, owner, dav, monkeypatch):  # review of 1.2.0, I4
@@ -153,9 +249,10 @@ def test_a_kept_secret_can_be_removed_and_a_new_sas_drops_the_key(client, owner,
     with client.app.state.database.session() as db:
         assert backup_remote.password(db, client.app.state.secret_box) == ""
         assert "webdav_password" in backup_remote.has_secrets(db)  # the others stay
-    azure = {"kind": "azure", "azure_account": "acct", "azure_container": "box"}
+    # nobody's address: "acct" is somebody's account in Azure, or may be tomorrow, and each run of the tests called it
+    azure = {"kind": "azure", "azure_account": "acct", "azure_container": "box", "azure_endpoint": "http://127.0.0.1:1"}
     client.post("/settings/backups/place", data={"csrf_token": form_token(client, "/settings?section=tasks"), **azure,
-                                                 "azure_key": "a2V5LW9mLWEtdGVzdA=="})
+                                                 "azure_key": base64.b64encode(b"key-of-a-test").decode()})
     client.post("/settings/backups/place", data={"csrf_token": form_token(client, "/settings?section=tasks"), **azure,
                                                  "azure_sas": "sv=2021&sig=of-a-test"})
     with client.app.state.database.session() as db:

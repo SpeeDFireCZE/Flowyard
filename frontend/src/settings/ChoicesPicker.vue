@@ -6,7 +6,8 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref } from "vue";
 import { t } from "../texts.js";
-import { pickerGroups, setChosen } from "./choicesPicker.js";
+import { pickerGroups } from "./choicesPicker.js";
+import { ticked } from "./ticked.js";
 
 const props = defineProps({
   param: { type: Object, required: true },
@@ -24,9 +25,9 @@ const labels = computed(() => new Map((props.param.choices || []).map((choice) =
 const chosen = computed(() => new Set(props.value));
 
 function change(values, on) {
-  emit("change", setChosen(props.param, props.value, values, on));
+  emit("change", ticked(props.value, values, on));
 }
-function ticked(group) {
+function ofGroup(group) {
   const count = group.items.filter((item) => chosen.value.has(item.value)).length;
   return { all: count === group.items.length, some: count > 0 && count < group.items.length };
 }
@@ -56,7 +57,7 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", outside));
 
 <template>
   <!-- Escape anywhere in it while the panel is open (Choose…, a chip's ×) closes only the panel (review of plans 69-73) -->
-  <div ref="root" class="picker" :data-picker="param.name" @keydown.esc="onEscape">
+  <div ref="root" :data-picker="param.name" @keydown.esc="onEscape">
     <div class="picker-field">
       <ul class="picker-chips" :aria-label="param.label">
         <li v-for="one in value" :key="one" class="picker-chip" :data-chip="one">{{ labels.get(one) ?? one }}<button
@@ -74,8 +75,8 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", outside));
       <div class="picker-list">
         <fieldset v-for="group in groups" :key="group.label" class="picker-group" :data-picker-group="group.label">
           <legend v-if="group.label" class="picker-group-name">
-            <label class="check-line"><input type="checkbox" data-picker-all :checked="ticked(group).all"
-                   :indeterminate.prop="ticked(group).some" :aria-label="t('All of {group}', { group: group.label })"
+            <label class="check-line"><input type="checkbox" data-picker-all :checked="ofGroup(group).all"
+                   :indeterminate.prop="ofGroup(group).some" :aria-label="t('All of {group}', { group: group.label })"
                    @change="change(group.items.map((item) => item.value), $event.target.checked)">
               <span aria-hidden="true">{{ group.label }}</span></label>
           </legend>

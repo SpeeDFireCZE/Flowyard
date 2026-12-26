@@ -5,16 +5,20 @@
      15 s while the window is open; a webhook Flowyard could not remove is forgotten by an editor once removed by
      hand (review of plans 69-73). -->
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { PLACES } from "../run/history.js";
 import { t } from "../texts.js";
 import { api } from "../api.js";
+import { whyRefused } from "../saving.js";
 import { copyText } from "./clipboard.js";
+import { toField } from "./fields.js";
+import { addressesOf } from "./webhook.js";
 import { ensureTokens } from "./webhookTokens.js";
 
 const props = defineProps({
   node: { type: Object, required: true },
   type: { type: Object, required: true },
-  workflow: { type: [Number, String], default: null },
+  workflow: { type: String, required: true },
   origin: { type: String, default: "" },
   locked: { type: Boolean, default: false },
 });
@@ -24,64 +28,50 @@ const STATES = { off: "Off: nothing is registered.", waiting: "On: Flowyard regi
   refused: "Jira refused it: change the step and save to try again.",
   pending: "Jira did not answer: Flowyard tries again.", removing: "Being removed from Jira." };
 const EVERY = 15000;
-const LABELS = { production: "Production", uat: "UAT" };
 const states = ref({});
 const tokens = ref({});
 const problem = ref("");
 const copied = ref("");
 
 async function load() {
-  if (!props.workflow) return;
   problem.value = "";
   try {
     states.value = await api.jiraHooks(props.workflow, props.node.id);
     tokens.value = props.locked ? {} : await ensureTokens(api, props.workflow, props.node.id);
-  } catch (error) {
-    problem.value = error.message || t("The state of the webhook could not be read.");
+  } catch (refused) {
+    problem.value = refused.body?.message || t("The state of the webhook could not be read.");
   }
 }
-watch(() => [props.workflow, props.node.id], load, { immediate: true });
+onMounted(load); // once: each change of the step asked again and made tokens
 // the state as the server's reconcile leaves it, every 15 s while the window is open (the text promises half a minute)
 const timer = window.setInterval(async () => {
   try {
-    if (props.workflow) states.value = await api.jiraHooks(props.workflow, props.node.id);
+    states.value = await api.jiraHooks(props.workflow, props.node.id);
   } catch {
     // the next one tries again; the last state stays
   }
 }, EVERY);
 onBeforeUnmount(() => window.clearInterval(timer));
 async function forget(row) {
-  try {
-    await api.forgetJiraHook(props.workflow, props.node.id, row.environment);
-    await load();
-  } catch (error) {
-    problem.value = error.message || t("The state of the webhook could not be read.");
-  }
+  const { status, body } = await api.forgetJiraHook(props.workflow, props.node.id, row.environment);
+  if (status === 200) await load();
+  else problem.value = whyRefused(status, body);
 }
 
-const path = computed(() => String(props.node.params?.path || "").trim().replace(/^\/+|\/+$/g, "").toLowerCase());
 function address(environment) {
   const token = tokens.value[environment];
-  if (!path.value || !token) return "";
-  const base = String(props.origin || "").replace(/\/+$/, "");
-  const prefix = environment === "production" ? "webhook" : "webhook-uat";
-  return `${base}/${prefix}/${path.value}?token=${encodeURIComponent(token)}`;
+  const url = addressesOf(props.origin, props.node).find((one) => one.kind === environment)?.url;
+  return url && token ? `${url}?token=${encodeURIComponent(token)}` : "";
 }
 // Each environment's row: its state, Jira's last refusal and, when it is set up by hand, the address to paste.
-const rows = computed(() => Object.entries(LABELS).map(([environment, label]) => {
-  const found = states.value[environment] || {};
-  const state = found.state || "";
-  return {
-    environment, label, state,
-    problem: found.problem || "",
-    address: state === "manual" ? address(environment) : "",
-  };
+const rows = computed(() => Object.entries(PLACES).map(([environment, label]) => {
+  const { state = "", problem: refusal } = states.value[environment] || {};
+  return { environment, label, state, problem: refusal, address: state === "manual" ? address(environment) : "" };
 }));
 const events = computed(() => {
   const param = props.type.params.find((one) => one.name === "events");
-  const chosen = String(props.node.params?.events ?? param?.default ?? "").split(",").map((one) => one.trim());
-  const labels = Object.fromEntries((param?.choices || []).map((one) => [one.value, one.label]));
-  return chosen.filter(Boolean).map((one) => labels[one] || one).join(", ");
+  const labels = Object.fromEntries(param.choices.map((one) => [one.value, one.label]));
+  return toField(param, props.node.params?.events).map((one) => labels[one] || one).join(", ");
 });
 async function copy(row, event) {
   await copyText(row.address, event.target.closest(".jira-hook-address")?.querySelector("input"));

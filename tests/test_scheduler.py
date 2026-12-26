@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import func, select
 
 from flowyard import definitions, instance_settings, workflow_versions, workflows
-from flowyard.models import Execution, ScheduleState
+from flowyard.models import Execution, ScheduleState, WorkflowVersion
 from flowyard.runs import scheduler, service
 from tests._engine import definition, edge, fields, node
 from tests._world import add_user
@@ -168,6 +168,64 @@ def test_a_run_by_hand_moves_nothing_and_a_change_counts_again(database, made):
         assert db.scalar(select(ScheduleState.next_run_at)) == START + timedelta(minutes=33)
 
 
+def _saved(database, user, workflow_id, text, **schedule):
+    """Another step of the workflow changed and saved to production; its schedule as it was."""
+    flow = plan(**schedule)
+    flow["nodes"][1]["params"] = fields(("x", text))
+    with database.session() as db:
+        newest = db.scalar(select(func.max(WorkflowVersion.number)).where(WorkflowVersion.workflow_id == workflow_id))
+        workflow_versions.save(db, user, workflow_id, target="production", base_version=newest, definition=flow)
+
+
+@pytest.mark.parametrize(("schedule", "looked", "saves", "looks", "runs"), [
+    # saved as its slot came, before the scheduler looked: the day was lost
+    ({"mode": "at", "at": "08:00"}, 7.99, [8.001], [8.002, 8.01, 20], 1),
+    # the server was down over the slot, and the workflow saved right after its start
+    ({"mode": "at", "at": "08:00"}, 7, [9.001], [9.002, 20], 1),
+    # saved more often than its period: it never ran
+    ({"mode": "every", "every": 6, "unit": "hours"}, 0, range(5, 120, 5), range(1, 121), 20),
+])
+def test_a_save_of_another_step_moves_no_slot(database, made, schedule, looked, saves, looks, runs):
+    user, workflow_id = made
+    midnight = datetime(2026, 11, 29, tzinfo=UTC)
+    deploy(database, user, workflow_id, plan(**schedule))
+    tick(database, midnight + timedelta(hours=looked))
+    ran, saves = 0, list(saves)
+    for hour in looks:
+        while saves and saves[0] <= hour:
+            _saved(database, user, workflow_id, str(saves.pop(0)), **schedule)
+        ran += len(tick(database, midnight + timedelta(hours=hour)))
+    assert ran == runs
+
+
+def test_a_clock_that_was_ahead_stops_no_schedule(database, made):
+    user, workflow_id = made
+    deploy(database, user, workflow_id, plan())
+    tick(database, START)
+    assert len(tick(database, START + timedelta(hours=26))) == 1  # a day ahead for a moment, before the time was set
+    ran = [len(tick(database, START + timedelta(minutes=minute))) for minute in range(1, 122, 10)]
+    assert sum(ran) == 12  # nothing ran for 26 hours
+    # another server, its clock two seconds behind, never runs a slot again that was taken by this one's
+    deploy_daily = {"mode": "at", "at": "08:00"}
+    _saved(database, user, workflow_id, "daily", **deploy_daily)
+    tick(database, START - timedelta(hours=1))
+    assert len(tick(database, START + timedelta(seconds=1))) == 1
+    assert [tick(database, START - timedelta(seconds=1)), tick(database, START + timedelta(seconds=2))] == [[], []]
+
+
+def test_a_schedule_counted_before_the_update_keeps_its_slot(database, made):
+    """Migration 0056 empties the signatures: their form changed, and an update over 08:00 lost the day."""
+    user, workflow_id = made
+    deploy(database, user, workflow_id, plan())
+    tick(database, START)
+    with database.session() as db:
+        db.scalar(select(ScheduleState)).signature = ""
+    assert len(tick(database, START + timedelta(minutes=12))) == 1
+    with database.session() as db:
+        state = db.scalar(select(ScheduleState))
+        assert state.signature and state.next_run_at == START + timedelta(minutes=20)
+
+
 def test_the_time_zone_of_the_instance(database):
     with database.session() as db:
         assert instance_settings.time_zone(db) == ZoneInfo("UTC")
@@ -190,12 +248,12 @@ def test_a_broken_schedule_leaves_the_others_running_and_every_n_counts_from_its
     with database.session() as db:
         other = workflows.create(db, user, name="Broken").id
     deploy(database, user, other, plan())
-    tick(database, START)
     with database.session() as db:  # its version as a hand in the database left it
         version = db.get(Workflow, other).production_version
         broken = {**version.definition, "nodes": [{**version.definition["nodes"][0],
                                                    "params": {"mode": "at", "at": "late"}}, *version.definition["nodes"][1:]]}
         version.definition = broken
+    tick(database, START)
     assert len(tick(database, START + timedelta(minutes=10, seconds=4))) == 1
     with database.session() as db:
         state = db.scalar(select(ScheduleState).where(ScheduleState.workflow_id == workflow_id))
@@ -215,7 +273,7 @@ def test_a_tick_reads_no_definition_of_a_workflow_that_is_switched_off(database,
         tick(database, START)
     finally:
         event.remove(database.engine, "before_cursor_execute", listener)
-    assert not [statement for statement in seen if "workflow_versions" in statement]
+    assert seen and not [statement for statement in seen if "definition" in statement]
 
 
 @pytest.mark.empty_database  # it starts from a database with no schema

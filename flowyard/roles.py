@@ -3,8 +3,8 @@
 (design of users and API keys, R4, R5 and R12; design of roles and workflow permissions, W2, W3).
 
 Each role includes the ones before it:
-- viewer sees the project and its workflows (later their runs);
-- runner also runs them (once there is an engine);
+- viewer sees the project, its workflows and their runs;
+- runner also runs them;
 - editor also creates workflows in the project, and changes and copies them;
 - owner also manages the members and changes and deletes the project, and moves and deletes its
   workflows (W2: the settings of a project or a workflow are an owner's).
@@ -25,8 +25,8 @@ counts the same rows, so what a list shows always has a role.
 Forbidden is the refusal of user and group management too (flowyard.users_admin,
 flowyard.groups), each with its own sentence: the 403 page and the API say the refusal's
 message."""
-# Adapted from the prototype (spike/flowyard_spike/permissions.py, same author): the ranks of the
-# roles and the highest of the direct and the group grants, here per project.
+# Adapted from Flowyard's prototype (same author): the ranks of the roles and the highest of the direct and the group
+# grants, here per project.
 from __future__ import annotations
 
 from collections.abc import Iterable
@@ -41,10 +41,10 @@ from .principals import ServiceKeyViewer, Viewer
 
 ROLES = ("viewer", "runner", "editor", "owner")
 _RANK = {role: rank for rank, role in enumerate(ROLES)}
-# A service key with one of these scopes reads the team projects (as a viewer). insights:read reads
-# the numbers of their workflows (GET /api/v1/insights, the one route of that scope); each route
+# A service key with one of these scopes reads the team projects (as a viewer): their workflows, the
+# runs of those, their numbers (GET /api/v1/insights, the one route of insights:read); each route
 # still asks for its own scope.
-PROJECT_READING_SCOPES = frozenset({ALL_SCOPES, "workflows:read", "projects:read", "insights:read"})
+PROJECT_READING_SCOPES = frozenset({ALL_SCOPES, "workflows:read", "executions:read", "projects:read", "insights:read"})
 
 
 # The sentence of a refusal in a project (R5); user and group management have their own.
@@ -63,6 +63,17 @@ class Forbidden(PermissionError):
         self.message = message
 
 
+def is_active_admin(viewer: object) -> bool:
+    """An admin of the instance whose account is on (a service key is none)."""
+    return projects.is_admin(viewer) and not viewer.disabled
+
+
+def require_admin(viewer: object, refusal: str) -> None:
+    """Forbidden, with the sentence `refusal`, for anybody but an active admin of the instance."""
+    if not is_active_admin(viewer):
+        raise Forbidden(refusal)
+
+
 def _check_known(minimum: str) -> None:
     if minimum not in _RANK:
         raise ValueError(f"unknown role {minimum!r}")
@@ -76,11 +87,7 @@ def at_least(role: str | None, minimum: str) -> bool:
 
 def highest(found: Iterable[str | None]) -> str | None:
     """The highest of the roles, None for none (roles no code gives are left out)."""
-    best = None
-    for role in found:
-        if role in _RANK and (best is None or _RANK[role] > _RANK[best]):
-            best = role
-    return best
+    return max((role for role in found if role in _RANK), key=_RANK.__getitem__, default=None)
 
 
 def memberships_of(user_id: int, table: type[ProjectMember] | type[WorkflowMember] = ProjectMember
@@ -99,45 +106,46 @@ def effective_role(db: Session, viewer: Viewer, project: Project) -> str | None:
     """The viewer's role in the project; None when they have none (and so do not see it)."""
     if isinstance(viewer, ServiceKeyViewer):
         return "viewer" if project.kind == "team" and reads_projects(viewer) else None
-    if projects.is_admin(viewer):
-        return "owner"
-    if project.kind != "team":
-        return "owner" if project.owner_user_id == viewer.id else None
-    return highest(db.scalars(select(ProjectMember.role).where(ProjectMember.project_id == project.id,
-                                                              memberships_of(viewer.id))))
+    return "owner" if projects.is_admin(viewer) else own_role(db, viewer, project)
 
 
 def own_role(db: Session, user: User, project: Project) -> str | None:
     """The user's role in the project by membership alone (an admin's override of projects left out): what counts for
     using a credential, and what a deleted author leaves beside its versions (plan 82)."""
-    if project.kind != "team":
-        return "owner" if project.owner_user_id == user.id else None
-    return highest(db.scalars(select(ProjectMember.role).where(ProjectMember.project_id == project.id,
-                                                              memberships_of(user.id))))
+    return own_roles(db, user, [project])[project.id]
+
+
+def own_roles(db: Session, user: User, found: Iterable[Project]) -> dict[int, str | None]:
+    """{project id: own_role()} of each project, with one query for all the team projects."""
+    found = list(found)
+    held: dict[int, str | None] = {project.id: "owner" if project.owner_user_id == user.id else None
+                                   for project in found if project.kind != "team"}
+    given: dict[int, list[str]] = {project.id: [] for project in found if project.kind == "team"}
+    if given:
+        for project_id, role in db.execute(select(ProjectMember.project_id, ProjectMember.role).where(
+                ProjectMember.project_id.in_(given), memberships_of(user.id))):
+            given[project_id].append(role)
+    return held | {project_id: highest(those) for project_id, those in given.items()}
+
+
+def own_workflow_role(db: Session, user: User, workflow: Workflow) -> str | None:
+    """The user's role on a workflow by membership in its project and grants alone (as own_role)."""
+    return highest([own_role(db, user, workflow.project), *_granted(db, user, [workflow.id]).get(workflow.id, ())])
 
 
 def standing_role(db: Session, user: User, workflow: Workflow) -> str | None:
     """The user's role on a workflow for what a version does for them (plan 82): workflow_role; for an account turned
     off only what its own memberships and grants give, without an admin's reach over every project (the review: turned
     off, an admin's versions kept it, while a deleted admin's kept nothing)."""
-    if not user.disabled:
-        return workflow_role(db, user, workflow)
-    return highest([own_role(db, user, workflow.project), *_granted(db, user, [workflow.id]).get(workflow.id, ())])
+    return (own_workflow_role if user.disabled else workflow_role)(db, user, workflow)
 
 
 def effective_roles(db: Session, viewer: Viewer, found: Iterable[Project]) -> dict[int, str | None]:
     """{project id: effective_role()} of each project, with one query for all the team projects of
     a member (the lists of the pages ask for the projects of their rows)."""
-    found = list(found)
-    team = [project.id for project in found if project.kind == "team"]
-    if isinstance(viewer, ServiceKeyViewer) or projects.is_admin(viewer) or not team:
+    if isinstance(viewer, ServiceKeyViewer) or projects.is_admin(viewer):
         return {project.id: effective_role(db, viewer, project) for project in found}
-    granted: dict[int, list[str]] = {}
-    for project_id, role in db.execute(select(ProjectMember.project_id, ProjectMember.role).where(
-            ProjectMember.project_id.in_(team), memberships_of(viewer.id))):
-        granted.setdefault(project_id, []).append(role)
-    return {project.id: highest(granted.get(project.id, ())) if project.kind == "team" else
-            effective_role(db, viewer, project) for project in found}
+    return own_roles(db, viewer, found)
 
 
 def _granted(db: Session, viewer: Viewer, workflow_ids: list[int]) -> dict[int, list[str]]:
@@ -163,8 +171,8 @@ def workflow_roles(db: Session, viewer: Viewer, found: Iterable[Workflow]) -> di
     found = list(found)
     held = effective_roles(db, viewer, {workflow.project_id: workflow.project for workflow in found}.values())
     granted = _granted(db, viewer, [workflow.id for workflow in found])
-    # highest() leaves out None: no role in the project adds nothing
-    return {workflow.id: highest([held[workflow.project_id], *granted.get(workflow.id, ())]) for workflow in found}
+    # highest() leaves out None: no role in the project adds nothing, nor does one of a project it was just moved from
+    return {workflow.id: highest([held.get(workflow.project_id), *granted.get(workflow.id, ())]) for workflow in found}
 
 
 def owns_a_workflow_in(db: Session, viewer: Viewer, project_id: int) -> bool:

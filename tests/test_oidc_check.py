@@ -9,19 +9,11 @@ import pytest
 
 from flowyard.auth import oidc, oidc_check
 from flowyard.models import OidcProvider
-from tests.fake_idp import CLIENT_ID, CLIENT_SECRET, ISSUER, FakeIdP
+from tests.fake_idp import CLIENT_ID, CLIENT_SECRET, ISSUER
+from tests.test_oidc import idp  # noqa: F401 - the fixture
 
 CALLBACK = "https://flowyard.example.com/auth/oidc/1/callback"
 INTERNAL = "http://keycloak.auth.svc:8080"
-
-
-@pytest.fixture
-def idp(monkeypatch):
-    fake = FakeIdP()
-    monkeypatch.setattr(oidc, "TRANSPORT", fake.transport())
-    oidc.forget_cache()
-    yield fake
-    oidc.forget_cache()
 
 
 def provider(**changes):
@@ -37,24 +29,24 @@ def said(checks):
     return " ".join(one.message.format(**one.values) for one in checks)
 
 
-def test_a_provider_that_works_passes_every_check(idp):
+def test_a_provider_that_works_passes_every_check(idp):  # noqa: F811
     checks = oidc_check.check_connection(provider(), CLIENT_SECRET, CALLBACK)
     assert results(checks) == [("discovery", True), ("issuer", True), ("keys", True), ("client", True),
                                ("redirect", True)]
     assert oidc_check.passed(checks)
 
 
-def test_without_a_redirect_address_its_check_is_not_made(idp):
+def test_without_a_redirect_address_its_check_is_not_made(idp):  # noqa: F811
     assert [one.key for one in oidc_check.check_connection(provider(), CLIENT_SECRET, None)] == [
         "discovery", "issuer", "keys", "client"]
 
 
-def test_a_wrong_secret_fails_the_client_check(idp):
+def test_a_wrong_secret_fails_the_client_check(idp):  # noqa: F811
     checks = oidc_check.check_connection(provider(), "not-the-secret", None)
     assert results(checks)[-1] == ("client", False) and not oidc_check.passed(checks)
 
 
-def test_an_issuer_the_provider_does_not_name(idp, monkeypatch):
+def test_an_issuer_the_provider_does_not_name(idp, monkeypatch):  # noqa: F811
     """Keycloak without its hostname names the address it was asked at."""
     real = idp.metadata
     monkeypatch.setattr(idp, "metadata", lambda: {**real(), "issuer": "https://sso.inside.test/realms/staff"})
@@ -64,14 +56,14 @@ def test_an_issuer_the_provider_does_not_name(idp, monkeypatch):
     assert not oidc_check.passed(checks)
 
 
-def test_a_redirect_address_the_provider_does_not_know(idp):
+def test_a_redirect_address_the_provider_does_not_know(idp):  # noqa: F811
     idp.registered = {"https://other.example.com/cb"}
     checks = oidc_check.check_connection(provider(), CLIENT_SECRET, CALLBACK)
     assert results(checks)[-1] == ("redirect", False)
     assert oidc_check.passed(checks)  # it is not one of the four that save (it can pass only once saved)
 
 
-def test_a_provider_that_does_not_answer(idp):
+def test_a_provider_that_does_not_answer(idp):  # noqa: F811
     idp.down = True
     checks = oidc_check.check_connection(provider(), CLIENT_SECRET, CALLBACK)
     assert results(checks) == [("discovery", False)] and "ConnectError" in said(checks)
@@ -79,7 +71,7 @@ def test_a_provider_that_does_not_answer(idp):
 
 @pytest.mark.parametrize("echo", [f"bad request: client_secret={CLIENT_SECRET}",
                                   "x" * 190 + CLIENT_SECRET])  # where the message is cut: not even a piece of it
-def test_the_secret_never_shows(idp, monkeypatch, echo):  # Review Focus 3
+def test_the_secret_never_shows(idp, monkeypatch, echo):  # noqa: F811 - Review Focus 3
     real = idp.handle
 
     def echoing(request):
@@ -93,7 +85,7 @@ def test_the_secret_never_shows(idp, monkeypatch, echo):  # Review Focus 3
     assert CLIENT_SECRET[:8] not in said(checks) and "••••" in said(checks)
 
 
-def test_through_the_internal_address(idp, monkeypatch):
+def test_through_the_internal_address(idp, monkeypatch):  # noqa: F811
     seen = []
 
     def handle(request):
@@ -105,8 +97,7 @@ def test_through_the_internal_address(idp, monkeypatch):
     assert oidc_check.passed(checks) and seen and set(seen) == {INTERNAL}
 
 
-
-def test_the_secret_never_shows_encoded(idp, monkeypatch):
+def test_the_secret_never_shows_encoded(idp, monkeypatch):  # noqa: F811
     """Review of plans 63 and 68, Minor 3: an answer that echoes the form-encoded body showed the secret encoded."""
     secret = "a+b/c=d&e"
     real_metadata, real_handle = idp.metadata, idp.handle

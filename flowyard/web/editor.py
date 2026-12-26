@@ -14,9 +14,9 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
-from .. import i18n, projects, roles, workflows
+from .. import __version__, i18n, projects, roles, workflows
 from ..models import User
-from .base import STATIC_DIR, get_db, render, require_user
+from .base import STATIC_DIR, DB, render, require_user
 from .editor_texts import EDITOR_PLURALS, EDITOR_TEXTS
 
 router = APIRouter()
@@ -47,6 +47,16 @@ def built(name: str = ENTRY) -> dict[str, Any] | None:
     return {"js": entry["file"], "css": sheets}
 
 
+def of_another_version() -> bool:
+    """Whether the built editor is another version's: an update from 1.2.2 or before installed the new server alone."""
+    if built() is None:
+        return False
+    try:
+        return MANIFEST.with_name("version.txt").read_text(encoding="utf-8").strip() != __version__
+    except OSError:  # built before there was the file
+        return True
+
+
 def editor_context(db: Session, user: User, workflow: Any) -> dict[str, Any]:
     """What editor.html needs; a run's address (web/runs.py) adds the run's breakdown to it."""
     role = roles.workflow_role(db, user, workflow)
@@ -59,7 +69,7 @@ def editor_context(db: Session, user: User, workflow: Any) -> dict[str, Any]:
 
 @router.get("/workflows/{workflow_id}/editor")
 def editor(request: Request, workflow_id: int, user: User = Depends(require_user),
-           db: Session = Depends(get_db)) -> Response:
+           db: Session = DB) -> Response:
     """The editor; ?runs=1 and ?run=<id> open its tab Runs (the app reads the address; plan 16). ?embed=1: only the
     tab Runs, for the Runs window of the workflow's page (plan 28c), the one answer Flowyard's own pages may frame."""
     embed = request.query_params.get("embed") == "1"

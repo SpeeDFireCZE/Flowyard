@@ -26,7 +26,7 @@ def test_a_jira_credential_goes_only_to_its_host(database, kind, values, host, s
         made = service.create(db, people["mia"], BOX, project_id=ids["finance"], name="Jira", type=kind,
                               production=values).id
     with database.session() as db:
-        found = runtime.values_for(db, BOX, db.merge(people["mia"]), "production", made, None)
+        found = runtime.reader(db, BOX, db.merge(people["mia"]), "production", made, None)()
     assert found.hosts == [host] and found.kind == kind
     assert secrets <= set(runtime.secrets_of(found))
 

@@ -7,25 +7,17 @@ from __future__ import annotations
 import json
 import re
 
-import pytest
 from sqlalchemy import select
 
 from flowyard.models import AuditEvent, FormLogin, WorkflowVersion
 from flowyard.runs import form_logins
-from flowyard.web import form_pages
 from tests._engine import definition, edge, node
 from tests._world import API, sign_in
-from tests.test_form_pages import token, world  # noqa: F401
+from tests.test_form_pages import token
 from tests.test_webhooks import deploy, runs
 
 FIELDS = [{"kind": "text", "label": "Name", "name": "name", "required": True, "hint": "", "options": []}]
 PASSWORD = "form-pass-word-1"
-
-
-@pytest.fixture(autouse=True)
-def fresh_tries():
-    """The tries of a form's sign-in are counted per process: each test starts with none."""
-    form_pages.forget_tries()
 
 
 def flow(auth, path="orders"):
@@ -43,7 +35,7 @@ def sign_in_form(client, address, username="orders", password=PASSWORD):
                                       "username": username, "password": password}, follow_redirects=False)
 
 
-def test_a_password_form_asks_and_lets_in(world):  # noqa: F811
+def test_a_password_form_asks_and_lets_in(world):
     client, people, ids = world
     deploy(client, people, ids, flow("password"))
     set_login(client, people, ids)
@@ -60,7 +52,7 @@ def test_a_password_form_asks_and_lets_in(world):  # noqa: F811
     assert sent.status_code == 303 and len(runs(client)) == 1
 
 
-def test_a_cookie_of_another_form_or_an_old_password_is_not_enough(world):  # noqa: F811
+def test_a_cookie_of_another_form_or_an_old_password_is_not_enough(world):
     """Review Focus 3."""
     client, people, ids = world
     both = definition([node("f", "formTrigger", "Form", {"path": "orders", "title": "Order", "fields": FIELDS,
@@ -76,7 +68,7 @@ def test_a_cookie_of_another_form_or_an_old_password_is_not_enough(world):  # no
     assert client.get("/form/orders").status_code == 401  # a new password ends the old cookies
 
 
-def test_ten_wrong_tries_a_minute(world):  # noqa: F811
+def test_ten_wrong_tries_a_minute(world):
     client, people, ids = world
     deploy(client, people, ids, flow("password"))
     set_login(client, people, ids)
@@ -85,7 +77,7 @@ def test_ten_wrong_tries_a_minute(world):  # noqa: F811
     assert sign_in_form(client, "/form/orders").status_code == 429  # even the right one, for a minute
 
 
-def test_the_password_is_never_kept_plain_or_shown(world, caplog):  # noqa: F811
+def test_the_password_is_never_kept_plain_or_shown(world, caplog):
     client, people, ids = world
     deploy(client, people, ids, flow("password"))
     sign_in(client, people["mia"])
@@ -107,7 +99,7 @@ def test_the_password_is_never_kept_plain_or_shown(world, caplog):  # noqa: F811
     assert short.status_code in (403, 404)
 
 
-def test_users_sign_in_and_come_back(world):  # noqa: F811
+def test_users_sign_in_and_come_back(world):
     client, people, ids = world
     deploy(client, people, ids, flow("users"))
     away = client.get("/form/orders", follow_redirects=False)
@@ -116,7 +108,7 @@ def test_users_sign_in_and_come_back(world):  # noqa: F811
     assert 'name="name"' in client.get("/form/orders").text
 
 
-def test_one_who_may_not_run_it_is_refused_at_the_send(world):  # noqa: F811
+def test_one_who_may_not_run_it_is_refused_at_the_send(world):
     """Review Focus 5: Otto sees nothing of Finance; Mia loses the role between opening and sending."""
     from tests._world import set_role
 
@@ -132,7 +124,7 @@ def test_one_who_may_not_run_it_is_refused_at_the_send(world):  # noqa: F811
     assert sent.status_code == 403 and runs(client) == []
 
 
-def test_the_run_says_who_sent_it(world):  # noqa: F811
+def test_the_run_says_who_sent_it(world):
     client, people, ids = world
     deploy(client, people, ids, flow("users"))
     sign_in(client, people["mia"])

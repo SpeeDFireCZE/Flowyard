@@ -3,18 +3,21 @@
      own definition, never the editor's), each step marked as it ended and each connection with the
      items it carried (overlay.js), a line above it (state, environment, version, the run's error). A
      click on a step (or Enter on it) opens the step window with that run's data (mode "run", read
-     only). While the run waits or runs it is read again every second, the open window's data with it
-     (the window stays as it is), and a runner may Cancel it. A run of another workflow is not shown
-     (review of plan 16: I2, M1, M2, M4). -->
+     only). While the run goes on it is read again every second, every 5 s while it waits for an answer, the open
+     window's data with it (the window stays as it is), and a runner may Cancel it; a look that failed is said and
+     taken again. A run of another workflow is not shown (review of plan 16: I2, M1, M2, M4). -->
 <script setup>
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { runs } from "../api.js";
 import { Canvas } from "../canvas/index.js";
-import { neighbours } from "../graph.js";
+import { typeFor } from "../packages.js";
+import { whyRefused } from "../saving.js";
 import Icon from "../canvas/Icon.vue";
 import { FIT, MINUS, PLUS } from "../canvas/icons.js";
 import SettingsWindow from "../settings/SettingsWindow.vue";
-import { t, tn } from "../texts.js";
+import { useNeighbour } from "../settings/stepNav.js";
+import { t } from "../texts.js";
+import { LOOK_AGAIN } from "./feed.js";
 import { mayCancel, rowOf } from "./history.js";
 import { fromRun, labelled } from "./overlay.js";
 
@@ -24,70 +27,69 @@ const props = defineProps({
   types: { type: Object, required: true }, // by type
   mayRun: { type: Boolean, default: false },
   mayEdit: { type: Boolean, default: false }, // an editor sees the result of an expression (plan 18)
+  origin: { type: String, default: "" }, // the instance's public address (a Webhook step's addresses)
+  switches: { type: Object, default: () => ({}) }, // {uat, production}: whether they are on
 });
 const emit = defineEmits(["changed"]);
-const LIVE = ["queued", "running"];
 const state = ref("loading");
 const shown = ref(null);
 const open = ref(null); // the id of the step whose window is open
-
-// A step's window to its neighbour by its side button or Alt and an arrow: the next window's focus on that side's
-// button, once (a window opened otherwise starts at its first field; review of 7. 12.).
-const arrivedBy = ref("");
-function goNeighbour(id, side, open) {
-  arrivedBy.value = side;
-  open(id);
-  nextTick(() => (arrivedBy.value = ""));
-}
+const { arrivedBy, goNeighbour } = useNeighbour(open);
 const canvas = ref(null);
 const stopping = ref(false);
+const problem = ref(""); // a look that failed; what is drawn stays
+const refused = ref(""); // why Cancel did nothing: no look that goes well takes it away
 let timer = null;
+let gone = false;
 
-const layer = computed(() => (shown.value ? labelled(fromRun(shown.value), t, tn) : null));
-const files = computed(() => `/workflows/${props.workflow}/runs/${props.run}/files`);
-const row = computed(() => (shown.value ? rowOf(shown.value, t) : null));
+const layer = computed(() => (shown.value ? labelled(fromRun(shown.value)) : null));
+const files = (id) => `/workflows/${props.workflow}/runs/${props.run}/files/${encodeURIComponent(id)}`;
+const row = computed(() => (shown.value ? rowOf(shown.value, props.types) : null));
 const openNode = computed(() => shown.value?.definition.nodes.find((node) => node.id === open.value) || null);
-// The steps right before and after the open one in the run's flow (the owner, 7. 12.)
-const openNeighbours = computed(() => (open.value && shown.value ? neighbours(shown.value.definition, open.value)
-  : { before: [], after: [] }));
 
 async function load() {
   window.clearTimeout(timer);
   const asked = props.run;
-  try {
-    const found = await runs.read(asked);
-    if (asked !== props.run) return; // another run was chosen meanwhile
-    if (String(found.workflow?.id) !== String(props.workflow)) { // ?run= of another workflow's run
-      state.value = "foreign";
-      return;
-    }
-    const was = shown.value?.status;
-    shown.value = found;
-    state.value = "ready";
-    if (was && was !== found.status) emit("changed");
-  } catch {
-    if (asked === props.run) state.value = "failed"; // a late failure of an older run changes nothing
+  const found = await runs.read(asked).catch(() => null);
+  if (gone || asked !== props.run) return; // the tab left, or another run chosen meanwhile
+  if (found && String(found.workflow.id) !== props.workflow) { // ?run= of another workflow's run
+    state.value = "foreign";
     return;
   }
-  if (LIVE.includes(shown.value.status)) timer = window.setTimeout(load, 1000);
+  const before = shown.value;
+  if (!found && !before) {
+    state.value = "failed";
+    return;
+  }
+  problem.value = found ? "" : t("The run could not be read: trying again.");
+  if (found) {
+    shown.value = found;
+    state.value = "ready";
+    if (before && before.status !== found.status) emit("changed");
+  }
+  const pause = found ? LOOK_AGAIN[found.status] : 5000;
+  if (pause) timer = window.setTimeout(load, pause);
 }
 
 watch(() => props.run, () => {
   shown.value = null;
   open.value = null;
+  refused.value = "";
   state.value = "loading";
   load();
 }, { immediate: true });
-onBeforeUnmount(() => window.clearTimeout(timer));
+onBeforeUnmount(() => {
+  gone = true;
+  window.clearTimeout(timer);
+});
 
 async function cancel() {
   stopping.value = true;
-  try {
-    await runs.cancel(props.run);
-  } finally {
-    stopping.value = false;
-  }
-  load();
+  refused.value = "";
+  const { status, body } = await runs.cancel(props.run);
+  stopping.value = false;
+  if (status === 200 || status === 409) load(); // 409: it ended meanwhile
+  else refused.value = whyRefused(status, body);
 }
 </script>
 
@@ -107,13 +109,14 @@ async function cancel() {
                 @click="cancel">{{ t("Cancel the run") }}</button>
         <span v-if="shown.cancel_requested && shown.status === 'running'" class="run-line-sub">{{ t("Stopping…") }}</span>
         <span v-if="shown.error" class="run-line-error" role="alert">{{ shown.error }}</span>
+        <span v-for="one in [refused, problem].filter(Boolean)" :key="one" class="run-line-error" role="alert" data-run-problem>{{ one }}</span>
         <!-- a run that Run a workflow of another run started (plan 20) -->
         <a v-if="shown.parent_run && shown.parent_workflow" class="run-line-sub" data-run-parent
            :href="`/workflows/${shown.parent_workflow}/runs/${shown.parent_run}`">{{ t("Called by another run") }}</a>
       </p>
       <div class="run-canvas">
-        <Canvas ref="canvas" class="editor-canvas" :definition="shown.definition" :types="types" :read-only="true"
-                drag-type="application/x-flowyard-none" :run="layer" @node-open="(id) => (open = id)" />
+        <Canvas ref="canvas" :definition="shown.definition" :types="types" :read-only="true" :run="layer"
+                @node-open="(id) => (open = id)" />
         <div class="canvas-corner canvas-corner-top" role="group" :aria-label="t('Canvas')">
           <button type="button" class="btn icon" data-zoom-in :aria-label="t('Zoom in')" :title="t('Zoom in')" @click="canvas?.zoomIn()"><Icon :path="PLUS" /></button>
           <button type="button" class="btn icon" data-zoom-out :aria-label="t('Zoom out')" :title="t('Zoom out')" @click="canvas?.zoomOut()"><Icon :path="MINUS" /></button>
@@ -124,10 +127,10 @@ async function cancel() {
         </div>
       </div>
       <SettingsWindow v-if="openNode && types[openNode.type]" :key="openNode.id"
-                      :node="openNode" :type="types[openNode.type]"
+                      :node="openNode" :type="typeFor(openNode, types, shown.definition.packages, t('Choose a package'))"
                       mode="run" :read-only="true" :run="shown" :files="files" :steps="shown.definition.nodes"
-                      :workflow="workflow" :may-preview="mayEdit" @close="open = null"
-                      :before="openNeighbours.before" :after="openNeighbours.after" :arrived-by="arrivedBy" @go="(id, side) => goNeighbour(id, side, (one) => (open = one))" />
+                      :edges="shown.definition.edges" :workflow="workflow" :origin="origin" :switches="switches"
+                      :may-preview="mayEdit" :arrived-by="arrivedBy" @go="goNeighbour" @close="open = null" />
     </template>
   </section>
 </template>

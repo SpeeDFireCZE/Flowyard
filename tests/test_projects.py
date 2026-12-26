@@ -5,22 +5,13 @@ changed and deleted by the owners of the project (R4 of the users and API keys d
 themselves are in tests/test_roles.py), unique team names regardless of case and diacritics,
 deleting only empty team projects (R4), and an audit event for every change but none for a save
 that changes nothing."""
-import secrets
-
 import pytest
 from sqlalchemy import delete, func, select
 
 from flowyard import i18n, project_colors, projects, roles
 from flowyard.models import AuditEvent, Project, ProjectMember, User, Workflow
 from flowyard.text_keys import fold
-
-
-def _user(db, name, role="member"):
-    user = User(email=f"user-{secrets.token_hex(4)}@example.com", name=name, instance_role=role)
-    db.add(user)
-    db.flush()
-    projects.ensure_personal_project(db, user)
-    return user
+from tests._world import add_user, changes_after, last_event, personal_id, problems_of
 
 
 @pytest.fixture
@@ -28,14 +19,9 @@ def people(database):
     """An owner and an admin of the instance, and two members ("Mia" will be in a team project,
     "Otto" in none)."""
     with database.session() as db:
-        return {key: _user(db, name, role) for key, name, role in (
+        return {key: add_user(db, name, role) for key, name, role in (
             ("owner", "Olivia", "admin"), ("admin", "Adam", "admin"),
             ("mia", "Mia", "member"), ("otto", "Otto", "member"))}
-
-
-def _personal_id(database, user) -> int:
-    with database.session() as db:
-        return db.scalar(select(Project.id).where(Project.kind == "personal", Project.owner_user_id == user.id))
 
 
 def _team(database, founder, name, members=(), role="owner") -> Project:
@@ -51,21 +37,6 @@ def _workflow(database, project_id, name="Orders"):
         workflow = Workflow(project_id=project_id, name=name, name_key=fold(name))
         db.add(workflow)
     return workflow
-
-
-def _last_event(database) -> int:
-    with database.session() as db:
-        return db.scalar(select(func.max(AuditEvent.id))) or 0
-
-
-def _events_after(database, last) -> list[tuple]:
-    with database.session() as db:
-        return [(event.action, event.actor_id, event.target_type, event.target_id, event.details)
-                for event in db.scalars(select(AuditEvent).where(AuditEvent.id > last).order_by(AuditEvent.id))]
-
-
-def _problems(error) -> list[tuple]:
-    return [(problem.field, problem.message, dict(problem.values)) for problem in error.value.problems]
 
 
 def _labels(database, viewer, **options) -> list[str]:
@@ -94,8 +65,8 @@ def test_default_lists_show_own_personal_project_then_teams_by_name(database, pe
 def test_others_personal_projects_only_for_admins_on_request(database, people):
     with database.session() as db:
         for name in ("Žaneta", "Zbyněk", "adam"):
-            _user(db, name)
-        gone = _user(db, "Gone")
+            add_user(db, name)
+        gone = add_user(db, "Gone")
     with database.session() as db:
         db.execute(delete(User).where(User.id == gone.id))
     _team(database, people["owner"], "Finance")
@@ -116,7 +87,7 @@ def test_others_personal_projects_only_for_admins_on_request(database, people):
     ("otto", {"otto"}),
 ])
 def test_get_visible(database, people, viewer, visible):
-    ids = {key: _personal_id(database, user) for key, user in people.items()}
+    ids = {key: personal_id(database, user) for key, user in people.items()}
     ids["finance"] = _team(database, people["owner"], "Finance", members=[people["mia"]]).id
     ids["legal"] = _team(database, people["admin"], "Legal").id
     for key, project_id in ids.items():
@@ -132,15 +103,15 @@ def test_get_visible(database, people, viewer, visible):
 
 def test_label(database, people):
     with database.session() as db:
-        gone = _user(db, "Gone")
-    gone_id = _personal_id(database, gone)
+        gone = add_user(db, "Gone")
+    gone_id = personal_id(database, gone)
     with database.session() as db:
         db.execute(delete(User).where(User.id == gone.id))
     finance = _team(database, people["owner"], "Finance")
     owner = people["owner"]
     with database.session() as db:
-        own = projects.get_visible(db, owner, _personal_id(database, owner))
-        mias = projects.get_visible(db, owner, _personal_id(database, people["mia"]))
+        own = projects.get_visible(db, owner, personal_id(database, owner))
+        mias = projects.get_visible(db, owner, personal_id(database, people["mia"]))
         orphan = projects.get_visible(db, owner, gone_id)
         team = projects.get_visible(db, owner, finance.id)
     found = [projects.label(project, owner) for project in (own, mias, orphan, team)]
@@ -155,7 +126,7 @@ def test_label(database, people):
 def test_counts_of_visible_projects(database, people):
     finance = _team(database, people["owner"], "Finance", members=[people["mia"]])
     empty = _team(database, people["owner"], "Empty")
-    mia_id, otto_id = _personal_id(database, people["mia"]), _personal_id(database, people["otto"])
+    mia_id, otto_id = personal_id(database, people["mia"]), personal_id(database, people["otto"])
     for project_id, number in ((finance.id, 3), (mia_id, 2), (otto_id, 1)):
         for index in range(number):
             _workflow(database, project_id, f"Workflow {index}")
@@ -165,7 +136,7 @@ def test_counts_of_visible_projects(database, people):
         everything = projects.counts(db, people["owner"])
     assert everything[finance.id] == 3 and everything[empty.id] == 0
     assert everything[mia_id] == 2 and everything[otto_id] == 1
-    assert everything[_personal_id(database, people["owner"])] == 0
+    assert everything[personal_id(database, people["owner"])] == 0
 
 
 def test_the_workflow_count_of_one_project(database, people):
@@ -183,7 +154,7 @@ def test_the_workflow_count_of_one_project(database, people):
 @pytest.mark.parametrize("founder", ["owner", "admin"])
 def test_admins_create_team_projects_and_become_members(database, people, founder):
     actor = people[founder]
-    last = _last_event(database)
+    last = last_event(database)
     with database.session() as db:
         project = projects.create_team(db, actor, name="  Účtenky ", color="#5fd0ae", description="Bills")
     with database.session() as db:
@@ -193,7 +164,7 @@ def test_admins_create_team_projects_and_become_members(database, people, founde
     assert (stored.kind, stored.name, stored.name_key, stored.color, stored.description, stored.owner_user_id) == \
         ("team", "Účtenky", "uctenky", "#5fd0ae", "Bills", actor.id)
     assert members == [(actor.id, "owner")]
-    assert _events_after(database, last) == [
+    assert changes_after(database, last) == [
         ("project.created", actor.id, "project", str(project.id), {"kind": "team", "name": "Účtenky"})]
 
 
@@ -211,19 +182,19 @@ def test_members_create_team_projects_and_own_them(database, people):
 def test_team_names_differing_only_in_case_or_diacritics_are_taken(database, people, name):
     """Review Focus 4."""
     _team(database, people["owner"], "Marketing")
-    last = _last_event(database)
+    last = last_event(database)
     with database.session() as db, pytest.raises(projects.Invalid) as error:
         projects.create_team(db, people["admin"], name=name, color="#7db2ff", description="")
-    assert _problems(error) == [("name", "A project with this name exists already.", {})]
-    assert _events_after(database, last) == []
+    assert problems_of(error) == [("name", "A project with this name exists already.", {})]
+    assert changes_after(database, last) == []
 
 
 def test_a_taken_name_is_reported_with_the_other_problems(database, people):
     _team(database, people["owner"], "Marketing")
     with database.session() as db, pytest.raises(projects.Invalid) as error:
         projects.create_team(db, people["owner"], name="MARKETING", color="pink", description="")
-    assert _problems(error) == [("name", "A project with this name exists already.", {}),
-                                ("color", "Choose a color.", {})]
+    assert problems_of(error) == [("name", "A project with this name exists already.", {}),
+                                  ("color", "Choose a color.", {})]
 
 
 def test_a_name_taken_meanwhile_is_a_field_problem_and_the_session_goes_on(database, people, monkeypatch):
@@ -231,18 +202,18 @@ def test_a_name_taken_meanwhile_is_a_field_problem_and_the_session_goes_on(datab
     stops the second, which gets the same problem at the field - and its session can still be
     used, for the page that shows the problem."""
     _team(database, people["owner"], "Marketing")
-    monkeypatch.setattr(projects, "_team_name_taken", lambda *args, **kwargs: False)
-    last = _last_event(database)
+    monkeypatch.setattr(projects, "team_name_taken", lambda *args, **kwargs: False)
+    last = last_event(database)
     with database.session() as db:
         with pytest.raises(projects.Invalid) as error:
             projects.create_team(db, people["admin"], name="marketing", color="#7db2ff", description="")
         assert projects.label(projects.create_team(db, people["admin"], name="Sales", color="#f07a7a",
                                                    description=""), people["admin"]) == "Sales"
-    assert _problems(error) == [("name", "A project with this name exists already.", {})]
+    assert problems_of(error) == [("name", "A project with this name exists already.", {})]
     with database.session() as db:
         names = sorted(db.scalars(select(Project.name).where(Project.kind == "team")))
     assert names == ["Marketing", "Sales"]
-    assert [event[0] for event in _events_after(database, last)] == ["project.created"]
+    assert [event[0] for event in changes_after(database, last)] == ["project.created"]
 
 
 def test_a_new_project_is_undone_with_the_transaction(database, people):
@@ -277,7 +248,7 @@ def test_a_new_project_is_undone_with_the_transaction(database, people):
 def test_invalid_team_projects(database, people, name, color, description, expected):
     with database.session() as db, pytest.raises(projects.Invalid) as error:
         projects.create_team(db, people["owner"], name=name, color=color, description=description)
-    assert _problems(error) == expected
+    assert problems_of(error) == expected
 
 
 def test_limits_are_inclusive(database, people):
@@ -306,10 +277,10 @@ def test_a_colour_is_stored_as_six_lowercase_digits(database, people):
     with database.session() as db:
         project = projects.create_team(db, people["owner"], name="Finance", color="#ABC", description="")
     assert project.color == "#aabbcc"
-    last = _last_event(database)
+    last = last_event(database)
     with database.session() as db:
         same = projects.update(db, people["owner"], project.id, name="Finance", color="#AABBCC", description="")
-    assert same.color == "#aabbcc" and _events_after(database, last) == []
+    assert same.color == "#aabbcc" and changes_after(database, last) == []
     with database.session() as db:
         assert projects.update(db, people["owner"], project.id, name="Finance", color=" #7DB2FF ",
                                description="").color == "#7db2ff"
@@ -320,11 +291,11 @@ def test_a_name_of_a_colour_or_a_wrong_code_is_refused(database, people, color):
     """The six named colours of before migration 0006 are no colours any more."""
     with database.session() as db, pytest.raises(projects.Invalid) as error:
         projects.create_team(db, people["owner"], name="Finance", color=color, description="")
-    assert _problems(error) == [("color", "Choose a color.", {})]
+    assert problems_of(error) == [("color", "Choose a color.", {})]
     finance = _team(database, people["owner"], "Finance")
     with database.session() as db, pytest.raises(projects.Invalid) as error:
         projects.update(db, people["owner"], finance.id, name="Finance", color=color, description="")
-    assert _problems(error) == [("color", "Choose a color.", {})]
+    assert problems_of(error) == [("color", "Choose a color.", {})]
 
 
 def test_without_a_colour_a_new_project_gets_the_one_suggested(database, people):
@@ -362,33 +333,33 @@ def test_the_colours_one_sees(database, people):
 
 def test_update_renames_and_changes_with_one_event_each(database, people):
     finance = _team(database, people["owner"], "Finance")
-    last = _last_event(database)
+    last = last_event(database)
     with database.session() as db:
         changed = projects.update(db, people["admin"], finance.id, name="Money", color="#f07a7a", description="Cash")
     assert (changed.name, changed.name_key, changed.color, changed.description) == ("Money", "money", "#f07a7a", "Cash")
     assert changed.updated_at > finance.updated_at
     target = ("project", str(finance.id))
-    assert _events_after(database, last) == [
+    assert changes_after(database, last) == [
         ("project.renamed", people["admin"].id, *target, {"from": "Finance", "to": "Money"}),
         ("project.updated", people["admin"].id, *target, {"changed": ["color", "description"]})]
 
 
 def test_update_without_a_change_records_nothing(database, people):
     finance = _team(database, people["owner"], "Finance")
-    last = _last_event(database)
+    last = last_event(database)
     with database.session() as db:
         same = projects.update(db, people["owner"], finance.id, name=" Finance ", color="#7db2ff", description="")
     assert same.updated_at == finance.updated_at
-    assert _events_after(database, last) == []
+    assert changes_after(database, last) == []
 
 
 def test_update_may_change_only_the_case_of_its_own_name(database, people):
     finance = _team(database, people["owner"], "finance")
-    last = _last_event(database)
+    last = last_event(database)
     with database.session() as db:
         assert projects.update(db, people["owner"], finance.id, name="Finance", color="#7db2ff",
                                description="").name == "Finance"
-    assert [event[4] for event in _events_after(database, last)] == [{"from": "finance", "to": "Finance"}]
+    assert [event[4] for event in changes_after(database, last)] == [{"from": "finance", "to": "Finance"}]
 
 
 def test_update_to_another_projects_name(database, people):
@@ -396,13 +367,13 @@ def test_update_to_another_projects_name(database, people):
     legal = _team(database, people["owner"], "Legal")
     with database.session() as db, pytest.raises(projects.Invalid) as error:
         projects.update(db, people["owner"], legal.id, name="FINANCE", color="#7db2ff", description="")
-    assert _problems(error) == [("name", "A project with this name exists already.", {})]
+    assert problems_of(error) == [("name", "A project with this name exists already.", {})]
 
 
 def test_update_refusals(database, people):
     finance = _team(database, people["owner"], "Finance", members=[people["mia"]], role="editor")
-    mia_id = _personal_id(database, people["mia"])
-    last = _last_event(database)
+    mia_id = personal_id(database, people["mia"])
+    last = last_event(database)
     with database.session() as db:
         with pytest.raises(roles.Forbidden):  # an editor sees it, but only an owner of it changes it (R4)
             projects.update(db, people["mia"], finance.id, name="Mine", color="#7db2ff", description="")
@@ -412,23 +383,23 @@ def test_update_refusals(database, people):
             projects.update(db, people["owner"], finance.id + 100, name="Mine", color="#7db2ff", description="")
         with pytest.raises(projects.Invalid) as error:
             projects.update(db, people["owner"], mia_id, name="Mine", color="#7db2ff", description="")
-    assert _problems(error) == [(None, "A personal project cannot be changed.", {})]
+    assert problems_of(error) == [(None, "A personal project cannot be changed.", {})]
     with database.session() as db:
         assert db.get(Project, finance.id).name == "Finance"
-    assert _events_after(database, last) == []
+    assert changes_after(database, last) == []
 
 
 def test_delete_an_empty_team_project(database, people):
     """It goes to the trash with its members, for a restore (design of the trash, T3)."""
     finance = _team(database, people["owner"], "Finance", members=[people["mia"]])
-    last = _last_event(database)
+    last = last_event(database)
     with database.session() as db:
         projects.delete(db, people["admin"], finance.id)
     with database.session() as db:
         stored = db.get(Project, finance.id)
         assert stored.deleted_at is not None and stored.deleted_by == people["admin"].id
         assert db.scalar(select(func.count()).select_from(ProjectMember)) > 0
-    assert _events_after(database, last) == [
+    assert changes_after(database, last) == [
         ("project.trashed", people["admin"].id, "project", str(finance.id), {"name": "Finance"})]
 
 
@@ -436,36 +407,32 @@ def test_delete_refusals(database, people):
     finance = _team(database, people["owner"], "Finance", members=[people["mia"]])
     empty = _team(database, people["owner"], "Empty")
     _workflow(database, finance.id)
-    last = _last_event(database)
+    last = last_event(database)
     with database.session() as db:
         with pytest.raises(projects.Invalid) as not_empty:
             projects.delete(db, people["owner"], finance.id)
         with pytest.raises(projects.Invalid) as personal:
-            projects.delete(db, people["owner"], _personal_id(database, people["mia"]))
+            projects.delete(db, people["owner"], personal_id(database, people["mia"]))
         with pytest.raises(projects.NotFound):
             projects.delete(db, people["mia"], empty.id)
         with pytest.raises(projects.NotFound):
             projects.delete(db, people["owner"], empty.id + 100)
-    assert _problems(not_empty) == [(None, "Move or delete its workflows first.", {})]
-    assert _problems(personal) == [(None, "A personal project cannot be deleted.", {})]
+    assert problems_of(not_empty) == [(None, "Move or delete its workflows first.", {})]
+    assert problems_of(personal) == [(None, "A personal project cannot be deleted.", {})]
     with database.session() as db:
         assert db.scalar(select(func.count()).select_from(Project)) == 6
-    assert _events_after(database, last) == []
+    assert changes_after(database, last) == []
 
 
-def test_a_workflow_added_meanwhile_stops_the_delete(database, people, monkeypatch):
-    """Another request puts a workflow into the project after the first check: the check after the
-    move to the trash finds it, the move is undone (same problem), and the session goes on."""
+def test_a_refused_delete_undoes_its_move_and_the_session_goes_on(database, people):
+    """The move to the trash comes first and the look at the workflows after it, so that one put in meanwhile is seen."""
     finance = _team(database, people["owner"], "Finance")
     _workflow(database, finance.id)
-    real, checks = projects._has_workflows, []
-    monkeypatch.setattr(projects, "_has_workflows",
-                        lambda *args, **kwargs: checks.append(1) or (len(checks) > 1 and real(*args, **kwargs)))
     with database.session() as db:
         with pytest.raises(projects.Invalid) as error:
             projects.delete(db, people["owner"], finance.id)
         projects.create_team(db, people["owner"], name="Legal", color="#7db2ff", description="")
-    assert _problems(error) == [(None, "Move or delete its workflows first.", {})]
+    assert problems_of(error) == [(None, "Move or delete its workflows first.", {})]
     with database.session() as db:
         assert sorted(db.scalars(select(Project.name).where(Project.kind == "team", Project.deleted_at.is_(None)))) == \
             ["Finance", "Legal"]

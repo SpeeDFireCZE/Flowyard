@@ -224,3 +224,30 @@ def test_data_dir_owned_by_someone_else_is_fine_when_writable(tmp_path, monkeypa
     monkeypatch.setattr(os, "chmod", refuse)
     settings = load_settings(env_for(tmp_path))
     assert settings.data_dir == tmp_path / "data"
+
+
+@pytest.mark.parametrize(("text", "yes"), [("1", True), ("true", True), ("Yes", True), ("on", True), ("0", False),
+                                           ("false", False), ("no", False), (" OFF ", False)])
+def test_a_yes_or_no_is_read_as_people_write_it(tmp_path, text, yes):
+    """FLOWYARD_AUTO_MIGRATE=false migrated all the same, FLOWYARD_COOKIE_SECURE=true was passed over in silence."""
+    found = load_settings({"FLOWYARD_DATA_DIR": str(tmp_path), "FLOWYARD_AUTO_MIGRATE": text,
+                           "FLOWYARD_COOKIE_SECURE": text, "FLOWYARD_DOCKER": text})
+    assert (found.auto_migrate, found.cookie_secure, found.in_docker) == (yes, yes, yes)
+
+
+@pytest.mark.parametrize("variable", ["FLOWYARD_AUTO_MIGRATE", "FLOWYARD_COOKIE_SECURE", "FLOWYARD_DOCKER"])
+def test_what_is_neither_yes_nor_no_is_refused(tmp_path, variable):
+    with pytest.raises(ConfigError, match=f"{variable} must be 1 or 0"):
+        load_settings({"FLOWYARD_DATA_DIR": str(tmp_path), variable: "maybe"})
+
+
+def test_the_keys_are_made_on_a_file_system_without_hard_links_too(tmp_path, monkeypatch):
+    def refused(*_args):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(os, "link", refused)
+    first = load_settings({"FLOWYARD_DATA_DIR": str(tmp_path)})
+    assert load_settings({"FLOWYARD_DATA_DIR": str(tmp_path)}).secret_key == first.secret_key
+    assert (tmp_path / "encryption_key").read_text() == first.encryption_key
+    assert (tmp_path / "secret_key").stat().st_mode & 0o777 == 0o600
+    assert not list(tmp_path.glob(".secret_key.*"))  # nothing left of the way there

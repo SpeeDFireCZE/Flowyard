@@ -14,8 +14,6 @@ import hmac
 import os
 import secrets
 import threading
-import time
-from collections import deque
 from collections.abc import Callable
 from typing import Any
 
@@ -28,14 +26,13 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from . import dbchoice, i18n
-from .dbchoice import BAD_HOST, BAD_PORT, FILL_IN, MIXED  # noqa: F401 - the page's own words too
-from .dbchoice import choice_of as _choice
-from .dbchoice import typed_of as _typed
 from .db import CHECK_THE_SERVER
+from .dbchoice import choice_of, typed_of
 from .i18n_keys import N_
-from .outage import ALL_METHODS
+from .login_throttle import ClientLimit
+from .outage import ALL_METHODS, language_of
 from .web import FOREIGN_ORIGIN_DETAIL, SecurityMiddleware, _claimed_origin, _origin
-from .web.base import DEFAULT_THEME, STATIC_DIR, templates
+from .web.base import DEFAULT_THEME, NOT_FROM_THIS_PAGE, STATIC_DIR, templates
 from .web.body_limit import BodyLimitMiddleware
 from .web.login import SETUP_HOST_DETAIL, SETUP_HOST_TITLE, TOO_MANY_ATTEMPTS, _setup_host_allowed
 
@@ -48,33 +45,9 @@ ANOTHER = N_("Another choice was saved first: {database}. Flowyard starts with i
              "seconds, reload this page.")
 CANNOT_WRITE = N_("Flowyard cannot write to its data folder {folder}.")
 GIVE_IT = N_("Give it to the user Flowyard runs as, for example: sudo chown -R {uid}:{gid} {folder}")
-REFUSED = N_("This form did not come from this page. Reload the page and try again.")
 # What the console says of a server that does not answer names the variable; here the form chooses instead.
 CHECK_HERE = N_("Check that the database server runs at that address and that its user and database exist.")
 COOKIE = "flowyard_choice"
-PER_MINUTE = 10
-
-
-class _Rate:
-    """At most PER_MINUTE tests or saves a minute for the whole server."""
-
-    def __init__(self) -> None:
-        self.times: deque[float] = deque()
-        self.lock = threading.Lock()
-
-    def allowed(self) -> bool:
-        now = time.monotonic()
-        with self.lock:
-            while self.times and now - self.times[0] >= 60:
-                self.times.popleft()
-            if len(self.times) >= PER_MINUTE:
-                return False
-            self.times.append(now)
-            return True
-
-
-def _language(request: Request) -> str:
-    return i18n.best_language(request.headers.get("accept-language")) or i18n.FALLBACK_LANGUAGE
 
 
 def _own_origin(request: Request) -> Any:
@@ -87,7 +60,7 @@ def choice_app(settings: Any, on_chosen: Callable[[dict[str, Any]], None]) -> St
     saved one is handed to `on_chosen` once, and from then on every path says that Flowyard starts (run.py makes
     the database ready meanwhile, so the address never closes in between; review M12)."""
     token = secrets.token_urlsafe(32)
-    rate = _Rate()
+    tries = ClientLimit(limit=10, window_seconds=60)  # tests and saves of the whole server, whoever asks
     saving = threading.Lock()
     done: list[dict[str, Any]] = []
     public = _claimed_origin(settings.public_origin) if settings.public_origin else None
@@ -95,7 +68,7 @@ def choice_app(settings: Any, on_chosen: Callable[[dict[str, Any]], None]) -> St
     def render(request: Request, *, typed: dict[str, str] | None = None, said: str | None = None,
                advice: str | None = None, works: bool = False, again: bool = False, starting: bool = False,
                status_code: int = 200, values: dict[str, Any] | None = None) -> Response:
-        language = _language(request)
+        language = language_of(request)
         with i18n.language(language):
             answer = templates.TemplateResponse(request, "choose_database.html", {
                 "theme": DEFAULT_THEME, "token": token, "typed": typed or {"kind": "sqlite", "port": "5432",
@@ -107,14 +80,14 @@ def choice_app(settings: Any, on_chosen: Callable[[dict[str, Any]], None]) -> St
         return answer
 
     def refused(request: Request, key: str, status_code: int, detail: str | None = None) -> Response:
-        with i18n.language(_language(request)):
+        with i18n.language(language_of(request)):
             return templates.TemplateResponse(request, "error.html", {  # error.html translates the keys itself
                 "theme": DEFAULT_THEME, "status_code": status_code, "title": key, "detail": detail},
                 status_code=status_code)
 
     def started(request: Request, said: str = STARTING) -> Response:
-        return render(request, said=said, starting=True, values={"database": dbchoice.described(done[0],
-                                                                                                settings.data_dir)})
+        database = dbchoice.described_url(dbchoice.url_of(done[0], settings.data_dir))
+        return render(request, said=said, starting=True, values={"database": database})
 
     async def ask(request: Request) -> Response:
         if not _setup_host_allowed(request):
@@ -126,21 +99,21 @@ def choice_app(settings: Any, on_chosen: Callable[[dict[str, Any]], None]) -> St
             return render(request)
         origin = request.headers.get("origin")
         if origin is not None and _claimed_origin(origin) not in (_own_origin(request), public):  # behind a proxy too
-            return refused(request, REFUSED, 403, FOREIGN_ORIGIN_DETAIL)
+            return refused(request, NOT_FROM_THIS_PAGE, 403, FOREIGN_ORIGIN_DETAIL)
         form = await request.form()
         # bytes: compare_digest refuses text that is not ASCII (review M9)
         if not (hmac.compare_digest(str(form.get("token") or "").encode(), token.encode())
                 and hmac.compare_digest(request.cookies.get(COOKIE, "").encode(), token.encode())):
-            return refused(request, REFUSED, 403)
-        typed, password = _typed(form), str(form.get("password") or "")
+            return refused(request, NOT_FROM_THIS_PAGE, 403)
+        typed, password = typed_of(form), str(form.get("password") or "")
         if done:  # another browser saved first: say which, never a second start (review M13)
-            return started(request, STARTING if _choice(typed, password, settings.data_dir)[0] == done[0] else ANOTHER)
-        if not rate.allowed():  # before any look at the disk (security review of 1.1.2, M5)
+            return started(request, STARTING if choice_of(typed, password, settings.data_dir)[0] == done[0] else ANOTHER)
+        if not tries.allow("everybody"):  # before any look at the disk (security review of 1.1.2, M5)
             return refused(request, TOO_MANY_ATTEMPTS, 429)
-        choice, wrong = _choice(typed, password, settings.data_dir)
+        choice, wrong = choice_of(typed, password, settings.data_dir)
         if choice is None:
             return render(request, typed=typed, said=wrong, status_code=422)
-        language = _language(request)
+        language = language_of(request)
         problem = await run_in_threadpool(dbchoice.check, dbchoice.url_of(choice, settings.data_dir))  # may wait
         if problem is not None:
             advice = CHECK_HERE if problem.advice_key == CHECK_THE_SERVER else problem.advice_key

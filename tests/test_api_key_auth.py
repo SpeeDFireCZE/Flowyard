@@ -32,7 +32,7 @@ from flowyard.models.base import Base
 from flowyard.principals import ServiceKeyViewer
 from flowyard.web import api_auth
 from tests._routes import WEBHOOKS, api_writes, dependency_calls, flat_routes, page_writes
-from tests._world import API, build, sign_in
+from tests._world import API, build, personal_key, service_key, sign_in
 from tests.conftest import write_lock
 
 TOKEN = re.compile(r"fy_[A-Za-z0-9_-]{43}")
@@ -67,19 +67,6 @@ def world(client):
         ids["mia_member"] = db.scalar(select(ProjectMember.id).where(ProjectMember.project_id == ids["finance"],
                                                                      ProjectMember.user_id == people["mia"].id))
     return client, people, ids
-
-
-def personal_key(client, user, name="Laptop") -> str:
-    with client.app.state.database.session() as db:
-        _key, token = api_keys.create_personal(db, db.get(User, user.id), name=name)
-    return token
-
-
-def service_key(client, scopes=("*",), name="Grafana") -> str:
-    with client.app.state.database.session() as db:
-        actor = db.scalar(select(User).where(User.instance_role == "admin").order_by(User.id).limit(1))
-        _key, token = api_keys.create_service(db, actor, name=name, scopes=list(scopes))
-    return token
 
 
 def bearer(token: str) -> dict[str, str]:
@@ -143,7 +130,7 @@ def test_a_service_key_is_nobody(world):
     with client.app.state.database.session() as db:
         found = api_auth.resolve(db, f"Bearer {token}")
         assert found.error is None
-        assert found.principal == ServiceKeyViewer(found.key.id, "Grafana", frozenset({"projects:read", "users:read"}))
+        assert found.principal == ServiceKeyViewer(frozenset({"projects:read", "users:read"}))
 
 
 def test_a_disabled_key_or_owner_and_a_lost_permission(world):
@@ -353,7 +340,8 @@ def _path(name: str, ids: dict) -> str:
               "user_id": ids["otto_id"], "group_id": ids["keys"], "key_id": ids["key_id"], "kind": "workflow",
               "item_id": ids["Invoices"], "provider_id": 1, "run_id": 1, "node_id": "m", "file_id": "f",
               "credential_id": 1, "store_id": 1, "path": "orders", "name": "flowyard-20260101-000000.sqlite",
-              "channel": "ntfy", "token": "x" * 43, "variable_id": 1, "row_id": 1, "draft_id": 1, "step_id": "community.cloudflare"}
+              "channel": "ntfy", "token": "x" * 43, "variable_id": 1, "row_id": 1, "draft_id": 1, "step_id": "community.cloudflare",
+              "session_id": "0" * 32}
     path = re.sub(r"\{(\w+)(?::\w+)?\}", lambda match: str(values[match.group(1)]), name.split(" ", 1)[1])
     assert "{" not in path
     return path

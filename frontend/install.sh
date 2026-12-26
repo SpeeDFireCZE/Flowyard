@@ -6,6 +6,7 @@
 # vendor/: there install from the registry (npm ci --ignore-scripts).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+export NPM_CONFIG_UPDATE_NOTIFIER=false  # nor ask it whether there is a newer npm
 cache=$(mktemp -d)
 trap 'rm -rf "$cache"' EXIT
 npm cache add --cache "$cache" "$here"/vendor/*.tgz >/dev/null

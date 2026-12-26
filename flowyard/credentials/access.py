@@ -11,7 +11,7 @@ design's rules on today's projects), and the hosts its values may go to.
   instance too), or one it is shared with as owner."""
 from __future__ import annotations
 
-import re
+from collections.abc import Iterable
 from typing import Any
 
 from sqlalchemy import and_, exists, not_, or_, select, true
@@ -22,7 +22,6 @@ from ..models import Credential, CredentialMember, GroupMember, Project, Project
 from ..net.hosts import ascii_host
 from ..principals import ServiceKeyViewer, Viewer, key_limit_of
 
-HOST = re.compile(r"(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*")
 MAX_HOSTS = 100
 CREDENTIAL_READING_SCOPES = frozenset({"*", "credentials:read"})
 
@@ -33,41 +32,63 @@ def _grants(user_id: int) -> Any:
     return or_(CredentialMember.user_id == user_id, CredentialMember.group_id.in_(groups))
 
 
-def granted(db: Session, viewer: Viewer, credential: Credential) -> str | None:
-    """The highest grant of the credential to the viewer: "owner", "user" or None."""
-    if not isinstance(viewer, User):
-        return None
-    rows = db.execute(select(CredentialMember.role, CredentialMember.user_id, CredentialMember.added_by)
-                      .where(CredentialMember.credential_id == credential.id, _grants(viewer.id)))
-    found = {role for role, user_id, added_by in rows if not lapsed(db, credential, user_id, added_by, viewer.id)}
-    if "owner" in found:
-        return "owner"
-    return "user" if "user" in found else None
+def lent(db: Session, user_id: int | None, project: Any) -> list[str]:
+    """The names of the credentials of `project` (a condition on Project) that others than the account were given, by
+    themselves or in a group: their runs use them, whatever becomes of the account."""
+    others = or_(CredentialMember.group_id.is_not(None), CredentialMember.user_id != user_id)
+    return list(db.scalars(select(Credential.name).distinct().join(Project, Project.id == Credential.project_id)
+                           .join(CredentialMember, CredentialMember.credential_id == Credential.id)
+                           .where(project, others).order_by(Credential.name)))
 
 
-def lapsed(db: Session, credential: Credential, user_id: int | None, added_by: int | None,
-           through_group: int | None = None) -> bool:
+def lent_by(db: Session, user_id: int) -> list[str]:
+    """Those of the account's personal project."""
+    return lent(db, user_id, and_(Project.kind == "personal", Project.owner_user_id == user_id))
+
+
+def _held(db: Session, person: User, found: Iterable[Credential]) -> dict[int, tuple[str | None, str | None]]:
+    """{credential id: (the person's highest grant of it that counts, "owner" or "user"; their role in its project by
+    membership alone)} of each, with a query for the grants, one for the projects and one for the roles there."""
+    by_id = {one.id: one for one in found}
+    own = roles.own_roles(db, person, db.scalars(select(Project).where(
+        Project.id.in_({one.project_id for one in by_id.values()}))))
+    grants = select(CredentialMember.credential_id, CredentialMember.role, CredentialMember.added_by).where(_grants(person.id))
+    if len(by_id) == 1:
+        grants = grants.where(CredentialMember.credential_id.in_(by_id))
+    highest: dict[int, str] = {}
+    for number, role, added_by in db.execute(grants):
+        one = by_id.get(number)
+        # lapsed(): what the maker gave themself, or a group they are in
+        if one is None or added_by == person.id == one.created_by and not projects.is_admin(person) \
+                and not roles.at_least(own.get(one.project_id), "editor"):
+            continue
+        highest[number] = "owner" if "owner" in (role, highest.get(number)) else role
+    return {number: (highest.get(number), own.get(one.project_id)) for number, one in by_id.items()}
+
+
+def lapsed(db: Session, credential: Credential, user_id: int | None, added_by: int | None) -> bool:
     """Whether a grant no longer counts (audit of 5. 12., access I2): the one its maker got by making it (nobody
     else gave it), once the maker is no editor of the credential's project: taken out of it, made a viewer, out of
     the group that gave the role. A grant somebody else gave stays, as any sharing. A grant the maker gave a group
-    counts for the others of the group; for the maker (`through_group`: who asks through it) it lapses the same way
-    (security audit of 12. 12.: shared with a group of their own, the maker kept everything after leaving)."""
-    holder = user_id if user_id is not None else through_group
-    if holder is None or holder != credential.created_by or added_by != holder:
+    counts for the others of the group; for the maker, who asks through it, it lapses the same way (_held; security
+    audit of 12. 12.: shared with a group of their own, the maker kept everything after leaving)."""
+    if user_id is None or user_id != credential.created_by or added_by != user_id:
         return False
-    maker, project = db.get(User, holder), db.get(Project, credential.project_id)
+    maker, project = db.get(User, user_id), db.get(Project, credential.project_id)
     return maker is None or project is None or not roles.at_least(roles.effective_role(db, maker, project), "editor")
 
 
 def _lapsed_condition(viewer: User) -> Any:
-    """lapsed() of a grant of the viewer's (their own, or a group's they gave), as a condition on CredentialMember
+    """A grant of the viewer's that lapsed (their own, or a group's they gave), as a condition on CredentialMember
     and Credential."""
     if projects.is_admin(viewer):
         return ~true()
+    # tied to the credential of the list by hand: two levels down SQLAlchemy put all the credentials into them, and who
+    # had any of their own went on listing those of a project they were taken out of (audit of 24. 12. 2026)
     editor = or_(exists().where(Project.id == Credential.project_id, Project.kind != "team",
-                                Project.owner_user_id == viewer.id),
+                                Project.owner_user_id == viewer.id).correlate(Credential),
                  exists().where(ProjectMember.project_id == Credential.project_id, roles.memberships_of(viewer.id),
-                                ProjectMember.role.in_(("editor", "owner"))))
+                                ProjectMember.role.in_(("editor", "owner"))).correlate(Credential))
     # IS NOT NULL first: a giver or a maker since deleted (NULL) is not the viewer, and must give false here, not
     # the unknown that would hide the row (review of the audit, 6)
     # the viewer's own grant, or a group's that the viewer gave (the rows asked are the viewer's and their groups')
@@ -105,16 +126,32 @@ def may_read(db: Session, viewer: Viewer, credential: Credential) -> bool:
     try:
         projects.get_visible(db, viewer, credential.project_id)
     except projects.NotFound:
-        return key_limit_of(viewer) is None and granted(db, viewer, credential) is not None
+        return key_limit_of(viewer) is None and isinstance(viewer, User) \
+            and _held(db, viewer, [credential])[credential.id][0] is not None
     return _in_selection(viewer, credential)
 
 
-def may_use(db: Session, viewer: Viewer, credential: Credential) -> bool:
+def _uses(grant: str | None, own: str | None) -> bool:
+    """By a grant, or as an editor and up of its project by their own membership."""
+    return grant is not None or roles.at_least(own, "editor")
+
+
+def rights(db: Session, viewer: Viewer, found: Iterable[Credential]) -> dict[int, tuple[bool, bool]]:
+    """{credential id: (may_use(), may_manage())} of each (a query for each of a thousand made the editor wait)."""
+    found = list(found)
     if not isinstance(viewer, User) or viewer.disabled:
-        return False
-    if granted(db, viewer, credential) is not None:
-        return True
-    return roles.at_least(roles.own_role(db, viewer, db.get(Project, credential.project_id)), "editor")
+        return dict.fromkeys((one.id for one in found), (False, False))
+    admin = projects.is_admin(viewer)
+    return {number: (_uses(grant, own), admin or "owner" in (grant, own))
+            for number, (grant, own) in _held(db, viewer, found).items()}
+
+
+def may_use(db: Session, viewer: Viewer, credential: Credential) -> bool:
+    return rights(db, viewer, [credential])[credential.id][0]
+
+
+def may_manage(db: Session, viewer: Viewer, credential: Credential) -> bool:
+    return rights(db, viewer, [credential])[credential.id][1]
 
 
 def run_may_use(db: Session, person: Any, credential: Credential) -> bool:
@@ -123,19 +160,7 @@ def run_may_use(db: Session, person: Any, credential: Credential) -> bool:
     a deleted author had there): the credentials of that project, as an editor of it; nothing shared from elsewhere."""
     if isinstance(person, authors.Standing):
         return credential.project_id == person.project_id and roles.at_least(person.role, "editor")
-    if not isinstance(person, User):
-        return False
-    if granted(db, person, credential) is not None:
-        return True
-    return roles.at_least(roles.own_role(db, person, db.get(Project, credential.project_id)), "editor")
-
-
-def may_manage(db: Session, viewer: Viewer, credential: Credential) -> bool:
-    if not isinstance(viewer, User) or viewer.disabled:
-        return False
-    if granted(db, viewer, credential) == "owner":
-        return True
-    return roles.effective_role(db, viewer, db.get(Project, credential.project_id)) == "owner"
+    return isinstance(person, User) and _uses(*_held(db, person, [credential])[credential.id])
 
 
 def visible_condition(viewer: Viewer) -> Any:
@@ -157,31 +182,17 @@ def visible_condition(viewer: Viewer) -> Any:
 
 
 def parse_hosts(text: str) -> list[str]:
-    """The hosts of a field, one a line: a name or *.name, lower case and ASCII (IDNA); ValueError for
-    anything else (a scheme, a path, a port)."""
-    found: list[str] = []
-    for line in (text or "").splitlines():
-        line = line.strip().rstrip(".").lower()
-        if not line:
-            continue
+    """The hosts of a field, one a line: a name or *.name, lower case and ASCII (IDNA; net.hosts.host_allowed compares
+    with them); ValueError for anything else (a scheme, a path, a port), and for more than MAX_HOSTS, counted before any
+    is looked at."""
+    lines = dict.fromkeys(line.strip().rstrip(".").lower() for line in (text or "").splitlines() if line.strip())
+    if len(lines) > MAX_HOSTS:
+        raise ValueError("too many")
+    found: dict[str, None] = {}
+    for line in lines:
         wild = line.startswith("*.")
         name = ascii_host(line[2:] if wild else line)
         if name is None:
             raise ValueError(line)
-        host = f"*.{name}" if wild else name
-        if not HOST.fullmatch(host) or len(host) > 253:
-            raise ValueError(line)
-        if host not in found:
-            found.append(host)
-    if len(found) > MAX_HOSTS:
-        raise ValueError("too many")
-    return found
-
-
-def host_allowed(host: str, allowed: list[str]) -> bool:
-    """Whether a request's host is one of `allowed` (a name, or *.name for the names under it)."""
-    host = ascii_host(host or "") or ""
-    if not host:
-        return False
-    return any(host.endswith(pattern[1:]) and host != pattern[2:] if pattern.startswith("*.") else host == pattern
-               for pattern in allowed)
+        found[f"*.{name}" if wild else name] = None
+    return list(found)

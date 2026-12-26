@@ -4,16 +4,16 @@ import pytest
 from cryptography.fernet import Fernet
 from sqlalchemy import select
 
-from flowyard import i18n, instance_settings
-from flowyard.models import AuditEvent, Setting, User
+from flowyard import encrypted, i18n, instance_settings
+from flowyard.models import AuditEvent, Credential, Setting, User, utcnow
 from flowyard.secret_box import SecretBox
 
-BOX = SecretBox([Fernet.generate_key().decode()])
+BOX = SecretBox(Fernet.generate_key().decode())
 
 
 def test_get_default_and_set(database):
     with database.session() as session:
-        assert instance_settings.get(session, "missing", "fallback") == "fallback"
+        assert instance_settings.get(session, "missing") is None
         instance_settings.set(session, "color", "teal")
     with database.session() as session:
         assert instance_settings.get(session, "color") == "teal"
@@ -151,7 +151,7 @@ def test_different_encryption_key_refused_while_a_secret_is_stored(database, tmp
     old, new = Fernet.generate_key().decode(), Fernet.generate_key().decode()
     instance_settings.check_encryption_key(database, old, tmp_path / "encryption_key")
     with database.session() as session:
-        instance_settings.set_secret(session, "smtp_password", "hunter2-long", SecretBox([old]))
+        instance_settings.set_secret(session, "smtp_password", "hunter2-long", SecretBox(old))
     with pytest.raises(instance_settings.EncryptionKeyChanged) as err:
         instance_settings.check_encryption_key(database, new, tmp_path / "encryption_key")
     message = str(err.value)
@@ -195,9 +195,9 @@ def test_encryption_key_id_stored_by_a_concurrent_start(database, tmp_path, monk
         instance_settings.set(session, instance_settings.ENCRYPTION_KEY_ID_KEY, SecretBox.key_id(winner))
     real_get, reads = instance_settings.get, []
 
-    def get_before_the_winner_committed(db, key, default=None):
+    def get_before_the_winner_committed(db, key):
         reads.append(key)
-        return default if len(reads) == 1 else real_get(db, key, default)
+        return None if len(reads) == 1 else real_get(db, key)
 
     monkeypatch.setattr(instance_settings, "get", get_before_the_winner_committed)
     instance_settings.check_encryption_key(database, winner, tmp_path / "encryption_key")
@@ -223,7 +223,7 @@ def test_key_check_before_migration_refuses_while_a_secret_is_stored(database, t
     old, new = Fernet.generate_key().decode(), Fernet.generate_key().decode()
     instance_settings.check_encryption_key(database, old, tmp_path / "encryption_key")
     with database.session() as session:
-        instance_settings.set_secret(session, "smtp_password", "hunter2-long", SecretBox([old]))
+        instance_settings.set_secret(session, "smtp_password", "hunter2-long", SecretBox(old))
     with pytest.raises(instance_settings.EncryptionKeyChanged) as err:
         instance_settings.check_encryption_key_before_migration(database, new, tmp_path / "encryption_key")
     assert "forget-encryption-key" in str(err.value)
@@ -240,16 +240,72 @@ def test_key_check_before_migration_leaves_taking_over_to_the_check_after_it(dat
         assert session.scalar(select(AuditEvent)) is None
 
 
+# columns named as a secret that keep none, or only its hash
+PLAIN_COLUMNS = {"approvals.token_hash", "approvals.values", "api_keys.token_hash", "executions.error_values",
+                 "maintenance_tasks.message_values", "password_links.token_hash", "settings.is_secret",
+                 "user_sessions.token_hash"}
+
+
 def test_every_encrypted_column_is_known_to_the_key_guard():
     """Review of plan 28, I3: a table that keeps a value encrypted with the instance's key holds a changed key
-    back and goes with forget-encryption-key; a column named so must be in _encrypted_rows()."""
+    back and goes with forget-encryption-key. OAuth2's tokens, Jira's signing secret and what a waiting run resumes
+    from were missing (audit of 24. 12.): a new column with such a name is in encrypted.PLACES or said plain here."""
+    import re
+
     from flowyard.models import Base
 
-    known = {model.__table__.name for model, _rows, _forgotten in instance_settings._encrypted_rows()}
-    named = {table.name for table in Base.metadata.tables.values()
-             if any(column.name in {"secret", "client_secret", "production_values", "uat_values"}
-                    or column.name.endswith("_encrypted") for column in table.columns)}
-    assert named <= known, named - known
+    known = {f"{column.class_.__tablename__}.{column.key}" for place in encrypted.PLACES for column in place.columns}
+    named = {f"{table.name}.{column.name}" for table in Base.metadata.tables.values() for column in table.columns
+             if re.search("secret|token|encrypted|values|snapshot", column.name)}
+    assert named - PLAIN_COLUMNS == known - {"settings.value"}
+
+
+@pytest.mark.parametrize("kind", ["oauth", "jira", "waiting"])
+def test_oauth_tokens_jira_s_secret_and_a_waiting_run_hold_a_changed_key_back(database, tmp_path, kind):
+    from flowyard.models import Approval, JiraWebhook, OAuthToken
+    from tests._world import build
+    from tests.test_run_upkeep import make_run
+
+    _people, ids = build(database)
+    old, new = Fernet.generate_key().decode(), Fernet.generate_key().decode()
+    box = SecretBox(old)
+    instance_settings.check_encryption_key(database, old, tmp_path / "encryption_key")
+    run_id = make_run(database, ids["Invoices"], status="waiting")
+    with database.session() as session:
+        if kind == "oauth":
+            credential = Credential(project_id=ids["finance"], name="O", name_key="o", type="oauth2")
+            session.add(credential)
+            session.flush()
+            session.add(OAuthToken(credential_id=credential.id, environment="uat", access_token=box.encrypt("a"),
+                                   refresh_token=box.encrypt("r")))
+        elif kind == "jira":
+            session.add(JiraWebhook(workflow_id=ids["Invoices"], node_id="j", environment="uat", state="registered",
+                                    fingerprint="f", signing_secret=box.encrypt("s"), signature_seen=True))
+        else:
+            session.add(Approval(execution_id=run_id, node_id="a", token_hash="t", mode="link", approvers=[],
+                                 created_at=utcnow(), snapshot=box.encrypt("{}").encode()))
+    with pytest.raises(instance_settings.EncryptionKeyChanged):
+        instance_settings.check_encryption_key(database, new, tmp_path / "encryption_key")
+    assert instance_settings.forget_encryption_key(database, new) == 1
+    with database.session() as session:
+        assert session.scalars(select(OAuthToken)).all() == []  # connected again once its values are entered again
+        assert [(row.signing_secret, row.signature_seen) for row in session.scalars(select(JiraWebhook))] in \
+            ([], [(None, False)])
+        assert [row.snapshot for row in session.scalars(select(Approval))] in ([], [None])
+
+
+@pytest.mark.empty_database
+def test_a_column_of_a_later_version_is_not_asked_for_before_the_migration(database_url):
+    from alembic import command
+
+    from flowyard.db import Database
+    from tests.test_migrations import _migrate
+
+    _migrate(database_url, command.upgrade, "0050")  # jira_webhooks is there, its signing_secret comes with 0051
+    database = Database(database_url)
+    with database.session() as session:
+        assert instance_settings.count_encrypted_values(session) == 0
+    database.dispose()
 
 
 def test_webhook_tokens_and_vault_sign_ins_hold_a_changed_key_back_and_go_with_it(database, tmp_path):
@@ -261,11 +317,11 @@ def test_webhook_tokens_and_vault_sign_ins_hold_a_changed_key_back_and_go_with_i
     instance_settings.check_encryption_key(database, old, tmp_path / "encryption_key")
     with database.session() as session:
         session.add(WebhookToken(workflow_id=ids["Invoices"], node_id="w", environment="uat",
-                                 token_encrypted=SecretBox([old]).encrypt("fy_wh_x")))
+                                 token_encrypted=SecretBox(old).encrypt("fy_wh_x")))
     with pytest.raises(instance_settings.EncryptionKeyChanged):
         instance_settings.check_encryption_key(database, new, tmp_path / "encryption_key")
     with database.session() as session:
-        session.add(SecretStore(name="Vault", kind="vault", settings={}, secret=SecretBox([old]).encrypt("{}")))
+        session.add(SecretStore(name="Vault", kind="vault", settings={}, secret=SecretBox(old).encrypt("{}")))
     assert instance_settings.forget_encryption_key(database, new) == 2
     with database.session() as session:
         assert session.scalars(select(WebhookToken)).all() == []  # none yet: the step's panel makes new ones

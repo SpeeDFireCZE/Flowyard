@@ -1,0 +1,22 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- Settings → Log: what the rotation put aside of the log shown, each with its download (web/settings/log_rotation.py). -#}
+{%- if older %}
+<section class="card table-card" id="older-logs">
+  <div class="card-head"><div class="card-title"><h2>{{ _("Older logs") }}</h2></div></div>
+  <p class="card-text">{{ _("Put aside by the rotation, the newest first. The oldest is deleted once there are more than {count}.", count=rotation.chosen.backups) }}
+    {%- if rotation.name != "app" %} {{ _("They are files in the data folder ({folder}): a backup does not have them.", folder="logs/" ~ rotation.name) }}{% endif %}</p>
+  <table class="table table-stack">
+    <thead><tr><th scope="col">{{ _("File") }}</th><th scope="col">{{ _("Size") }}</th><th scope="col">{{ _("Saved") }}</th><th scope="col"><span class="sr-only">{{ _("Download") }}</span></th></tr></thead>
+    <tbody>
+      {%- for file in older %}
+      <tr>
+        <td data-label="{{ _('File') }}">{{ file.name }}</td>
+        <td data-label="{{ _('Size') }}">{{ file.size }}</td>
+        <td data-label="{{ _('Saved') }}">{{ file.saved }}</td>
+        <td><a class="btn" href="{{ file.href }}" download aria-label="{{ _('Download {name}', name=file.name) }}">{{ _("Download") }}</a></td>
+      </tr>
+      {%- endfor %}
+    </tbody>
+  </table>
+</section>
+{%- endif %}

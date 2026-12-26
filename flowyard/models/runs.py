@@ -10,15 +10,12 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import (JSON, BigInteger, Boolean, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint,
+from sqlalchemy import (BigInteger, Boolean, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint,
                         false)
 from sqlalchemy.orm import Mapped, mapped_column
 
-from .base import Base, UTCDateTime, utcnow
+from .base import JSON, Base, UTCDateTime, utcnow
 
-RUN_ENVIRONMENTS = ("uat", "production")
-RUN_STATUSES = ("queued", "running", "success", "error", "canceled", "waiting")  # waiting: for an answer (plan 35)
-STEP_STATUSES = ("success", "error", "skipped")
 MAX_NODE_ID = 64
 MAX_FILE_NAME = 255
 
@@ -36,14 +33,15 @@ class Execution(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     workflow_id: Mapped[int] = mapped_column(ForeignKey("workflows.id", ondelete="CASCADE"))
-    environment: Mapped[str] = mapped_column(String(12))  # one of RUN_ENVIRONMENTS
+    environment: Mapped[str] = mapped_column(String(12))  # uat | production
     trigger_type: Mapped[str] = mapped_column(String(64))  # the type of the step it started with
     start_node_id: Mapped[str] = mapped_column(String(MAX_NODE_ID))
     version_number: Mapped[int | None] = mapped_column(Integer, default=None)  # None: the editor's content
     definition: Mapped[dict[str, Any]] = mapped_column(JSON)  # the copy it ran
     start_items: Mapped[list[Any]] = mapped_column(JSON)  # what the start step gives on (a webhook's call, ...)
     triggered_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), default=None)
-    status: Mapped[str] = mapped_column(String(12), default="queued")  # one of RUN_STATUSES
+    # queued | running | waiting (for an answer; plan 35) | success | error | canceled
+    status: Mapped[str] = mapped_column(String(12), default="queued")
     queued_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     started_at: Mapped[datetime | None] = mapped_column(UTCDateTime, default=None)
     finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime, default=None)
@@ -88,7 +86,7 @@ class ExecutionStep(Base):
     node_id: Mapped[str] = mapped_column(String(MAX_NODE_ID))
     node_name: Mapped[str] = mapped_column(Text)
     node_type: Mapped[str] = mapped_column(String(64))
-    status: Mapped[str] = mapped_column(String(12))  # one of STEP_STATUSES
+    status: Mapped[str] = mapped_column(String(12))  # success | error | skipped
     started_at: Mapped[datetime] = mapped_column(UTCDateTime)
     finished_at: Mapped[datetime] = mapped_column(UTCDateTime)
     duration_ms: Mapped[int] = mapped_column(BigInteger, default=0)
@@ -102,14 +100,14 @@ class ExecutionStep(Base):
     # Its data were taken from the last run, it did not run (plan 19).
     reused: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     times: Mapped[int] = mapped_column(Integer, default=1, server_default="1")  # the batches of a loop it ran (plan 20)
-    log: Mapped[list[Any] | None] = mapped_column(JSON, default=None)  # Code's console lines (plan 39)
+    log: Mapped[list[Any] | None] = mapped_column(JSON, default=None)  # its console (plan 39; nodes/base.StepContext.log)
 
 
 class ScheduleState(Base):
     """When a step Schedule of a workflow runs next in an environment (design of runs, B3): the
     scheduler takes a slot with UPDATE ... WHERE next_run_at = the time it saw, so two schedulers
-    never run one slot twice. `signature` is the schedule and its switch as they were: a change
-    starts counting again."""
+    never run one slot twice. `signature` is the schedule as it was counted: a change starts
+    counting again ("" since migration 0056: taken over as it is)."""
     __tablename__ = "schedule_states"
     __table_args__ = (UniqueConstraint("workflow_id", "node_id", "environment",
                                        name="uq_schedule_states_workflow_id_node_id_environment"),)
@@ -128,7 +126,9 @@ class MailState(Base):
     run moves `last_uid` on in its own transaction (UPDATE ... WHERE last_uid = the one it read), so two
     servers never run a mail twice. `signature`: the step, its credential, version and environment as they
     were; `place`: the credential and folder, `account`: the server and user behind the credential (a new place
-    or account starts again from its end); `last_problem`: the failure said last (said once)."""
+    or account starts again from its end); `mailbox`: that account and the folder, by which the looks at one folder know
+    each other; `to_move`: the UIDs of mails that ran and move away once every other look had them; `last_problem`: the
+    failure said last (said once), `failing_since`: when its looks began to fail."""
     __tablename__ = "mail_states"
     __table_args__ = (UniqueConstraint("workflow_id", "node_id", "environment",
                                        name="uq_mail_states_workflow_id_node_id_environment"),)
@@ -140,10 +140,13 @@ class MailState(Base):
     signature: Mapped[str] = mapped_column(String(128))
     place: Mapped[str] = mapped_column(String(128))
     account: Mapped[str | None] = mapped_column(String(128), default=None)
+    mailbox: Mapped[str | None] = mapped_column(String(64), default=None)
+    to_move: Mapped[list[int] | None] = mapped_column(JSON(none_as_null=True), default=None)
     next_look_at: Mapped[datetime] = mapped_column(UTCDateTime)
     uid_validity: Mapped[int | None] = mapped_column(BigInteger, default=None)
     last_uid: Mapped[int | None] = mapped_column(BigInteger, default=None)
     last_problem: Mapped[str | None] = mapped_column(String(255), default=None)
+    failing_since: Mapped[datetime | None] = mapped_column(UTCDateTime, default=None)
     # When it was last claimed to look (TODO, 3. 12.: the step's window shows it with last_problem)
     last_look_at: Mapped[datetime | None] = mapped_column(UTCDateTime, default=None)
 
@@ -158,7 +161,6 @@ class RunFile(Base):
     mime: Mapped[str] = mapped_column(String(255))
     size: Mapped[int] = mapped_column(BigInteger)
     sha256: Mapped[str] = mapped_column(String(64))
-    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
 class WebhookToken(Base):
@@ -205,9 +207,6 @@ class WebhookTest(Base):
     version_number: Mapped[int | None] = mapped_column(Integer, default=None)
 
 
-FORM_SEND_ENVIRONMENTS = ("production", "uat", "test")
-
-
 class FormSend(Base):
     """A form sent (plan 29, approach A): its random id is the address of its waiting page, which only the browser
     that sent it opens (`browser`: the SHA-256 of that browser's secret). It keeps its workflow and run, so its page
@@ -216,10 +215,10 @@ class FormSend(Base):
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     workflow_id: Mapped[int] = mapped_column(ForeignKey("workflows.id", ondelete="CASCADE"), index=True)
-    node_id: Mapped[str] = mapped_column(String(MAX_NODE_ID))
-    environment: Mapped[str] = mapped_column(String(12))  # one of FORM_SEND_ENVIRONMENTS
+    environment: Mapped[str] = mapped_column(String(12))  # production | uat | test
     path: Mapped[str] = mapped_column(String(200))  # the form's, for Start again
-    execution_id: Mapped[int | None] = mapped_column(ForeignKey("executions.id", ondelete="SET NULL"), default=None)
+    execution_id: Mapped[int | None] = mapped_column(ForeignKey("executions.id", ondelete="SET NULL"), default=None,
+                                                     index=True)
     browser: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, index=True)
 
@@ -239,7 +238,6 @@ class FormLogin(Base):
     updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), default=None)
 
 
-
 class ChatPlace(Base):
     """A place the chat poller reads (plan 36): a Telegram bot (`place`: the SHA-256 of its token; Telegram gives
     each update to one reader only, so a bot is read once and its messages handed to every step that uses it) or a
@@ -254,7 +252,6 @@ class ChatPlace(Base):
     place: Mapped[str] = mapped_column(String(128))
     cursor: Mapped[str | None] = mapped_column(Text, default=None)
     next_look_at: Mapped[datetime] = mapped_column(UTCDateTime)
-    last_look_at: Mapped[datetime | None] = mapped_column(UTCDateTime, default=None)
     last_problem: Mapped[str | None] = mapped_column(String(255), default=None)
     last_item: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
     # the credential it was made for: a place whose credential cannot be read for a while is kept by it (review I3)
@@ -300,8 +297,9 @@ class JiraWebhook(Base):
     (plan 70; runs/jira_hooks.py). Kept until Jira has removed it. `state`: registered; manual (set up by hand: no
     credential, no public address, or Jira refused the rights); pending (Jira did not answer: tried again); removing
     (its step changed or went and Jira did not take the removal yet). `fingerprint`: what was registered, hashed;
-    `signed`: Jira Cloud signs its calls (a call without the signature is refused); `problem`: Jira's last refusal,
-    as a message key and its values; `user_id`: who saved the version, whose rights read the credential. One row a
+    `problem`: Jira's last refusal,
+    as a message key and its values; `user_id`: who saved the version, whose rights read the credential; `site` and
+    `address`: the Jira it was registered in and the address it calls, without its token (audit of 24. 12.). One row a
     step and environment, claimed by the server that calls Jira for it until `claimed_until`; `signing_secret`: Jira
     Cloud's signing secret of this registration, encrypted; `signature_seen`: a signed call came, so an unsigned one is
     refused (review of plans 69-73). `state` may also be refused (Jira refused it as wrong: waits for the step to
@@ -318,7 +316,8 @@ class JiraWebhook(Base):
     credential_id: Mapped[int | None] = mapped_column(ForeignKey("credentials.id", ondelete="SET NULL"), default=None)
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), default=None)
     jira_id: Mapped[str | None] = mapped_column(String(64), default=None)
-    signed: Mapped[bool] = mapped_column(Boolean, default=False)
+    site: Mapped[str | None] = mapped_column(Text, default=None)
+    address: Mapped[str | None] = mapped_column(Text, default=None)
     fingerprint: Mapped[str] = mapped_column(String(64))
     state: Mapped[str] = mapped_column(String(12))
     problem: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True), default=None)

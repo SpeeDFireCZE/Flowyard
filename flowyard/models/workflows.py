@@ -10,10 +10,10 @@ from __future__ import annotations
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import JSON, Boolean, CheckConstraint, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Integer, String, Text, UniqueConstraint, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from .base import Base, UTCDateTime, code_point_string, utcnow
+from .base import JSON, Base, UTCDateTime, code_point_string, utcnow
 
 if TYPE_CHECKING:
     from .projects import Project
@@ -52,6 +52,7 @@ class WorkflowTag(Base):
 
 class Workflow(Base):
     __tablename__ = "workflows"
+    __table_args__ = {"sqlite_autoincrement": True}  # a step calls it by number: never given again
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     # No cascade: a project with workflows cannot be deleted.
@@ -68,6 +69,9 @@ class Workflow(Base):
                                                               default=None)
     uat_active: Mapped[bool] = mapped_column(Boolean, default=False)
     production_active: Mapped[bool] = mapped_column(Boolean, default=False)
+    # A person turned it off, and nobody on again since: a save leaves it off (an incident; review of plan 61, I4)
+    uat_stopped: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    production_stopped: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     # Minutes a successful production run saves somebody (design of runs, B8): insights count the
     # time saved with the value as it is now. 0-1440.
     time_saved_minutes: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
@@ -140,6 +144,9 @@ class WorkflowDraft(Base):
     base_version: Mapped[int] = mapped_column(Integer)  # the version the changes were made on
     definition: Mapped[dict[str, Any]] = mapped_column(JSON)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    # which open page of the editor wrote it last, and the number that page gave it (workflow_drafts.Page)
+    page: Mapped[str] = mapped_column(String(36), default="")
+    revision: Mapped[int] = mapped_column(Integer, default=0)
 
 
 class WorkflowMember(Base):
@@ -159,13 +166,15 @@ class WorkflowMember(Base):
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), default=None, index=True)
     group_id: Mapped[int | None] = mapped_column(ForeignKey("groups.id", ondelete="CASCADE"), default=None,
                                                  index=True)
-    role: Mapped[str] = mapped_column(String(20))  # one of PROJECT_ROLES
+    role: Mapped[str] = mapped_column(String(20))  # one of roles.ROLES
     added_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), default=None)
     added_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
 MAX_WEBHOOK_PATH = 200
-WEBHOOK_ENVIRONMENTS = ("uat", "production")
+# The steps an address starts, and the kind of the address: a form's stands beside a webhook's (plan 29), and Jira calls a
+# webhook's (plan 70)
+PATH_KINDS = {"webhookTrigger": "webhook", "formTrigger": "form", "jiraTrigger": "webhook"}
 
 
 class PinnedStep(Base):
@@ -194,7 +203,7 @@ class WebhookPath(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     workflow_id: Mapped[int] = mapped_column(ForeignKey("workflows.id", ondelete="CASCADE"), index=True)
-    environment: Mapped[str] = mapped_column(String(12))  # one of WEBHOOK_ENVIRONMENTS
+    environment: Mapped[str] = mapped_column(String(12))  # uat | production
     path: Mapped[str] = mapped_column(String(MAX_WEBHOOK_PATH))  # folded: no "/" at the ends, lower case
     node_id: Mapped[str] = mapped_column(String(64))
     kind: Mapped[str] = mapped_column(String(12), default="webhook", server_default="webhook")  # webhook | form

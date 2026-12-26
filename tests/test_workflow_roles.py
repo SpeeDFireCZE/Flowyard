@@ -137,7 +137,7 @@ def test_a_personal_key_reads_and_may_choose_a_shared_workflow(database, world):
         assert ids["Invoices"] in offered and ids["Budget"] not in offered
         key, _token = api_keys.create_personal(db, otto, name="Shared", scopes=["workflows:read"],
                                                workflow_ids=[ids["Invoices"]])
-        otto.key_limit = api_keys.limit_of(db, key)
+        otto.key_limit = key_selection.limit_of(db, key)
         assert names(db, otto) == ["Invoices"]
 
 
@@ -147,7 +147,7 @@ def test_a_service_key_never_reads_a_shared_workflow_of_a_personal_project(datab
     with database.session() as db:
         otto = db.get(User, people["otto"].id)
         assert "Notes" in names(db, otto)
-        key = ServiceKeyViewer(key_id=1, name="Grafana", scopes=frozenset({"*"}))
+        key = ServiceKeyViewer(frozenset({"*"}))
         assert "Notes" not in names(db, key) and "Invoices" in names(db, key)
 
 
@@ -172,6 +172,19 @@ def test_grants_stay_with_a_move_and_the_trash_and_go_with_a_purge(database, wor
         trash.purge(db, adam, "workflow", ids["Invoices"])
     with database.session() as db:
         assert db.scalar(select(func.count()).select_from(WorkflowMember)) == 0
+
+
+def test_a_workflow_moved_while_it_is_read_gives_no_role_of_its_former_project(database, world):
+    """Its number of the new project beside the old project: a server error, three times in thirty thousand acts."""
+    people, ids = world
+    with database.session() as db:
+        workflow = db.get(Workflow, ids["Invoices"])
+        assert roles.workflow_role(db, people["mia"], workflow) == "owner"
+        with database.session() as elsewhere:
+            projects_of_mia = elsewhere.get(Workflow, ids["Notes"]).project_id
+            elsewhere.get(Workflow, ids["Invoices"]).project_id = projects_of_mia
+        db.refresh(workflow, ["project_id"])
+        assert workflow.project_id != workflow.project.id and roles.workflow_role(db, people["mia"], workflow) is None
 
 
 def test_mine_counts_a_workflow_owned_by_a_grant(database, world):

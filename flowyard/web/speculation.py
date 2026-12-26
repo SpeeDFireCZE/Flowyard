@@ -21,8 +21,8 @@ router = APIRouter()
 RULES_PATH = "/speculation-rules.json"
 HEADER = f'"{RULES_PATH}"'
 CLEARED = '"prefetchCache", "prerenderCache"'
-# a link the reader asked to open elsewhere or to download, or a page that asks not to be prepared
-NOT_THESE_LINKS = "[download], [target], [data-no-prerender]"
+# a link the reader asked to open elsewhere or to download
+NOT_THESE_LINKS = "[download], [target]"
 READ_ONLY = ["/", "/account", "/groups", "/insights", "/projects", "/projects/*", "/credentials", "/credentials/*",
              "/settings", "/workflows/*", "/custom-steps"]  # Custom steps (plan 60); its drafts' pages fetch their data
 EDITOR = "/workflows/*/editor"

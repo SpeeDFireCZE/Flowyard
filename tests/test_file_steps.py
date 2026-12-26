@@ -170,11 +170,9 @@ def from_bytes(content, params):
 
 def test_a_csv_of_too_many_rows_stops_as_it_reads(monkeypatch):
     """C1: the rows are read one at a time and the reading stops past the cap (the memory of a big file)."""
-    from flowyard.nodes import files as file_steps
-
-    monkeypatch.setattr(file_steps, "MAX_ITEMS", 5)
+    monkeypatch.setattr(walk, "MAX_ITEMS", 5)
     outcome, _ = from_bytes(b"n\n" + b"1\n" * 50, {"format": "csv"})
-    assert (outcome.status, outcome.error_message) == ("error", "The file gives more than 100 000 items.")
+    assert (outcome.status, outcome.error_message) == ("error", walk.TOO_MUCH_DATA)
 
 
 def test_a_json_file_has_its_own_cap(monkeypatch):

@@ -25,11 +25,11 @@ const run = {
 describe("the layer of a run on the canvas", () => {
   it("marks each step as it ran, and the steps it never reached", () => {
     const layer = fromRun(run);
-    expect(layer.nodes.m).toEqual({ status: "success", inputCount: 0, outputCount: 1, reused: false, times: 1 });
+    expect(layer.nodes.m).toEqual({ status: "success", outputCount: 1, reused: false, times: 1 });
     expect(layer.nodes.i.outputCount).toBe(1);
     expect(layer.nodes.t.status).toBe("error");
     expect(layer.nodes.f.status).toBe("skipped");
-    expect(layer.nodes.never).toEqual({ status: "unreached", inputCount: 0, outputCount: 0, reused: false, times: 0 });
+    expect(layer.nodes.never).toEqual({ status: "unreached", outputCount: 0, reused: false, times: 0 });
   });
 
   it("counts the items each connection carried; a turned-off one carries nothing", () => {
@@ -45,8 +45,7 @@ test("the connections of a run carry their items in words, and an idle one says 
   const { setTexts } = await import("../texts.js");
   setTexts({ "{count} item_one": "{count} položka", "{count} item_few": "{count} položky",
     "{count} item_other": "{count} položek" }, "cs");
-  const { t, tn } = await import("../texts.js");
-  const layer = labelled(fromRun(run), t, tn);
+  const layer = labelled(fromRun(run));
   expect(layer.edges["m:main->i:main"]).toEqual({ count: 1, label: "1 položka" });
   expect(layer.edges["i:false->f:main"]).toEqual({ count: 0, label: "0 položek" });
 });
@@ -59,11 +58,10 @@ describe("data from the last run and steps changed since (plan 19, Task 3)", () 
     { node_id: "a", status: "success", reused: false, input_count: 1, output_counts: { main: 1 } }] };
   it("says how many batches of a loop a step ran (plan 20)", () => {
     const looped = { ...ran, steps: ran.steps.map((step) => (step.node_id === "a" ? { ...step, times: 3 } : step)) };
-    const layer = labelled(fromRun(looped), (text, values) => text.replace("{count}", values?.count ?? ""),
-      (text, count) => `${count} times`);
+    const layer = labelled(fromRun(looped));
     expect(layer.nodes.a.times).toBe(3);
-    expect(layer.nodes.a.text.endsWith(" · 3 times")).toBe(true);
-    expect(layer.nodes.m.text.includes("times")).toBe(false);
+    expect(layer.nodes.a.text.endsWith(" · 3 time")).toBe(true);
+    expect(layer.nodes.m.text.includes("time")).toBe(false);
   });
   it("marks a step whose data were taken from the last run", () => {
     expect(fromRun(ran).nodes.m.reused).toBe(true);

@@ -102,7 +102,7 @@ def test_the_trash_cleaner_sweeps_the_files_of_runs_that_are_gone(database, run,
     with database.session() as db:
         db.delete(db.get(Workflow, workflow_id))
     _age(store.root / str(run_id))
-    trash.TrashCleaner(database, store)._round()
+    assert trash.empty(database, store) == (0, [])
     assert not (store.root / str(run_id)).exists()
 
 
@@ -123,3 +123,76 @@ def test_a_missing_file_never_tells_where_the_data_live(store, tmp_path):
     with pytest.raises(FileNotFoundError) as missing:
         store.open(7, "abcdef")
     assert str(tmp_path) not in str(missing.value)
+
+
+# --- the audit of 24. 12. 2026 (area A6) --------------------------------------------------------------------------------
+
+def test_many_folders_are_asked_for_by_parts(database, run, store, monkeypatch):
+    """PostgreSQL takes 65 535 parameters: with more folders the files of deleted runs were never taken off the disk."""
+    _user, _workflow_id, run_id = run
+    monkeypatch.setattr("flowyard.files.SWEPT_AT_ONCE", 2)
+    for number in (run_id, *range(5001, 5006)):
+        (store.root / str(number)).mkdir(parents=True)
+        _age(store.root / str(number))
+    with database.session() as db:
+        assert store.sweep(db) == 5
+    assert [path.name for path in store.root.iterdir()] == [str(run_id)]
+
+
+def test_an_error_of_the_disk_never_says_its_path(database, run, store, caplog):
+    """Every reader of the run read where the data are; the log says it to who may."""
+    _user, _workflow_id, run_id = run
+    store.root.parent.mkdir(exist_ok=True)
+    store.root.write_bytes(b"a file where the folder should be")
+    with database.session() as db, pytest.raises(OSError) as failed:
+        store.put(db, io.BytesIO(b"data"), execution_id=run_id, name="a.txt", mime="text/plain", max_bytes=100, run_left=100)
+    assert str(store.root) not in str(failed.value) and "[Errno" in str(failed.value) and str(store.root) in caplog.text
+
+
+def test_an_error_of_the_stream_stays_as_it_is(database, run, store):
+    class Broken:
+        def read(self, _size):
+            raise ConnectionResetError("the other side is gone")
+
+    _user, _workflow_id, run_id = run
+    with database.session() as db, pytest.raises(ConnectionResetError, match="the other side"):
+        store.put(db, Broken(), execution_id=run_id, name="a.txt", mime="text/plain", max_bytes=100, run_left=100)
+    assert not any(store.root.rglob("*"))
+
+
+@pytest.mark.parametrize("times", [1, 10_000])
+def test_a_run_s_file_waits_for_the_database_as_the_rest_of_the_run_does(client, monkeypatch, times):
+    """The database locked for a moment: the download was thrown away, with a statement of SQL as the error."""
+    from sqlalchemy import event
+    from sqlalchemy.exc import OperationalError
+
+    from flowyard import db as flowyard_db
+    from tests._engine import definition, edge, node
+    from tests._world import build
+    from tests.test_calls import run_now, start
+
+    database = client.app.state.database
+    people, ids = build(database)
+    left = [times]
+
+    def locked(_connection, _cursor, statement, *_more):
+        if statement.startswith("INSERT INTO run_files") and left[0]:
+            left[0] -= 1
+            raise OperationalError(statement, None, Exception("database is locked" if database.backend == "sqlite"
+                                                              else "server closed the connection unexpectedly"))
+
+    monkeypatch.setattr(flowyard_db, "comes_back", lambda error: isinstance(error, OperationalError))
+    monkeypatch.setattr(flowyard_db.Database.insist, "__defaults__", (1.0,))
+    event.listen(database.engine, "before_cursor_execute", locked)
+    try:
+        flow = definition([node("m", "manualTrigger", "Start"), node("f", "toFile", "File", {"format": "json"}, 200)], [edge("m", "f")])
+        run_id = start(client, people["mia"], ids["Invoices"], flow)
+        status, steps = run_now(client, run_id)
+    finally:
+        event.remove(database.engine, "before_cursor_execute", locked)
+    kept = [path for path in client.app.state.files.root.rglob("*") if path.is_file()]
+    if times == 1:
+        assert status == "success" and len(kept) == 1
+    else:
+        assert (status, kept) == ("error", []) and "INSERT" not in str(steps["f"].error)
+        assert "database" in steps["f"].error["message"]

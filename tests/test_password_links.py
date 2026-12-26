@@ -30,7 +30,7 @@ def site(make_client):
     client = make_client(public_origin=ORIGIN, base_url=ORIGIN)
     with client.app.state.database.session() as db:
         admin = accounts.create_first_admin(db, email="olivia@example.com", name="Olivia",
-                                            password="password-of-olivia-1", language=None)
+                                            password="password-of-olivia-1")
         mail.save(db, admin, {"host": "127.0.0.1", "port": str(port), "security": "none",
                               "sender": "flowyard@example.com"}, box=client.app.state.secret_box, ip=None)
         people = {"admin": admin, "mia": add_user(db, "Mia", "member")}
@@ -38,7 +38,6 @@ def site(make_client):
         directory = add_user(db, "Dan", "member")
         directory.auth_source, directory.external_id, directory.email = "ldap", "uid=dan", "dan@example.com"
         people["dan"] = directory
-    password_links.forget_limits()
     yield client, people
     server.shutdown()
     server.server_close()
@@ -186,29 +185,24 @@ def test_the_sign_in_page_offers_the_forgotten_password(site):
     assert 'href="/password/forgot"' in client.get("/login").text
 
 
-def test_the_mail_of_a_forgotten_password_goes_after_the_answer_and_its_commit(site, monkeypatch):
-    """Review of 3. 12., 1 and 2: the SMTP exchange neither tells an account by the answer's time nor holds the
-    database's write lock: forgot() only decides and records, the mail goes once that is committed."""
+def test_the_mail_of_a_forgotten_password_goes_after_its_commit_and_holds_no_session(site, monkeypatch):
+    """Review of 3. 12., 2, and the audit of 24. 12.: a write waits for no mail server, and a dozen letters to a silent
+    one held every connection of the pool."""
     client, people = site
-    with client.app.state.database.session() as db:
-        address = db.get(User, people["mia"].id).email
-        letter = password_links.forgot(db, address, public_origin=ORIGIN, ip="198.51.100.1")
-        assert letter is not None and letter.to == address and smtp.RECEIVED == []  # nothing sent yet
-        assert password_links.forgot(db, "nobody@example.com", public_origin=ORIGIN, ip="198.51.100.1") is None
-    seen = []
-    real = mail.send
+    database, seen, real = client.app.state.database, [], mail.send_prepared
 
-    def send(db, to, subject, text, *, box, **kwargs):
-        with client.app.state.database.session() as other:  # what another connection sees at that moment
-            seen.append(len(other.scalars(select(PasswordLink)).all()))
-        return real(db, to, subject, text, box=box, **kwargs)
+    def send(*given, **more):
+        out = database.engine.pool.checkedout()
+        with database.session() as other:  # what another connection sees at that moment
+            seen.append((out, len(other.scalars(select(PasswordLink)).all())))
+        return real(*given, **more)
 
-    monkeypatch.setattr(mail, "send", send)
-    password_links.forget_limits()
-    page = "/password/forgot"
-    client.post(page, data={"csrf_token": form_token(client, page), "email": address})
-    # 2: the link asked for above stays beside this one (audit of 5. 12., M3), and both are committed by now
-    assert seen == [2] and len(smtp.RECEIVED) == 1
+    monkeypatch.setattr(mail, "send_prepared", send)
+    with database.session() as db:
+        address, page = db.get(User, people["mia"].id).email, "/password/forgot"
+    for _ in range(2):
+        client.post(page, data={"csrf_token": form_token(client, page), "email": address})
+    assert seen == [(0, 1), (0, 2)] and len(smtp.RECEIVED) == 2  # asking again cancels nothing (audit of 5. 12., M3)
 
 
 def test_an_invitation_not_sent_leaves_the_account_to_send_it_again(site, monkeypatch):
@@ -218,7 +212,7 @@ def test_an_invitation_not_sent_leaves_the_account_to_send_it_again(site, monkey
     def failing(*args, **kwargs):
         raise mail.MailFailed("SMTPServerDisconnected: gone")
 
-    monkeypatch.setattr(mail, "send", failing)
+    monkeypatch.setattr(mail, "deliver", failing)
     sign_in(client, people["admin"])
     page = "/settings?section=users"
     answer = client.post("/settings/users", data={"csrf_token": form_token(client, page), "name": "Ivy",
@@ -226,6 +220,20 @@ def test_an_invitation_not_sent_leaves_the_account_to_send_it_again(site, monkey
     assert answer.status_code == 422 and "SMTPServerDisconnected" in answer.text
     with client.app.state.database.session() as db:
         assert db.scalar(select(User).where(User.email == "ivy@example.com")) is not None
+
+
+def test_an_invitation_of_a_server_turned_off_meanwhile_says_so_in_the_reader_s_language(site, monkeypatch):
+    def off(*args, **kwargs):
+        raise mail.NotConfigured()
+
+    monkeypatch.setattr(mail, "deliver", off)
+    client, people = site
+    with client.app.state.database.session() as db:
+        db.get(User, people["admin"].id).language = "cs"
+    sign_in(client, people["admin"])
+    answer = client.post("/settings/users", data={"csrf_token": form_token(client, "/settings?section=users"), "name": "Ivy",
+                                                   "email": "ivy@example.com", "role": "member", "password": ""})
+    assert answer.status_code == 422 and "no mail server" not in answer.text and "poštovní server je vypnutý" in answer.text
 
 
 def test_a_password_set_otherwise_or_a_disabled_account_ends_its_links(site):

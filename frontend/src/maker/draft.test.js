@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, test } from "vitest";
+import { parseExact } from "../exact.js";
 import * as draft from "./draft.js";
 
 function skeleton() {
@@ -22,9 +23,33 @@ describe("the maker's draft (plan 60)", () => {
     draft.addField(data, "text");
     draft.addField(data, "text");
     data.operations.push({ name: "two", label: "Two", fields: ["field_1"], blocks: [] });
-    draft.removeField(data, "field_1");
+    draft.removeField(data, 0);
     expect(data.fields.map((field) => field.name)).toEqual(["field_2"]);
     expect(data.operations.map((one) => one.fields)).toEqual([["field_2"], []]);
+  });
+
+  test("a renamed field is renamed where it is shown; a taken name is refused", () => {
+    const data = skeleton();
+    draft.addField(data, "text");
+    draft.addField(data, "text");
+    expect(draft.renameField(data, 1, "zone")).toBe(true);
+    expect(data.operations[0].fields).toEqual(["field_1", "zone"]);
+    expect([draft.renameField(data, 0, "zone"), data.fields[0].name]).toEqual([false, "field_1"]);
+  });
+
+  test("of two fields of one name, as a pasted file may have, each is its own", () => {
+    const twins = () => {
+      const data = skeleton();
+      data.fields = [{ name: "id", label: "One", kind: "text" }, { name: "id", label: "Two", kind: "text" }];
+      data.operations[0].fields = ["id"];
+      return data;
+    };
+    const data = twins();
+    draft.removeField(data, 1); // both went
+    expect([data.fields.map((field) => field.label), data.operations[0].fields]).toEqual([["One"], ["id"]]);
+    const other = twins();
+    draft.renameField(other, 1, "zone"); // the first one was renamed
+    expect([other.fields.map((field) => field.name), other.operations[0].fields]).toEqual([["id", "zone"], ["id", "zone"]]);
   });
 
   test("moving up and down keeps the others in order", () => {
@@ -96,4 +121,41 @@ describe("a draft of any shape (plan 61: a file an AI wrote, pasted)", () => {
     expect(shaped({ fields: "zone", operations: null, scripts: [] })).toMatchObject(
       { fields: [], scripts: {}, operations: [{ name: "run", label: "Run", fields: [], blocks: [] }] });
   });
+
+  // each of these left a stage empty or its buttons without effect (audit of 24. 12. 2026)
+  test("what is written in another shape gets the file's", () => {
+    const operation = { name: "list", label: "List", fields: "zone, kind", blocks: [
+      { use: "http", headers: { Accept: "application/json", "X-Page": 2 }, query: [{ name: "a", value: "1" }, "b"] }] };
+    const data = draft.shaped({ allowed: "API.example.com, *.example.org", credential: "bearer", operations: [operation],
+      scripts: { sum: "return 1;", bad: 3 }, fields: [
+        { name: "kind", kind: "choice", choices: "a, b\nc" }, { name: "level", kind: "choice", choices: [1, 2, { x: 1 }] },
+        { name: "tags", kind: "json", default: '{"tags": ["a"]}' }, { name: "note", kind: "json", default: "[not json" },
+        { name: "text", kind: "text", default: "[1]" }] });
+    expect(data.allowed).toEqual({ http: ["api.example.com", "*.example.org"] });
+    expect(data.credential).toEqual({ kind: "bearer" });
+    expect(data.fields.map((field) => field.choices ?? field.default)).toEqual(
+      [["a", "b", "c"], ["1", "2"], { tags: ["a"] }, "[not json", "[1]"]);
+    expect(data.operations[0].fields).toEqual(["zone", "kind"]);
+    expect(data.operations[0].blocks[0]).toEqual({ use: "http", query: [{ name: "a", value: "1" }],
+      headers: [{ name: "Accept", value: "application/json" }, { name: "X-Page", value: "2" }] });
+    expect(data.scripts).toEqual({ sum: "return 1;" });
+    expect(draft.shaped({ allowed: ["a.example.com"] }).allowed).toEqual({ http: ["a.example.com"] });
+    expect(draft.shaped({ allowed: { sql: "db" } }).allowed).toEqual({ http: [], sql: ["db"] });
+  });
+});
+
+test("a long number of a file keeps its digits", () => {
+  const data = draft.shaped(parseExact(`{"fields": [{"name": "a", "kind": "json", "default": "{\\"account\\": 90071992547409931}"},
+    {"name": "b", "kind": "choice", "choices": [90071992547409931]}]}`));
+  expect(JSON.stringify(data.fields[0].default)).toBe('{"account":90071992547409931}');
+  expect(data.fields[1].choices).toEqual(["90071992547409931"]);
+  expect(["90071992547409931", '[90071992547409931, "x"]', "{{ page }}", "7", " "].map((text) => JSON.stringify(draft.meantBy(text))))
+    .toEqual(["90071992547409931", '[90071992547409931,"x"]', '"{{ page }}"', "7", undefined]);
+});
+
+test("a block keeps its key when it is moved", () => {
+  const one = { use: "http" };
+  const two = { use: "http" };
+  expect(draft.itemKey(one)).toBe(draft.itemKey(one));
+  expect(draft.itemKey(one)).not.toBe(draft.itemKey(two));
 });

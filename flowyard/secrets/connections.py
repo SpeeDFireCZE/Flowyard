@@ -1,25 +1,27 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Connections to Infisical and Vault (spec 2026-11-29-flowyard-secret-stores-design.md; plan 24, Task 2): only
-an admin of the instance makes, changes, tests and deletes them; how Flowyard signs in there (client secret,
-token, secret ID) is kept encrypted with the instance's key and never shown again (left empty on Edit, kept);
-every change and test audited."""
+"""Connections to the vaults: Infisical, HashiCorp Vault, AWS Secrets Manager and Azure Key Vault (spec
+2026-11-29-flowyard-secret-stores-design.md; plans 24 and 46): only an admin of the instance makes, changes, tests and
+deletes them; how Flowyard signs in there (a client secret, token, secret ID or access key) is kept encrypted with the
+instance's key and never shown again (left empty on Edit, kept); every change and test audited."""
 from __future__ import annotations
 
 import json
 import re
 from typing import Any
-from urllib.parse import urlsplit
 
-from sqlalchemy import func, select
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .. import audit, roles
+from .. import audit, instance_settings, projects, roles
+from ..db import added, begin_writing
 from ..i18n_keys import N_
-from ..instance_settings import SECRET_AGAIN
-from ..models import ADMIN_ROLES, Credential, SecretStore, User, utcnow
+from ..models import Credential, SecretStore, User, utcnow
+from ..net.hosts import is_web_address
 from ..projects import FieldProblem, Invalid, NotFound
 from ..secret_box import SecretBox
-from .base import StoreFailed
+from ..text_keys import by_name, fold
+from .base import StoreFailed, ask_again
 from .aws import Aws
 from .azure import Azure
 from .infisical import Infisical
@@ -54,12 +56,12 @@ NAME_MISSING = N_("A name has 1 to 100 characters.")
 NAME_TAKEN = N_("Another connection has this name.")
 UNKNOWN_KIND = N_("Choose Infisical, Vault, AWS Secrets Manager or Azure Key Vault.")
 REQUIRED = N_("Fill this in.")
-BAD_ADDRESS = N_("An address starts with http:// or https://.")
+BAD_ADDRESS = N_("An address starts with http:// or https:// and names a server, such as https://vault.example.com:8200.")
 BAD_PATH = N_("A path of letters, digits, -, _, . and /.")
 BAD_AUTH = N_("Choose a token or AppRole.")
 TOO_LONG = N_("A value has at most 2000 characters.")
 IN_USE = N_("Credentials keep their values here: {names}.")
-AGAIN = SECRET_AGAIN  # one sentence for every kept secret
+AGAIN = instance_settings.SECRET_AGAIN  # one sentence for every kept secret
 SAME_PLACE = N_("Production and UAT need places of their own.")
 PLACE_IN_USE = N_("Credentials keep their values here: move them first.")
 # What says where Flowyard signs in: changed, its secret is typed again (review of plan 24, I1: a kept token went
@@ -69,11 +71,6 @@ WHERE = frozenset({"site", "address", "namespace", "aws_region", "aws_access_key
 PLACES = frozenset({"project_id", "production_environment", "uat_environment", "folder", "mount", "production_path",
                     "uat_path", "aws_production_prefix", "aws_uat_prefix", "azure_production_prefix",
                     "azure_uat_prefix"})
-
-
-def _admin(actor: User) -> None:
-    if actor.instance_role not in ADMIN_ROLES or actor.disabled:
-        raise roles.Forbidden(MAY_NOT)
 
 
 def _secret(box: SecretBox, store: SecretStore) -> dict[str, str]:
@@ -87,9 +84,8 @@ def _checked(db: Session, kind: str, name: str, values: dict[str, Any], before: 
     name = (name or "").strip()
     if not 1 <= len(name) <= MAX_NAME:
         problems.append(FieldProblem("name", NAME_MISSING))
-    elif db.scalar(select(SecretStore.id).where(func.lower(SecretStore.name) == name.lower(),
-                                                SecretStore.id != (before.id if before else 0))):
-        problems.append(FieldProblem("name", NAME_TAKEN))
+    elif any(fold(store.name) == fold(name) and store is not before for store in list_stores(db)):
+        problems.append(FieldProblem("name", NAME_TAKEN))  # in Python: SQLite's lower() knows only ASCII
     if kind not in FIELDS:
         raise Invalid([*problems, FieldProblem("kind", UNKNOWN_KIND)])
     old_settings = dict(before.settings) if before else {}
@@ -109,23 +105,21 @@ def _checked(db: Session, kind: str, name: str, values: dict[str, Any], before: 
             if wanted and kept:
                 secret[field] = kept
             continue
-        kept = given or (old_settings.get(field) if before else "") or DEFAULTS.get(field, "")
+        # an optional one emptied on Edit goes; the others, shown filled in, stay (a client may leave them out)
+        kept = given or (old_settings.get(field) if before and (field not in OPTIONAL[kind] or field not in values)
+                         else "") or DEFAULTS.get(field, "")
         if field == "role_id" and auth != "approle":
             kept = ""
-        elif not kept and field not in OPTIONAL[kind] and field != "role_id":
+        elif not kept and field not in OPTIONAL[kind]:
             problems.append(FieldProblem(field, REQUIRED))
-        if field == "role_id" and auth == "approle" and not kept:
-            problems.append(FieldProblem(field, REQUIRED))
-        if kept and field in ADDRESSES:
-            split = urlsplit(kept)
-            if split.scheme not in ("http", "https") or not split.hostname:
-                problems.append(FieldProblem(field, BAD_ADDRESS))
+        if kept and field in ADDRESSES and not is_web_address(kept):
+            problems.append(FieldProblem(field, BAD_ADDRESS))
         if kept and field in PATHS and not all(part and all(sign.isalnum() or sign in "-_." for sign in part)
                                                  for part in kept.strip("/").split("/") if kept.strip("/")):
             problems.append(FieldProblem(field, BAD_PATH))
         if field == "auth" and kept not in ("token", "approle"):
             problems.append(FieldProblem(field, BAD_AUTH))
-        if kept and kind in PREFIXES and field in PREFIXES[kind] and not PREFIX_SIGNS[kind].fullmatch(kept):
+        if kept and field in PREFIXES.get(kind, ()) and not PREFIX_SIGNS[kind].fullmatch(kept):
             problems.append(FieldProblem(field, BAD_PREFIX))
         if kept and field == "aws_region" and not REGION.fullmatch(kept):
             problems.append(FieldProblem(field, BAD_REGION))
@@ -176,11 +170,11 @@ def view(store: SecretStore) -> dict[str, Any]:
 
 
 def list_stores(db: Session) -> list[SecretStore]:
-    return list(db.scalars(select(SecretStore).order_by(func.lower(SecretStore.name), SecretStore.id)))
+    return by_name(db.scalars(select(SecretStore)))
 
 
 def get(db: Session, store_id: Any) -> SecretStore:
-    store = db.get(SecretStore, store_id) if isinstance(store_id, int) and 0 < store_id < 2**63 else None
+    store = projects.by_id(db, SecretStore, store_id)
     if store is None:
         raise NotFound()
     return store
@@ -188,14 +182,14 @@ def get(db: Session, store_id: Any) -> SecretStore:
 
 def create(db: Session, actor: User, box: SecretBox, *, name: str, kind: str, values: dict[str, Any],
            ip: str | None = None) -> SecretStore:
-    _admin(actor)
+    roles.require_admin(actor, MAY_NOT)
     name, settings, secret = _checked(db, kind, name, values, None, box)
     now = utcnow()
     store = SecretStore(name=name, kind=kind, settings={**settings, "_secrets_set": sorted(secret)},
                         secret=box.encrypt(json.dumps(secret)) if secret else None, created_by=actor.id,
                         created_at=now, updated_at=now)
-    db.add(store)
-    db.flush()
+    if not added(db, store):  # another admin took the name meanwhile
+        raise Invalid([FieldProblem("name", NAME_TAKEN)])
     audit.record(db, "secret_store.created", actor=actor, target_type="secret_store", target_id=store.id,
                  details={"name": name, "kind": kind}, ip=ip)
     return store
@@ -203,29 +197,39 @@ def create(db: Session, actor: User, box: SecretBox, *, name: str, kind: str, va
 
 def update(db: Session, actor: User, box: SecretBox, store_id: Any, *, name: str, values: dict[str, Any],
            ip: str | None = None) -> SecretStore:
-    _admin(actor)
+    roles.require_admin(actor, MAY_NOT)
     store = get(db, store_id)
     name, settings, secret = _checked(db, store.kind, name, values, store, box)
-    store.name, store.settings = name, {**settings, "_secrets_set": sorted(secret)}
-    store.secret = box.encrypt(json.dumps(secret)) if secret else None
-    store.updated_at = utcnow()
-    db.flush()
+    try:
+        with projects.not_found_if_gone(db, (SecretStore, store.id)):
+            store.name, store.settings = name, {**settings, "_secrets_set": sorted(secret)}
+            store.secret = box.encrypt(json.dumps(secret)) if secret else None
+            store.updated_at = utcnow()
+            db.flush()
+    except IntegrityError:  # another admin took the name meanwhile
+        raise Invalid([FieldProblem("name", NAME_TAKEN)]) from None
     audit.record(db, "secret_store.updated", actor=actor, target_type="secret_store", target_id=store.id,
                  details={"name": name}, ip=ip)
     return store
 
 
 def delete(db: Session, actor: User, store_id: Any, *, ip: str | None = None) -> None:
-    _admin(actor)
+    roles.require_admin(actor, MAY_NOT)
     store = get(db, store_id)
+    begin_writing(db)
+    if db.scalar(select(SecretStore.id).where(SecretStore.id == store.id).with_for_update()) is None:
+        raise NotFound()  # another admin deleted it meanwhile
     using = list(db.scalars(select(Credential.name).where(Credential.store_id == store.id).order_by(Credential.name)))
-    if using:  # their values are there: it stays (the foreign key says so too)
+    if using:  # their values are there: it stays (the foreign key says so too, and one being kept there now waits)
         raise Invalid([FieldProblem(None, IN_USE, {"names": ", ".join(using[:10]) + (" …" if len(using) > 10 else "")})])
     audit.record(db, "secret_store.deleted", actor=actor, target_type="secret_store", target_id=store.id,
                  details={"name": store.name}, ip=ip)
     from ..notifications import events
 
     events.forget(db, f"store:{store.id}")  # a new store with this id starts from nothing (review of plan 31, I6)
+    if instance_settings.credential_store_default(db) == store.id:  # nor is it where new credentials go
+        instance_settings.set_credential_store_policy(db, None, locked=instance_settings.credential_store_locked(db),
+                                                      actor=actor, ip=ip)
     db.delete(store)
     db.flush()
 
@@ -236,15 +240,21 @@ def client(box: SecretBox, store: SecretStore) -> Infisical | Vault | Aws | Azur
     return kind(store.name, settings, _secret(box, store))
 
 
-def test(db: Session, actor: User, box: SecretBox, store_id: Any, *, ip: str | None = None) -> None:
-    """Sign in and list both environments; StoreFailed in words when it fails (audited either way)."""
-    _admin(actor)
+def test(db: Session, actor: User, box: SecretBox, store_id: Any, *, ip: str | None = None) -> float | None:
+    """Sign in and list both environments; StoreFailed in words when it fails (audited either way). The seconds a token
+    of one's own has left, renewed if it may; None when nothing ends."""
+    roles.require_admin(actor, MAY_NOT)
     store = get(db, store_id)
+    asked, failed, left = client(box, store), None, None
+    db.commit()  # nothing of the database is held while the vault answers
+    ask_again()
     try:
-        client(box, store).test()
-    except StoreFailed as failed:
-        audit.record(db, "secret_store.tested", actor=actor, target_type="secret_store", target_id=store.id,
-                     details={"name": store.name, "works": False}, ip=ip)
-        raise failed from None
+        asked.test()
+        left = asked.keep_alive()
+    except StoreFailed as error:
+        failed = error
     audit.record(db, "secret_store.tested", actor=actor, target_type="secret_store", target_id=store.id,
-                 details={"name": store.name, "works": True}, ip=ip)
+                 details={"name": store.name, "works": failed is None}, ip=ip)
+    if failed is not None:
+        raise failed
+    return left

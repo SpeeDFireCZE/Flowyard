@@ -17,17 +17,23 @@ True when it takes names separated by commas: the window offers the names the st
 only while each of those choices (or switches, plan 35) of the step holds one of the values (3. 12.); its value stays
 as it was.
 A text written over lines has "lines" (its field's rows, 4 to 12) and, when it is code, "code": true."""
-# Adapted from the prototype (spike/flowyard_spike/engine/registry.py, same author): a step as a
-# class with its parameters described for the editor's form.
+# Adapted from Flowyard's prototype (same author): a step as a class with its parameters described for the editor's form.
 from __future__ import annotations
 
 import dataclasses
+import functools
+import time
 from typing import Any, ClassVar
 
-from ..engine import StepFailed
+from ..credentials.runtime import request_failed
+from ..engine import StepFailed, settings_of
+from ..engine import items as item_tools
 from ..engine.expressions import ExpressionError, SafeMapping, default_engine
+from ..files import FileRef, FileTooLarge, RunFilesFull
 from ..i18n_keys import N_
+from ..net import client as http
 from ..param_rows import ROW_ID
+from .values import number
 
 KINDS = ("text", "number", "switch", "choice", "pairs", "json", "conditions", "workflow", "choices",
          "rows",  # rows of a step's own columns (plan 66): {columns: [{name, label, kind, choices?}], max, ids?}
@@ -39,12 +45,18 @@ KINDS = ("text", "number", "switch", "choice", "pairs", "json", "conditions", "w
 # named as the step's window names it (TODO: was the parameter's name, "fields"); a *_label value is a key the reader's
 # language fills in (i18n.translate_with)
 EXPRESSION_FAILED = N_("The setting “{name_label}” could not be worked out: {detail}")
-# The same, as the runs before 3. 12. recorded it: kept, so their records are still read in Czech (review, 15)
-OLDER_EXPRESSION_FAILED = N_("The setting “{name}” could not be worked out: {detail}")
 NO_CREDENTIAL = N_("Choose a credential.")
-NO_CREDENTIALS_HERE = N_("A credential is used only in a run on the server.")
+NO_FILE = N_("The item has no file “{name}”.")
+FILE_GONE = N_("The file “{name}” of the item is gone.")
+FILE_TOO_LARGE = N_("The file is larger than {mb} MB.")
+RUN_FILES_FULL = N_("The files of this run would take more room together than they may.")
+TRANSFER_TOO_LONG = N_("The transfer did not end in time.")
 WRONG_KIND = N_("“{name}” is no credential of a kind this step takes.")
 GROUPS = ("trigger", "action", "logic", "data")
+# What becomes of an item that fails, after its retries (design of runs, B2): the run stops, the item goes on as it
+# came, or it goes to the output ERROR with what went wrong
+ON_ERROR = ("stop", "continue", "error_output")
+ERROR = "error"
 
 
 class NodeType:
@@ -65,51 +77,42 @@ class NodeType:
     # menus that fill several fields at once (plan 64): {"label", "values": {param: value}}; the menu is not stored
     fill_ins: ClassVar[tuple[dict[str, Any], ...]] = ()
     output_labels: ClassVar[dict[str, str]] = {}
-    # A choice that says how many of the numbered outputs ("1", "2", …) a step uses (Switch's cases; plan 53): the
-    # others are not there (no edge, no data, not drawn); outputs named otherwise always are.
+    # A param of rows with ids, each of which is an output, before the step's own `outputs` (Switch's cases; plan 66)
     counted_outputs: ClassVar[str | None] = None
     # outputs a switch param turns off (plan 74: Switch's Other), {output: its param}; on unless the param is False
     optional_outputs: ClassVar[dict[str, str]] = {}
     # Whether the window shows the tab Settings (On error, Retry): not for a step that only fails.
     settings_tab: ClassVar[bool] = True
     params: ClassVar[list[dict[str, Any]]] = []
-    former_params: ClassVar[dict[str, type]] = {}  # settings it had once, their type: still saved, never shown
 
     @classmethod
     def outputs_of(cls, params: Any) -> tuple[str, ...]:
-        """The outputs a step of this type has with these parameters (counted_outputs, optional_outputs); a value that
-        is not one of the choice's (as "²", "٣", "0" or 3: review of plans 51-54, I4) counts as its default, as in the
-        editor."""
+        """The outputs a step of this type has with these parameters (counted_outputs, optional_outputs); rows that are
+        none count as the default ones, as in the editor."""
         given = params if isinstance(params, dict) else {}
-        return tuple(name for name in cls._counted(params)
+        rows = given.get(cls.counted_outputs) if cls.counted_outputs else []
+        rows = rows if isinstance(rows, list) else cls.default(cls.counted_outputs)
+        ids = [row["id"] for row in rows if isinstance(row, dict) and isinstance(row.get("id"), str)
+               and ROW_ID.fullmatch(row["id"])]  # the ids a definition may hold (param_rows)
+        return tuple(name for name in (*dict.fromkeys(ids), *cls.outputs)
                      if name not in cls.optional_outputs or given.get(cls.optional_outputs[name]) is not False)
 
     @classmethod
-    def _counted(cls, params: Any) -> tuple[str, ...]:
-        if cls.counted_outputs is None:
-            return cls.outputs
-        choice = next(param for param in cls.params if param["name"] == cls.counted_outputs)
-        value = params.get(cls.counted_outputs) if isinstance(params, dict) else None
-        if choice["kind"] == "rows":  # rows with ids (plan 66: Switch's cases): their ids, then the step's own outputs
-            rows = value if isinstance(value, list) else choice["default"]
-            ids = [row["id"] for row in rows if isinstance(row, dict) and isinstance(row.get("id"), str)
-                   and ROW_ID.fullmatch(row["id"])]  # the ids a definition may hold (param_rows), as the editor's
-            return (*dict.fromkeys(ids), *cls.outputs)
-        count = int(value if value in choice["choices"] else choice["default"])
-        return tuple(name for name in cls.outputs if not name.isdigit() or int(name) <= count)
+    def outputs_with(cls, node: dict[str, Any]) -> tuple[str, ...]:
+        """The outputs this node of the type has: outputs_of, and `error` when its failed items go there."""
+        gone = (ERROR,) if settings_of(node).get("on_error") == "error_output" else ()
+        return (*cls.outputs_of(node.get("params")), *gone)
 
     @classmethod
     def is_trigger(cls) -> bool:
         return cls.group == "trigger"
 
     @classmethod
-    def required(cls) -> list[str]:
-        return [param["name"] for param in cls.params if param.get("required")]
-
-    @classmethod
     def merged_params(cls, params: dict[str, Any] | None) -> dict[str, Any]:
-        """Its parameters with the defaults of those not given."""
-        return {**{param["name"]: cls.default(param["name"]) for param in cls.params}, **(params or {})}
+        """Its parameters with the defaults of those not given; a choice kept as null (by the API, a file) is not given."""
+        choices = {param["name"] for param in cls.params if param.get("kind") == "choice"}
+        return {**{param["name"]: cls.default(param["name"]) for param in cls.params},
+                **{name: value for name, value in (params or {}).items() if value is not None or name not in choices}}
 
     @classmethod
     def default(cls, name: str) -> Any:
@@ -174,58 +177,139 @@ class StepContext:
         chosen = (self.node.get("credentials") or {}).get(slot)
         if chosen is None:
             raise StepFailed(NO_CREDENTIAL)
-        if getattr(self.run, "credential", None) is None:
-            raise StepFailed(NO_CREDENTIALS_HERE)
         values = self.run.credential(chosen)
         types = next((one["types"] for one in self.step.credential_slots if one["name"] == slot), [])
-        if getattr(values, "kind", None) not in types:  # the kind the slot takes (review of plan 21)
-            raise StepFailed(WRONG_KIND, name=getattr(values, "name", ""))
+        if values.kind not in types:  # the kind the slot takes (review of plan 21)
+            raise StepFailed(WRONG_KIND, name=values.name)
         return values
 
+    def open(self, item: dict[str, Any], name: str) -> tuple[FileRef, Any]:
+        """The item's file `name`, open to read."""
+        ref = (item.get("binary") or {}).get(name)
+        if not isinstance(ref, dict):
+            raise StepFailed(NO_FILE, name=name)
+        ref = FileRef.from_json(ref)
+        try:
+            return ref, self.run.open_file(ref)
+        except FileNotFoundError:
+            raise StepFailed(FILE_GONE, name=name) from None
+
+    def over(self) -> bool:
+        """Whether the run's time is up or it is cancelled."""
+        return time.monotonic() > self.run.deadline or self.run.cancelled()
+
+    def look(self) -> None:
+        """Between the parts of a transfer: StepFailed once the run is over."""
+        if self.over():
+            raise StepFailed(TRANSFER_TOO_LONG)
+
+    def save(self, stream: Any, name: str, mime: str) -> dict[str, Any]:
+        """The stream as a file of the run, as an item refers to it: read as it goes to the disk, within the run's caps,
+        its time and its Cancel."""
+        try:
+            return self.run.save_file(Watched(stream, self), name, mime).to_json()
+        except FileTooLarge as large:
+            raise StepFailed(FILE_TOO_LARGE, mb=large.limit // 2**20) from None
+        except RunFilesFull:
+            raise StepFailed(RUN_FILES_FULL) from None
+
+    def seconds(self, given: Any) -> float:
+        """How long a call may take: what its step says within 1 to 300 seconds (30 when that is no number), and never
+        past the run's end."""
+        found = number(given)
+        return max(1.0, min(max(30 if found is None else found, 1), 300, self.run.deadline - time.monotonic()))
+
+    def call(self, method: str, url: Any, *, seconds: Any, hidden: list[str], **more: Any) -> http.Answer:
+        """One HTTP call of the step (net.client.send, `more` as there): within `seconds`, ended with the run, to
+        the hosts the instance allows; a file it gives is the run's. StepFailed in words without `hidden`."""
+        try:
+            return http.send(method, url, timeout=self.seconds(seconds), stopped=self.over,
+                             allowed=self.run.allowed_hosts, **{"to_file": self.save, "params": [], "headers": [], **more})
+        except http.RequestFailed as failed:
+            raise request_failed(failed, hidden) from None
+
     def log(self, lines: list[Any], left: int = 0) -> None:
-        """Lines for the step's record (Code's console, plan 39): at most MAX_LOG_LINES a step, the rest counted."""
+        """Lines for the step's record, its console (plan 39): Code's own as texts, a step's as {message, values}, a
+        sentence for the reader's language; at most MAX_LOG_LINES a step, the rest counted."""
         kept = self.run.shared.setdefault("logs", {}).setdefault(self.node["id"], {"lines": [], "left": 0})
         room = max(0, MAX_LOG_LINES - len(kept["lines"]))
-        kept["lines"] += [str(line)[:MAX_LOG_LINE] for line in lines[:room]]
+        kept["lines"] += lines[:room]
         kept["left"] += max(0, len(lines) - room) + max(0, int(left))
 
+    def say(self, message: str, **values: Any) -> None:
+        """A sentence (N_) in the step's console: what a person should know of a step that did its work."""
+        self.log([{"message": message, "values": values}])
+
+    def close(self) -> None:
+        end_kept(self.kept)
+
+    @functools.cached_property
+    def items_data(self) -> list[dict[str, Any]]:
+        """`items` in expressions, made once a step (audit of 24. 12.: for every parameter of every item, a step took time
+        by the square of its items)."""
+        return item_tools.data_of(self.items)
+
+    @functools.cached_property
+    def params(self) -> dict[str, Any]:
+        return self.step.merged_params(self.node.get("params"))
+
     def raw(self, name: str) -> Any:
-        params = self.node.get("params") or {}
-        return params[name] if name in params else self.step.default(name)
+        return self.params.get(name)
 
     def expression_context(self, index: int) -> dict[str, Any]:
-        from ..engine import items as item_tools  # the engine's helpers; no cycle at import
-
         one = self.items[index] if 0 <= index < len(self.items) else {"json": {}}
         run = self.run
         return {"json": one.get("json", {}), "binary": item_tools.files_of(one), "index": index,
-                "items": item_tools.data_of(self.items), "steps": self.steps,
+                "items": self.items_data, "steps": self.steps,
                 "workflow": {"id": run.workflow_id, "name": run.workflow_name},
                 "execution": {"id": run.execution_id, "environment": run.environment,
                               "started_at": run.started_at.isoformat()},
                 "now": run.clock(), "vars": ProjectVars(run)}
 
-    def param(self, name: str, index: int = 0, more: dict[str, Any] | None = None) -> Any:
+    def param(self, name: str, index: int = 0, more: dict[str, Any] | None = None, *, dates: bool = False) -> Any:
         """The value of the parameter `name` for the item `index`, its {{ }} worked out (with `more` names: HTTP
-        Request's own mark of its secret, plan 80)."""
+        Request's own mark of its secret, plan 80; `dates` as the engine's evaluate has it)."""
         try:
-            return default_engine.evaluate(self.raw(name), {**self.expression_context(index), **(more or {})})
+            return default_engine.evaluate(self.raw(name), {**self.expression_context(index), **(more or {})}, dates=dates)
         except ExpressionError as error:
             label = next((param["label"] for param in self.step.params if param["name"] == name), name)
             raise StepFailed(EXPRESSION_FAILED, name_label=label, detail=str(error)) from None
 
+    def text(self, name: str, index: int = 0, otherwise: str = "") -> str:
+        """The parameter as one trimmed text (a name, a path, a key); `otherwise` when it is empty."""
+        return str(self.param(name, index) or "").strip() or otherwise
 
-MAX_LOG_LINES = 200  # a step's console lines (plan 39), each at most MAX_LOG_LINE characters
-MAX_LOG_LINE = 1000
+
+def end_kept(kept: dict[str, Any]) -> None:
+    """What was kept and runs on (a process apart: Code's of a step, the pages' of a run) ends now, not when it is
+    collected."""
+    for one in kept.values():
+        if hasattr(one, "ended"):
+            one.ended()
 
 
-def take_log(run: Any, node_id: str) -> list[str] | None:
-    """The lines a step wrote (Code's console, plan 39), for its record; taken, so a step's next record starts afresh.
-    A last line says how many were left out."""
-    found = (getattr(run, "shared", None) or {}).get("logs", {}).pop(node_id, None)
+class Watched:
+    """A readable stream whose every read first looks at the run (review of plan 22)."""
+
+    def __init__(self, stream: Any, ctx: StepContext) -> None:
+        self.stream, self.ctx = stream, ctx
+
+    def read(self, size: int = -1) -> bytes:
+        self.ctx.look()
+        return self.stream.read(size)
+
+
+MAX_LOG_LINES = 200  # a step's console lines (plan 39)
+LINES_LEFT_OUT = N_("… {count} more lines were left out")
+
+
+def take_log(run: Any, node_id: str) -> list[Any] | None:
+    """The console of a step for its record; taken, so its next record starts afresh. The last line says how many were
+    left out."""
+    found = run.shared.get("logs", {}).pop(node_id, None)
     if not found:
         return None
-    return found["lines"] + ([f"… {found['left']} more lines left out"] if found["left"] else []) or None
+    return found["lines"] + ([{"message": LINES_LEFT_OUT, "values": {"count": found["left"]}}] if found["left"] else [])
 
 
 class ProjectVars(SafeMapping):
@@ -239,11 +323,8 @@ class ProjectVars(SafeMapping):
         self._run = run
 
     def _all(self) -> dict[str, Any]:
-        shared = getattr(self._run, "shared", None)
-        if shared is None:
-            return {}
+        shared, read = self._run.shared, self._run.variables
         if "vars" not in shared:
-            read = getattr(self._run, "variables", None)
             shared["vars"] = dict(read("read", [])) if read is not None else {}
         return shared["vars"]
 
@@ -255,6 +336,11 @@ class ProjectVars(SafeMapping):
 
     def __len__(self) -> int:
         return len(self._all())
+
+
+# The switch of the starts that happen by themselves, saved with the version (plan 28b; the owner, 30. 11.)
+UAT_TOO = {"name": "uat_too", "label": N_("Run in UAT too"), "kind": "switch", "default": False,
+           "hint": N_("Production runs it always while it is on; UAT only with this.")}
 
 
 def uat_too(node: dict[str, Any], environment: str) -> bool:

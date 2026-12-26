@@ -8,13 +8,12 @@ from __future__ import annotations
 
 import re
 from typing import Any
-from urllib.parse import urlsplit
 
-from ...credentials.runtime import secrets_of
 from ...engine import StepFailed
 from ...i18n_keys import N_
+from ...whole_numbers import is_number
 from ..base import NodeType, StepContext
-from ..steps import _timeout
+from ..values import text
 from . import ai_providers
 
 KINDS = ("anthropic", "openai", "gemini", "ai_gateway")
@@ -29,8 +28,6 @@ NO_MODEL = N_("Fill in the model.")
 NO_FIELDS = N_("Add the fields of the data.")
 BAD_TEMPERATURE = N_("A temperature from 0 to 2, or empty.")
 BAD_CLAUDE_TEMPERATURE = N_("Claude takes a temperature from 0 to 1, or empty.")
-PUBLIC_OVER_HTTP = N_("A gateway at a public address takes https://: over http:// its key would travel in the clear.")
-NOT_ITS_HOST = N_("The credential “{name}” goes only to its own address.")
 
 
 def fields_fit(value: Any) -> bool:
@@ -57,7 +54,7 @@ def _fits_type(kind: str, value: Any) -> bool:
     if kind == "text":
         return isinstance(value, str)
     if kind == "number":
-        return isinstance(value, (int, float)) and not isinstance(value, bool)
+        return is_number(value)
     if kind == "yes_no":
         return isinstance(value, bool)
     return isinstance(value, list) and all(isinstance(one, str) for one in value)
@@ -91,21 +88,6 @@ def _temperature(value: Any, kind: str) -> float | None:
     return found
 
 
-def _public_over_http(base: str) -> bool:
-    """A gateway at http:// whose host is a public address: its key would go in the clear (review of plan 32, M9)."""
-    from ...net.guard import _ip_or_none, blocked_reason, system_resolver
-
-    parts = urlsplit(base)
-    if parts.scheme != "http" or not parts.hostname:
-        return False
-    literal = _ip_or_none(parts.hostname)
-    try:
-        found = [literal] if literal else [_ip_or_none(one) for one in system_resolver(parts.hostname, parts.port or 80)]
-    except OSError:
-        return False  # not found: the request says so
-    return any(address is not None and blocked_reason(address) is None for address in found)
-
-
 class Ai(NodeType):
     type = "ai"
     section = "ai"
@@ -135,8 +117,8 @@ class Ai(NodeType):
     @classmethod
     def run_item(cls, ctx: StepContext, index: int, item: dict[str, Any]) -> Any:
         values = ctx.credential("ai")
-        kind = values.kind if values.kind in KINDS else "ai_gateway"
-        prompt, model = str(ctx.param("prompt", index) or ""), str(ctx.param("model", index) or "").strip()
+        kind = values.kind
+        prompt, model = text(ctx.param("prompt", index)), ctx.text("model", index)
         if not prompt.strip():
             raise StepFailed(NO_PROMPT)
         if not model:
@@ -144,21 +126,13 @@ class Ai(NodeType):
         fields = ctx.raw("fields") if ctx.param("answer", index) == "data" else None
         if fields is not None and not (fields and fields_fit(fields)):
             raise StepFailed(NO_FIELDS)
-        host = urlsplit(ai_providers.api_base(kind, str(values.get("base_url") or ""))).hostname
-        if (host or "").lower() not in [one.lower() for one in values.hosts]:
-            raise StepFailed(NOT_ITS_HOST, name=values.name)
-        if kind == "ai_gateway" and _public_over_http(str(values.get("base_url") or "")):
-            raise StepFailed(PUBLIC_OVER_HTTP)
         tokens = ctx.param("max_tokens", index)
-        tokens = int(tokens) if isinstance(tokens, (int, float)) and not isinstance(tokens, bool) else 4096
-        question = ai_providers.Question(model=model[:200], system=str(ctx.param("system", index) or ""),
+        tokens = int(tokens) if is_number(tokens) else 4096
+        question = ai_providers.Question(model=model[:200], system=text(ctx.param("system", index)),
                                          prompt=prompt, temperature=_temperature(ctx.param("temperature", index), kind),
                                          max_tokens=min(max(tokens, MAX_TOKENS[0]), MAX_TOKENS[1]),
                                          schema=schema_of(fields) if fields else None)
-        answer = ai_providers.ask(kind, values, question,
-                                  timeout=_timeout(ctx.param("timeout_seconds", index) or 120, ctx.run.deadline),
-                                  allowed=ctx.run.allowed_hosts, save_file=ctx.run.save_file,
-                                  secrets=secrets_of(values))
+        answer = ai_providers.ask(ctx, values, question, ctx.param("timeout_seconds", index) or 120)
         said: dict[str, Any] = {"data": checked(fields, answer.data)} if fields else {"text": answer.text or ""}
         said.update(model=answer.model, tokens={"in": answer.tokens_in, "out": answer.tokens_out})
         return {"main": [{**item, "json": {**item.get("json", {}), "ai": said}}]}

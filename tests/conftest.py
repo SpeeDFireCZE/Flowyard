@@ -16,21 +16,31 @@ real ~/.flowyard fails.
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import errno
+import ipaddress
 import os
 import re
 import secrets
+import socket
+import socketserver
+import sys
+import traceback
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
 
 REAL_HOME = Path.home()  # captured at import time, before any test points HOME elsewhere
 REAL_FLOWYARD_DIR = REAL_HOME / ".flowyard"
 REAL_FLOWYARD_DIR_EXISTED = REAL_FLOWYARD_DIR.exists()
 # The PostgreSQL server of this machine's tests, in the untracked file .test.env beside the tests (KEY=value lines:
 # FLOWYARD_TEST_PG_HOST, FLOWYARD_TEST_PG_USER, PGPASSFILE); what the environment already says wins. Without it:
-# localhost, user postgres, and libpq's own ways to a password (PGPASSFILE, ~/.pgpass).
+# localhost, user postgres, and the password from PGPASSFILE or ~/.pgpass.
 LOCAL_ENV_FILE = Path(__file__).resolve().parent.parent / ".test.env"
 
 
@@ -43,18 +53,27 @@ def _local_env() -> dict[str, str]:
 
 
 LOCAL_ENV = _local_env()
-for _key in ("FLOWYARD_TEST_PG_HOST", "FLOWYARD_TEST_PG_USER"):
+for _key in ("FLOWYARD_TEST_PG_HOST", "FLOWYARD_TEST_PG_USER", "PGPASSFILE"):
     if _key in LOCAL_ENV:
         os.environ.setdefault(_key, LOCAL_ENV[_key])
-
-
-def use_local_pgpass() -> None:
-    """The password file .test.env names, for a test that reaches the server (the others never see it)."""
-    if "PGPASSFILE" in LOCAL_ENV:
-        os.environ.setdefault("PGPASSFILE", LOCAL_ENV["PGPASSFILE"])
-
+if (REAL_HOME / ".pgpass").is_file():  # by its name: every test has another HOME, where libpq would look
+    os.environ.setdefault("PGPASSFILE", str(REAL_HOME / ".pgpass"))
+# Of a test that asks the PostgreSQL server whatever --db says. Known here, before the tests are collected: a file run alone
+# skipped them all, or passed without asking (audit of 24. 12. 2026).
+needs_pg = pytest.mark.skipif(not Path(os.environ.get("PGPASSFILE") or "/nonexistent").is_file(),
+                              reason="no PostgreSQL server for the tests (PGPASSFILE)")
 
 PG_NAME_PATTERN = re.compile(r"flowyard_test_[a-z0-9_]{1,40}")
+
+
+def _handle_error(self, request, client_address, really=socketserver.BaseServer.handle_error) -> None:
+    """The tests' servers say nothing of a client that hung up, which is what many tests are about. Said by a thread of
+    theirs in the moment Python ends, it aborts Python: exit code 134 after every test passed."""
+    if not isinstance(sys.exc_info()[1], OSError):
+        really(self, request, client_address)
+
+
+socketserver.BaseServer.handle_error = _handle_error
 
 
 def pytest_addoption(parser):
@@ -84,6 +103,83 @@ def _isolated_environment(monkeypatch, tmp_path_factory):
     for name in list(os.environ):
         if name.startswith("FLOWYARD_") and not name.startswith("FLOWYARD_TEST_"):
             monkeypatch.delenv(name)
+
+
+def _an_event_has_words(_mapper, _connection, one) -> None:
+    """The audit log would show an event without words by its code (plan 84)."""
+    from flowyard.audit_words import WORDS
+
+    assert one.action in WORDS, f"give {one.action!r} its words in flowyard/audit_words.py"
+
+
+with contextlib.suppress(ImportError):  # tests/test_isolation.py runs this conftest where flowyard is not importable
+    from flowyard.models import AuditEvent
+
+    event.listen(AuditEvent, "before_insert", _an_event_has_words)
+
+
+@event.listens_for(Engine, "before_cursor_execute")
+def _no_statement_on_the_event_loop(*_statement) -> None:
+    """The server is one process with one event loop: a statement run on it (an async route that asks the database
+    itself) holds up every other request while the database, its lock, or the vault asked in between waits. A route
+    that only needs its form takes it by Depends(web.base.posted) and is a plain def; the rest goes through
+    run_in_threadpool. (The start and the end of the application, and what a test itself puts in, are let be.)"""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    frames = traceback.extract_stack()[:-1]
+    if any(frame.name == "lifespan" or "/tests/" in frame.filename for frame in frames):
+        return
+    ours = [f"{frame.filename.split('/flowyard/')[-1]}:{frame.lineno} {frame.name}" for frame in frames
+            if "/flowyard/" in frame.filename and "site-packages" not in frame.filename]
+    raise AssertionError("a statement on the event loop: " + " < ".join(reversed(ours[-6:])))
+
+
+def _is_of_this_machine(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host.partition("%")[0]).is_loopback or host in ("0.0.0.0", "::")
+    except ValueError:  # numbers in other forms (0x7f.1) are answered without the network
+        return host in ("", "localhost", socket.gethostname(), _pg_host()) or not set(host.lower()) - set("0123456789abcdefx.")
+
+
+@pytest.fixture(autouse=True)
+def _nothing_leaves_this_machine(monkeypatch):
+    """No test asks the network: one saved a place for backups in Azure, and each run of the suite called somebody's account
+    there (audit of 24. 12. 2026). An address outside refuses, a name is unknown, and the test that asked fails. (libpq has
+    sockets of its own: the PostgreSQL of the tests.)"""
+    asked, ours, resolve = [], set(), socket.getaddrinfo  # ours: the addresses of this machine's and the server's names
+
+    def guarded(connect, refused):
+        def connecting(self, address):
+            if isinstance(address, tuple) and not _is_of_this_machine(str(address[0])) and address[0] not in ours:
+                asked.append(f"{address[0]}:{address[1]}")
+                return refused()
+            return connect(self, address)
+        return connecting
+
+    def refuse():
+        raise ConnectionRefusedError(errno.ECONNREFUSED, "no test leaves this machine")
+
+    def names(host, *args, **more):
+        name = host.decode() if isinstance(host, bytes) else str(host or "")
+        try:
+            ipaddress.ip_address(name.partition("%")[0])
+        except ValueError:
+            if not _is_of_this_machine(name):
+                if not name.endswith((".invalid", ".example", ".test", "example.com", "example.org", "example.net")):
+                    asked.append(name)
+                raise socket.gaierror(socket.EAI_NONAME, "no test leaves this machine") from None
+            found = resolve(host, *args, **more)
+            ours.update(one[4][0] for one in found)
+            return found
+        return resolve(host, *args, **more)
+
+    monkeypatch.setattr(socket.socket, "connect", guarded(socket.socket.connect, refuse))
+    monkeypatch.setattr(socket.socket, "connect_ex", guarded(socket.socket.connect_ex, lambda: errno.ECONNREFUSED))
+    monkeypatch.setattr(socket, "getaddrinfo", names)
+    yield
+    assert not asked, f"the test asked outside this machine: {asked}"
 
 
 def _real_flowyard_dir_created() -> bool:
@@ -136,7 +232,6 @@ def _postgres_database(request):
         return
     import psycopg
 
-    use_local_pgpass()
     name = os.environ.get("FLOWYARD_TEST_PG_DBNAME") or f"flowyard_test_{secrets.token_hex(6)}"
     if not PG_NAME_PATTERN.fullmatch(name):
         raise pytest.UsageError(f"refusing to use database name {name!r}")
@@ -178,6 +273,10 @@ DATABASE_MODULES = frozenset({
     "test_webhooks", "test_login_throttle", "test_sql_steps", "test_api_log", "test_look_choices",
     "test_workflow_drafts",  # look_choices, drafts: audit targets as text, the savepoint (7. 12.)
     "test_authors",  # plan 82: the kept roles, the foreign keys of a deleted account, needing and running_of
+    "test_twice_at_once", "test_vaults_hold", "test_workflows_hold", "test_waiting_runs",  # audit of 24. 12.: who waits for whom
+    "test_log_rows",  # numbers given and not written yet, the lease of two servers (plan 85)
+    "test_log_rotation",  # rows written into a file and deleted by their numbers, how long a JSON is (plan 88)
+    "test_every_route", "test_key_change",  # numbers past what each database holds; bytes and texts read by their first letters
     "test_jira_hooks"})  # rows of webhooks kept until Jira removed them, JSON problems (plan 70)
 
 
@@ -325,13 +424,20 @@ def client(make_client):
 
 
 @pytest.fixture
+def world(client):
+    """(the client, the people, the ids) of tests/_world.py."""
+    from tests._world import build  # which takes sign_in_cookie from here
+
+    return client, *build(client.app.state.database)
+
+
+@pytest.fixture
 def owner(client):
     """The instance's first owner (created directly, not through the setup page)."""
     from flowyard import accounts
 
     with client.app.state.database.session() as session:
-        user = accounts.create_first_admin(session, email=OWNER_EMAIL, name="Olivia", password=OWNER_PASSWORD,
-                                           language=None)
+        user = accounts.create_first_admin(session, email=OWNER_EMAIL, name="Olivia", password=OWNER_PASSWORD)
     return user, OWNER_PASSWORD
 
 
@@ -343,8 +449,7 @@ def sign_in_cookie(client, user_id: int) -> None:
     from flowyard.models import User
 
     with client.app.state.database.session() as session:
-        token = web_sessions.create_session(session, session.get(User, user_id), max_age=timedelta(hours=1),
-                                            ip=None, user_agent=None)
+        token = web_sessions.create_session(session, session.get(User, user_id), max_age=timedelta(hours=1))
     # over https the cookie is the host's only (web/base.py cookie_name)
     secure = str(client.base_url).startswith("https")
     client.cookies.set("__Host-flowyard_session" if secure else "flowyard_session", token)

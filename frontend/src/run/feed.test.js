@@ -63,7 +63,36 @@ describe("the list of runs", () => {
     await loading;
     expect(feed.state.items.map((item) => [item.id, item.status])).toEqual(
       [[61, "success"], [60, "success"], [59, "success"], [10, "success"], [9, "success"]]);
-    expect(feed.live()).toBe(false);
+    expect(feed.pause()).toBe(null);
+  });
+
+  it("looks again sooner while a run goes on than while one only waits for an answer, and not at all when none does", async () => {
+    const { asked, api } = held();
+    const feed = createFeed(api);
+    for (const [states, pause] of [[["success"], null], [["waiting", "success"], 5000], [["waiting", "queued"], 2000],
+      [["running"], 2000]]) {
+      const loading = feed.setFilters({ states });
+      asked.at(-1).resolve(page(states.map((status, index) => run(9 - index, status))));
+      await loading;
+      expect(feed.pause(), states.join()).toBe(pause);
+    }
+  });
+
+  it("asks for a page that did not come again, and leaves none out", async () => {
+    const { asked, api } = held();
+    const feed = createFeed(api);
+    let loading = feed.load(true);
+    asked[0].resolve(page([run(5), run(4)], 3));
+    await loading;
+    loading = feed.more();
+    asked[1].reject(new Error("down"));
+    await loading;
+    expect([feed.state.page, feed.state.failed]).toEqual([1, true]);
+    loading = feed.more();
+    expect(asked[2].page).toBe(2); // it was 3: the runs 3 and 2 were never shown
+    asked[2].resolve(page([run(3), run(2)], 3));
+    await loading;
+    expect([feed.state.items.map((item) => item.id), feed.state.failed]).toEqual([[5, 4, 3, 2], false]);
   });
 
   it("adds the next page without doubling a run", async () => {

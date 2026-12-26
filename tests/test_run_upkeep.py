@@ -66,15 +66,14 @@ def test_sqlite_is_vacuumed_at_night_after_a_delete_at_most_once(database, made,
     # the next night from now: the runs' ages are counted from now (a fixed night went off on 9. 12. 2026, when 40
     # days before then was exactly the 30 days kept)
     night = datetime.combine(datetime.now(UTC).date() + timedelta(days=1), time(2, 0), tzinfo=UTC)
-    rounds = upkeep.Upkeep(database, None)
     make_run(database, workflow_id, age_days=40)
-    rounds._round(night)
+    upkeep.tidy(database, None, night)
     make_run(database, workflow_id, age_days=40)
-    rounds._round(night + timedelta(hours=1))  # the same night
+    upkeep.tidy(database, None, night + timedelta(hours=1))  # the same night
     make_run(database, workflow_id, age_days=40)
-    rounds._round(night + timedelta(hours=12))  # the afternoon: deleted, but no night
-    rounds._round(night + timedelta(days=1))  # the next night: due since the afternoon
-    rounds._round(night + timedelta(days=2))  # nothing deleted since
+    upkeep.tidy(database, None, night + timedelta(hours=12))  # the afternoon: deleted, but no night
+    upkeep.tidy(database, None, night + timedelta(days=1))  # the next night: due since the afternoon
+    upkeep.tidy(database, None, night + timedelta(days=2))  # nothing deleted since
     assert len(seen) == (2 if database.engine.dialect.name == "sqlite" else 0)
 
 
@@ -118,7 +117,7 @@ def test_a_failing_merge_of_insights_leaves_the_rest_of_the_round(database, made
     swept = []
     files = type("Files", (), {"sweep": lambda self, db: swept.append(1)})()
     # at noon: a round at night vacuums SQLite at once, so the mark of a vacuum due would be gone
-    upkeep.Upkeep(database, files)._round(utcnow().replace(hour=12))
+    upkeep.tidy(database, files, utcnow().replace(hour=12))
     assert kept(database) == set() and swept == [1]
     if database.engine.dialect.name == "sqlite":
         with database.session() as db:

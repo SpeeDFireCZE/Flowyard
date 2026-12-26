@@ -7,44 +7,43 @@ credential of the workflow's project.
   empty one keeps the stored one, and changing the server or the user asks for it again (as LDAP's bind password).
 - Only the admins of the instance set it. Its server may be on the local network (it is theirs to choose), so no
   guard of private addresses stands here, unlike a workflow's steps.
-- send() sends one plain email; MailFailed says the server's words, never the password."""
+- deliver() sends one plain email; MailFailed says the server's words, never the password."""
 from __future__ import annotations
 
 import dataclasses
 import smtplib
-import ssl
+import time
 from email.headerregistry import Address
-from email.message import EmailMessage
-from email.utils import format_datetime, getaddresses, make_msgid
 
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
-from . import audit, i18n, instance_settings
+from . import audit, i18n, instance_settings, masking
 from .auth.checks import MAX_SECRET, PASSWORD_AGAIN, TOO_LONG
-from .credentials.service import service_host
+from .credentials.kinds import service_host
 from .i18n_keys import N_
 from .models import Setting, User, utcnow
-from .models.users import ADMIN_ROLES
-from .nodes.services.email import _client
+from .net import smtp
+from .net.held import Held
 from .projects import FieldProblem, Invalid
-from .roles import Forbidden
+from .roles import require_admin
 from .secret_box import SecretBox, SecretBoxError
+from .whole_numbers import whole
 
 KEY_PREFIX = "mail."
 FIELDS = ("host", "port", "security", "user", "sender")
 PASSWORD_KEY = "mail.password"
 SECURITIES = ("starttls", "tls", "none")
-DEFAULT_PORTS = {"starttls": 587, "tls": 465, "none": 25}
 MAX_TEXT = 320
-TIMEOUT = 30.0
+TIMEOUT = 30.0  # of one answer
+ANSWERS = 4  # as many times that is what a letter takes at most: a server that says a word now and then held it for good
 
 NOT_YOURS = N_("Only an admin of the instance sets the mail server.")
 FILL_IN = N_("Fill this in.")
 BAD_HOST = N_("Enter a server's name or IP address, without a port or a scheme.")
 BAD_PORT = N_("Enter a port from 1 to 65535, or leave it empty.")
 BAD_SECURITY = N_("Choose one of the offered ways.")
-BAD_ADDRESS = N_("Enter one email address, such as flowyard@example.com or \"Flowyard\" <flowyard@example.com>.")
+BAD_ADDRESS = smtp.ONE_ADDRESS
 TEST_SUBJECT = N_("Flowyard: a test email")
 TEST_TEXT = N_("This is a test email from Flowyard. Its mail server works.")
 
@@ -80,7 +79,7 @@ class MailConfig:
 
     @property
     def port_used(self) -> int:
-        return self.port or DEFAULT_PORTS[self.security]
+        return self.port or smtp.DEFAULT_PORTS[self.security]
 
 
 def config(db: Session) -> MailConfig | None:
@@ -89,31 +88,18 @@ def config(db: Session) -> MailConfig | None:
     if not values["host"]:
         return None
     row = db.get(Setting, PASSWORD_KEY)
-    return MailConfig(host=values["host"], port=int(values["port"]) if values["port"].isdigit() else None,
+    return MailConfig(host=values["host"], port=whole(values["port"], 1, 65535),
                       security=values["security"] if values["security"] in SECURITIES else SECURITIES[0],
                       user=values["user"], sender=values["sender"], password_set=row is not None and row.is_secret)
 
 
-def _require_admin(actor: User) -> None:
-    if not isinstance(actor, User) or actor.instance_role not in ADMIN_ROLES or actor.disabled:
-        raise Forbidden(NOT_YOURS)
-
-
 def _one_address(text: str) -> Address | None:
     """The one address of `text` (bare, <address> or "Name" <address>), or None."""
-    if not text or any(sign in text for sign in "\r\n") or len(text) > MAX_TEXT:
-        return None
-    found = getaddresses([text])
-    if len(found) != 1:
-        return None
-    name, spec = found[0]
-    local, at, domain = spec.rpartition("@")
-    if not (local and at and "." in domain) or "@" in local:
-        return None
     try:
-        return Address(display_name=name, addr_spec=spec)
-    except (ValueError, IndexError):
+        found = smtp.addresses(text) if len(text or "") <= MAX_TEXT else []
+    except smtp.BadAddress:
         return None
+    return found[0] if len(found) == 1 and "." in found[0].domain else None
 
 
 def _values(changes: dict[str, object]) -> tuple[dict[str, str], list[FieldProblem]]:
@@ -125,7 +111,7 @@ def _values(changes: dict[str, object]) -> tuple[dict[str, str], list[FieldProbl
     elif host is None or len(text["host"]) > MAX_TEXT:
         found.append(FieldProblem("host", BAD_HOST))
     text["host"] = host or text["host"]
-    if text["port"] and not (text["port"].isascii() and text["port"].isdigit() and 1 <= int(text["port"]) <= 65535):
+    if text["port"] and whole(text["port"], 1, 65535) is None:
         found.append(FieldProblem("port", BAD_PORT))
     text["security"] = text["security"].lower() or SECURITIES[0]
     if text["security"] not in SECURITIES:
@@ -142,7 +128,7 @@ def _values(changes: dict[str, object]) -> tuple[dict[str, str], list[FieldProbl
 def save(db: Session, actor: User, changes: dict[str, object], *, box: SecretBox, ip: str | None) -> MailConfig:
     """Set the mail server: FIELDS, password (empty: keep the stored one) and forget_password. Invalid with the
     problems at their fields."""
-    _require_admin(actor)
+    require_admin(actor, NOT_YOURS)
     before = config(db)
     values, found = _values(changes)
     password = str(changes.get("password") or "")
@@ -177,7 +163,7 @@ def save(db: Session, actor: User, changes: dict[str, object], *, box: SecretBox
 
 def turn_off(db: Session, actor: User, *, ip: str | None) -> None:
     """Forget the mail server, its password too: what sends mail stays off."""
-    _require_admin(actor)
+    require_admin(actor, NOT_YOURS)
     if db.execute(delete(Setting).where(Setting.key.like(KEY_PREFIX + "%"))).rowcount:
         audit.record(db, "settings.email_turned_off", actor=actor, target_type="settings", target_id="email", ip=ip)
 
@@ -205,53 +191,39 @@ def prepare(db: Session, box: SecretBox, *, tell: bool = True) -> tuple[MailConf
         raise MailFailed(said) from None
 
 
-def send_prepared(found: MailConfig, password: str | None, to: str, subject: str, text: str, *,
-                  timeout: float = TIMEOUT, tell: bool = True) -> None:
+def send_prepared(found: MailConfig, password: str | None, to: str, subject: str, text: str, *, tell: bool = True) -> None:
     """Send one plain email with a prepared server; MailFailed when it cannot be reached or refuses it. An address
     the server refuses is no outage of the server (review M8)."""
     recipient, sender = _one_address(to), _one_address(found.sender)
     if recipient is None or sender is None:
         raise MailFailed(f"bad address: {to if recipient is None else found.sender}"[:300])
-    message = EmailMessage()
-    message["From"], message["To"] = sender, recipient
-    message["Subject"] = " ".join(subject.split())
-    message["Date"] = format_datetime(utcnow())
-    message["Message-ID"] = make_msgid(domain=sender.domain or "flowyard.invalid")
-    message.set_content(text)
+    message = smtp.letter(sender, [recipient], subject, text, at=utcnow())
     try:
-        with _client(found.security, found.host, found.port_used, found.host, timeout) as client:
-            if found.security == "starttls":
-                client.starttls(context=ssl.create_default_context())
-            if found.user:
-                client.login(found.user, password or "")
-            client.send_message(message, from_addr=sender.addr_spec, to_addrs=[recipient.addr_spec])
+        with Held(time.monotonic() + ANSWERS * TIMEOUT) as held:
+            smtp.deliver(held, message, [recipient.addr_spec], security=found.security, host=found.host, pinned=found.host,
+                         port=found.port_used, user=found.user, password=password or "", timeout=TIMEOUT)
     except smtplib.SMTPRecipientsRefused as error:
         _said(None, tell)  # it answered: it works
         raise MailFailed(f"{type(error).__name__}: {error}"[:300]) from None
-    except (smtplib.SMTPException, OSError, ssl.SSLError) as error:
-        said = f"{type(error).__name__}: {error}"
-        if password:
-            said = said.replace(password, "••••")
-        _said(said[:300], tell)
-        raise MailFailed(said[:300]) from None
+    except (smtplib.SMTPException, OSError) as error:
+        said = masking.hide(f"{type(error).__name__}: {error}", [password or ""])[:300]
+        _said(said, tell)
+        raise MailFailed(said) from None
     _said(None, tell)
 
 
-def send(db: Session, to: str, subject: str, text: str, *, box: SecretBox, timeout: float = TIMEOUT) -> None:
-    """Send one plain email to the address `to`. NotConfigured without a server; MailFailed when the server cannot
-    be reached or refuses it."""
+def deliver(db: Session, letter: Letter, *, box: SecretBox) -> None:
+    """Send the letter. NotConfigured without a server; MailFailed when the server cannot be reached or refuses it. The
+    session is committed first: no connection of the pool waits for the mail server."""
     found, password = prepare(db, box)
-    send_prepared(found, password, to, subject, text, timeout=timeout)
-
-
-def deliver(db: Session, letter: Letter, *, box: SecretBox, timeout: float = TIMEOUT) -> None:
-    send(db, letter.to, letter.subject, letter.text, box=box, timeout=timeout)
+    db.commit()
+    send_prepared(found, password, letter.to, letter.subject, letter.text)
 
 
 def test_letter(db: Session, actor: User, to: str, *, ip: str | None) -> Letter:
     """The admin's test email to `to` (Invalid when it is no address), in the instance's language, recorded; the
     caller commits and then sends it (review of 3. 12., 2)."""
-    _require_admin(actor)
+    require_admin(actor, NOT_YOURS)
     address = str(to or "").strip()
     if _one_address(address) is None:
         raise Invalid([FieldProblem("to", BAD_ADDRESS)])
@@ -259,8 +231,3 @@ def test_letter(db: Session, actor: User, to: str, *, ip: str | None) -> Letter:
     audit.record(db, "settings.email_tested", actor=actor, target_type="settings", target_id="email", ip=ip,
                  details={"to": address})
     return Letter(address, i18n.translate(TEST_SUBJECT, language), i18n.translate(TEST_TEXT, language))
-
-
-def send_test(db: Session, actor: User, to: str, *, box: SecretBox, ip: str | None) -> None:
-    """test_letter() sent at once (for manage.py and the tests)."""
-    deliver(db, test_letter(db, actor, to, ip=ip), box=box)

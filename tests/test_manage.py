@@ -18,7 +18,7 @@ from flowyard.secret_box import SecretBox
 def env(monkeypatch, tmp_path, database_url):
     monkeypatch.setenv("FLOWYARD_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("FLOWYARD_DATABASE_URL", database_url)
-    for name in ("FLOWYARD_SECRET_KEY", "FLOWYARD_ENCRYPTION_KEY", "FLOWYARD_OWNER_PASSWORD", "FLOWYARD_NEW_PASSWORD"):
+    for name in ("FLOWYARD_SECRET_KEY", "FLOWYARD_ENCRYPTION_KEY", "FLOWYARD_ADMIN_PASSWORD", "FLOWYARD_NEW_PASSWORD"):
         monkeypatch.delenv(name, raising=False)
     return database_url
 
@@ -29,7 +29,7 @@ def test_migrate_fresh_database(env, capsys):
 
 
 def test_create_owner_then_again_fails(env, monkeypatch, capsys):
-    monkeypatch.setenv("FLOWYARD_OWNER_PASSWORD", "owner-password-1")
+    monkeypatch.setenv("FLOWYARD_ADMIN_PASSWORD", "owner-password-1")
     assert manage.main(["create-admin", "--email", "Owner@Example.com", "--name", "Olivia"]) == 0
     assert manage.main(["create-admin", "--email", "second@example.com", "--name", "Sam"]) == 1
     err = capsys.readouterr().err
@@ -41,18 +41,17 @@ def test_create_owner_then_again_fails(env, monkeypatch, capsys):
 
 
 def test_create_owner_bad_password(env, monkeypatch, capsys):
-    monkeypatch.setenv("FLOWYARD_OWNER_PASSWORD", "short")
+    monkeypatch.setenv("FLOWYARD_ADMIN_PASSWORD", "short")
     assert manage.main(["create-admin", "--email", "o@example.com", "--name", "O"]) == 1
     assert "at least 8 characters" in capsys.readouterr().err
 
 
 def test_reset_password_changes_hash_and_revokes_sessions(env, monkeypatch, capsys):
-    monkeypatch.setenv("FLOWYARD_OWNER_PASSWORD", "owner-password-1")
+    monkeypatch.setenv("FLOWYARD_ADMIN_PASSWORD", "owner-password-1")
     manage.main(["create-admin", "--email", "owner@example.com", "--name", "Olivia"])
     db = Database(env)
     with db.session() as session:
-        web_sessions.create_session(session, session.scalar(select(User)), max_age=timedelta(hours=1),
-                                    ip=None, user_agent=None)
+        web_sessions.create_session(session, session.scalar(select(User)), max_age=timedelta(hours=1))
     monkeypatch.setenv("FLOWYARD_NEW_PASSWORD", "brand-new-password")
     assert manage.main(["reset-password", "--email", "OWNER@example.com"]) == 0
     with db.session() as session:
@@ -60,6 +59,23 @@ def test_reset_password_changes_hash_and_revokes_sessions(env, monkeypatch, caps
         assert session.scalar(select(UserSession)) is None
         assert "user.password_reset_cli" in list(session.scalars(select(AuditEvent.action)))
     db.dispose()
+
+
+def test_reset_password_ends_the_account_s_own_api_keys(env, monkeypatch, capsys):
+    """As a password set in Settings or by a link: a key made with a stolen session went on working."""
+    from flowyard import api_keys
+    from flowyard.models import ApiKey
+
+    _create_owner(monkeypatch)
+    db = Database(env)
+    with db.session() as session:
+        api_keys.create_personal(session, session.scalar(select(User)), name="Script")
+    monkeypatch.setenv("FLOWYARD_NEW_PASSWORD", "brand-new-password")
+    assert manage.main(["reset-password", "--email", "owner@example.com"]) == 0
+    with db.session() as session:
+        assert session.scalars(select(ApiKey)).all() == []
+    db.dispose()
+    assert "1 API key(s) deleted" in capsys.readouterr().out
 
 
 def _record_databases(monkeypatch) -> list:
@@ -76,9 +92,9 @@ def _record_databases(monkeypatch) -> list:
 
 
 def _create_owner(monkeypatch):
-    monkeypatch.setenv("FLOWYARD_OWNER_PASSWORD", "owner-password-1")
+    monkeypatch.setenv("FLOWYARD_ADMIN_PASSWORD", "owner-password-1")
     assert manage.main(["create-admin", "--email", "owner@example.com", "--name", "Olivia"]) == 0
-    monkeypatch.delenv("FLOWYARD_OWNER_PASSWORD")
+    monkeypatch.delenv("FLOWYARD_ADMIN_PASSWORD")
 
 
 def test_reset_password_prompts_with_no_open_transaction(env, monkeypatch, capsys):
@@ -242,7 +258,7 @@ def test_database_too_new_exit_code(env, capsys):
 
 
 def test_create_owner_too_long_name(env, monkeypatch, capsys):
-    monkeypatch.setenv("FLOWYARD_OWNER_PASSWORD", "owner-password-1")
+    monkeypatch.setenv("FLOWYARD_ADMIN_PASSWORD", "owner-password-1")
     assert manage.main(["create-admin", "--email", "o@example.com", "--name", "N" * 300]) == 1
     err = capsys.readouterr().err
     assert "at most 200 characters" in err and "Traceback" not in err
@@ -252,7 +268,7 @@ def test_create_owner_reports_failure_to_save(env, monkeypatch, capsys):
     from sqlalchemy.exc import OperationalError
     from sqlalchemy.orm import Session
 
-    monkeypatch.setenv("FLOWYARD_OWNER_PASSWORD", "owner-password-1")
+    monkeypatch.setenv("FLOWYARD_ADMIN_PASSWORD", "owner-password-1")
 
     def failing_commit(self):
         raise OperationalError("COMMIT", {}, Exception("database is locked"))
@@ -283,7 +299,7 @@ def _instance_with_a_secret(database_url, tmp_path, key: str) -> None:
     db = Database(database_url)
     instance_settings.check_encryption_key(db, key, tmp_path / "old_encryption_key")
     with db.session() as session:
-        instance_settings.set_secret(session, "smtp_password", "hunter2-long", SecretBox([key]))
+        instance_settings.set_secret(session, "smtp_password", "hunter2-long", SecretBox(key))
         instance_settings.set(session, instance_settings.DEFAULT_LANGUAGE_KEY, "cs")
     db.dispose()
 
@@ -419,8 +435,7 @@ def _sessions_of(env, user_id: int, count: int = 0) -> int:
     db = Database(env)
     with db.session() as session:
         for _ in range(count):
-            web_sessions.create_session(session, session.get(User, user_id), max_age=timedelta(hours=1), ip=None,
-                                        user_agent=None)
+            web_sessions.create_session(session, session.get(User, user_id), max_age=timedelta(hours=1))
     with db.session() as session:
         number = len(list(session.scalars(select(UserSession).where(UserSession.user_id == user_id))))
     db.dispose()
@@ -517,6 +532,20 @@ def test_set_role(env, monkeypatch, capsys):
     assert ("user.role_changed", None, "manage.py", str(ids["mia"])) in _events(env)
 
 
+def test_set_role_of_an_account_whose_directory_decides_it(env, monkeypatch, capsys):
+    """It ended in a traceback."""
+    ids = _accounts(env, monkeypatch)
+    db = Database(env)
+    with db.session() as session:
+        session.get(User, ids["mia"]).auth_source = "ldap"
+        session.add(Setting(key="ldap.mappings", value='[{"group": "cn=admins,dc=x", "role": "admin"}]'))
+    db.dispose()
+    capsys.readouterr()
+    assert manage.main(["set-role", "--email", "mia@example.com", "--role", "admin"]) == 1
+    assert capsys.readouterr().err.strip() == "The directory decides this account's role."
+    assert _account(env, ids["mia"]).instance_role == "member"
+
+
 def test_set_role_knows_no_owner_of_the_instance(env, monkeypatch, capsys):
     """W1: "owner" is a role in a project or a workflow only."""
     _accounts(env, monkeypatch)
@@ -564,7 +593,7 @@ def test_enable_local_login_turns_local_sign_in_back_on(env, monkeypatch, capsys
     try:
         with database.session() as session:  # another way on first: the last one cannot go off
             sign_in.save_ldap(session, users_admin_system(), {"enabled": True, "base_dn": "dc=example,dc=org"},
-                              box=SecretBox([Fernet.generate_key().decode()]), ip=None, demo=True)
+                              box=SecretBox(Fernet.generate_key().decode()), ip=None, demo=True)
             sign_in.set_local_enabled(session, users_admin_system(), False, ip=None)
     finally:
         database.dispose()

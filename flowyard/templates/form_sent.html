@@ -1,18 +1,22 @@
 {# SPDX-License-Identifier: AGPL-3.0-or-later #}
 {#- A send's waiting page (web/form_pages.py; plan 29): working (it refreshes every 2 seconds, without a script),
     Form ending's page (its title and text as text, lines kept; Start again), sent, failed, or a redirect Form ending
-    asked for that is not allowed. Never the run's error: strangers fill forms in. -#}
+    asked for that is not allowed. Never the run's error: strangers fill forms in. form.js tells the form's page how it
+    is (data-form-of), for when Back leads there. -#}
 {%- extends "base.html" %}
-{% block title %}{{ answer.title or _("Form") }}{% endblock %}
-{% block scripts %}{% if state == "working" %}<meta http-equiv="refresh" content="2">{% elif state == "away" %}<meta http-equiv="refresh" content="0; url={{ answer.url }}">{% endif %}{% endblock %}
+{% block title %}{{ answer.title|seen or _("Form") }}{% endblock %}
+{% block scripts %}<script src="{{ asset('/static/js/form.js') }}" defer></script>
+{%- if state == "working" %}<meta http-equiv="refresh" content="2">
+{%- elif state == "away" %}<meta http-equiv="refresh" content="0; url={{ answer.url }}">
+{%- endif %}{% endblock %}
 {% block content %}
-<section class="card form-page" data-form-state="{{ state }}">
+<section class="card form-page" data-form-state="{{ state }}" data-form-of="{{ again }}">
   {%- if state == "working" %}
   <h1>{{ _("Working on it…") }}</h1>
   <p class="card-text" role="status">{{ _("This page shows the result once it is ready.") }}</p>
   {%- elif state == "ending" %}
-  {%- if answer.title %}<h1>{{ answer.title }}</h1>{% else %}<h1 class="sr-only">{{ _("Form") }}</h1>{% endif %}
-  {%- if answer.text %}<p class="card-text form-ending-text">{{ answer.text }}</p>{% endif %}
+  {%- if answer.title %}<h1>{{ answer.title|seen }}</h1>{% else %}<h1 class="sr-only">{{ _("Form") }}</h1>{% endif %}
+  {%- if answer.text %}<p class="card-text form-ending-text">{{ answer.text|seen }}</p>{% endif %}
   {%- if answer.start_again %}
   <div class="form-actions"><a class="btn primary" href="{{ again }}">{{ answer.label or _("Start again") }}</a></div>
   {%- endif %}

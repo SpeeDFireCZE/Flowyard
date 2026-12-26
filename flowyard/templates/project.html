@@ -9,7 +9,7 @@
     place while one filters. -#}
 {%- extends "base.html" %}
 {%- from "_macros.html" import dialog, dialog_button %}
-{%- from "_list_parts.html" import cancel, filter_bar, import_workflow, new_workflow, project_fields, row_dialogs %}
+{%- from "_list_parts.html" import cancel, filter_bar, import_workflow, new_workflow, project_fields, question, row_dialogs %}
 {% block title %}{{ label }}{% endblock %}
 {% block scripts %}<script src="{{ asset('/static/js/overview.js') }}" defer></script>{% endblock %}
 {% block content %}
@@ -66,14 +66,9 @@
   <div class="dialog-foot">{{ cancel(_("Close")) }}</div>
 {% endcall %}
 {%- else %}
-{% call dialog("delete", _("Delete the project “{name}”?", name=project.name), open=open_form == "delete",
-               text=_("It goes to the trash with its list of members. An admin of the instance can restore it from there for a while.")) %}
-  <form method="post" action="/projects/{{ project.id }}/delete" class="dialog-form">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <input type="hidden" name="next" value="{{ here }}" data-list-next>
-    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn danger">{{ _("Delete project") }}</button></div>
-  </form>
-{% endcall %}
+{{ question("delete", _("Delete the project “{name}”?", name=project.name), "/projects/" ~ project.id ~ "/delete",
+            _("Delete project"), csrf_token, here=here, open=open_form == "delete",
+            text=_("It goes to the trash with its list of members. An admin of the instance can restore it from there for a while.")) }}
 {%- endif %}
 {%- endif %}
 {{ filter_bar("/projects/" ~ project.id, filters, none, tags, sort_names) }}

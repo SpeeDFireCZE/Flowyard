@@ -7,11 +7,11 @@ from __future__ import annotations
 
 from typing import Any
 
+from ... import strict_json
 from ...engine import StepFailed
-from ...files import FileRef, FileTooLarge, RunFilesFull
 from ...i18n_keys import N_
 from ..base import NodeType, StepContext
-from ..steps import FILE_GONE, FILE_TOO_LARGE, NO_FILE, RUN_FILES_FULL, _timeout
+from ..values import number, text
 from .jira_api import JiraApi
 
 WHAT = {"issue": N_("Issue"), "comment": N_("Comment"), "attachment": N_("Attachment"), "user": N_("User")}
@@ -29,6 +29,7 @@ RECIPIENTS = {"reporter": N_("The reporter"), "assignee": N_("The assignee"), "w
               "voters": N_("The voters")}
 NO_KEY = N_("Give the issue's key, such as ACME-12.")
 NO_VALUE = N_("Fill in {field_label}.")  # the field's label, in the reader's language
+NO_OBJECT = N_("“{name_label}” takes a JSON object.")
 UNKNOWN_OPERATION = N_("Choose an operation.")
 
 
@@ -107,9 +108,9 @@ class Jira(NodeType):
         {"name": "into", "label": N_("Name of the file in the item"), "kind": "text", "default": "data",
          "shown_when": _when("attachment", "download")},
         # users
-        {"name": "email", "label": N_("E-mail"), "kind": "text", "default": "", "shown_when": _when("user", "create")},
+        {"name": "email", "label": N_("Email"), "kind": "text", "default": "", "shown_when": _when("user", "create")},
         {"name": "name", "label": N_("User name"), "kind": "text", "default": "",
-         "shown_when": _when("user", "create"), "hint": N_("Data Center only; Cloud invites by the e-mail.")},
+         "shown_when": _when("user", "create"), "hint": N_("Data Center only; Cloud invites by the email.")},
         {"name": "user", "label": N_("User"), "kind": "text", "default": "",
          "shown_when": _when("user", "get", "delete"),
          "hint": N_("Cloud: the account ID; Data Center: the user name.")},
@@ -122,8 +123,9 @@ class Jira(NodeType):
         operation = ctx.param(f"{what}_operation", index) if what in OPERATIONS else None
         if operation not in OPERATIONS.get(what, {}):
             raise StepFailed(UNKNOWN_OPERATION)
-        api = JiraApi(ctx.credential("jira"), timeout=_timeout(ctx.param("timeout_seconds", index), ctx.run.deadline),
-                      allowed=ctx.run.allowed_hosts, save_file=ctx.run.save_file)
+        timeout = ctx.param("timeout_seconds", index)
+        api = JiraApi(ctx.credential("jira"), seconds=lambda: ctx.seconds(timeout), allowed=ctx.run.allowed_hosts,
+                      save_file=ctx.save, stopped=ctx.over, look=ctx.look)
         found = HANDLERS[what](api, operation, _Params(ctx, index), item, ctx)
         return {"main": [made if "json" in made else {"json": made} for made in found]}
 
@@ -142,11 +144,19 @@ class _Params:
         return self.ctx.param(name, self.index)
 
     def text(self, name: str) -> str:
-        return str(self.raw(name) or "").strip()
+        return text(self.raw(name)).strip()
 
     def listed(self, name: str) -> list[str]:
-        """A text of values separated by commas: each trimmed, the empty ones left out."""
-        return [one.strip() for one in self.text(name).split(",") if one.strip()]
+        """The values of a list an expression gave ({{ json.fields.labels }}), or of a text separated by commas: each trimmed,
+        the empty ones left out."""
+        given = self.raw(name)
+        parts = map(text, given) if isinstance(given, list) else text(given).split(",")
+        return [one.strip() for one in parts if one.strip()]
+
+    def written(self, name: str) -> Any:
+        """A text, or a document of Jira's as it is (another issue's description); None when there is nothing."""
+        given = self.raw(name)
+        return given if isinstance(given, dict) and given else self.text(name) or None
 
     def needed(self, name: str) -> str:
         value = self.text(name)
@@ -157,6 +167,19 @@ class _Params:
         return value
 
 
+def _more_fields(given: _Params) -> dict[str, Any]:
+    """More fields: an object, or its text (an expression's); an issue made without them, and no word, is no help."""
+    more = given.raw("more_fields")
+    if isinstance(more, str) and more.strip():
+        try:
+            more = strict_json.loads(more)
+        except ValueError:
+            raise StepFailed(NO_OBJECT, name_label=LABELS["more_fields"]) from None
+    if more not in (None, "") and not isinstance(more, dict):
+        raise StepFailed(NO_OBJECT, name_label=LABELS["more_fields"])
+    return more or {}
+
+
 def _issue_fields(given: _Params, *, creating: bool, cloud: bool) -> dict[str, Any]:
     fields: dict[str, Any] = {}
     if creating:
@@ -165,27 +188,24 @@ def _issue_fields(given: _Params, *, creating: bool, cloud: bool) -> dict[str, A
         fields["summary"] = given.needed("summary")
     elif given.text("summary"):
         fields["summary"] = given.text("summary")
-    if given.raw("description") not in (None, ""):
-        fields["description"] = str(given.raw("description"))
+    if (description := given.written("description")) is not None:
+        fields["description"] = description
     if given.text("priority"):
         fields["priority"] = {"name": given.text("priority")}
-    if given.listed("labels"):  # only commas change nothing: [] would clear the issue's labels (review of plan 70)
-        fields["labels"] = given.listed("labels")
+    if labels := given.listed("labels"):  # only commas change nothing: [] would clear the issue's labels (review of plan 70)
+        fields["labels"] = labels
     if assignee := given.text("assignee"):  # Cloud knows a person by the account ID, Data Center by the user name
         fields["assignee"] = {"accountId": assignee} if cloud else {"name": assignee}
-    more = given.raw("more_fields")
-    if isinstance(more, dict):
-        fields.update(more)
-    return fields
+    return {**fields, **_more_fields(given)}
 
 
 def _issue(api: JiraApi, operation: str, given: _Params, _item: dict[str, Any], _ctx: Any) -> list[Any]:
     if operation == "create":
         return [api.create_issue(_issue_fields(given, creating=True, cloud=api.cloud))]
     if operation == "search":
-        limit = max(1, int(given.raw("limit") or 50)) if given.raw("return_all") is False else None
-        fields = given.listed("fields") or None
-        return api.search(given.text("jql"), fields, limit)
+        most = number(given.raw("limit"))  # none, or one below 1 (many write 0 for "no limit"): the 50 as given
+        limit = None if given.raw("return_all") else 50 if most is None or most < 1 else int(most)
+        return api.search(given.text("jql"), given.listed("fields") or None, limit)
     key = given.needed("key")
     if operation == "get":
         return [api.get_issue(key, given.listed("fields") or None)]
@@ -202,31 +222,27 @@ def _issue(api: JiraApi, operation: str, given: _Params, _item: dict[str, Any], 
                        {who: True for who in RECIPIENTS if who in chosen})]
 
 
+def _comment_text(given: _Params) -> Any:
+    return given.written("text") or given.needed("text")
+
+
 def _comment(api: JiraApi, operation: str, given: _Params, _item: dict[str, Any], _ctx: Any) -> list[Any]:
     key = given.needed("key")
     if operation == "add":
-        return [api.add_comment(key, given.needed("text"))]
+        return [api.add_comment(key, _comment_text(given))]
     if operation == "get_all":
         return api.comments(key)
     comment = given.needed("comment_id")
     if operation == "get":
         return [api.get_comment(key, comment)]
     if operation == "update":
-        return [api.update_comment(key, comment, given.needed("text"))]
+        return [api.update_comment(key, comment, _comment_text(given))]
     return [api.delete_comment(key, comment)]
 
 
 def _attachment(api: JiraApi, operation: str, given: _Params, item: dict[str, Any], ctx: Any) -> list[Any]:
     if operation == "add":
-        name = given.text("file") or "data"
-        ref = (item.get("binary") or {}).get(name)
-        if not isinstance(ref, dict):
-            raise StepFailed(NO_FILE, name=name)
-        ref = FileRef.from_json(ref)
-        try:
-            opened = ctx.run.open_file(ref)
-        except FileNotFoundError:
-            raise StepFailed(FILE_GONE, name=name) from None
+        ref, opened = ctx.open(item, given.text("file") or "data")
         with opened:
             return api.add_attachment(given.needed("key"), ref.name, opened, ref.mime)
     if operation == "list":
@@ -234,13 +250,8 @@ def _attachment(api: JiraApi, operation: str, given: _Params, item: dict[str, An
     attachment = given.needed("attachment_id")
     if operation == "remove":
         return [api.remove_attachment(attachment)]
-    try:
-        meta, file = api.download(attachment)
-    except FileTooLarge as large:
-        raise StepFailed(FILE_TOO_LARGE, mb=large.limit // 2**20) from None
-    except RunFilesFull:
-        raise StepFailed(RUN_FILES_FULL) from None
-    return [{"json": meta, "binary": {**(item.get("binary") or {}), given.text("into") or "data": file.to_json()}}]
+    meta, file = api.download(attachment)
+    return [{"json": meta, "binary": {**(item.get("binary") or {}), given.text("into") or "data": file}}]
 
 
 def _user(api: JiraApi, operation: str, given: _Params, _item: dict[str, Any], _ctx: Any) -> list[Any]:

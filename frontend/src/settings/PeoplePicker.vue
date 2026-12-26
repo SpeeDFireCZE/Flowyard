@@ -2,10 +2,12 @@
 <!-- Approval's People and groups (plan 35): the users and groups of the instance as the dialog Members offers them,
      ticked; a value no longer offered stays listed by its value, so nothing chosen is lost unseen. -->
 <script setup>
-import { computed, onMounted, ref } from "vue";
+import { computed, ref } from "vue";
 import { api } from "../api.js";
-import { peopleValue } from "../run/approval.js";
 import { t } from "../texts.js";
+import Unlisted from "./Unlisted.vue";
+import { PERSON, onceEach, ticked } from "./ticked.js";
+import { useList } from "./useList.js";
 
 const props = defineProps({
   param: { type: Object, required: true },
@@ -15,9 +17,9 @@ const props = defineProps({
   invalid: { type: Boolean, default: false },
 });
 const emit = defineEmits(["change"]);
-const offered = ref(null);
+const { list: offered, failed, load } = useList(() => api.approvers(props.workflow));
 const query = ref("");
-const chosen = computed(() => peopleValue(props.value));
+const chosen = computed(() => onceEach(props.value, PERSON));
 const shown = computed(() => {
   const known = offered.value || [];
   const missing = chosen.value.filter((one) => !known.some((choice) => choice.value === one))
@@ -25,15 +27,6 @@ const shown = computed(() => {
   const words = query.value.trim().toLowerCase();
   return [...known, ...missing].filter((one) => !words || one.name.toLowerCase().includes(words));
 });
-
-onMounted(() => {
-  if (!props.workflow) return;
-  api.approvers(props.workflow).then((found) => (offered.value = found.choices)).catch(() => (offered.value = []));
-});
-
-function toggle(value, on) {
-  emit("change", on ? peopleValue([...chosen.value, value]) : chosen.value.filter((one) => one !== value));
-}
 </script>
 
 <template>
@@ -41,11 +34,12 @@ function toggle(value, on) {
     <legend>{{ param.label }}</legend>
     <input v-model="query" type="search" class="settings-people-search" :placeholder="t('Search people and groups')"
            :aria-label="t('Search people and groups')">
-    <p v-if="offered === null" class="hint">{{ t("Loading…") }}</p>
+    <Unlisted v-if="failed" @again="load" />
+    <p v-else-if="offered === null" class="hint">{{ t("Loading…") }}</p>
     <div class="settings-people-list">
       <label v-for="one in shown" :key="one.value" class="check-line">
         <input type="checkbox" :value="one.value" :checked="chosen.includes(one.value)" :disabled="locked"
-               @change="toggle(one.value, $event.target.checked)">
+               @change="emit('change', ticked(chosen, [one.value], $event.target.checked))">
         <span>{{ one.name }}</span>
       </label>
     </div>

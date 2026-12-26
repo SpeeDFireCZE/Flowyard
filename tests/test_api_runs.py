@@ -6,26 +6,19 @@ from __future__ import annotations
 
 import io
 
-import pytest
 from sqlalchemy import select
 
 from flowyard import workflow_versions
 from flowyard.models import AuditEvent, Execution, Workflow, utcnow
 from flowyard.runs import records, service
 from tests._engine import definition, edge, fields, node
-from tests._world import API, build, set_role, sign_in
+from tests._world import API, set_role, sign_in
 
 FLOW = definition([node("m", "manualTrigger", "Start"), node("s", "set", "Set", fields(("x", "1")), 200)],
                   [edge("m", "s")])
 TWO_TRIGGERS = definition([node("m", "manualTrigger", "Start"), node("w", "webhookTrigger", "Hook",
                                                                        {"path": "orders", "method": "POST"}, 0, 200),
                            node("s", "set", "Set", fields(("x", "1")), 200)], [edge("m", "s"), edge("w", "s")])
-
-
-@pytest.fixture
-def world(client):
-    people, ids = build(client.app.state.database)
-    return client, people, ids
 
 
 def _start(client, workflow_id, **body):

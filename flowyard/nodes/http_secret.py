@@ -3,43 +3,91 @@
 belongs in credentials, not in the workflow): in the step's own parameters `{{ secret }}` gives a mark of that one call
 (`mark()`; elsewhere it gives engine/expressions.SECRET_MARK, which is no key: data that carries it, from a webhook or
 a form, is sent as it is; security review of 1.2.0); as the step sends, the call's mark becomes the credential's value
-in the address's query, the headers and the body (never in the address's host or path: a file named after it would
-carry it out; security review of 1.2.0), only for a host of the credential's own list. The value is never in an
-expression's result, so never in the run's records."""
+in the address's query (encoded, as a query parameter is), the headers and the body (never in the address's host or
+path: a file named after it would carry it out; security review of 1.2.0), only for a host of the credential's own list.
+The value is never in an expression's result, so never in the run's records."""
 from __future__ import annotations
 
+import functools
 import secrets
-from typing import Any, Callable
-from urllib.parse import urlsplit
+from collections.abc import Callable, Iterator
+from typing import Any
+from urllib.parse import quote, unquote
 
-from ..credentials.access import host_allowed
+from jinja2 import TemplateError, nodes
+
+from ..credentials.runtime import secrets_of
 from ..engine import StepFailed
+from ..engine.expressions import default_engine
 from ..i18n_keys import N_
+from ..net.hosts import host_allowed
 from .base import StepContext
 
 NO_SECRET = N_("The call uses secret, but no Secret credential is chosen for it.")
 NOT_IN_PATH = N_("Put secret in the address's query, a header or the body: never in the address before its ?.")
-REDIRECTED = N_("The call was sent on to {host}, where its secret may not go: it stopped there.")
-NO_HOSTS = {"uat": N_("The secret “{name}” has no hosts for UAT: fill in where it may go, such as {host}."),
-            "production": N_("The secret “{name}” has no hosts for production: fill in where it may go, such as "
-                             "{host}.")}
-NOT_ITS_HOST = {"uat": N_("The secret “{name}” may not go to {host}: its hosts for UAT are {hosts}."),
-                "production": N_("The secret “{name}” may not go to {host}: its hosts for production are {hosts}.")}
+CHANGED = N_("This expression changes secret, so the call would send something else: {expression}. Write secret by itself or "
+             "beside other text.")
+KEEPS = frozenset({"d", "default", "e", "escape", "safe", "string", "tojson", "trim", "urlencode"})  # filters that leave it as it is
 
 
 def mark() -> str:
-    """The mark of one call: what `{{ secret }}` gives in its parameters, and nothing anywhere else can."""
-    return f"⟦secret·{secrets.token_urlsafe(18)}⟧"
+    """The mark of one call: what `{{ secret }}` gives in its parameters, and nothing anywhere else can. Of digits alone,
+    which the filters of KEEPS leave as they are: `{{ secret | urlencode }}` sent the changed mark as the password (audit of
+    24. 12. 2026)."""
+    return f"{secrets.randbelow(10**40):040d}"
 
 
-def _holds(value: Any, mark_: str) -> bool:
+def _texts(value: Any) -> Iterator[str]:
     if isinstance(value, str):
-        return mark_ in value
-    if isinstance(value, dict):
-        return any(_holds(key, mark_) or _holds(one, mark_) for key, one in value.items())
-    if isinstance(value, (list, tuple)):
-        return any(_holds(one, mark_) for one in value)
-    return False
+        yield value
+    elif isinstance(value, dict):
+        for key, one in value.items():
+            yield from _texts(key)
+            yield from _texts(one)
+    elif isinstance(value, (list, tuple)):
+        for one in value:
+            yield from _texts(one)
+
+
+def _is_secret(node: Any) -> bool:
+    """Whether the expression is a text with secret in it, by itself or beside other text."""
+    match node:
+        case nodes.Name():
+            return node.name == "secret"
+        case nodes.Concat():
+            parts = node.nodes
+        case nodes.Add():
+            parts = node.left, node.right
+        case nodes.CondExpr():
+            parts = node.expr1, node.expr2
+        case nodes.Filter():
+            parts = (node.node,)
+        case _:
+            return False
+    return any(map(_is_secret, parts))
+
+
+@functools.lru_cache(maxsize=256)
+def _changes(text: str) -> bool:
+    """Whether an expression of the text takes a part of secret or makes something else of it. One that cannot be read says
+    so in words as it is worked out."""
+    try:
+        tree = default_engine.env.parse(text)
+    except (TemplateError, RecursionError):
+        return False
+    return any(one.name not in KEEPS and _is_secret(one.node) for one in tree.find_all(nodes.Filter)) \
+        or any(_is_secret(one.node) for one in tree.find_all((nodes.Getitem, nodes.Getattr))) \
+        or any(isinstance(one.node, nodes.Name) and any(map(_is_secret, one.args)) for one in tree.find_all(nodes.Call))
+
+
+def check(ctx: StepContext) -> None:
+    """StepFailed when an expression of the call changes secret: it is put in only as the call goes, so what was made of the
+    mark before went as the password, and the service said it is wrong, or nothing (review of the audit's changes)."""
+    if (ctx.node.get("credentials") or {}).get("secret") and "secret_checked" not in ctx.kept:  # once, not for every item
+        for text in _texts([ctx.raw(name) for name in ("url", "query", "headers", "body")]):
+            if "{{" in text and "secret" in text and _changes(text):  # else it is no expression, whatever signs it has
+                raise StepFailed(CHANGED, expression=text[:200])
+        ctx.kept["secret_checked"] = True
 
 
 def _put(value: Any, mark_: str, secret: str) -> Any:
@@ -60,22 +108,16 @@ def placed(ctx: StepContext, url: Any, headers: list[tuple[str, str]], params: l
     """(url, headers, params, body) with the secret where its mark stands, the values to mask in the step's own words,
     and the hosts the call may go to on a redirect (the secret's own: a header or a body sent again never goes on to
     another host; code review of 1.2.0, I1); as they are, and None, when no mark stands anywhere."""
-    if not _holds([url, headers, params, body], mark_):
+    if not any(mark_ in text for text in _texts([url, headers, params, body])):
         return url, headers, params, body, [], None
     if not (ctx.node.get("credentials") or {}).get("secret"):
         raise StepFailed(NO_SECRET)
     if mark_ in str(url or "").split("?", 1)[0]:  # the scheme, host or path: a file may be named after it
         raise StepFailed(NOT_IN_PATH)
     values = ctx.credential("secret")
-    host = (urlsplit(str(url or "").strip()).hostname or "").lower()
-    environment = "production" if getattr(values, "environment", "uat") == "production" else "uat"
-    if not values.hosts:
-        raise StepFailed(NO_HOSTS[environment], name=values.name, host=host[:200])
-    if not host_allowed(host, values.hosts):
-        raise StepFailed(NOT_ITS_HOST[environment], name=values.name, host=host[:200],
-                         hosts=", ".join(values.hosts)[:500])
+    values.check_host(url)
     secret = str(values.get("secret", ""))
-    hosts = list(values.hosts)
-    return (_put(url, mark_, secret), _put(headers, mark_, secret), _put(params, mark_, secret),
-            _put(body, mark_, secret),
-            [secret] if secret else [], lambda other: host_allowed(str(other or "").lower(), hosts))
+    # one that is kept encoded, the only way a key with & or + in it went before 1.2.3, is encoded already
+    encoded = secret if "%" in secret and quote(unquote(secret), safe="").lower() == secret.lower() else quote(secret, safe="")
+    return (_put(url, mark_, encoded), _put(headers, mark_, secret), _put(params, mark_, secret),
+            _put(body, mark_, secret), secrets_of(values), lambda other: host_allowed(other, values.hosts))

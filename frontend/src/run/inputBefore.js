@@ -5,7 +5,9 @@
 // turned off left out, and a loop's way back (it comes after the loop's first batch; review I2). A step before it
 // without data there (no record, or one that failed) is `missing`; `empty`: nothing came, and nothing is missing.
 
-const GAVE = ["success", "skipped"];
+import { reached } from "../graph.js";
+
+export const GAVE = ["success", "skipped"]; // how a step ended whose data the steps after it take
 const BACK = "back"; // a loop's way back (engine/loops.py BACK)
 
 // `records`: {id of a step before it: its record in the run with its data (outputs, output_counts), or null}.
@@ -34,25 +36,23 @@ export function inputBefore(definition, nodeId, inputs, records) {
 // package that calls it, as the engine gives it (the owner, 11. 12.: a webhook's value); not that call: it has not
 // ended, and not one turned off: it calls nothing.
 export function stepsLeadingTo(edges, nodeId, nodes = []) {
-  const byId = new Map(nodes.map((node) => [node.id, node]));
+  // a turned-off connection brings nothing (review of plans 74-75, M7), a loop's way back comes after
+  const ways = edges.filter((edge) => !edge.disabled && edge.input !== BACK);
+  const packages = new Map(nodes.map((node) => [node.id, node.package]));
   const found = new Set();
   const entered = new Set();
-  const waiting = [nodeId];
-  while (waiting.length) {
-    const id = waiting.pop();
-    for (const edge of edges) {
-      // a turned-off connection brings nothing (review of plans 74-75, M7), a loop's way back comes after
-      const leads = edge.to === id && !edge.disabled && edge.input !== BACK;
-      if (!leads || found.has(edge.from) || edge.from === nodeId) continue;
-      found.add(edge.from);
-      waiting.push(edge.from);
+  const starts = [nodeId];
+  for (const start of starts) {  // and the calls of the packages met on the way
+    for (const id of reached([start], ways, true)) {
+      if (id !== start) found.add(id);
+      const pack = packages.get(id);
+      if (!pack || entered.has(pack)) continue;
+      entered.add(pack);
+      starts.push(...nodes.filter((node) => node.type === "runPackage" && node.params?.package === pack
+        && node.settings?.disabled !== true).map((node) => node.id));
     }
-    const pack = byId.get(id)?.package;
-    if (!pack || entered.has(pack)) continue;
-    entered.add(pack);
-    waiting.push(...nodes.filter((node) => node.type === "runPackage" && node.params?.package === pack
-      && node.settings?.disabled !== true).map((node) => node.id));
   }
+  found.delete(nodeId);
   return [...found];
 }
 
@@ -63,6 +63,15 @@ export function earlierChoices(steps, wanted, names) {
   return [...steps].sort((a, b) => a.position - b.position)
     .filter((one) => wanted(one) && !seen.has(one.node_id) && seen.add(one.node_id))
     .map((one) => ({ id: one.node_id, name: names[one.node_id] || one.node_name }));
+}
+
+// What an expression reads under the name of a step, of its record in a run (engine/items.py by_name): a loop gives its
+// Done, any other step the items of all its outputs.
+export function readByName(record) {
+  const read = (by) => (record.node_type === "loop" ? [by.done] : Object.values(by));
+  const sum = (by) => read(by).reduce((all, one) => all + (one || 0), 0);
+  return { items: read(record.outputs).flatMap((items) => items || []), count: sum(record.output_counts),
+    shown: sum(record.outputs_shown) };
 }
 
 // A pinned step's record, as a run of the editor would take it (the owner, 11. 12. 2026: a pin overrides the step's

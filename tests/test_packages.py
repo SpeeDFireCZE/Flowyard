@@ -8,7 +8,6 @@ import pytest
 from flowyard import definitions
 from flowyard.engine import packages, walk
 from tests._engine import context, definition, edge, fields, node
-from tests.test_run_to_a_step import world  # noqa: F401 - the run service's world (a run to a step with pins)
 
 
 def in_package(made, package_id):
@@ -56,8 +55,8 @@ def test_a_connection_never_crosses_a_frame():
     assert packages.ACROSS_A_FRAME in problems(flow(extra_edges=[edge("d", "after")]))
 
 
-@pytest.mark.parametrize("kind", ["manualTrigger", "loop", "approval"])
-def test_no_trigger_loop_or_approval_inside(kind):
+@pytest.mark.parametrize("kind", ["manualTrigger", *packages.NOT_IN_A_PACKAGE])
+def test_no_trigger_loop_waiting_step_or_call_of_a_package_inside(kind):
     assert packages.NOT_INSIDE in problems(flow([in_package(node("x", kind, "Inside", {}, 300, 400), "p")]))
 
 
@@ -69,16 +68,6 @@ def test_run_package_names_a_package_of_the_workflow():
 
 def test_a_step_names_a_package_that_exists():
     assert problems(flow([in_package(node("x", "noOp", "Lost", None, 0, 500), "ghost")]))
-
-
-def test_a_circle_of_packages_is_refused():
-    made = flow([in_package(node("q_in", "packageInput", "Q in", None, 0, 600), "q"),
-                 in_package(node("q_call", "runPackage", "Q calls P", {"package": "p"}, 200, 600), "q"),
-                 in_package(node("q_out", "packageOutput", "Q out", None, 400, 600), "q"),
-                 in_package(node("p_call", "runPackage", "P calls Q", {"package": "q"}, 300, 300), "p")],
-                [edge("q_in", "q_call"), edge("q_call", "q_out")],
-                [{"id": "p", "name": "P", "folded": False}, {"id": "q", "name": "Q", "folded": True}])
-    assert packages.CIRCLE in problems(made)
 
 
 def test_the_ends_live_only_in_a_package():
@@ -167,12 +156,6 @@ def test_a_step_not_wired_in_a_package_leaves_the_rest_running():
     assert packages.NOT_REACHED_IN_PACKAGE not in problems(made, full=False)
 
 
-def test_run_package_inside_a_package_is_refused():
-    """I2: a package inside a package lost the inner one's records."""
-    made = flow([in_package(node("inner", "runPackage", "Inner", {"package": "p"}, 300, 500), "p")])
-    assert packages.NOT_INSIDE in problems(made)
-
-
 @pytest.mark.parametrize(("where", "value"), [("package", ["p"]), ("params", {"package": {"x": 1}})])
 def test_a_package_named_by_anything_but_a_text_is_refused_not_a_crash(where, value):
     """I4: an unhashable value broke the check (500)."""
@@ -201,7 +184,7 @@ def test_a_package_s_records_come_before_a_pause_s_snapshot():
         @staticmethod
         def run_batch(ctx):
             if ctx.wake is None:
-                raise WaitForAnswer(said={})
+                raise WaitForAnswer()
             return {"main": list(ctx.items)}
 
     nodes.REGISTRY["testAsksAfter"] = _Asks
@@ -364,7 +347,7 @@ def test_the_way_into_a_package_is_found_on_the_steps_as_the_walk_has_them(monke
     check_stop_at(made, "m", "d")
 
 
-def test_a_run_to_a_package_s_step_with_a_pin_after_its_call_still_calls_it(world):  # noqa: F811 - review of 1.2.1, I2
+def test_a_run_to_a_package_s_step_with_a_pin_after_its_call_still_calls_it(world):  # review of 1.2.1, I2
     from tests.test_run_to_a_step import run_now, start
 
     client, people, ids = world
@@ -397,20 +380,9 @@ def test_a_package_s_step_reads_the_steps_that_ran_before_its_call():  # the own
     made["nodes"] = [{**one, "params": path} if one["id"] == "d" else one for one in made["nodes"]]
     _outcome, records = _run(made, items=({"json": {"who": "ada"}},))
     assert next(record for record in records if record.node_id == "d").outputs["main"][0]["json"]["path"] == "/files/ada/x"
-    nested = flow([in_package(node("callq", "runPackage", "Deeper", {"package": "q"}, 300, 300), "p"),
-                   in_package(node("qi", "packageInput", "In q", None, 0, 500), "q"),
-                   in_package(node("qd", "set", "Use q", path, 200, 500), "q"),
-                   in_package(node("qo", "packageOutput", "Out q", None, 400, 500), "q")],
-                  [edge("d", "callq"), edge("qi", "qd"), edge("qd", "qo")],
-                  packs=[{"id": "p", "name": "P", "folded": False}, {"id": "q", "name": "Q", "folded": False}])
-    nested["edges"] = [one for one in nested["edges"] if (one["from"], one["to"]) != ("d", "po")] + [edge("callq", "po")]
-    _outcome, records = _run(nested, items=({"json": {"who": "ada", "n": 1}},))
-    # a package's package's steps have their records too (found with this: they were lost)
-    assert {"qi", "qd", "qo"} <= {record.node_id for record in records}
-    assert next(record for record in records if record.node_id == "qd").outputs["main"][0]["json"]["path"] == "/files/ada/x"
 
 
-def test_a_run_to_a_package_s_step_calls_it_also_when_the_call_is_pinned(world):  # noqa: F811 - review of 1.2.1, I4
+def test_a_run_to_a_package_s_step_calls_it_also_when_the_call_is_pinned(world):  # review of 1.2.1, I4
     from tests.test_run_to_a_step import run_now, start
 
     client, people, ids = world

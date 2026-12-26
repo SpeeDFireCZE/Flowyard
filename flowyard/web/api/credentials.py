@@ -9,47 +9,49 @@ editor the credentials the person may use for a step (by type)."""
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import Depends, Query, Request
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from ... import i18n, projects, roles, workflows
-from ...credentials import access, runtime, service
+from ...credentials import access, runtime, service, sharing
 from ...engine import StepFailed
-from ...models import Credential, CredentialMember, Project, User
+from ...models import CredentialMember, Project, User
 from ...secrets import connections
 from ..credential_form import describe_kinds
 from ..credentials import store_place
 from ...principals import Viewer
-from ..base import client_ip, get_db, require_principal, require_user
-from . import Body, listing
+from ..asking import ASKS
+from ..base import DB, client_ip, require_principal, require_user
+from . import Body, Texts, listing, routes
 
 log = logging.getLogger("flowyard.web")
 
-router = APIRouter(prefix="/api/v1")
+router = routes()
 
 
 class NewCredential(Body):
     project: int
     name: str
     type: str
-    production: dict[str, str]
-    uat: dict[str, str] | None = None
+    production: Texts
+    uat: Texts | None = None
     production_hosts: str = ""
     uat_hosts: str = ""
     uat_uses_production: bool = False
     workflow: int | None = None  # None: for the whole project (plan 25), as every credential made here was before
     store: int | None = None  # None: kept in Flowyard
     # environment -> field -> a secret of the vault (another environment refused: review of plan 25, M3)
-    references: dict[Literal["production", "uat"], dict[str, str]] | None = None
+    references: dict[Literal["production", "uat"], Texts] | None = None
 
 
 class CredentialChanges(Body):
     name: str | None = None
-    production: dict[str, str] | None = None
-    uat: dict[str, str] | None = None
+    production: Texts | None = None
+    uat: Texts | None = None
     clear_uat: bool = False
     production_hosts: str | None = None
     uat_hosts: str | None = None
@@ -62,81 +64,71 @@ class NewMember(Body):
     role: str
 
 
-def _json(request: Request, db: Session, viewer: Viewer, credential: Credential) -> dict[str, Any]:
-    if isinstance(viewer, User):
-        return service.view(db, request.app.state.secret_box, viewer, credential)
-    return {"id": credential.id, "name": credential.name, "type": credential.type, "project": credential.project_id,
-            "production_hosts": access.parse_hosts(credential.production_hosts),
-            "uat_hosts": access.parse_hosts(credential.uat_hosts), "uat_uses_production": credential.uat_uses_production,
-            "set": None, "may_use": False, "may_manage": False, "store": service.store_name(db, credential),
-            "workflow": credential.workflow_id}
-
-
 def _member_json(row: CredentialMember) -> dict[str, Any]:
     return {"id": row.id, "user_id": row.user_id, "group_id": row.group_id, "role": row.role}
 
 
 @router.get("/credentials")
 def list_credentials(request: Request, viewer: Viewer = Depends(require_principal("credentials:read")),
-                     db: Session = Depends(get_db)) -> dict[str, Any]:
-    return listing([_json(request, db, viewer, one) for one in service.list_visible(db, viewer)])
+                     db: Session = DB) -> dict[str, Any]:
+    return listing(service.views(db, request.app.state.secret_box, viewer, service.list_visible(db, viewer)))
 
 
 @router.post("/credentials", status_code=201)
 def create_credential(request: Request, body: NewCredential, user: User = Depends(require_user),
-                      db: Session = Depends(get_db)) -> dict[str, Any]:
+                      _asks: None = ASKS, db: Session = DB) -> dict[str, Any]:
     made = service.create(db, user, request.app.state.secret_box, project_id=body.project, name=body.name,
                           type=body.type, production=body.production, uat=body.uat,
                           production_hosts=body.production_hosts, uat_hosts=body.uat_hosts,
                           uat_uses_production=body.uat_uses_production, for_whole_project=body.workflow is None,
                           workflow_id=body.workflow, store_id=body.store, references=body.references,
                           ip=client_ip(request))
-    return _json(request, db, user, made)
+    return service.view(db, request.app.state.secret_box, user, made)
 
 
 @router.get("/credentials/{credential_id}")
 def get_credential(request: Request, credential_id: int, viewer: Viewer = Depends(require_principal("credentials:read")),
-                   db: Session = Depends(get_db)) -> dict[str, Any]:
-    return _json(request, db, viewer, service.get_visible(db, viewer, credential_id))
+                   db: Session = DB) -> dict[str, Any]:
+    return service.view(db, request.app.state.secret_box, viewer, service.get_visible(db, viewer, credential_id))
 
 
 @router.patch("/credentials/{credential_id}")
 def change_credential(request: Request, credential_id: int, body: CredentialChanges, user: User = Depends(require_user),
-                      db: Session = Depends(get_db)) -> dict[str, Any]:
+                      _asks: None = ASKS, db: Session = DB) -> dict[str, Any]:
     changed = service.update(db, user, request.app.state.secret_box, credential_id, name=body.name,
                              production=body.production, uat=body.uat, clear_uat=body.clear_uat,
                              production_hosts=body.production_hosts, uat_hosts=body.uat_hosts,
                              uat_uses_production=body.uat_uses_production, ip=client_ip(request))
-    return _json(request, db, user, changed)
+    return service.view(db, request.app.state.secret_box, user, changed)
 
 
 @router.delete("/credentials/{credential_id}", status_code=204)
 def delete_credential(request: Request, credential_id: int, user: User = Depends(require_user),
-                      db: Session = Depends(get_db)) -> Response:
+                      _asks: None = ASKS, db: Session = DB) -> Response:
     service.delete(db, user, credential_id, box=request.app.state.secret_box, ip=client_ip(request))
     return Response(status_code=204)
 
 
 @router.get("/credentials/{credential_id}/members")
 def credential_members(credential_id: int, user: User = Depends(require_user),
-                       db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+                       db: Session = DB) -> list[dict[str, Any]]:
     credential = service.get_visible(db, user, credential_id)
     if not access.may_manage(db, user, credential):
         raise projects.NotFound()
-    return [_member_json(row) for row in service.members(db, user, credential_id)]
+    return [_member_json(row) for row in sharing.members(db, user, credential_id)]
 
 
 @router.post("/credentials/{credential_id}/members", status_code=201)
 def share_credential(request: Request, credential_id: int, body: NewMember, user: User = Depends(require_user),
-                     db: Session = Depends(get_db)) -> dict[str, Any]:
-    return _member_json(service.share(db, user, credential_id, user_id=body.user_id, group_id=body.group_id,
+                     db: Session = DB) -> dict[str, Any]:
+    return _member_json(sharing.share(db, user, credential_id, user_id=body.user_id, group_id=body.group_id,
                                       role=body.role, ip=client_ip(request)))
 
 
 @router.delete("/credentials/{credential_id}/members/{member_id}", status_code=204)
 def unshare_credential(request: Request, credential_id: int, member_id: int, user: User = Depends(require_user),
-                       db: Session = Depends(get_db)) -> Response:
-    service.unshare(db, user, credential_id, member_id, ip=client_ip(request))
+                       db: Session = DB) -> Response:
+    sharing.unshare(db, user, credential_id, member_id, ip=client_ip(request))
     return Response(status_code=204)
 
 
@@ -152,7 +144,7 @@ def _place(db: Session, user: User) -> dict[str, Any]:
 
 @router.get("/workflows/{workflow_id}/credential-form")
 def credential_form(workflow_id: int, types: str = Query("", max_length=200), user: User = Depends(require_user),
-                    db: Session = Depends(get_db)) -> dict[str, Any]:
+                    db: Session = DB) -> dict[str, Any]:
     """The editor's window of a new credential for a step's slot (plan 25): the kinds the slot takes, the
     workflow and its project, the connected vaults, and whether the person may make one there (and why not)."""
     workflow = workflows.get_visible(db, user, workflow_id)
@@ -169,31 +161,35 @@ def credential_form(workflow_id: int, types: str = Query("", max_length=200), us
 
 @router.get("/workflows/{workflow_id}/credentials")
 def usable_credentials(request: Request, workflow_id: int, types: str = Query("", max_length=200),
-                       user: User = Depends(require_user), db: Session = Depends(get_db)) -> dict[str, Any]:
+                       user: User = Depends(require_user), db: Session = DB) -> dict[str, Any]:
     """For the editor's choice of a step's credential: what the person may use, of the types asked; an Akamai one
     with its API host, shown before a call's path (plan 71: an address, no secret)."""
     workflows.get_visible(db, user, workflow_id)
     wanted = {kind for kind in types.split(",") if kind}
-    found = [one for one in service.list_visible(db, user)
-             if access.may_use(db, user, one) and (not wanted or one.type in wanted)
+    found = [one for one in service.list_visible(db, user) if (not wanted or one.type in wanted)
              and one.workflow_id in (None, workflow_id)]  # one of another workflow is not offered (plan 24)
-    names = {project_id: service.project_label(db, user, project_id) for project_id in {one.project_id for one in found}}
-    choices = []
-    for one in found:
-        choice = {"id": one.id, "name": one.name, "type": one.type, "project": names[one.project_id]}
-        if one.type == "akamai":
-            choice["host"] = _api_host(db, request.app.state.secret_box, user, one.id, workflow_id)
-        choices.append(choice)
-    return {"choices": choices}
+    rights = access.rights(db, user, found)
+    found = [one for one in found if rights[one.id][0]]
+    names = {project.id: projects.label(project, user) for project in projects.visible_projects(
+        db, user, include_others_personal=True)}  # of one it is only shared with: none (service.project_label)
+    choices = [{"id": one.id, "name": one.name, "type": one.type, "project": names.get(one.project_id, "")} for one in found]
+    # an Akamai credential's API host, read as a run in UAT (the editor's) would
+    readers = {one.id: _or_none(one.id, lambda: runtime.reader(db, request.app.state.secret_box, user, "uat", one.id,
+                                                               workflow_id))
+               for one in found if one.type == "akamai"}
+    db.commit()  # nothing of the database is held while a vault is asked
+    hosts = {number: read and _or_none(number, lambda: str(read().get("host") or "") or None)
+             for number, read in readers.items()}
+    return {"choices": [{**one, "host": hosts[one["id"]]} if one["id"] in hosts else one for one in choices]}
 
 
-def _api_host(db: Session, box: Any, user: User, credential_id: int, workflow_id: int) -> str | None:
-    """An Akamai credential's API host as a run in UAT (the editor's) would read it; None when it cannot be read (gone,
-    a box or a vault that fails: the list still answers, review of plans 69-73)."""
+def _or_none(credential_id: int, ask: Callable[[], Any]) -> Any:
+    """What `ask` says of an Akamai credential; None when it cannot be read (gone, a box or a vault that fails): the host
+    is a help, never a reason to offer no credential (review of plans 69-73)."""
     try:
-        return str(runtime.values_for(db, box, user, "uat", credential_id, workflow_id).get("host") or "") or None
+        return ask()
     except StepFailed:
         return None
-    except Exception:  # noqa: BLE001 - the host is a help, never a reason to offer no credential
+    except Exception:  # noqa: BLE001
         log.warning("the host of Akamai credential %s could not be read", credential_id, exc_info=True)
         return None

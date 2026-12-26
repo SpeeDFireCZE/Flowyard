@@ -10,12 +10,15 @@ workflow before (a webhook, a schedule) asks with while_on that its environment 
 holds the version it read."""
 from __future__ import annotations
 
-from collections.abc import Iterator
+import dataclasses
+from datetime import datetime
 from typing import Any
+from weakref import WeakKeyDictionary
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from ..db import begin_writing
 from ..models import Execution, Workflow, WorkflowVersion
 from . import records
 
@@ -32,12 +35,9 @@ class WorkflowGone(Exception):
 
 
 def _hold(db: Session, workflow_id: int) -> Any:
-    """Lock the workflow's row until the transaction ends and read its state again. A plain
-    SELECT ... FOR UPDATE (as workflow_versions._lock_workflow: PostgreSQL refuses FOR UPDATE on
-    the outer joins a workflow is loaded with); on SQLite a no-op UPDATE takes the write lock."""
-    if db.get_bind().dialect.name == "sqlite":
-        db.execute(update(Workflow).where(Workflow.id == workflow_id).values(id=Workflow.id)
-                   .execution_options(synchronize_session=False))
+    """Lock the workflow's row until the transaction ends and read its state again: the row alone (as
+    workflows.hold), for PostgreSQL refuses FOR UPDATE on the outer joins a workflow is loaded with."""
+    begin_writing(db)
     return db.execute(select(Workflow.deleted_at, Workflow.production_active, Workflow.production_version_id,
                              Workflow.uat_active, Workflow.uat_version_id).where(Workflow.id == workflow_id)
                       .with_for_update()).one_or_none()
@@ -50,18 +50,52 @@ def _still_on(db: Session, state: Any, environment: str, version_number: int | N
         db.scalar(select(WorkflowVersion.number).where(WorkflowVersion.id == version_id)) == version_number
 
 
-def switched_on(db: Session) -> Iterator[tuple[Workflow, str, WorkflowVersion]]:
-    """(workflow, environment, version) of every environment that is on, with its version: what the starts that
-    happen by themselves (Schedule, Email received, the chat starts) look at."""
-    found = select(Workflow).where(Workflow.deleted_at.is_(None), or_(
-        Workflow.production_active.is_(True), Workflow.uat_active.is_(True)))
-    for workflow in db.scalars(found):
-        for environment, on in (("production", workflow.production_active), ("uat", workflow.uat_active)):
-            if not on:
-                continue
-            version = workflow.production_version if environment == "production" else workflow.uat_version
-            if version is not None:
-                yield workflow, environment, version
+@dataclasses.dataclass(frozen=True)
+class Start:
+    """A step that starts its workflow by itself, in an environment that is on."""
+
+    workflow_id: int
+    environment: str
+    node: dict[str, Any]
+    version_id: int
+    number: int
+
+
+BY_THEMSELVES = ("scheduleTrigger", "emailTrigger", "telegramTrigger", "discordTrigger", "jiraTrigger")
+# By database: the steps BY_THEMSELVES of each version that is on (its id and when it was saved: SQLite gives a new
+# version the number of a deleted one)
+_steps: WeakKeyDictionary[Any, dict[tuple[int, datetime], list[dict[str, Any]]]] = WeakKeyDictionary()
+
+
+def starts_on(db: Session, *types: str) -> list[Start]:
+    """The steps of `types` that start workflows by themselves now: what Schedule, Email received, the chats and Jira's
+    events ask every few seconds. The steps of a version never change, so each is read once."""
+    found = []
+    for environment, on, version_id in (("production", Workflow.production_active, Workflow.production_version_id),
+                                        ("uat", Workflow.uat_active, Workflow.uat_version_id)):
+        found += [(environment, *row) for row in db.execute(
+            select(Workflow.id, WorkflowVersion.id, WorkflowVersion.number, WorkflowVersion.saved_at)
+            .join(WorkflowVersion, WorkflowVersion.id == version_id)
+            .where(on.is_(True), Workflow.deleted_at.is_(None)).order_by(Workflow.id)).all()]
+    seen = _steps.get(db.get_bind(), {})
+    wanted = {(version_id, saved_at) for _environment, _workflow, version_id, _number, saved_at in found}
+    new = {version_id for version_id, saved_at in wanted - seen.keys()}
+    read = {version_id: [node for node in definition.get("nodes", []) if node.get("type") in BY_THEMSELVES]
+            for version_id, definition in db.execute(
+                select(WorkflowVersion.id, WorkflowVersion.definition).where(WorkflowVersion.id.in_(new)))} if new else {}
+    _steps[db.get_bind()] = kept = {key: seen[key] if key in seen else read.get(key[0], []) for key in wanted}
+    return [Start(workflow_id, environment, node, version_id, number)
+            for environment, workflow_id, version_id, number, saved_at in found
+            for node in kept[(version_id, saved_at)] if node.get("type") in types]
+
+
+def queue_start(db: Session, start: Start, items: list[Any]) -> Execution:
+    """The run of a step that started its workflow by itself; WorkflowGone when its version is no longer on."""
+    version, workflow = db.get(WorkflowVersion, start.version_id), db.get(Workflow, start.workflow_id)
+    if version is None or workflow is None:
+        raise WorkflowGone()
+    return queue_run(db, workflow, environment=start.environment, start_node=start.node, definition=version.definition,
+                     version_number=start.number, items=items, while_on=True)
 
 
 def queue_run(db: Session, workflow: Workflow, *, environment: str, start_node: dict[str, Any],
@@ -75,7 +109,8 @@ def queue_run(db: Session, workflow: Workflow, *, environment: str, start_node: 
     if state is None or state.deleted_at is not None or \
             (while_on and not _still_on(db, state, environment, version_number)):
         raise WorkflowGone()
-    waiting = db.scalar(select(func.count()).select_from(Execution).where(Execution.workflow_id == workflow.id,
+    # + 0: SQLite then takes the index by status; by workflow it read every finished run, the write lock held
+    waiting = db.scalar(select(func.count()).select_from(Execution).where(Execution.workflow_id + 0 == workflow.id,
                                                                           Execution.status == "queued")) or 0
     if capped and waiting >= MAX_QUEUED:
         raise QueueFull()

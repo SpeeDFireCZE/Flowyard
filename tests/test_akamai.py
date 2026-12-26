@@ -6,8 +6,6 @@ import base64
 import hashlib
 import hmac
 import json
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -19,10 +17,11 @@ from flowyard.projects import Invalid
 from tests._engine import context, definition, edge, node
 from tests._world import build
 from tests.test_credentials import BOX
+from tests.fakes.http import Handler, serving
 
-HOST = "akab-abcdefghijklmnop-qrstuvwxyz012345.luna.akamaiapis.net"
+HOST = "-".join(("akab", "abcdefghijklmnop", "qrstuvwxyz012345.luna.akamaiapis.net"))
 CLIENT_TOKEN = "akab-client-token-0123456789abcdef"
-CLIENT_SECRET = "c2VjcmV0LWNsaWVudC1zZWNyZXQtMDEyMzQ1Njc4OQ=="
+CLIENT_SECRET = base64.b64encode(b"secret-client-secret-0123456789").decode()
 ACCESS_TOKEN = "akab-access-token-0123456789abcdef"
 VALUES = {"host": HOST, "client_token": CLIENT_TOKEN, "client_secret": CLIENT_SECRET, "access_token": ACCESS_TOKEN}
 
@@ -73,48 +72,37 @@ def test_the_tokens_are_secrets_and_go_only_to_its_host(database):
         made = service.create(db, people["mia"], BOX, project_id=ids["finance"], name="Akamai", type="akamai",
                               production=VALUES).id
     with database.session() as db:
-        values = runtime.values_for(db, BOX, db.merge(people["mia"]), "production", made, None)
+        values = runtime.reader(db, BOX, db.merge(people["mia"]), "production", made, None)()
     assert values.hosts == [HOST]
     assert {CLIENT_SECRET, ACCESS_TOKEN, CLIENT_TOKEN} <= set(runtime.secrets_of(values))
 
 
 # --- the step (Task 2) ----------------------------------------------------------------------------------------
 
-class _Akamai(BaseHTTPRequestHandler):
+class _Akamai(Handler):
     seen: list[dict] = []
     status = 201
-    answer: dict = {"httpStatus": 201, "detail": "Request accepted", "purgeId": "p-1"}
+    said: dict = {"httpStatus": 201, "detail": "Request accepted", "purgeId": "p-1"}
 
     def _any(self):
         size = int(self.headers.get("Content-Length") or 0)
         _Akamai.seen.append({"method": self.command, "path": self.path, "auth": self.headers.get("Authorization"),
                              "prefixes": self.headers.get("PAPI-Use-Prefixes"),
                              "body": self.rfile.read(size).decode() if size else ""})
-        data = json.dumps(_Akamai.answer).encode()
-        self.send_response(_Akamai.status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+        self.answer(_Akamai.status, _Akamai.said)
 
-    do_GET = do_POST = do_PUT = _any  # noqa: N815
-
-    def log_message(self, *_args):
-        return
+    do_GET = do_POST = do_PUT = do_DELETE = _any  # noqa: N815
 
 
 @pytest.fixture
 def akamai(monkeypatch):
     from flowyard.nodes.services import akamai as step
 
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Akamai)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    _Akamai.seen, _Akamai.status = [], 201
-    _Akamai.answer = {"httpStatus": 201, "detail": "Request accepted", "purgeId": "p-1"}
-    monkeypatch.setattr(step, "SCHEME", "http")
-    yield f"127.0.0.1:{httpd.server_address[1]}"
-    httpd.shutdown()
-    httpd.server_close()
+    with serving(_Akamai) as address:
+        _Akamai.seen, _Akamai.status = [], 201
+        _Akamai.said = {"httpStatus": 201, "detail": "Request accepted", "purgeId": "p-1"}
+        monkeypatch.setattr(step, "SCHEME", "http")
+        yield address
 
 
 def run_step(host, params, items=({"json": {"page": "https://example.com/a"}},)):
@@ -135,7 +123,7 @@ def test_purge_posts_the_objects_signed(akamai):
     assert (seen["method"], seen["path"]) == ("POST", "/ccu/v3/invalidate/url/production")
     assert json.loads(seen["body"]) == {"objects": ["https://example.com/a", "https://example.com/b"]}
     assert seen["auth"].startswith(f"EG1-HMAC-SHA256 client_token={CLIENT_TOKEN};access_token={ACCESS_TOKEN};")
-    assert record.outputs["main"][0]["json"]["akamai"] == {"status": 201, "body": _Akamai.answer}
+    assert record.outputs["main"][0]["json"]["akamai"] == {"status": 201, "body": _Akamai.said}
 
 
 def test_purge_by_cp_code_sends_numbers_to_staging(akamai):
@@ -146,7 +134,7 @@ def test_purge_by_cp_code_sends_numbers_to_staging(akamai):
 
 
 def test_an_api_call_sends_its_method_path_query_and_body(akamai):
-    _Akamai.status, _Akamai.answer = 200, {"groups": {"items": []}}
+    _Akamai.status, _Akamai.said = 200, {"groups": {"items": []}}
     run_step(akamai, {"action": "call", "method": "PUT", "path": "/papi/v1/groups",
                       "query": [{"name": "contractId", "value": "ctr_1"}], "body": {"a": 1}})
     (seen,) = _Akamai.seen
@@ -155,7 +143,7 @@ def test_an_api_call_sends_its_method_path_query_and_body(akamai):
 
 
 def test_activation_state_asks_papi(akamai):
-    _Akamai.status, _Akamai.answer = 200, {"activations": {"items": [{"status": "ACTIVE"}]}}
+    _Akamai.status, _Akamai.said = 200, {"activations": {"items": [{"status": "ACTIVE"}]}}
     run_step(akamai, {"action": "activation", "property_id": "prp_1", "activation_id": "atv_2",
                       "contract_id": "ctr_1", "group_id": "grp_3"})
     (seen,) = _Akamai.seen
@@ -165,7 +153,7 @@ def test_activation_state_asks_papi(akamai):
 
 def test_a_refusal_says_akamai_s_words_without_secrets(akamai):
     _Akamai.status = 403
-    _Akamai.answer = {"title": "Forbidden", "detail": f"token {ACCESS_TOKEN} may not purge"}
+    _Akamai.said = {"title": "Forbidden", "detail": f"token {ACCESS_TOKEN} may not purge"}
     outcome, _record = run_step(akamai, {"action": "purge", "objects": "https://example.com/a"})
     assert outcome.status == "error" and ACCESS_TOKEN not in json.dumps(outcome.error_values)
     assert "may not purge" in json.dumps(outcome.error_values)
@@ -210,7 +198,7 @@ def test_a_cp_code_is_ascii_digits(akamai):
 
 
 def test_the_path_signed_is_the_path_sent(akamai):
-    _Akamai.status, _Akamai.answer = 200, {}
+    _Akamai.status, _Akamai.said = 200, {}
     run_step(akamai, {"action": "call", "path": "/papi/v1/x/../groups/é"})
     (seen,) = _Akamai.seen
     fields = dict(part.split("=", 1) for part in seen["auth"].split(" ", 1)[1].rstrip(";").split(";"))
@@ -228,7 +216,7 @@ def test_an_answer_that_is_a_file_goes_on_with_the_item(akamai, monkeypatch):
     from flowyard.net import client as http
     from flowyard.nodes.services import akamai as step
 
-    ref = type("Ref", (), {"to_json": lambda self: {"id": "f9", "name": "report.csv"}})()
+    ref = {"id": "f9", "name": "report.csv"}
     monkeypatch.setattr(step.http, "send", lambda *_a, **_k: http.Answer(200, {}, None, ref))
     _outcome, record = run_step(akamai, {"action": "call", "path": "/reporting/v1/x"})
     assert record.outputs["main"][0]["binary"] == {"file": {"id": "f9", "name": "report.csv"}}
@@ -237,7 +225,7 @@ def test_an_answer_that_is_a_file_goes_on_with_the_item(akamai, monkeypatch):
 # --- plan 71 (the owner, 8. 12.): the address before the path, PAPI's prefixes, the answer's headers ---------------
 
 def test_a_property_manager_call_asks_for_prefixed_ids_and_others_do_not(akamai):
-    _Akamai.status, _Akamai.answer = 200, {"ok": True}
+    _Akamai.status, _Akamai.said = 200, {"ok": True}
     run_step(akamai, {"action": "call", "method": "GET", "path": "/papi/v1/properties?contractId=ctr_1"})
     run_step(akamai, {"action": "call", "method": "GET", "path": "/config-dns/v2/zones"})
     assert [(one["path"], one["prefixes"]) for one in _Akamai.seen] == [
@@ -245,7 +233,7 @@ def test_a_property_manager_call_asks_for_prefixed_ids_and_others_do_not(akamai)
 
 
 def test_the_answer_with_its_headers_when_asked(akamai):
-    _Akamai.status, _Akamai.answer = 200, {"ok": True}
+    _Akamai.status, _Akamai.said = 200, {"ok": True}
     _outcome, plain = run_step(akamai, {"action": "call", "method": "GET", "path": "/papi/v1/groups"})
     _outcome, whole = run_step(akamai, {"action": "call", "method": "GET", "path": "/papi/v1/groups",
                                         "answer": "with_headers"})
@@ -257,7 +245,7 @@ def test_the_answer_with_its_headers_when_asked(akamai):
 def test_a_path_typed_with_the_credential_s_address_is_taken_as_its_path(akamai):  # Review Focus 1
     from flowyard.nodes.services import akamai as step
 
-    _Akamai.status, _Akamai.answer = 200, {"ok": True}
+    _Akamai.status, _Akamai.said = 200, {"ok": True}
     outcome, _record = run_step(akamai, {"action": "call", "method": "GET",
                                          "path": f"http://{akamai}/papi/v1/groups?contractId=ctr_1"})
     assert outcome.status == "success" and _Akamai.seen[-1]["path"] == "/papi/v1/groups?contractId=ctr_1"
@@ -302,7 +290,42 @@ def test_a_credential_whose_values_cannot_be_read_is_still_offered(client, monke
     def broken(*_args, **_kwargs):
         raise RuntimeError("the vault does not answer")
 
-    monkeypatch.setattr(runtime, "values_for", broken)
+    monkeypatch.setattr(runtime, "reader", broken)
     sign_in(client, people["mia"])
     answer = client.get(f"/api/v1/workflows/{ids['Invoices']}/credentials?types=akamai", headers=API)
     assert answer.status_code == 200 and [(one["name"], one["host"]) for one in answer.json()["choices"]] == [("Akamai", None)]
+
+
+# --- audit of 24. 12. 2026 ------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize(("what", "given", "objects"), [
+    ("tag", "news, sport", ["news", "sport"]), ("tag", "news\n sport ,", ["news", "sport"]),
+    ("tag", "{{ ['news', 'sport'] }}", ["news", "sport"]),
+    ("cpcode", "{{ [123, 456] }}", [123, 456]), ("cpcode", "123, 456\n789", [123, 456, 789]),
+    ("url", "https://a.example/1, https://a.example/2,/three", ["https://a.example/1", "https://a.example/2", "/three"]),
+    ("url", "https://a.example/map?at=50.1,14.4", ["https://a.example/map?at=50.1,14.4"])])
+def test_what_is_purged_is_cut_where_the_hint_says(akamai, what, given, objects):
+    """"One a line, or separated by commas": of tags and URLs one object with commas in it went, Akamai said 201 and the
+    pages stayed."""
+    run_step(akamai, {"action": "purge", "purge_what": what, "objects": given})
+    assert json.loads(_Akamai.seen[-1]["body"]) == {"objects": objects}
+
+
+def test_a_query_keeps_nought_and_no_and_a_delete_its_body(akamai):
+    _Akamai.status, _Akamai.said = 200, {"ok": True}
+    run_step(akamai, {"action": "call", "method": "DELETE", "path": "/x", "body": {"ids": [1]},
+                      "query": [{"name": "page", "value": "{{ json.page }}"}, {"name": "all", "value": "{{ json.all }}"}]},
+             items=({"json": {"page": 0, "all": False}},))
+    assert (_Akamai.seen[-1]["path"], _Akamai.seen[-1]["body"]) == ("/x?page=0&all=false", '{"ids": [1]}')
+
+
+@pytest.mark.parametrize("path", ["http://[::1", "https://[x]/papi", "https://"])
+def test_an_address_that_is_none_is_no_path(akamai, path):
+    from flowyard.nodes.services import akamai as akamai_step
+    outcome, record = run_step(akamai, {"action": "call", "path": path})
+    assert outcome.status == "error" and record.error["message"] in (akamai_step.BAD_PATH, akamai_step.OTHER_HOST) and _Akamai.seen == []
+
+
+def test_a_path_that_is_no_address_says_so(akamai):
+    outcome, record = run_step(akamai, {"action": "call", "path": "/papi/{{ json.p }}/x"}, items=({"json": {"p": "a\nb"}},))
+    assert outcome.status == "error" and _Akamai.seen == [] and "InvalidURL" not in json.dumps(record.error)

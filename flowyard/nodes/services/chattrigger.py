@@ -5,14 +5,9 @@ reading is flowyard/runs/chats.py's. As Email received: in production while prod
 in UAT too; the first look only remembers where the newest message is."""
 from __future__ import annotations
 
-from typing import Any
-
 from ...i18n_keys import N_
 from .. import only_when
-from ..base import NodeType
-
-UAT_TOO = {"name": "uat_too", "label": N_("Run in UAT too"), "kind": "switch", "default": False,
-           "hint": N_("Production runs it always while it is on; UAT only with this.")}
+from ..base import UAT_TOO, NodeType
 
 
 class TelegramTrigger(NodeType):
@@ -32,12 +27,6 @@ class TelegramTrigger(NodeType):
         *only_when.params_of("telegramTrigger"),  # plan 76
         UAT_TOO,
     ]
-
-    @classmethod
-    def sample_items(cls, node: dict[str, Any]) -> list[dict[str, Any]]:
-        return [{"json": {"text": "", "chat": {"id": 0, "type": "", "title": ""},
-                          "from": {"id": 0, "name": "", "username": ""}, "message_id": 0, "date": "",
-                          "command": None, "telegram": {}}}]
 
 
 class DiscordTrigger(NodeType):
@@ -59,11 +48,6 @@ class DiscordTrigger(NodeType):
         *only_when.params_of("discordTrigger"),  # plan 76
         UAT_TOO,
     ]
-
-    @classmethod
-    def sample_items(cls, node: dict[str, Any]) -> list[dict[str, Any]]:
-        return [{"json": {"text": "", "channel_id": "", "author": {"id": "", "name": "", "bot": False},
-                          "message_id": "", "date": "", "discord": {}}}]
 
 
 STEPS: tuple[type[NodeType], ...] = (TelegramTrigger, DiscordTrigger)

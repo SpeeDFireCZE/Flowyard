@@ -4,7 +4,9 @@
 // latest is dropped (a filter changed, a newer refresh asked); a failed load keeps the runs it had
 // and says so until a load works; a refresh of the first page also reads again each live run that
 // page no longer holds. `api` is {page(filters, page), one(id)}; `state` may be reactive.
-const LIVE = ["queued", "running"];
+// How soon a run that goes on is looked at again; one that waits for an answer may do so for days.
+export const LOOK_AGAIN = { queued: 1000, running: 1000, waiting: 5000 };
+const LIVE = Object.keys(LOOK_AGAIN);
 
 export function createFeed(api, state = { items: [], page: 1, pages: 1, failed: false, loaded: false }) {
   let ticket = 0;
@@ -23,9 +25,10 @@ export function createFeed(api, state = { items: [], page: 1, pages: 1, failed: 
 
   async function load(first = false) {
     const mine = ++ticket;
+    const page = first ? 1 : state.page + 1;
     let found;
     try {
-      found = await api.page(filters, first ? 1 : state.page);
+      found = await api.page(filters, page);
     } catch {
       if (mine === ticket) state.failed = true;
       return;
@@ -40,6 +43,7 @@ export function createFeed(api, state = { items: [], page: 1, pages: 1, failed: 
     } else {
       const had = new Set(state.items.map((run) => run.id));
       state.items = [...state.items, ...found.items.filter((run) => !had.has(run.id))];
+      state.page = page;  // once it is here: one that failed was left out for good
     }
     state.pages = found.pages;
     state.failed = false;
@@ -49,10 +53,7 @@ export function createFeed(api, state = { items: [], page: 1, pages: 1, failed: 
   return {
     state,
     load,
-    more() {
-      state.page += 1;
-      return load(false);
-    },
+    more: () => load(false),
     setFilters(next) {
       filters = next;
       state.items = [];
@@ -60,6 +61,10 @@ export function createFeed(api, state = { items: [], page: 1, pages: 1, failed: 
       state.loaded = false;
       return load(true);
     },
-    live: () => state.items.some((run) => LIVE.includes(run.status)),
+    // How soon to look again (ms), null when nothing goes on
+    pause: () => {
+      const waits = state.items.filter((run) => LIVE.includes(run.status)).map((run) => 2 * LOOK_AGAIN[run.status]);
+      return waits.length ? Math.min(...waits, 5000) : null;
+    },
   };
 }

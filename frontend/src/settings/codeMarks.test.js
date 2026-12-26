@@ -44,6 +44,7 @@ describe("the Code step's names marked as they are written (plan 81)", () => {
     expect(offsetOf(text, 2, 2)).toBe(4);
     expect(offsetOf(text, 3, 1)).toBe(7);
     expect(offsetOf(text, 9, 9)).toBe(text.length);
+    expect(offsetOf('"😀"; let let', 1, 10)).toBe(10);  // the server counts an emoji once
   });
 
   test("the engine's globals are QuickJS's own (tests/test_code_check.py compares them)", () => {

@@ -14,7 +14,7 @@ PASSWORD = "correct-horse-battery"
 
 def create(database, email="Owner@Example.com", password=PASSWORD):
     with database.session() as session:
-        return accounts.create_first_admin(session, email=email, name=" Olivia ", password=password, language="cs")
+        return accounts.create_first_admin(session, email=email, name=" Olivia ", password=password)
 
 
 def test_needs_setup_until_first_owner(database):
@@ -25,7 +25,7 @@ def test_needs_setup_until_first_owner(database):
         assert accounts.needs_setup(session) is False
         owner = session.scalar(select(User))
     assert (owner.email, owner.name, owner.instance_role, owner.auth_source, owner.language) == \
-        ("owner@example.com", "Olivia", "admin", "local", "cs")
+        ("owner@example.com", "Olivia", "admin", "local", None)
     assert accounts.verify_password(PASSWORD, owner.password_hash)
 
 
@@ -70,8 +70,7 @@ def test_concurrent_setup_creates_one_owner(database):
 def test_setup_rejects_too_long_name(database):
     with pytest.raises(ValueError) as err:
         with database.session() as session:
-            accounts.create_first_admin(session, email="o@example.com", name="N" * 201, password=PASSWORD,
-                                        language=None)
+            accounts.create_first_admin(session, email="o@example.com", name="N" * 201, password=PASSWORD)
     assert str(err.value) == "The name can have at most {max} characters."
 
 

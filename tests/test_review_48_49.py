@@ -10,21 +10,15 @@ from sqlalchemy import create_engine, select, text
 from flowyard import dbchoice, dbmove, maintenance, restart
 from flowyard.web.settings import database as database_page
 from tests.conftest import OWNER_EMAIL, OWNER_PASSWORD, form_token, login
-from tests.test_dbmove import throwaway_pg
+from tests.test_dbmove import pg_target  # noqa: F401 - the fixture
 from tests.test_settings_database import pg_values
 
 
 @pytest.fixture
-def settings(settings):  # noqa: F811 - the database chosen on the page
+def settings(settings):  # the database chosen on the page
     import dataclasses
 
     return dataclasses.replace(settings, database_from="choice")
-
-
-@pytest.fixture
-def pg_target():
-    with throwaway_pg() as url:
-        yield url
 
 
 # --- I1: one move at a time ------------------------------------------------------------------------------------------
@@ -39,7 +33,7 @@ def test_one_move_at_a_time():
     maintenance.end()
 
 
-def test_a_second_move_is_refused_while_one_runs(client, owner, pg_target, monkeypatch):
+def test_a_second_move_is_refused_while_one_runs(client, owner, pg_target, monkeypatch):  # noqa: F811
     monkeypatch.setattr(database_page, "_in_the_background", lambda work: None)  # the first one never ends here
     login(client, OWNER_EMAIL, OWNER_PASSWORD)
     token = form_token(client, "/settings?section=database")
@@ -57,7 +51,7 @@ def test_a_second_move_is_refused_while_one_runs(client, owner, pg_target, monke
 @pytest.mark.parametrize("address", ["/webhook/anything", "/webhook-uat/anything", "/credentials/oauth2/callback",
                                      "/auth/oidc/1/callback"])
 def test_calls_that_write_on_get_are_paused_too(client, address):
-    maintenance.begin(maintenance.MOVING)
+    assert maintenance.try_begin(maintenance.MOVING)
     try:
         answer = client.get(address)
     finally:
@@ -101,7 +95,7 @@ def test_an_empty_json_column_stays_empty(database, tmp_path):
 
 # --- M2: a failure after the choice was saved puts the old one back -------------------------------------------------
 
-def test_a_failed_restart_puts_the_old_choice_back(client, owner, pg_target, monkeypatch):
+def test_a_failed_restart_puts_the_old_choice_back(client, owner, pg_target, monkeypatch):  # noqa: F811
     settings = client.app.state.settings
     monkeypatch.setattr(database_page, "_in_the_background", lambda work: work())
 

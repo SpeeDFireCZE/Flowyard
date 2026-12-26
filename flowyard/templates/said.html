@@ -1,0 +1,13 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- A page of the public look that only says something under a heading (web/form_pages.say): a form's address that
+    answers nothing, the thanks for an answer, a request of Approval that takes none any more - never its text. After a
+    form's send (`form_of`: the form's address) form.js tells the form's page of it, for when Back leads there. -#}
+{%- extends "base.html" %}
+{% block title %}{{ _(heading) }}{% endblock %}
+{% block scripts %}{% if form_of %}<script src="{{ asset('/static/js/form.js') }}" defer></script>{% endif %}{% endblock %}
+{% block content %}
+<section class="card form-page" data-said{% if form_of %} data-form-of="{{ form_of }}"{% endif %}>
+  <h1>{{ _(heading) }}</h1>
+  <p class="card-text" role="status">{{ _(said, **values) }}</p>
+</section>
+{% endblock %}

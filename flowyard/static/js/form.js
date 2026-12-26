@@ -1,19 +1,47 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // A form's pages and conditions (plan 44; templates/form.html): one page at a time with Back and Next (Next checks
-// the page's fields first), Send on the last; a field with a condition shows only while the earlier field it names
-// has that value (hidden, it is turned off, so it is neither required nor sent). A refused send opens the page of
-// its first problem. Without this script every page and field shows and the server applies the conditions.
+// the page's fields first; Enter in a field is Next too), Send on the last; a page with nothing on it but hidden
+// fields is passed over; a field with a condition shows only while the earlier field it names has that value (hidden,
+// it is turned off, so it is neither required nor sent). A refused send opens the page of its first problem. Without
+// this script every page and field shows and the server applies the conditions.
+//
+// Back after a send (plan 83; the owner, 26. 12. 2026): the pages after it say here what became of it. While its run works
+// Back leads to the page that waits for it again, or whoever sent it would never see what comes out. Once the run has ended
+// the form is loaded anew, for another send: empty (on a shared computer the next person read the answers), and with a
+// check of its own. A send whose answer never came stays as it was typed, and sent again it is the same send.
 (function () {
   "use strict";
+  // Kept of the last send of the form at an address: "?<its page's id>" until it is answered, the address of its waiting
+  // page while the run works, "ended" once it has ended.
+  var SENT = "flowyard:sent:";
+
+  function remember(address, what) {
+    try {
+      if (what) window.sessionStorage.setItem(SENT + address, what);
+      else window.sessionStorage.removeItem(SENT + address);
+    } catch (e) { /* storage refused: Back shows what the browser kept */ }
+  }
+
+  function remembered(address) {
+    try { return window.sessionStorage.getItem(SENT + address) || ""; } catch (e) { return ""; }
+  }
+
+  var after = document.querySelector("[data-form-of]");
+  if (after) {
+    remember(after.getAttribute("data-form-of"),
+             after.getAttribute("data-form-state") === "working" ? window.location.pathname : "ended");
+  }
   var form = document.querySelector("form[data-form]");
   if (!form) return;
+  // a field may be named elements: then form.elements is that field
+  var elements = Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, "elements").get.call(form);
   var pages = Array.prototype.slice.call(form.querySelectorAll("[data-form-page]"));
   var actions = form.querySelector(".form-actions");
   var current = 0;
 
   // a hidden (turned off) field is empty for the conditions after it, as the server counts it (runs/form_sends.py)
   function valueOf(name) {
-    var found = form.elements[name];
+    var found = elements.namedItem(name);  // or length or item, as elements' own are
     if (!found) return "";
     var one = found.length !== undefined && !found.tagName ? found[found.length - 1] : found;
     if (one.disabled) return "";
@@ -44,13 +72,38 @@
       wrapper.hidden = !shown;
       wrapper.querySelectorAll("input, select, textarea").forEach(function (input) { input.disabled = !shown; });
     });
+    buttons();
+  }
+
+  // The next page (step 1) or the one before (-1) that has something to show, or null.
+  function pageFrom(step) {
+    for (var at = current + step; at >= 0 && at < pages.length; at += step) {
+      var fields = pages[at].querySelectorAll(".form-field");
+      if (!fields.length || pages[at].querySelector(".form-field:not([hidden])")) return at;
+    }
+    return null;
+  }
+
+  // Next while a page comes, Send on the last one; an answer may make another page the last.
+  function buttons() {
+    if (pages.length < 2) return;
+    var last = pageFrom(1) === null;
+    if (actions) actions.hidden = !last;
+    var next = pages[current].querySelector("[data-form-next]");
+    var back = pages[current].querySelector("[data-form-back]");
+    if (next) next.hidden = last;
+    if (back) back.hidden = pageFrom(-1) === null;
+  }
+
+  function goOn() {
+    if (pageValid()) show(pageFrom(1), true);
   }
 
   function show(index, focus) {
     if (pages.length < 2) return;
     current = Math.max(0, Math.min(index, pages.length - 1));
     pages.forEach(function (page, at) { page.hidden = at !== current; });
-    if (actions) actions.hidden = current !== pages.length - 1;
+    buttons();
     if (focus) {
       var first = pages[current].querySelector("legend, input:not([disabled]), select:not([disabled]), textarea:not([disabled])");
       if (first && first.tagName === "LEGEND") first.setAttribute("tabindex", "-1");
@@ -77,14 +130,34 @@
   }, true);
   form.addEventListener("input", applyConditions);
   form.addEventListener("change", applyConditions);
+  // Enter sends a form by its button also when the button is hidden: on a page before the last it is Next
+  form.addEventListener("keydown", function (event) {
+    if (event.key !== "Enter" || event.isComposing || !event.target.matches("input:not([type=file])") ||
+        pages.length < 2 || pageFrom(1) === null) return;
+    event.preventDefault();
+    goOn();
+  });
+
+  // files over the instance's limit are said here: sent, they would come back as a page without what was typed
+  form.addEventListener("change", function (event) {
+    var size = 0, last = null;
+    form.querySelectorAll("input[type=file]").forEach(function (input) {
+      input.setCustomValidity("");
+      if (input.disabled || !input.files.length) return;  // hidden by a condition: not sent
+      Array.prototype.forEach.call(input.files, function (file) { size += file.size; });
+      last = input;
+    });
+    if (size > Number(form.getAttribute("data-files-max"))) {
+      var chosen = event.target.type === "file" ? event.target : last;
+      chosen.setCustomValidity(form.getAttribute("data-files-too-big"));
+      if (chosen === event.target) chosen.reportValidity();
+    }
+  });
   form.addEventListener("click", function (event) {
     var button = event.target.closest("[data-form-next], [data-form-back]");
     if (!button) return;
-    if (button.hasAttribute("data-form-next")) {
-      if (pageValid()) show(current + 1, true);
-    } else {
-      show(current - 1, true);
-    }
+    if (button.hasAttribute("data-form-next")) goOn();
+    else show(pageFrom(-1), true);
   });
   // a link of the problems' summary to a field on another page opens that page
   document.addEventListener("click", function (event) {
@@ -150,7 +223,7 @@
   var checkDone = !check;
   var sendWhenDone = false;
   if (check) {
-    var challenge = form.elements.pow_challenge.value;
+    var challenge = elements.namedItem("pow_challenge").value;
     var needed = Math.min(32, Number(check.getAttribute("data-pow-bits")) || 18);
     var status = check.querySelector("[data-pow-status]");
     var prefix = bytesOf(challenge + ":");
@@ -161,7 +234,7 @@
       while (Date.now() < until) {
         for (var step = 0; step < 500; step += 1, nonce += 1) {
           if (firstWord(prefix.concat(bytesOf(String(nonce)))) >>> (32 - needed) === 0) {
-            form.elements.pow_nonce.value = String(nonce);
+            elements.namedItem("pow_nonce").value = String(nonce);
             checkDone = true;
             if (status) status.textContent = check.getAttribute("data-pow-done") || "";
             if (sendWhenDone) (form.requestSubmit ? form.requestSubmit() : form.submit());
@@ -179,6 +252,54 @@
       if (status) status.textContent = check.getAttribute("data-pow-wait") || status.textContent;
     });
   }
+
+  // One page is one send (runs/form_sends.py id_of): the second click of a double one is dropped here.
+  var address = form.getAttribute("action") || "";
+  var pageId = elements.namedItem("form_page");
+  var sentAt = 0;
+  form.addEventListener("submit", function (event) {
+    if (event.defaultPrevented) return;
+    if (Date.now() - sentAt < 2000) {
+      event.preventDefault();
+      return;
+    }
+    sentAt = Date.now();
+    remember(address, "?" + pageId.value);
+  });
+
+  function cameBack(event) {
+    var how = window.performance && performance.getEntriesByType ? performance.getEntriesByType("navigation")[0] : null;
+    return event.persisted || Boolean(how && how.type === "back_forward");
+  }
+
+  // The waiting page is the next one of the history; where there is none (a copied tab) its address opens it.
+  function goToWaitingPage(where) {
+    window.history.forward();
+    var going = window.setTimeout(function () { window.location.replace(where); }, 1000);
+    window.addEventListener("pagehide", function () { window.clearTimeout(going); }, { once: true });
+  }
+
+  function newId() {
+    return Array.prototype.map.call(window.crypto.getRandomValues(new Uint8Array(16)),
+                                    function (one) { return one.toString(16); }).join("-");
+  }
+
+  window.addEventListener("pageshow", function (event) {
+    var sent = cameBack(event) ? remembered(address) : "";
+    var waits = sent.indexOf(address + "/sent/") === 0;
+    sentAt = 0;
+    form.hidden = waits || sent === "ended";  // another page comes in its place
+    remember(address, waits ? "ended" : "");  // should the waiting page not open, the next Back asks for a new form
+    if (waits) {
+      goToWaitingPage(sent);
+    } else if (sent === "ended") {
+      window.location.replace(window.location.pathname + window.location.search);  // with a # it would load nothing
+    } else if (sent) {  // never answered: sent again it is the same send
+      pageId.value = sent.slice(1);
+    } else if (window.crypto) {  // another send, also from a page that the browser kept
+      pageId.value = newId();
+    }
+  });
 
   applyConditions();
   if (pages.length > 1) {

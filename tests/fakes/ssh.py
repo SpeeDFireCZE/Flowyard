@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import os
 import socket
-import stat
 import threading
 import time
 from pathlib import Path
@@ -48,12 +47,20 @@ class _Server(paramiko.ServerInterface):
 
 
 class _Handle(paramiko.SFTPHandle):
+    most: int | None = None  # bytes a file may have: the disk is full then
+
     def stat(self):
         return paramiko.SFTPAttributes.from_stat(os.fstat(self.readfile.fileno()))
+
+    def write(self, offset, data):
+        if self.most is not None and offset + len(data) > self.most:
+            return paramiko.SFTP_FAILURE
+        return super().write(offset, data)
 
 
 class _Files(paramiko.SFTPServerInterface):
     root: Path = Path("/nonexistent")
+    most: int | None = None
 
     def _real(self, path: str) -> Path:
         return self.root / path.lstrip("/")
@@ -76,6 +83,7 @@ class _Files(paramiko.SFTPServerInterface):
         mode = "rb" if not (flags & (os.O_WRONLY | os.O_RDWR)) else "wb"
         handle = _Handle(flags)
         opened = open(real, mode)
+        handle.most = self.most
         handle.readfile = opened
         handle.writefile = opened
         return handle
@@ -93,7 +101,7 @@ class SshServer:
     """Listens on 127.0.0.1; `root` is the folder SFTP serves; `host_key` its key."""
 
     def __init__(self, root: Path, client_key: paramiko.PKey | None = None) -> None:
-        self.root, self.client_key = root, client_key
+        self.root, self.client_key, self.most = root, client_key, None
         self.host_key = _host_key()
         self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -120,7 +128,7 @@ class SshServer:
     def _serve(self, client: socket.socket) -> None:
         transport = paramiko.Transport(client)
         transport.add_server_key(self.host_key)
-        _Files.root = self.root
+        _Files.root, _Files.most = self.root, self.most
         transport.set_subsystem_handler("sftp", paramiko.SFTPServer, _Files)
         server = _Server(self.client_key)
         try:
@@ -151,7 +159,3 @@ class SshServer:
     def stop(self) -> None:
         self.running = False
         self.listener.close()
-
-
-def is_dir(attrs: paramiko.SFTPAttributes) -> bool:
-    return stat.S_ISDIR(attrs.st_mode or 0)

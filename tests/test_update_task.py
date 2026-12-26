@@ -24,8 +24,8 @@ def test_the_switch_is_the_one_of_settings_updates(client):
 
 
 def test_the_task_asks_github_and_stores_the_answer(client, monkeypatch):
-    monkeypatch.setattr(updates, "_fetch", lambda repository, client: (200, [
-        {"tag_name": "v9.9.0", "body": "", "html_url": "https://github.com/x/y", "published_at": ""}]))
+    monkeypatch.setattr(updates, "_fetch", lambda repository, client: [
+        {"tag_name": "v9.9.0", "body": "", "html_url": "https://github.com/x/y", "published_at": ""}])
     database, settings = client.app.state.database, client.app.state.settings
     assert tasks.run(database, settings, "update_check", owner_id="test")
     with database.session() as db:

@@ -8,7 +8,7 @@ import contextlib
 import secrets
 
 import pytest
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, delete, func, select
 
 from flowyard import dbmove
 from flowyard.models import Base, Credential, Workflow
@@ -34,9 +34,8 @@ def target(tmp_path):
 def throwaway_pg():
     """A throwaway PostgreSQL database flowyard_test_move_*, dropped after (a skip without PostgreSQL)."""
     psycopg = pytest.importorskip("psycopg")
-    from tests.conftest import _pg_host, _pg_user, use_local_pgpass
+    from tests.conftest import _pg_host, _pg_user
 
-    use_local_pgpass()
     host, user = _pg_host(), _pg_user()
     name = f"flowyard_test_move_{secrets.token_hex(4)}"
     try:
@@ -106,6 +105,38 @@ def test_ids_go_on_after_the_copy(database, pg_target):
 
             made = workflows.create(db, db.get(User, owner) or db.scalars(select(User)).first(), name="After the move")
             assert made.id > highest
+    finally:
+        moved.dispose()
+
+
+@pytest.mark.parametrize("into", ["target", "pg_target"])
+def test_no_number_is_given_again_after_a_move(database, into, request):
+    """The newest credential was deleted, its step in production said that it is not there; after the move the next one made
+    got its number, and the step sent that one's token."""
+    from flowyard import workflows
+    from flowyard.db import Database
+    from flowyard.models import User
+
+    people, ids = build(database)
+    target = request.getfixturevalue(into)
+
+    def make(db, name):
+        credential = Credential(project_id=ids["finance"], name=name, name_key=name.lower(), type="bearer", created_by=people["mia"].id)
+        db.add_all([credential, person := User(email=f"{name.lower()}@example.com", name=name)])
+        db.flush()
+        return credential.id, person.id, workflows.create(db, db.get(User, people["mia"].id), name=name, project_id=ids["finance"]).id
+
+    with database.session() as db:
+        gone = make(db, "Newest")
+    with database.session() as db:
+        for model, number in zip((Credential, User, Workflow), gone, strict=True):
+            db.execute(delete(model).where(model.id == number))
+    dbmove.prepare(target)
+    dbmove.copy(database.engine, target)
+    moved = Database(target)
+    try:
+        with moved.session() as db:
+            assert make(db, "Next") == tuple(number + 1 for number in gone)
     finally:
         moved.dispose()
 

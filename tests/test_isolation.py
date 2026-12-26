@@ -60,3 +60,16 @@ def test_a_run_that_creates_the_real_flowyard_folder_fails(tmp_path):
 def test_an_existing_flowyard_folder_does_not_fail_the_run(tmp_path):
     result = _run_inner_suite(tmp_path, HARMLESS_TEST, flowyard_exists=True)
     assert result.returncode == pytest.ExitCode.OK, result.stdout + result.stderr
+
+
+@pytest.mark.guard
+def test_no_test_passes_because_the_server_of_the_tests_was_not_asked():
+    """`if no PGPASSFILE: return` in the middle of a test was a green test that asked nobody (audit of 24. 12. 2026); a test
+    that needs PostgreSQL whatever --db says has the mark needs_pg, and .test.env is known before the tests are collected."""
+    from tests import conftest
+
+    folder = Path(__file__).resolve().parent
+    asking = [path.name for path in folder.glob("test_*.py") if "PGPASSFILE" in path.read_text(encoding="utf-8")]
+    assert sorted(set(asking) - {"test_publish.py", "test_isolation.py"}) == []
+    if "PGPASSFILE" in conftest.LOCAL_ENV:
+        assert os.environ.get("PGPASSFILE")

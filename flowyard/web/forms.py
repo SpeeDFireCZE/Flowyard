@@ -22,6 +22,7 @@ from fastapi import Request
 from .. import accounts, i18n
 from ..i18n_keys import N_
 from ..projects import Invalid
+from ..whole_numbers import WHOLE_NUMBER
 
 
 @dataclasses.dataclass(frozen=True)
@@ -45,6 +46,7 @@ SAVED_MESSAGES: dict[str, str] = {
     "language": N_("Language saved."),
     "password": N_("Password changed."),
     "other_sessions_ended": N_("Signed out everywhere else."),
+    "session_ended": N_("Signed out there."),
     "theme": N_("Theme saved."),
     "sidebar": N_("Side panel saved."),  # plan 51
     "motion": N_("Motion saved."),  # the owner, 7. 12.
@@ -65,6 +67,7 @@ SAVED_MESSAGES: dict[str, str] = {
     "credential_saved": N_("Credential saved."),
     "credential_saved_left_in_vault": N_("Credential saved. Its secrets in the old vault could not be deleted: delete them there."),
     "credential_deleted": N_("Credential deleted."),
+    "credential_deleted_left_in_vault": N_("Credential deleted. Its secrets in the vault could not be: delete them there."),
     "credential_moved": N_("Its values moved."),  # the owner, 7. 12.
     "credential_moved_left_in_vault": N_("Its values moved. Its secrets in the old vault could not be deleted: delete them there."),
     "credential_place_saved": N_("Where new credentials keep their values is saved."),
@@ -93,7 +96,11 @@ SAVED_MESSAGES: dict[str, str] = {
                             "in the project's Permissions."),
     "user_api_keys_saved": N_("Exception for API keys saved."),
     "log_rotation_saved": N_("Log rotation saved."),
+    "log_rotated": N_("The log was put aside, a new one began."),
+    "log_rotation_started": N_("The log is being put aside; reload the page in a moment."),
+    "log_not_rotated": N_("Nothing was put aside: there is nothing yet, or it still waits to be sent on."),
     "log_shipping_saved": N_("Sending the log on saved."),
+    "log_shipping_tested": N_("One line went there, and it is saved."),
     "oauth_connected": N_("Connected."),
     "own_key_rights_saved": N_("Rights of the key saved."),
     "trash_restored": N_("Restored."),
@@ -131,7 +138,6 @@ SAVED_MESSAGES: dict[str, str] = {
     "api_key_enabled": N_("Key enabled."),
     "api_key_revoked": N_("Key revoked."),
     "api_limit_saved": N_("Limit of keys of their own saved."),
-    "api_retention_saved": N_("Retention of the usage log saved."),
     "own_key_revoked": N_("Key revoked."),
     "run_started": N_("Run started."),
     "run_canceled": N_("Run stopped."),
@@ -146,7 +152,7 @@ SAVED_MESSAGES: dict[str, str] = {
     "task_busy": N_("The task runs already."),
     "task_saved": N_("Schedule saved."),
     "notification_channel_saved": N_("Channel saved."),
-    "notification_test_sent": N_("The test went out."),
+    "notification_test_sent": N_("The test went out and the channel is saved."),
     "notification_event_saved": N_("Event saved."),
     "notification_texts_reset": N_("The texts are the defaults again."),
     "nothing_changed": N_("Nothing changed."),
@@ -154,16 +160,31 @@ SAVED_MESSAGES: dict[str, str] = {
 # The saves that change nothing (the same details, a move to the workflow's own project) say so.
 NOTHING_CHANGED = "nothing_changed"
 # ?saved=<code> -> the kind of its toast, where it is no success.
-SAVED_LEVELS: dict[str, str] = {NOTHING_CHANGED: "info", "task_busy": "info", "credential_saved_left_in_vault": "warning",
+SAVED_LEVELS: dict[str, str] = {NOTHING_CHANGED: "info", "log_not_rotated": "info", "task_busy": "info",
+                                "credential_saved_left_in_vault": "warning", "credential_deleted_left_in_vault": "warning",
                                 "credential_moved_left_in_vault": "warning", "credential_place_gone": "warning"}
 
 
-def problems_of(refused: Invalid, fields: Mapping[str, str] | None = None) -> list[Problem]:
+def problems_of(refused: Invalid, fields: Mapping[str | None, str] | None = None, *, prefix: str = "",
+                suffix: str = "") -> list[Problem]:
     """The problems of a change the domain refused, for a form: each at its field, renamed through
-    `fields` where the form calls it otherwise ({"name": "project_name"}), with its own values."""
-    names = fields or {}
-    return [Problem(problem.message, names.get(problem.field, problem.field) if problem.field else None,
-                    dict(problem.values)) for problem in refused.problems]
+    `fields` where the form calls it otherwise ({"user_id": "member"}; None: a problem of the whole), with what tells
+    the fields of this form of the page apart before or after it (`key` in _macros.html), and with its own values."""
+    found = []
+    for problem in refused.problems:
+        field = (fields or {}).get(problem.field, problem.field)
+        found.append(Problem(problem.message, field and f"{prefix}{field}{suffix}", dict(problem.values)))
+    return found
+
+
+def no_whole_number(field: str, allowed: tuple[int, int]) -> Problem:
+    """The problem of a field that takes a whole number, from `allowed`'s first to its last."""
+    return Problem(WHOLE_NUMBER, field, {"low": allowed[0], "high": allowed[1]})
+
+
+def cards(choices: Iterable[tuple[str, ...]]) -> list[tuple[str, ...]]:
+    """The options of radio_cards, check_cards and select_field: (value, title, description), in the reader's language."""
+    return [(value, *(i18n.translate(text) for text in texts)) for value, *texts in choices]
 
 
 def opened_dialog(dialog: str | None, problems: Iterable[Problem]) -> str | None:

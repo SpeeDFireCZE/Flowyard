@@ -11,11 +11,11 @@ from flowyard import instance_settings, projects, roles
 from flowyard.models import AuditEvent
 from flowyard.secret_box import SecretBox
 from flowyard.secrets import connections
-from flowyard.secrets.base import StoreFailed
+from flowyard.secrets.base import Secret, StoreFailed, words
 from tests._world import build
 from tests.fakes import vaults
 
-BOX = SecretBox([Fernet.generate_key().decode()])
+BOX = SecretBox(Fernet.generate_key().decode())
 KEY_PROJECT, KEY_WORKFLOW = "fy-pr-aaaaaaaaaa", "fy-wf-bbbbbbbbbb"
 
 
@@ -72,7 +72,8 @@ def test_an_admin_connects_a_vault_its_secrets_never_shown(database, people, inf
         connections.create(db, people["owner"], BOX, name="Infisical", kind="infisical",
                            values=infisical_values("ftp://nowhere", client_id=""))
     assert {(one.field, one.message) for one in refused.value.problems} == {
-        ("name", "Another connection has this name."), ("site", "An address starts with http:// or https://."),
+        ("name", "Another connection has this name."), ("site", "An address starts with http:// or https:// and names a server, such as "
+                 "https://vault.example.com:8200."),
         ("client_id", "Fill this in.")}
 
 
@@ -89,7 +90,8 @@ def test_a_refused_sign_in_is_said_in_words(database, people, infisical, vault):
                                    values=vault_values("http://127.0.0.1:9"))
         with pytest.raises(StoreFailed) as failed:
             connections.test(db, people["owner"], BOX, quiet.id)
-        assert failed.value.message == "The vault {name} did not answer."
+        assert words(failed.value, "en") == ("Signing in failed: The vault Nobody did not answer: The request failed: "
+                                             "ConnectError: [Errno 111] Connection refused")
 
 
 def test_infisical_lists_its_folder_with_keys_and_writes_its_own(database, people, infisical):
@@ -103,7 +105,7 @@ def test_infisical_lists_its_folder_with_keys_and_writes_its_own(database, peopl
                                                             values=infisical_values(address)))
     found = {one.ref: one.keys for one in client.list("production")}
     assert found == {"DB_PASSWORD": {KEY_PROJECT}, "orders/API_TOKEN": {KEY_WORKFLOW}, "META": {KEY_WORKFLOW}}
-    assert client.read("production", "orders/API_TOKEN") == ("t0k", frozenset({KEY_WORKFLOW}))
+    assert client.read("production", "orders/API_TOKEN") == Secret("orders/API_TOKEN", frozenset({KEY_WORKFLOW}), None, "t0k")
     refs = client.put_own("production", "7", "Payments token", {"token": "s3cret"}, {KEY_PROJECT})
     assert refs == {"token": "PAYMENTS_TOKEN_7/TOKEN"}  # a folder of its own (plan 28)
     written = world.secrets[("prod", "/flowyard/PAYMENTS_TOKEN_7", "TOKEN")]
@@ -146,7 +148,7 @@ def test_vault_lists_its_paths_with_keys_and_writes_its_own(database, people, va
                                                             values=vault_values(address)))
     found = {one.ref: one.keys for one in client.list("production")}
     assert found == {"orders/db#user": {KEY_WORKFLOW}, "orders/db#password": {KEY_WORKFLOW}, "shared#token": {KEY_PROJECT}}
-    assert client.read("production", "orders/db#password") == ("pa55", frozenset({KEY_WORKFLOW}))
+    assert client.read("production", "orders/db#password") == Secret("orders/db#password", frozenset({KEY_WORKFLOW}), None, "pa55")
     assert client.put_own("production", "7", "Db", {"user": "u", "password": "p"}, {KEY_PROJECT}) == {
         "user": "7#user", "password": "7#password"}
     own = world.entries["flowyard/production/7"]
@@ -179,7 +181,7 @@ def test_a_value_is_read_as_written_never_expanded_from_another_secret(database,
     world.put("prod", "/flowyard", "OTHER_PROJECT_DB", "theirs", tags=("fy-pr-cccccccccc",))
     world.put("prod", "/flowyard", "MINE", "${OTHER_PROJECT_DB}", tags=(KEY_PROJECT,))
     client = infisical_client(database, people, address)
-    assert client.read("production", "MINE") == ("${OTHER_PROJECT_DB}", frozenset({KEY_PROJECT}))
+    assert client.read("production", "MINE") == Secret("MINE", frozenset({KEY_PROJECT}), None, "${OTHER_PROJECT_DB}")
 
 
 def test_flowyard_s_own_secrets_are_marked_apart_per_placing(database, people, vault, infisical):
@@ -250,10 +252,8 @@ def test_a_connection_s_secret_is_asked_again_when_its_address_changes_and_place
 
 
 def test_a_test_says_which_step_failed_and_the_vault_s_own_words(database, people, infisical, vault):
-    """The owner, 30. 11.: without them nobody knows what happened. Test says where it stopped (signing in, reading production,
-    reading UAT) and what the vault said, never a secret."""
-    from flowyard.secrets.base import words
-
+    """The owner, 30. 11.: without them nobody knows what happened. Test says where it stopped (signing in, reading
+    production, reading UAT) and what the vault said, never a secret."""
     _world, address = infisical
     vault_world, vault_address = vault
     with database.session() as db:
@@ -295,3 +295,70 @@ def test_a_value_infisical_hides_is_said_never_sent(database, people, infisical)
     assert hidden.value.message == ("The vault {name} hides the value of {secret} from Flowyard: let its identity "
                                     "read secret values (Read Value) in the project.")
     assert hidden.value.values == {"name": "Hidden", "secret": "API_TOKEN"}
+
+
+# --- the audit of 24. 12. 2026 (area A8) ------------------------------------------------------------------------------
+
+def test_an_optional_setting_emptied_on_edit_goes(database, people, vault):
+    _world, address = vault
+    with database.session() as db:
+        made = connections.create(db, people["owner"], BOX, name="V", kind="vault", values=vault_values(address))
+        assert made.settings["namespace"] == "team-a"
+        connections.update(db, people["owner"], BOX, made.id, name="V", values=vault_values(
+            address, namespace="", secret_id="secret-1"))
+        assert made.settings["namespace"] == ""
+        kept = {name: value for name, value in vault_values(address, secret_id="secret-1").items() if name != "namespace"}
+        connections.update(db, people["owner"], BOX, made.id, name="V", values={**kept, "namespace": "team-b"})
+        connections.update(db, people["owner"], BOX, made.id, name="V", values=kept)
+        assert made.settings["namespace"] == "team-b"  # not named: as it was
+
+
+@pytest.mark.parametrize("address", ["http://[::1", "https://vault.example.com:99999", "https://vault.example.com:abc",
+                                     "vault.example.com", "https://", "https://vault example.com"])
+def test_an_address_that_is_none_is_refused(database, people, address):
+    with database.session() as db, pytest.raises(projects.Invalid) as refused:
+        connections.create(db, people["owner"], BOX, name="V", kind="vault", values=vault_values(address))
+    assert [one.field for one in refused.value.problems] == ["address"]
+
+
+def test_a_name_is_taken_in_any_letters(database, people, vault):
+    """SQLite's lower() knows ASCII only: a name with an accent twice was a 500, and in other letters let through."""
+    _world, address = vault
+    with database.session() as db:
+        connections.create(db, people["owner"], BOX, name="Šifry", kind="vault", values=vault_values(address))
+        for name in ("Šifry", "šifry", "ŠIFRY"):
+            with pytest.raises(projects.Invalid) as refused:
+                connections.create(db, people["owner"], BOX, name=name, kind="vault", values=vault_values(address))
+            assert [one.field for one in refused.value.problems] == ["name"]
+
+
+def test_new_credentials_do_not_go_to_whatever_comes_after_a_deleted_default(database, people, vault):
+    """SQLite gives a deleted connection's number to the next one."""
+    _world, address = vault
+    with database.session() as db:
+        first = connections.create(db, people["owner"], BOX, name="First", kind="vault", values=vault_values(address))
+        instance_settings.set_credential_store_policy(db, first.id, locked=True, actor=people["owner"], ip=None)
+        connections.delete(db, people["owner"], first.id)
+    with database.session() as db:
+        connections.create(db, people["owner"], BOX, name="To try", kind="vault", values=vault_values(address))
+        assert instance_settings.credential_store_default(db) is None and instance_settings.credential_store_locked(db)
+
+
+def test_a_test_says_until_when_a_token_lasts(client, monkeypatch):
+    from tests._world import build, sign_in
+
+    people, _ids = build(client.app.state.database)
+    fake = vaults.Vault(token_left=900, token_whole=1000, token_renews=False)
+    server, address = vaults.start(fake)
+    with client.app.state.database.session() as db:
+        made = connections.create(db, people["owner"], client.app.state.secret_box, name="V", kind="vault",
+                                  values={"address": address, "auth": "token", "token": "vault-t0ken"}).id
+    sign_in(client, people["owner"])
+    page = client.get("/settings?section=secret-stores").text
+    import re
+
+    token = re.search(r'name="csrf_token" value="([^"]+)"', page).group(1)
+    tested = client.post(f"/settings/secret-stores/{made}/test", data={"csrf_token": token}).text
+    server.shutdown()
+    server.server_close()
+    assert "It works" in tested and "Its token ends " in tested

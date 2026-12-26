@@ -7,11 +7,13 @@ so "creme" finds "Crème". One rule for every interface language, no collation l
 (decision R7 of the workflows and projects design): both databases compare the stored keys by
 code point (see models.base.code_point_string), so they sort them alike.
 
-Also here: the check for characters that no name may hold."""
+Also here: the check for characters that no name may hold, and how a page shows what a stranger wrote."""
 from __future__ import annotations
 
+import re
 import unicodedata
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
+from typing import Any
 
 # What a text of more than one line (a description) may hold that a name may not.
 LINE_BREAKS = frozenset("\t\n\r")
@@ -28,11 +30,28 @@ def without_control_characters(text: str, *, allowed: Collection[str] = ()) -> s
     return "".join(ch for ch in text if ch in allowed or not has_control_characters(ch))
 
 
+# What turns the direction of a text or what nobody sees; what joins the parts of an emoji or of letters of other scripts
+# stays. The editor writes them the same way (frontend/src/run/seen.js).
+_HIDDEN = re.compile("[\u00ad\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]"
+                     "|(?<![^\x00-\x7f])[\u200c\u200d]|[\u200c\u200d](?![^\x00-\x7f])")
+
+
+def seen(text: Any) -> str:
+    """What came from a stranger, as a person is to read it: a name with a mark of direction at its end turned the amount
+    after it round, on the page where somebody approves it (audit of 24. 12. 2026). Such signs are written out."""
+    return _HIDDEN.sub(lambda one: f"‹U+{ord(one[0]):04X}›", str(text)) if text else ""
+
+
 def one_line_break(text: str) -> str:
     """`text` with every line break as one new line: a browser counts a line break in a
     <textarea maxlength> as one character but sends it as CRLF, so a description is checked and
     stored after this."""
     return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def folded_path(value: Any) -> str:
+    """A webhook's or a form's path as it is stored and matched."""
+    return value.strip().strip("/").lower() if isinstance(value, str) else ""
 
 
 def fold(text: str) -> str:
@@ -51,3 +70,8 @@ def fold(text: str) -> str:
         kept.append(char)
     folded = unicodedata.normalize("NFC", "".join(kept).casefold())
     return " ".join(folded.split())
+
+
+def by_name(rows: Iterable[Any]) -> list[Any]:
+    """Rows with a `name` and an `id`, by the folded name (in Python: the names sort differently on the two databases)."""
+    return sorted(rows, key=lambda row: (fold(row.name), row.name, row.id))

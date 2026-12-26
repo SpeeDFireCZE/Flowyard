@@ -2,16 +2,14 @@
 // A new credential from the editor (plan 25, Task 2), its parts without the page: the form the server describes
 // (GET /api/v1/workflows/{id}/credential-form), what was typed, and the body POST /api/v1/credentials takes.
 // Only the chosen kind's values are sent; a secret field that takes a secret of the vault sends none of its own.
-
-export const STALE = Symbol("an answer to an older call");
 const ENVIRONMENTS = ["production", "uat"];
-
-export function fieldsOf(description, kind) {
-  return description.kinds.find((one) => one.kind === kind)?.fields || [];
-}
 
 function kindOf(description, kind) {
   return description.kinds.find((one) => one.kind === kind) || { hosts: false, fields: [] };
+}
+
+export function fieldsOf(description, kind) {
+  return kindOf(description, kind).fields;
 }
 
 // Nothing typed: the first kind, the credential this workflow's, its values kept in Flowyard, each list at its
@@ -66,9 +64,7 @@ export function keepListed(typed, lists) {
 function valuesOf(description, typed, environment, lists) {
   const values = {};
   for (const field of fieldsOf(description, typed.kind)) {
-    let value = referenced(typed, environment, field, lists) ? "" : String(typed[environment][field.name] ?? "");
-    if (field.input === "choice" && !field.choices.some(([choice]) => choice === value)) value = field.choices[0][0];
-    values[field.name] = value;
+    values[field.name] = referenced(typed, environment, field, lists) ? "" : String(typed[environment][field.name] ?? "");
   }
   return values;
 }
@@ -111,24 +107,4 @@ export function problemsByField(problems, shown) {
     (found[key] ||= []).push(problem.message);
   }
   return found;
-}
-
-// A call whose answer counts only while no later call was made: an older one resolves to STALE.
-export function latestOnly(ask) {
-  let count = 0;
-  return (...args) => {
-    const mine = ++count;
-    let pending;
-    try {
-      pending = Promise.resolve(ask(...args)); // asked at once, as the caller asks
-    } catch (error) {
-      pending = Promise.reject(error);
-    }
-    return pending.then(
-      (answer) => (mine === count ? answer : STALE),
-      (error) => {
-        if (mine === count) throw error;
-        return STALE;
-      });
-  };
 }

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Settings → Log (design of the log and updates, L2, L3, D2, D4, D6): the end of the chosen log
-with its level filter, the masked download, the older logs, the rotation and where else to look.
+with its level filter, the masked download, the older logs and where else to look (the rotation:
+tests/test_settings_log_rotation.py).
 Owners and admins only; members get 403 on the page and the download.
 
 The people are those of tests/test_settings_users.py: Olivia (owner), Adam (admin), Mia (member)."""
@@ -9,10 +10,9 @@ from __future__ import annotations
 import pytest
 
 from flowyard import applog, instance_settings
-from flowyard.models import AuditEvent
 from flowyard.secret_box import SecretBox
-from tests._world import last_event, sign_in
-from tests.test_settings_users import build_settings_world, page_of, post, redirected, text_of
+from tests._world import sign_in
+from tests.test_settings_users import build_settings_world, page_of, text_of
 
 LINES = ("2026-11-27 10:00:00,000 INFO    flowyard.web: Flowyard is up\n"
          "2026-11-27 10:00:01,000 ERROR   flowyard.auth: bind failed, password=Hunter22 refused\n"
@@ -23,7 +23,7 @@ LINES = ("2026-11-27 10:00:00,000 INFO    flowyard.web: Flowyard is up\n"
 def world(client, settings):
     database = client.app.state.database
     people, _ids = build_settings_world(database)
-    box = SecretBox([settings.encryption_key])
+    box = SecretBox(settings.encryption_key)
     with database.session() as db:
         instance_settings.set_secret(db, "ldap.bind_password", "Stored-Bind-Secret", box)
         db.commit()
@@ -94,7 +94,7 @@ def test_the_download_is_whole_and_masked(client, world):
 def test_an_older_log_can_be_downloaded(client, world):
     people, _path = world
     page = log_page(client, people["owner"])
-    assert page.find("a", href="/settings/log/download?file=flowyard.log.1")
+    assert page.find("a", href="/settings/log/download?log=app&file=flowyard.log.1")
     assert "older" in client.get("/settings/log/download?file=flowyard.log.1").text
 
 
@@ -150,46 +150,6 @@ def test_the_page_points_at_the_api_log_and_the_console(client, world):
     page = log_page(client, people["owner"])
     assert page.find("a", href="/settings?section=log&log_kind=api")
     assert any("journalctl" in text_of(code) for code in page.find("code"))
-
-
-def test_saving_the_rotation(client, world):
-    people, _path = world
-    sign_in(client, people["admin"])
-    before = last_event(client.app.state.database)
-    response = post(client, "/settings/log/rotation", {"max_mb": "25", "backups": "3"})
-    assert redirected(response, "/settings?section=log&saved=log_rotation_saved")
-    handler = applog.current_handler()
-    assert (handler.maxBytes, handler.backupCount) == (25 * 1024 * 1024, 3)
-    with client.app.state.database.session() as db:
-        assert (instance_settings.log_max_mb(db), instance_settings.log_backups(db)) == (25, 3)
-        event = db.query(AuditEvent).filter(AuditEvent.id > before).one()
-        assert event.action == "settings.changed"
-    assert redirected(post(client, "/settings/log/rotation", {"max_mb": "25", "backups": "3"}),
-                      "/settings?section=log&saved=nothing_changed")
-
-
-@pytest.mark.parametrize(("data", "field"), [({"max_mb": "0", "backups": "3"}, "max_mb"),
-                                             ({"max_mb": "101", "backups": "3"}, "max_mb"),
-                                             ({"max_mb": "10", "backups": "51"}, "backups"),
-                                             ({"max_mb": "ten", "backups": "3"}, "max_mb")])
-def test_the_rotation_refuses_numbers_out_of_range(client, world, data, field):
-    people, _path = world
-    sign_in(client, people["owner"])
-    response = post(client, "/settings/log/rotation", data)
-    assert response.status_code == 422
-    assert f'id="field-{field}-error"' in response.text
-
-
-def test_the_rotation_needs_the_form_token(client, world):
-    people, _path = world
-    sign_in(client, people["owner"])
-    assert client.post("/settings/log/rotation", data={"max_mb": "20", "backups": "2"}).status_code == 403
-
-
-def test_a_member_cannot_change_the_rotation(client, world):
-    people, _path = world
-    sign_in(client, people["mia"])
-    assert post(client, "/settings/log/rotation", {"max_mb": "20", "backups": "2"}, page="/account").status_code == 403
 
 
 def test_a_rotation_while_the_page_reads_is_no_error(client, world, monkeypatch):

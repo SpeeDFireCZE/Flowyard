@@ -4,9 +4,13 @@
 // (several ticked, kept as the text "mon, wed" in the choices' order: Schedule's chosen days, 3. 12.).
 // fromField answers {value} or, when what was typed is no value of that kind, {value: the old
 // value, problem: a text key}; the window shows the problem at the field.
+import { changesIn, parseExact } from "../exact.js";
 import { usesPicker } from "./choicesPicker.js";
 export const NOT_JSON = "This is no valid JSON.";
+export const LONG_NUMBER = "Write a whole number of more than 15 digits in quotes: this browser changes its last digits.";
 export const NOT_A_NUMBER = "This is no number.";
+
+const LISTS = ["pairs", "conditions", "rows", "form_fields", "data_fields"];
 
 export function toField(param, value) {
   // a parameter the step does not have (a definition saved before it existed, or written by the API): its
@@ -15,7 +19,7 @@ export function toField(param, value) {
   if (param.kind === "number" || param.kind === "workflow") return value === null || value === undefined ? "" : String(value);
   if (param.kind === "json") return value === null || value === undefined ? "" : JSON.stringify(value, null, 2);
   if (param.kind === "switch") return Boolean(value);
-  if (param.kind === "pairs" || param.kind === "conditions" || param.kind === "rows") return Array.isArray(value) ? value : [];
+  if (LISTS.includes(param.kind)) return Array.isArray(value) ? value : [];
   if (param.kind === "choices") {
     return inChoiceOrder(param, String(value ?? "").split(",").map((one) => one.trim().toLowerCase()));
   }
@@ -78,8 +82,9 @@ export function fromField(param, typed, old) {
       return { value: inChoiceOrder(param, Array.isArray(typed) ? typed : []).join(", ") };
     case "json": {
       if (String(typed).trim() === "") return { value: null };
+      if (changesIn(typed)) return { value: old, problem: LONG_NUMBER };
       try {
-        return { value: JSON.parse(typed) };
+        return { value: parseExact(typed) };
       } catch {
         return { value: old, problem: NOT_JSON };
       }
@@ -93,7 +98,7 @@ export function addRow(param, rows) {
   const row = param.kind === "conditions"
     ? { left: "", operator: (param.choices || [])[0]?.value ?? "equals", right: "" }
     : { name: "", value: "" };
-  return [...(rows || []), row];
+  return [...rows, row];
 }
 
 export function setRow(rows, index, key, value) {
@@ -102,6 +107,23 @@ export function setRow(rows, index, key, value) {
 
 export function removeRow(rows, index) {
   return rows.filter((_row, at) => at !== index);
+}
+
+// The row at `index` moved by `step` (-1 up, 1 down); at an end, the rows as they were.
+export function moveRow(rows, index, step) {
+  const to = index + step;
+  if (to < 0 || to >= rows.length) return rows;
+  const moved = [...rows];
+  [moved[index], moved[to]] = [moved[to], moved[index]];
+  return moved;
+}
+
+// `base` when it is not among `taken`, else with the first number free ("field_2").
+export function numbered(base, taken) {
+  if (!taken.includes(base)) return base;
+  let number = 2;
+  while (taken.includes(`${base}_${number}`)) number += 1;
+  return `${base}_${number}`;
 }
 
 // The step's "Fill in for" menus (plan 64) shown at the field `name`: those whose first field, in the step's order, it is.

@@ -15,7 +15,7 @@ from flowyard import projects, workflows
 from flowyard.models import ProjectMember, Workflow
 from tests._world import build, delete_meanwhile, events_after, last_event, set_role, sign_in, stored_workflow
 from tests.conftest import form_token
-from tests.test_forms import Page
+from tests.test_forms import Page, page_of
 from tests.test_no_inline_js import inline_problems
 from tests.test_overview_pages import options_of, row_names, selected, texts, use_language
 
@@ -26,12 +26,6 @@ CANVAS_SENTENCE = "The editor is not built on this server."
 @pytest.fixture
 def world(client):
     return build(client.app.state.database)
-
-
-def page_of(client, path: str, status: int = 200) -> Page:
-    response = client.get(path)
-    assert response.status_code == status, (path, response.status_code)
-    return Page(response.text)
 
 
 def post(client, path: str, data: dict | None = None):

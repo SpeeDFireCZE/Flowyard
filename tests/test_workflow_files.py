@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from flowyard import workflow_files
+from flowyard import definitions, nodes, workflow_files
 from flowyard.projects import Invalid
 from tests._engine import definition, edge, node
 
@@ -56,8 +56,44 @@ def test_with_the_settings_nothing_internal_is_left():
     assert out["s"]["params"]["command"] == "ls /srv"  # a command is no address
 
 
+def test_what_a_step_chose_reads_back_whatever_it_is_called():
+    """auth, signature_algorithm and max_tokens hold no secret: emptied as one, no file with a Webhook was read back."""
+    steps, kept = [], {}
+    for kind, step in sorted(nodes.REGISTRY.items()):
+        for param in step.params:
+            values = {"choice": param.get("choices"), "number": [7, 2.5], "switch": [True, False]}.get(param["kind"], [])
+            for value in values:
+                steps.append(node(f"n{len(steps)}", kind, "Step", {param["name"]: value}))
+                kept[steps[-1]["id"]] = {param["name"]: value}
+    steps.append(node("j", "jira", "Tell", {"operation": "notify", "to": "reporter, watchers, eva@example.com"}))
+    for chunk in (steps[at:at + 200] for at in range(0, len(steps), 200)):
+        _name, back = workflow_files.read_file(workflow_files.to_file("X", definition(chunk, []), structure_only=False))
+        errors, _unfinished = definitions.check(back, full=False)
+        assert [one for one in errors if one.message == definitions.BAD_VALUE] == []
+        assert all({**one["params"], **kept[one["id"]]} == one["params"] for one in back["nodes"] if one["id"] != "j")
+    assert "eva" not in back["nodes"][-1]["params"]["to"] and "reporter, watchers" in back["nodes"][-1]["params"]["to"]
+
+
+@pytest.mark.parametrize(("kind", "auth"), [("webhookTrigger", "token"), ("formTrigger", "password")])
+def test_a_file_of_1_2_2_reads_back_and_leaves_no_start_open(kind, auth):
+    written = workflow_files.to_file("Orders", definition([node("w", kind, "Start", {"path": "in"})], []), structure_only=False)
+    params = written["definition"]["nodes"][0]["params"]
+    params.update({"path": "", "auth": "", **({"signature_algorithm": "", "signature_encoding": ""} if kind == "webhookTrigger" else {})})
+    _name, back = workflow_files.read_file(written)
+    assert back["nodes"][0]["params"] == {"path": "", "auth": auth}
+
+
+@pytest.mark.parametrize("kind", [kind for kind in nodes.REGISTRY if not kind.startswith("package")])
+def test_a_file_whose_steps_leave_out_their_parameters_is_read(kind):
+    """37 kinds of step were a server error; 1.2.2 read them all."""
+    step = {"id": "h", "name": "Call", "type": kind, "position": [0, 0]}
+    _name, read = workflow_files.read_file({"format": 1, "kind": workflow_files.KIND, "name": "Bare",
+                                            "definition": {"engine_version": 1, "nodes": [step], "edges": [], "settings": {}}})
+    assert read["nodes"][0]["type"] == kind and isinstance(read["nodes"][0]["params"], dict)
+
+
 def test_the_file_reads_back_and_refuses_what_is_not_one():
-    written = workflow_files.to_file("Invoices", _flow(), structure_only=False, version="1.0.0")
+    written = workflow_files.to_file("Invoices", _flow(), structure_only=False)
     assert written["format"] == 1 and written["kind"] == "flowyard-workflow" and written["structure_only"] is False
     name, flow = workflow_files.read_file(written)
     assert name == "Invoices" and [one["id"] for one in flow["nodes"]] == ["w", "h", "r", "a", "s"]
@@ -70,7 +106,7 @@ def test_the_file_reads_back_and_refuses_what_is_not_one():
 def test_a_step_this_flowyard_does_not_know_is_named():
     written = workflow_files.to_file("X", definition([node("m", "manualTrigger", "Start"),
                                                       node("z", "cloudflareMagic", "Magic")], [edge("m", "z")]),
-                                     structure_only=True, version="1.0.0")
+                                     structure_only=True)
     with pytest.raises(Invalid) as refused:
         workflow_files.read_file(written)
     assert "cloudflareMagic" in str(refused.value.problems[0].values)

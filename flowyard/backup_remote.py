@@ -15,9 +15,11 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from . import audit, instance_settings
-from .backup_places import KINDS, Place, Remote, crypt
+from .backup_places import KINDS, Place, Remote, crypt, test
 from .backups import NAME, NOT_A_BACKUP, Backup, RestoreRefused, files_path, read
 from .i18n_keys import N_
+from .models import Setting
+from .projects import FieldProblem, Invalid
 
 PLACE_KEY = "backups.place"
 SECRET_PREFIX = "backups.place."
@@ -45,12 +47,6 @@ TARGETS = {"s3": ("s3_endpoint", "s3_bucket"), "azure": ("azure_account", "azure
            "webdav": ("webdav_address",)}
 
 
-class PlaceInvalid(Exception):
-    def __init__(self, problems: dict[str, str]) -> None:
-        super().__init__("place invalid")
-        self.problems = problems
-
-
 def stored(db: Session) -> dict[str, Any]:
     try:
         found = json.loads(instance_settings.get(db, PLACE_KEY) or "{}")
@@ -70,8 +66,6 @@ def _secrets(db: Session, box: Any, kind: str) -> dict[str, str]:
 
 def has_secrets(db: Session) -> set[str]:
     """The secrets kept (the page says "kept", never what)."""
-    from .models import Setting
-
     return {name for name in ALL_SECRETS if db.get(Setting, _setting(name)) is not None}
 
 
@@ -125,7 +119,7 @@ def _cleared(typed: dict[str, str], kind: str) -> set[str]:
 
 
 def _values(db: Session, box: Any, typed: dict[str, str]) -> tuple[str, dict[str, Any]]:
-    """The typed place, a secret left empty taking the one kept (unless dropped); PlaceInvalid with each field's
+    """The typed place, a secret left empty taking the one kept (unless dropped); Invalid with each field's
     problem."""
     kind = typed["kind"] if typed.get("kind") in KINDS else "folder"
     values: dict[str, Any] = {name: typed.get(name, "").strip() for name in FIELDS.get(kind, ())}
@@ -147,7 +141,7 @@ def _values(db: Session, box: Any, typed: dict[str, str]) -> tuple[str, dict[str
     if address and not address.startswith(("http://", "https://")):
         problems[ADDRESSES[kind]] = AN_ADDRESS
     if problems:
-        raise PlaceInvalid(problems)
+        raise Invalid(FieldProblem(field, problem) for field, problem in problems.items())
     return kind, values
 
 
@@ -163,17 +157,14 @@ def save(db: Session, box: Any, typed: dict[str, str], *, actor: Any, ip: str | 
             changed.append(name)
         elif name in dropped and instance_settings.remove(db, _setting(name)):
             changed.append(name)
-    if actor is not None:  # what changed, never a secret's value (nor a name the audit takes for one)
-        said = {name: value for name, value in plain.items() if not any(mark in name for mark in audit.SECRET_MARKERS)}
-        audit.record(db, "backups.place_changed", actor=actor, ip=ip, details={**said, "changed": changed})
+    # what changed, never a secret's value (nor a name the audit takes for one)
+    said = {name: value for name, value in plain.items() if not any(mark in name for mark in audit.SECRET_MARKERS)}
+    audit.record(db, "backups.place_changed", actor=actor, ip=ip, details={**said, "changed": changed})
 
 
 def try_typed(db: Session, box: Any, typed: dict[str, str]) -> None:
-    """Settings' Test: the typed place takes, lists and deletes a small file (PlaceInvalid, PlaceFailed)."""
-    from .backup_places import test
-
-    kind, values = _values(db, box, typed)
-    place = build(kind, values)
+    """Settings' Test: the typed place takes, lists and deletes a small file (Invalid, PlaceFailed)."""
+    place = build(*_values(db, box, typed))
     if place is not None:
         test(place)
 
@@ -201,15 +192,14 @@ def _backups(files: list[Remote]) -> list[str]:
     return sorted((name for name in names if NAME.fullmatch(name) and f"{name}.json" in names), reverse=True)
 
 
-def keep(place: Place, count: int) -> int:
+def keep(place: Place, count: int) -> None:
+    """The backups past the newest `count` there deleted."""
     files = place.files()
     names = {one.name for one in files}
-    old = _backups(files)[count:]
-    for name in old:
+    for name in _backups(files)[count:]:
         for part in (name, f"{name}.files.tar", f"{name}.json"):
             if part in names:
                 place.delete(part)
-    return len(old)
 
 
 def listing(place: Place) -> list[dict[str, Any]]:

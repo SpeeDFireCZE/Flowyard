@@ -3,7 +3,6 @@
 EdgeGrid as the step signs its calls."""
 from __future__ import annotations
 
-import uuid
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode
@@ -11,20 +10,16 @@ from urllib.parse import urlencode
 from ..net import client as http
 from ..nodes.services import akamai as step
 from ..nodes.services import edgegrid
+from ..nodes.values import as_dict
 from . import loader
 from .fetch import get_json
 
 
-def _papi(values: Any, path: str, allowed: list[str], timeout: float) -> Any:
+def _papi(values: Any, path: str, allowed: list[str], timeout: float) -> dict[str, Any]:
     host = str(values.get("host") or "").strip().lower()
     url = http.as_sent(f"{step.SCHEME}://{host}{path}")
-    signed = edgegrid.authorization(method="GET", url=url, body=b"", client_token=str(values.get("client_token") or ""),
-                                    client_secret=str(values.get("client_secret") or ""),
-                                    access_token=str(values.get("access_token") or ""),
-                                    timestamp=edgegrid.timestamp(datetime.now(UTC)), nonce=str(uuid.uuid4()))
-    found = get_json(url, values, allowed, timeout, "Akamai",
-                     [("Authorization", signed), ("PAPI-Use-Prefixes", "true")])
-    return found if isinstance(found, dict) else {}
+    return as_dict(get_json(url, values, allowed, timeout, "Akamai", [
+        edgegrid.signed(values, "GET", url, b"", datetime.now(UTC)), ("PAPI-Use-Prefixes", "true")]))
 
 
 def _items(found: dict[str, Any], key: str) -> list[dict[str, Any]]:

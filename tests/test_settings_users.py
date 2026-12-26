@@ -24,10 +24,10 @@ from sqlalchemy import select, update
 from flowyard import accounts, i18n, instance_settings, projects, users_admin, web_sessions
 from flowyard.models import ProjectMember, User, UserSession
 from flowyard.web import forms
-from tests._world import add_user, build, events_after, last_event, sign_in
+from tests._world import add_user, build, events_after, last_event, sign_in, stored_user
 from tests.conftest import sign_in_cookie
 from tests.test_dialogs import typed_into
-from tests.test_forms import Page
+from tests.test_forms import Page, page_of
 
 PASSWORD = "a-good-password-1"
 HASH = accounts.hash_password(PASSWORD)
@@ -60,12 +60,6 @@ def build_settings_world(database) -> tuple[dict[str, User], dict[str, int]]:
 @pytest.fixture
 def world(client):
     return build_settings_world(client.app.state.database)
-
-
-def page_of(client, path: str, status: int = 200) -> Page:
-    response = client.get(path)
-    assert response.status_code == status, (path, response.status_code)
-    return Page(response.text)
 
 
 def text_of(element) -> str:
@@ -130,7 +124,8 @@ def assert_dialogs_sound(page: Page, where: str) -> set[str]:
         key = trigger.attrs["data-dialog"]  # Runs: without JavaScript the list of the page, #runs (plan 28c)
         links = [link for link in page.find("a", href="#runs" if key == "runs-window" else f"#{key}")
                  if link.inside("noscript") is not None]
-        assert links and "reveal" in target.classes(), (where, trigger.attrs["data-dialog"])
+        by_address = "reveal" in target.classes() or target.attrs["id"] == "runs-window"  # a script alone fills that one
+        assert links and by_address, (where, trigger.attrs["data-dialog"])
     for button in page.find("button"):
         form = button.inside("form")
         if "danger" in button.classes() or (form is not None and (form.attrs.get("action") or "").endswith(
@@ -150,13 +145,7 @@ def give_sessions(client, user: User, count: int = 2) -> None:
 
     with client.app.state.database.session() as db:
         for _ in range(count):
-            web_sessions.create_session(db, db.get(User, user.id), max_age=timedelta(hours=1), ip=None,
-                                        user_agent=None)
-
-
-def stored(database, user_id: int) -> User | None:
-    with database.session() as db:
-        return db.get(User, user_id)
+            web_sessions.create_session(db, db.get(User, user.id), max_age=timedelta(hours=1))
 
 
 def actions_after(database, last: int) -> list[str]:
@@ -331,7 +320,7 @@ def test_the_actions_the_page_hides_are_refused_by_the_server(client, world):
         response = post(client, path, data)
         assert response.status_code == 422 and ROLE_UNKNOWN in html.unescape(response.text), path
     assert actions_after(database, last) == []
-    assert stored(database, mia.id).instance_role == "member"
+    assert stored_user(database, mia.id).instance_role == "member"
 
 
 def test_a_member_changes_no_account(client, world):
@@ -364,7 +353,7 @@ def test_the_last_local_admin_keeps_the_role_when_she_posts_it_anyway(client, wo
     page.assert_in_page_links_land()
     for path in (f"/settings/users/{olivia.id}/disable", f"/settings/users/{olivia.id}/delete"):
         assert post(client, path).status_code == 403  # oneself
-    assert stored(client.app.state.database, olivia.id).instance_role == "admin"
+    assert stored_user(client.app.state.database, olivia.id).instance_role == "admin"
 
 
 def test_the_dialogs_of_the_users_follow_the_rules_of_dialogs(client, world):
@@ -478,7 +467,7 @@ def test_a_new_role_ends_the_sessions_and_the_same_role_changes_nothing(client, 
     last = last_event(database)
     assert redirected(post(client, f"/settings/users/{mia.id}/role", {"role": "admin"}),
                       "/settings?section=users&saved=user_role_changed")
-    assert stored(database, mia.id).instance_role == "admin" and sessions_of(database, mia.id) == 0
+    assert stored_user(database, mia.id).instance_role == "admin" and sessions_of(database, mia.id) == 0
     assert actions_after(database, last) == ["user.role_changed"]
     assert redirected(post(client, f"/settings/users/{mia.id}/role", {"role": "admin"}),
                       "/settings?section=users&saved=nothing_changed")
@@ -494,7 +483,7 @@ def test_one_who_changes_their_own_role_is_signed_out(client, world):
     assert "You'll be signed out and sign in again with the new role." in text_of(dialog)
     response = post(client, f"/settings/users/{adam.id}/role", {"role": "member"})
     assert redirected(response, "/login?saved=own_role_changed")
-    assert stored(database, adam.id).instance_role == "member" and sessions_of(database, adam.id) == 0
+    assert stored_user(database, adam.id).instance_role == "member" and sessions_of(database, adam.id) == 0
     assert client.get("/settings").status_code == 303  # signed out
     login_page = page_of(client, "/login?saved=own_role_changed")
     assert "Your role changed. Sign in again." in text_of(login_page.toasts()[0])
@@ -526,7 +515,7 @@ def test_an_admin_sets_a_password_and_the_sessions_end(client, world):
         f"field-password-{otto.id}"
     response = post(client, f"/settings/users/{otto.id}/password", {"password": "otto-new-password"})
     assert redirected(response, "/settings?section=users&saved=user_password_set")
-    assert accounts.verify_password("otto-new-password", stored(database, otto.id).password_hash)
+    assert accounts.verify_password("otto-new-password", stored_user(database, otto.id).password_hash)
     assert sessions_of(database, otto.id) == 0
 
 
@@ -574,7 +563,7 @@ def test_disabling_the_last_owner_of_a_project_leaves_it_without_one(client, wor
     sign_in(client, adam)
     response = post(client, f"/settings/users/{mia.id}/disable")
     assert redirected(response, "/settings?section=users&saved=user_disabled_left")
-    assert stored(database, mia.id).disabled and sessions_of(database, mia.id) == 0
+    assert stored_user(database, mia.id).disabled and sessions_of(database, mia.id) == 0
     with database.session() as db:
         assert db.scalar(select(ProjectMember.role).where(ProjectMember.project_id == ids["marketing"],
                                                           ProjectMember.user_id == adam.id)) is None
@@ -584,7 +573,7 @@ def test_disabling_the_last_owner_of_a_project_leaves_it_without_one(client, wor
     assert redirected(post(client, f"/settings/users/{mia.id}/disable"),
                       "/settings?section=users&saved=nothing_changed")
     assert redirected(post(client, f"/settings/users/{mia.id}/enable"), "/settings?section=users&saved=user_enabled")
-    assert not stored(database, mia.id).disabled
+    assert not stored_user(database, mia.id).disabled
     assert redirected(post(client, f"/settings/users/{mia.id}/enable"),
                       "/settings?section=users&saved=nothing_changed")
     assert redirected(post(client, f"/settings/users/{people['otto'].id}/disable"),
@@ -598,7 +587,7 @@ def test_deleting_a_user_leaves_their_projects_without_an_owner_and_keeps_the_pe
     sign_in(client, olivia)
     response = post(client, f"/settings/users/{mia.id}/delete")
     assert redirected(response, "/settings?section=users&saved=user_deleted_left")
-    assert stored(database, mia.id) is None
+    assert stored_user(database, mia.id) is None
     with database.session() as db:
         assert db.scalar(select(ProjectMember.role).where(ProjectMember.project_id == ids["marketing"],
                                                           ProjectMember.user_id == olivia.id)) is None
@@ -619,7 +608,7 @@ def test_the_last_local_admin_cannot_be_taken_away_by_another_admin(client, worl
         db.get(User, adam.id).password_hash = None  # Adam no longer keeps the instance
     response = post(client, f"/settings/users/{people['owner'].id}/disable")
     assert response.status_code == 422 and LAST_ADMIN in text_of(Page(response.text).find(cls="problems")[0])
-    assert not stored(database, people["owner"].id).disabled
+    assert not stored_user(database, people["owner"].id).disabled
 
 
 # --- the exception for API keys of their own ----------------------------------------------------------
@@ -636,12 +625,12 @@ def test_the_exception_for_api_keys_is_chosen_as_cards_and_saved(client, world):
         [("groups", True), ("allow", False), ("deny", False)]
     assert redirected(post(client, f"/settings/users/{otto.id}/api-keys", {"api_keys_override": "allow"}),
                       "/settings?section=users&saved=user_api_keys_saved")
-    assert stored(database, otto.id).api_keys_override == "allow"
+    assert stored_user(database, otto.id).api_keys_override == "allow"
     assert redirected(post(client, f"/settings/users/{otto.id}/api-keys", {"api_keys_override": "allow"}),
                       "/settings?section=users&saved=nothing_changed")
     assert redirected(post(client, f"/settings/users/{otto.id}/api-keys", {"api_keys_override": "groups"}),
                       "/settings?section=users&saved=user_api_keys_saved")
-    assert stored(database, otto.id).api_keys_override is None
+    assert stored_user(database, otto.id).api_keys_override is None
     response = post(client, f"/settings/users/{otto.id}/api-keys", {"api_keys_override": "always"})
     assert response.status_code == 422
     assert open_dialogs(Page(response.text)) == [f"user-{otto.id}-api-keys"]
@@ -660,7 +649,7 @@ def test_a_directory_account_shows_its_exception_locked(client, world):
     assert not [f for f in page.find("form", method="post") if f.inside("dialog") is dialog]
     response = post(client, f"/settings/users/{dee.id}/api-keys", {"api_keys_override": "allow"})
     assert response.status_code == 403
-    assert stored(database, dee.id).api_keys_override is None
+    assert stored_user(database, dee.id).api_keys_override is None
 
 
 # --- no inline code -------------------------------------------------------------------------------

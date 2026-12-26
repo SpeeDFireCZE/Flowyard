@@ -5,13 +5,15 @@ What it is for: things that must work without signing in - preparing the databas
 first admin on a server without a browser, a forgotten password.
 
     python manage.py migrate                                     bring the database to the newest schema
-    python manage.py create-admin --email EMAIL --name NAME      create the first admin (create-owner: the old name)
+    python manage.py create-admin --email EMAIL --name NAME      create the first admin
     python manage.py reset-password --email EMAIL                set a new password (signs the user out everywhere)
     python manage.py users                                       list the accounts
     python manage.py disable --email EMAIL                       disable an account (signs it out everywhere)
     python manage.py enable --email EMAIL                        let a disabled account sign in again
     python manage.py set-role --email EMAIL --role ROLE          admin or member (signs the user out everywhere)
     python manage.py revoke-sessions --email EMAIL               sign an account out everywhere
+    python manage.py change-encryption-key --yes                 a new encryption key, and every stored secret written
+                                                                 with it (stop Flowyard first)
     python manage.py forget-encryption-key [--discard-secrets]   last resort after losing the encryption key:
                                                                  delete what it encrypted, use the configured key
     python manage.py backup                                      back the database up now (Settings → Tasks's folder)
@@ -20,9 +22,9 @@ first admin on a server without a browser, a forgotten password.
                                                                  Flowyard first; what is there is backed up before,
                                                                  unless --no-backup-first)
 
-Passwords are typed interactively, or taken from FLOWYARD_ADMIN_PASSWORD (or the older
-FLOWYARD_OWNER_PASSWORD) and FLOWYARD_NEW_PASSWORD (for scripts). Whoever can run this script can read the database
-anyway, so it needs no other permission.
+Passwords are typed interactively, or taken from FLOWYARD_ADMIN_PASSWORD and
+FLOWYARD_NEW_PASSWORD (for scripts); a new encryption key from FLOWYARD_NEW_ENCRYPTION_KEY.
+Whoever can run this script can read the database anyway, so it needs no other permission.
 
 The account commands act as the system through flowyard.users_admin: an admin of the instance
 that is no account, but the instance always keeps an active local admin with a password. Team
@@ -33,21 +35,27 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import http.client
 import os
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 
+from cryptography.fernet import Fernet
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import SQLAlchemyError
 
-from flowyard import accounts, audit, backups, db_pool, instance_settings, password_links, users_admin, web_sessions
+from flowyard import (accounts, api_keys, audit, backups, db_pool, instance_settings, key_change, password_links,
+                      users_admin, web_sessions)
 from flowyard.auth import settings as sign_in_settings
-from flowyard.config import ConfigError, Settings, load_settings
+from flowyard.config import ConfigError, Settings, load_settings, valid_encryption_key
 from flowyard.db import Database, database_error_text
 from flowyard.dbmigrate import DatabaseTooNew, current_revision, upgrade_to_head
 from flowyard.i18n import translate_with
-from flowyard.models import INSTANCE_ROLES, User
+from flowyard.models import INSTANCE_ROLES, User, utcnow
 from flowyard.projects import Invalid, NotFound
+from flowyard.roles import Forbidden
 from flowyard.secret_box import SecretBox
 
 
@@ -55,8 +63,8 @@ class CommandError(Exception):
     """A problem to report on one line (no traceback)."""
 
 
-def _password(variable: str) -> str:
-    from_env = os.environ.get(variable)
+def _password(*variables: str) -> str:
+    from_env = next((os.environ[one] for one in variables if one in os.environ), None)
     if from_env is not None:
         password = from_env
     else:
@@ -78,21 +86,14 @@ def _migrate(database_url: str) -> None:
 
 
 def _create_admin(database: Database, email: str, name: str) -> None:
-    variable = "FLOWYARD_ADMIN_PASSWORD" if "FLOWYARD_ADMIN_PASSWORD" in os.environ else "FLOWYARD_OWNER_PASSWORD"
-    password = _password(variable)
-    exists_already = "An admin exists already; sign in, or use reset-password."
-    try:
-        with database.session() as session:
-            try:
-                owner = accounts.create_first_admin(session, email=email, name=name, password=password,
-                                                    language=None)
-            except accounts.SetupAlreadyDone:
-                raise CommandError(exists_already) from None
-            except ValueError as problem:
-                raise CommandError(_english(str(problem))) from None
-            address = owner.email
-    except IntegrityError:  # another setup won the race at commit time
-        raise CommandError(exists_already) from None
+    password = _password("FLOWYARD_ADMIN_PASSWORD", "FLOWYARD_OWNER_PASSWORD")  # its older name
+    with database.session() as session:
+        try:
+            address = accounts.create_first_admin(session, email=email, name=name, password=password).email
+        except accounts.SetupAlreadyDone:
+            raise CommandError("An admin exists already; sign in, or use reset-password.") from None
+        except ValueError as problem:
+            raise CommandError(_english(str(problem))) from None
     # Only after the commit: success is reported for an admin that really exists.
     print(f"Admin {address} created.")
 
@@ -111,16 +112,17 @@ def _reset_password(database: Database, email: str) -> None:
                            "change its password there. Nothing was changed.")
     password_hash = accounts.hash_password(_password("FLOWYARD_NEW_PASSWORD"))
     with database.session() as session:
-        # By id and address: after a delete SQLite gives the highest id to the next account, so
-        # the id alone could find another account created while the administrator typed.
+        # By id and address: what the administrator named, if it is still there after they typed.
         user = session.scalar(select(User).where(User.id == user_id, User.email == address))
         if user is None:
             raise CommandError(f"The account {address} was removed meanwhile; nothing was changed.")
         user.password_hash = password_hash
         password_links.forget_links(session, user.id)  # an invitation or reset link no longer sets it
         signed_out = web_sessions.revoke_user_sessions(session, user.id)
+        keys = api_keys.revoke_own_keys(session, user.id)  # as a password set in Settings: one made by an intruder goes
         audit.record(session, "user.password_reset_cli", target_type="user", target_id=user.id)
-    print(f"Password of {address} changed; {signed_out} session(s) ended.")
+    print(f"Password of {address} changed; {signed_out} session(s) ended"
+          + (f", {keys} API key(s) deleted." if keys else "."))
 
 
 def _users(database: Database) -> None:
@@ -179,6 +181,8 @@ def _change_account(database: Database, command: str, email: str, role: str | No
                           "revoke-sessions": users_admin.revoke_sessions}[command](session, system, user_id)
         except Invalid as error:
             raise _refusal(error) from None
+        except Forbidden as error:  # its directory or provider decides the role
+            raise CommandError(str(error)) from None
         except NotFound:  # removed meanwhile
             raise CommandError(missing) from None
     # Only after the commit: success is reported for a change that really happened.
@@ -216,8 +220,7 @@ def _forget_encryption_key(settings: Settings, discard: bool) -> None:
     key_id = SecretBox.key_id(settings.encryption_key)
     configured = f"the configured key (key id {key_id}, from {_key_source(settings)})"
     nothing_to_forget = f"Nothing to forget: {configured} is the one this instance uses. Nothing was changed."
-    database = Database(settings.database_url)
-    try:
+    with Database(settings.database_url) as database:
         # Read before migrating: a refusal leaves the schema as it is.
         recorded, encrypted = instance_settings.encryption_key_status(database)
         if recorded is None:
@@ -240,8 +243,6 @@ def _forget_encryption_key(settings: Settings, discard: bool) -> None:
                 "key; run it with the same FLOWYARD_ENCRYPTION_KEY and FLOWYARD_DATA_DIR as the server.")
         upgrade_to_head(settings.database_url)
         discarded = instance_settings.forget_encryption_key(database, settings.encryption_key)
-    finally:
-        database.dispose()
     if discarded is None:  # a start with the configured key, or another forget, came first
         print(nothing_to_forget)
         return
@@ -249,25 +250,108 @@ def _forget_encryption_key(settings: Settings, discard: bool) -> None:
           f"the instance now uses {configured}. Enter those secrets again in Flowyard.")
 
 
+def _answers(settings: Settings) -> str | None:
+    """The address of the server with these settings, when it runs on this machine."""
+    host = "127.0.0.1" if settings.host in ("0.0.0.0", "::") else settings.host
+    if ":" in host:  # IPv6
+        host = f"[{host}]"
+    address = f"http://{host}:{settings.port}"
+    try:  # never through a proxy of the environment
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(f"{address}/healthz", timeout=3) as answer:
+            said = answer.read(1000)
+    except urllib.error.HTTPError as error:  # it runs, without its database
+        said = error.read(1000)
+    except (OSError, ValueError, http.client.HTTPException):  # nobody, or something that is no web server
+        return None
+    return address if b'"database"' in said else None
+
+
+def _new_key(settings: Settings) -> str:
+    """The key to change to: made here, or given in FLOWYARD_NEW_ENCRYPTION_KEY."""
+    given = os.environ.get("FLOWYARD_NEW_ENCRYPTION_KEY", "").strip()
+    if given == settings.encryption_key:
+        raise CommandError("FLOWYARD_NEW_ENCRYPTION_KEY is the same key as the one in use. Nothing was changed.")
+    if given:
+        return valid_encryption_key(given, "FLOWYARD_NEW_ENCRYPTION_KEY")
+    if _key_source(settings) == "FLOWYARD_ENCRYPTION_KEY":
+        raise CommandError("The key comes from FLOWYARD_ENCRYPTION_KEY, which only you can change: put the new one into "
+                           "FLOWYARD_NEW_ENCRYPTION_KEY (openssl rand -base64 32 | tr '+/' '-_' makes one) and run this "
+                           "again. Nothing was changed.")
+    return Fernet.generate_key().decode()
+
+
+def _change_encryption_key(settings: Settings, yes: bool, backup_first: bool) -> None:
+    """Everything that is encrypted is written with a new key; the one before stays beside it (key_change)."""
+    configured, key_file = settings.encryption_key, settings.data_dir / "encryption_key"
+    configured_id = SecretBox.key_id(configured)
+    in_a_file = _key_source(settings) != "FLOWYARD_ENCRYPTION_KEY"
+    with Database(settings.database_url) as database:
+        recorded, _held = instance_settings.encryption_key_status(database)
+        if recorded is None:
+            print("No encryption key is recorded yet; the server records the configured one on its first start. "
+                  "Nothing was changed.")
+            return
+        # a change that broke off: the configured key is the new one already, and the database has what the one before wrote;
+        # unless that one is kept beside it, the configured key is simply another
+        begun = recorded != configured_id
+        if begun and recorded not in key_change.kept_keys(settings.data_dir):
+            raise CommandError(f"The configured key (key id {configured_id}, from {_key_source(settings)}) is not the "
+                               f"one this instance uses (key id {recorded}): run this with that one. Nothing was changed.")
+        new = configured if begun else _new_key(settings)
+        if not yes:
+            raise CommandError("This makes a new encryption key and writes every stored secret with it; nobody has to enter "
+                               "anything again. Stop Flowyard first, every server of this instance, then run this again "
+                               "with --yes. (The database is backed up before.)")
+        if (address := _answers(settings)) is not None:
+            raise CommandError(f"Flowyard still runs at {address}: it would go on with the old key. Stop it first. "
+                               "Nothing was changed.")
+        if backup_first:
+            try:
+                made = backups.make(settings, database, kind="before-key-change")
+            except backups.BackupFailed as error:
+                raise CommandError(f"{error} Nothing was changed. (--no-backup-first goes on without a backup.)") from None
+            print(f"Backup made: {made.path}")
+        upgrade_to_head(settings.database_url)
+        if in_a_file and not begun:
+            key_change.put_in_its_file(key_file, new, configured)
+        try:
+            done, unread = instance_settings.check_encryption_key(database, new, key_file, before=configured)
+        except BaseException as error:
+            if not in_a_file:
+                raise
+            not_yet = (f"The new key is in {key_file}, but what is stored is not written with it yet: run this again, or "
+                       "start Flowyard, which does it.")
+            if isinstance(error, SQLAlchemyError):
+                raise CommandError(f"Database error: {database_error_text(error)}. {not_yet}") from None
+            print(not_yet, file=sys.stderr)
+            raise
+    print(f"{done} stored value(s) are encrypted with the new key (key id {SecretBox.key_id(new)}) now.")
+    if unread:
+        print(f"{unread} value(s) could not be read with the key before either and stay as they are: enter those again.")
+    kept = f"{key_file}.{recorded}"
+    if in_a_file:
+        print(f"The key before is kept in {kept}: backups made so far are restored with it. Other servers of this instance "
+              "need both files too.")
+    else:
+        print("Set FLOWYARD_ENCRYPTION_KEY to the new key, for every server of this instance. Keep the one before for the "
+              f"backups made so far: they are restored with it in {kept}.")
+    print("Did somebody see the key before, and maybe the database or a backup too? Then change the passwords and tokens "
+          "that are in it as well. Start Flowyard again.")
+
+
 def _backup(settings: Settings) -> None:
     """A backup now, into the folder Settings → Tasks names (plan 30)."""
-    database = Database(settings.database_url)
     try:
-        made = backups.make(settings, database, kind="manual")
+        with Database(settings.database_url) as database:
+            made = backups.make(settings, database, kind="manual")
     except backups.BackupFailed as error:
         raise CommandError(str(error)) from None
-    finally:
-        database.dispose()
     print(f"Backup made: {made.path}")
 
 
 def _backups(settings: Settings) -> None:
-    database = Database(settings.database_url)
-    try:
-        with database.session() as db:
-            folder = backups.folder_of(settings.data_dir, backups.schedule(db))
-    finally:
-        database.dispose()
+    with Database(settings.database_url) as database, database.session() as db:
+        folder = backups.folder_of(settings.data_dir, backups.schedule(db))
     found = backups.listing(folder)
     print(f"Backups in {folder}:" if found else f"No backups in {folder}.")
     for one in found:
@@ -287,17 +371,18 @@ def _restore(settings: Settings, path: str, yes: bool, backup_first: bool) -> No
             " If the database is damaged for good, run this again with --no-backup-first."
         raise CommandError(str(error) + hint) from None
     upgrade_to_head(settings.database_url)
+    with Database(settings.database_url) as database:
+        backups.record_restore(database, {"name": Path(path).name, "at": utcnow().isoformat(), "outcome": "ok"})
     kept = f"What was there before is in {before.path}." if before else "Nothing was backed up before it."
     print(f"Restored {Path(path).name}. {kept} Start Flowyard again.")
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Flowyard maintenance.")
-    # COMMAND: the help lists the commands with a help text only, so the old name create-owner stays out.
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
     commands.add_parser("migrate", help="bring the database to the newest schema")
-    for name, text in (("create-admin", "create the first admin"), ("create-owner", None)):
-        first = commands.add_parser(name, help=text) if text else commands.add_parser(name)  # create-owner: hidden
+    for name, listed in (("create-admin", {"help": "create the first admin"}), ("create-owner", {})):  # its older name
+        first = commands.add_parser(name, **listed)
         first.add_argument("--email", required=True)
         first.add_argument("--name", required=True)
     reset = commands.add_parser("reset-password", help="set a new password for an account")
@@ -307,6 +392,10 @@ def _parser() -> argparse.ArgumentParser:
                                       "encrypted and use the configured key")
     forget.add_argument("--discard-secrets", action="store_true",
                         help="really delete the secrets the configured key cannot decrypt")
+    change = commands.add_parser("change-encryption-key",
+                                 help="make a new encryption key and write every stored secret with it (stop Flowyard first)")
+    change.add_argument("--yes", action="store_true", help="really change it")
+    change.add_argument("--no-backup-first", action="store_true", help="do not back the database up first")
     commands.add_parser("users", help="list the accounts")
     commands.add_parser("backup", help="back the database up now")
     commands.add_parser("backups", help="list the backups")
@@ -332,8 +421,6 @@ def _parser() -> argparse.ArgumentParser:
 def _run(database: Database, args: argparse.Namespace) -> None:
     """A command that works on the migrated database."""
     if args.command in ("create-admin", "create-owner"):
-        if args.command == "create-owner":
-            print("create-owner is called create-admin now; the instance knows admins and members.", file=sys.stderr)
         _create_admin(database, args.email, args.name)
     elif args.command == "reset-password":
         _reset_password(database, args.email)
@@ -365,6 +452,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "forget-encryption-key":  # migrates only once it is sure to change something
             _forget_encryption_key(settings, args.discard_secrets)
             return 0
+        if args.command == "change-encryption-key":
+            _change_encryption_key(settings, args.yes, not args.no_backup_first)
+            return 0
         backups.before_migration(settings)
         upgrade_to_head(settings.database_url)
         if args.command == "backup":
@@ -373,11 +463,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "backups":
             _backups(settings)
             return 0
-        database = Database(settings.database_url)
-        try:
+        with Database(settings.database_url) as database:
             _run(database, args)
-        finally:
-            database.dispose()
     except (ConfigError, DatabaseTooNew, CommandError) as error:
         print(str(error), file=sys.stderr)
         return 1

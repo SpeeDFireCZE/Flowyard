@@ -103,3 +103,18 @@ def test_best_language(header, expected):
 def test_best_language_keeps_the_earlier_of_equal_weights():
     assert i18n.best_language("en;q=0.5, cs;q=0.5") == "en"
     assert i18n.best_language("de, cs, en") == "cs"
+
+
+def test_a_sentence_may_hold_a_sentence_that_holds_another():
+    """A provider that may not be called: the page said "This address may not be called: {why_said}"."""
+    from flowyard.net import guard
+    from flowyard.net.client import MESSAGES
+
+    said = {"why_said": MESSAGES["blocked"], "refused_said": guard.BLOCKED, "host": "db.corp.test", "reason_label": guard.PRIVATE,
+            "entry": "db.corp.test:5432", "name": "Provider"}
+    for values in (said, dict(reversed(said.items()))):
+        text = i18n.translate_with("The provider of “{name}” gave no token: {why_said}", "en", **values)
+        assert text.startswith("The provider of “Provider” gave no token: This address may not be called: Blocked by the SSRF "
+                               "guard: db.corp.test is an address of a private network.") and "{" not in text
+    assert "adresa vnitřní sítě" in i18n.translate_with(MESSAGES["blocked"], "cs", **said)
+    assert i18n.translate_with("{odd_said}", "en", odd_said="again {odd_said}") == "again {odd_said}"  # never without end

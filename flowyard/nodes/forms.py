@@ -11,6 +11,7 @@ from typing import Any
 
 from ..i18n_keys import N_
 from .base import NodeType, StepContext
+from .values import text
 
 CAPTCHAS = {"none": N_("None#check"), "check": N_("A check in the visitor's browser (no other service)"),
             "turnstile": N_("Cloudflare Turnstile")}
@@ -74,21 +75,17 @@ class FormEnding(NodeType):
 
     @staticmethod
     def run_batch(ctx: StepContext) -> Any:
-        if ctx.run.respond is not None and getattr(ctx.run, "form_run", False) and ctx.items:
+        if ctx.run.respond is not None and ctx.run.form_run and ctx.items:
             ctx.run.respond({"form": FormEnding.answer(ctx)})
         return {"main": list(ctx.items)}
 
     @staticmethod
     def answer(ctx: StepContext) -> dict[str, Any]:
         """What the first item makes of the step's settings: a page or a redirect (checked when it is shown)."""
-        def text(name: str) -> str:
-            value = ctx.param(name, 0)
-            return "" if value is None else str(value)
-
         if ctx.param("mode", 0) == "redirect":
-            return {"mode": "redirect", "url": text("url").strip()}
-        return {"mode": "page", "title": text("title"), "text": text("text"),
-                "start_again": ctx.param("start_again", 0) not in (False, "false"), "label": text("start_again_label")}
+            return {"mode": "redirect", "url": text(ctx.param("url", 0)).strip()}
+        return {"mode": "page", "title": text(ctx.param("title", 0)), "text": text(ctx.param("text", 0)),
+                "start_again": ctx.param("start_again", 0) is not False, "label": text(ctx.param("start_again_label", 0))}
 
 
 STEPS: tuple[type[NodeType], ...] = (FormTrigger, FormEnding)

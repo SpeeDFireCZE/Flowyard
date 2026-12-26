@@ -7,9 +7,9 @@ a delete its owner (403 below that). The reads take an API key with the scope
 workflows:read too (a service key reads the team projects only, R12); no key changes anything."""
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import Depends, Query, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import Field
 from sqlalchemy import select
@@ -24,14 +24,15 @@ from ...principals import Viewer
 from ...nodes import code as code_step
 from ...runs import failure_actions, form_logins, jira_hooks, mailboxes, preview, webhook_tests, webhook_tokens
 from ...projects import FieldProblem, Invalid
-from ..base import client_ip, get_db, require_principal, require_user
+from ..asking import CHECKS
+from ..base import DB, client_ip, require_principal, require_user
 from ..members import _choices
-from . import Body, listing, timestamp
+from . import Body, Names, Nothing, listing, routes, timestamp
 
 MAX_SEARCH = 200  # the page's search and tag fields (maxlength)
 TEXT_TOO_LONG = N_("At most {max} characters.")
 
-router = APIRouter(prefix="/api/v1")
+router = routes()
 
 
 class NewWorkflow(Body):
@@ -44,16 +45,12 @@ class WorkflowChanges(Body):
 
     name: str | None = None
     description: str | None = None
-    tags: list[str] | None = None
+    tags: Names | None = None
     time_saved_minutes: int | None = None
 
 
 class MoveTarget(Body):
     project_id: int
-
-
-class Nothing(Body):
-    """The body of a write that takes no values: none, or {}."""
 
 
 def _person(user: User | None) -> dict[str, Any] | None:
@@ -81,13 +78,13 @@ def workflow_json(workflow: Workflow, viewer: Viewer) -> dict[str, Any]:
 def list_workflows(project: int | None = None, tag: str = "", q: str = "",
                    sort: Literal["updated", "name", "created"] = "updated", page: int = Query(1, ge=1),
                    viewer: Viewer = Depends(require_principal("workflows:read")),
-                   db: Session = Depends(get_db)) -> dict[str, Any]:
+                   db: Session = DB) -> dict[str, Any]:
     """One page of the workflows the viewer's default lists hold, or of one project it sees; a
     page past the end shows the last one (`page` says which). q and tag as long as the page's fields
     allow (a longer one is 422 at its field)."""
-    for field, text, most in (("q", q, MAX_SEARCH), ("tag", tag, MAX_SEARCH)):
-        if len(text) > most:
-            raise Invalid([FieldProblem(field, TEXT_TOO_LONG, {"max": most})])
+    for field, text in (("q", q), ("tag", tag)):
+        if len(text) > MAX_SEARCH:
+            raise Invalid([FieldProblem(field, TEXT_TOO_LONG, {"max": MAX_SEARCH})])
     found = workflows.list_visible(db, viewer, workflows.Filters(q=q, project_id=project, tag=tag, sort=sort,
                                                                  page=page))
     return listing([workflow_json(workflow, viewer) for workflow in found.items], total=found.total,
@@ -96,7 +93,7 @@ def list_workflows(project: int | None = None, tag: str = "", q: str = "",
 
 @router.post("/workflows", status_code=201)
 def create_workflow(request: Request, body: NewWorkflow, user: User = Depends(require_user),
-                    db: Session = Depends(get_db)) -> dict[str, Any]:
+                    db: Session = DB) -> dict[str, Any]:
     workflow = workflows.create(db, user, name=body.name, project_id=body.project_id, ip=client_ip(request))
     db.commit()
     return workflow_json(workflow, user)
@@ -104,7 +101,7 @@ def create_workflow(request: Request, body: NewWorkflow, user: User = Depends(re
 
 @router.get("/workflows/{workflow_id}")
 def get_workflow(workflow_id: int, viewer: Viewer = Depends(require_principal("workflows:read")),
-                 db: Session = Depends(get_db)) -> dict[str, Any]:
+                 db: Session = DB) -> dict[str, Any]:
     workflow = workflows.get_visible(db, viewer, workflow_id)
     # the environments whose version's author is gone: the editor says to save it again (plan 82)
     return {**workflow_json(workflow, viewer), "author_gone": authors.needing_of(db, workflow)}
@@ -112,7 +109,7 @@ def get_workflow(workflow_id: int, viewer: Viewer = Depends(require_principal("w
 
 @router.patch("/workflows/{workflow_id}")
 def change_workflow(request: Request, workflow_id: int, body: WorkflowChanges, user: User = Depends(require_user),
-                    db: Session = Depends(get_db)) -> dict[str, Any]:
+                    db: Session = DB) -> dict[str, Any]:
     current = workflows.get_visible(db, user, workflow_id)
     workflow = workflows.update(
         db, user, workflow_id, name=current.name if body.name is None else body.name,
@@ -125,7 +122,7 @@ def change_workflow(request: Request, workflow_id: int, body: WorkflowChanges, u
 
 @router.delete("/workflows/{workflow_id}", status_code=204)
 def delete_workflow(request: Request, workflow_id: int, user: User = Depends(require_user),
-                    db: Session = Depends(get_db)) -> Response:
+                    db: Session = DB) -> Response:
     workflows.delete(db, user, workflow_id, ip=client_ip(request))
     db.commit()
     return Response(status_code=204)
@@ -133,7 +130,7 @@ def delete_workflow(request: Request, workflow_id: int, user: User = Depends(req
 
 @router.post("/workflows/{workflow_id}/duplicate", status_code=201)
 def duplicate_workflow(request: Request, workflow_id: int, _body: Nothing | None = None,
-                       user: User = Depends(require_user), db: Session = Depends(get_db)) -> dict[str, Any]:
+                       user: User = Depends(require_user), db: Session = DB) -> dict[str, Any]:
     """A copy in the same project, "{name} (copy)" in the instance's language."""
     workflow = workflows.duplicate(db, user, workflow_id, ip=client_ip(request))
     db.commit()
@@ -142,7 +139,7 @@ def duplicate_workflow(request: Request, workflow_id: int, _body: Nothing | None
 
 @router.post("/workflows/{workflow_id}/move")
 def move_workflow(request: Request, workflow_id: int, body: MoveTarget, user: User = Depends(require_user),
-                  db: Session = Depends(get_db)) -> dict[str, Any]:
+                  db: Session = DB) -> dict[str, Any]:
     workflow = workflows.move(db, user, workflow_id, body.project_id, ip=client_ip(request))
     db.commit()
     return workflow_json(workflow, user)
@@ -150,7 +147,7 @@ def move_workflow(request: Request, workflow_id: int, body: MoveTarget, user: Us
 
 @router.get("/tags")
 def list_tags(project: int | None = None, viewer: Viewer = Depends(require_principal("workflows:read")),
-              db: Session = Depends(get_db)) -> dict[str, Any]:
+              db: Session = DB) -> dict[str, Any]:
     """The names of the tags on the workflows of the viewer's default lists, or of one project it
     sees (the overview's tag filter offers these)."""
     return listing(workflows.visible_tags(db, viewer, project_id=project))
@@ -163,8 +160,17 @@ def node_types(user: User = Depends(require_user)) -> dict[str, Any]:
     return listing(nodes.describe())
 
 
-
 # --- the editor's definition (design of the editor, E4) ------------------------------------------
+
+class PageBody(Body):
+    """Which open page of the editor keeps its changes, saves them or drops them (workflow_drafts.Page)."""
+    name: str = Field(min_length=1, max_length=36)
+    revision: int = Field(ge=0, le=2 ** 30)  # the editor of 1.2.2 goes on counting from it (workflow_drafts.put)
+    knows: str | None = Field(None, max_length=60)
+
+    def page(self) -> workflow_drafts.Page:
+        return workflow_drafts.Page(self.name, self.revision, self.knows)
+
 
 class SaveBody(Body):
     target: Literal["uat", "production"]
@@ -173,11 +179,13 @@ class SaveBody(Body):
     # the version's name and notes, asked at the save (the owner, 7. 12.)
     title: str | None = Field(None, max_length=MAX_VERSION_TITLE)
     note: str | None = Field(None, max_length=MAX_VERSION_NOTE)
+    page: PageBody | None = None
 
 
 class DraftBody(Body):
     base_version: int = Field(ge=1, le=2 ** 31 - 1)  # a version's number: the column is an integer (review of 7. 12.)
     definition: dict[str, Any]
+    page: PageBody | None = None
 
 
 def _problem_json(problem: definitions.Problem) -> dict[str, Any]:
@@ -186,6 +194,8 @@ def _problem_json(problem: definitions.Problem) -> dict[str, Any]:
              else i18n.translate(problem.message)}
     if "line" in problem.values:  # where in the code (plan 81: the editor puts the caret there)
         found.update(line=problem.values["line"], column=problem.values.get("column", 0))
+    if "credential" in problem.values:  # its name, null for who may not see it (plan 87)
+        found["credential"] = problem.values["credential"]
     return found
 
 
@@ -203,7 +213,7 @@ class Switches(Body):
 
 @router.patch("/workflows/{workflow_id}/switches")
 def switch_workflow(request: Request, workflow_id: int, body: Switches, user: User = Depends(require_user),
-                    db: Session = Depends(get_db)) -> dict[str, Any]:
+                    db: Session = DB) -> dict[str, Any]:
     switched = workflows.switch(db, user, workflow_id, uat=body.uat, production=body.production, ip=client_ip(request))
     db.commit()
     return {"switches": {"uat": switched.uat_active, "production": switched.production_active}}
@@ -211,7 +221,7 @@ def switch_workflow(request: Request, workflow_id: int, body: Switches, user: Us
 
 @router.get("/workflows/{workflow_id}/failure-workflows")
 def failure_workflows(workflow_id: int, viewer: Viewer = Depends(require_principal("workflows:read")),
-                      db: Session = Depends(get_db)) -> dict[str, Any]:
+                      db: Session = DB) -> dict[str, Any]:
     """For the editor's Action on failure (spec 2026-11-28-flowyard-action-on-failure-design.md):
     `choices`, the workflows the viewer may choose; `chosen`, what the start steps of the newest
     version run, by step (a name and why it would not start only for one who sees it)."""
@@ -223,7 +233,7 @@ def failure_workflows(workflow_id: int, viewer: Viewer = Depends(require_princip
 
 @router.get("/workflows/{workflow_id}/callable-workflows")
 def callable_workflows(workflow_id: int, viewer: Viewer = Depends(require_principal("workflows:read")),
-                       db: Session = Depends(get_db)) -> dict[str, Any]:
+                       db: Session = DB) -> dict[str, Any]:
     """For the editor's Run a workflow (plan 20): the workflows the viewer sees that this one may run."""
     workflow = workflows.get_visible(db, viewer, workflow_id)
     return {"choices": [{"id": other_id, "name": name}
@@ -231,7 +241,7 @@ def callable_workflows(workflow_id: int, viewer: Viewer = Depends(require_princi
 
 
 @router.get("/workflows/{workflow_id}/variables")
-def project_variables(workflow_id: int, user: User = Depends(require_user), db: Session = Depends(get_db)) -> Any:
+def project_variables(workflow_id: int, user: User = Depends(require_user), db: Session = DB) -> Any:
     """For the editor's Read variables and Write variable (plan 36): the names and types of the workflow's project's
     variables (no values: the dialog Variables shows those to its members); none for somebody given only the
     workflow (the owner, 13. 12.: they see nothing else of its project)."""
@@ -244,7 +254,7 @@ def project_variables(workflow_id: int, user: User = Depends(require_user), db: 
 
 
 @router.get("/workflows/{workflow_id}/approvers")
-def approvers(workflow_id: int, user: User = Depends(require_user), db: Session = Depends(get_db)) -> dict[str, Any]:
+def approvers(workflow_id: int, user: User = Depends(require_user), db: Session = DB) -> dict[str, Any]:
     """For the editor's Approval (plan 35): the people and groups a request for signed-in people may name, as the
     dialog Members offers them."""
     workflows.get_visible(db, user, workflow_id)
@@ -262,7 +272,7 @@ class TestWebhookBody(Body):
 
 @router.post("/workflows/{workflow_id}/test-webhook")
 def listen_for_a_test_call(request: Request, workflow_id: int, body: TestWebhookBody, user: User = Depends(require_user),
-                           db: Session = Depends(get_db)) -> dict[str, Any]:
+                           db: Session = DB) -> dict[str, Any]:
     """The next call of /webhook-test/{path} runs the editor's content (a runner and up; spec
     2026-11-29-flowyard-webhook-addresses-design.md): until when it listens."""
     row = webhook_tests.listen(db, user, workflow_id, node_id=body.node_id, definition=body.definition,
@@ -274,13 +284,13 @@ def listen_for_a_test_call(request: Request, workflow_id: int, body: TestWebhook
 
 @router.get("/workflows/{workflow_id}/test-webhook")
 def test_call_state(workflow_id: int, viewer: Viewer = Depends(require_principal("workflows:read")),
-                    db: Session = Depends(get_db)) -> dict[str, Any]:
+                    db: Session = DB) -> dict[str, Any]:
     """Whether the workflow listens, until when, and the run a call started."""
     return webhook_tests.state(db, viewer, workflow_id)
 
 
 @router.delete("/workflows/{workflow_id}/test-webhook", status_code=204)
-def stop_listening(workflow_id: int, user: User = Depends(require_user), db: Session = Depends(get_db)) -> Response:
+def stop_listening(workflow_id: int, user: User = Depends(require_user), db: Session = DB) -> Response:
     webhook_tests.stop(db, user, workflow_id)
     db.commit()
     return Response(status_code=204)
@@ -299,13 +309,13 @@ class FormLoginBody(Body):
 # session only; the password never comes back.
 @router.get("/workflows/{workflow_id}/form-login/{node_id}")
 def form_login_of(workflow_id: int, node_id: str, user: User = Depends(require_user),
-                  db: Session = Depends(get_db)) -> dict[str, Any]:
+                  db: Session = DB) -> dict[str, Any]:
     return form_logins.get(db, user, workflow_id, node_id)
 
 
 @router.put("/workflows/{workflow_id}/form-login/{node_id}")
 def set_form_login(request: Request, workflow_id: int, node_id: str, body: FormLoginBody,
-                   user: User = Depends(require_user), db: Session = Depends(get_db)) -> dict[str, Any]:
+                   user: User = Depends(require_user), db: Session = DB) -> dict[str, Any]:
     found = form_logins.put(db, user, workflow_id, node_id, body.username, body.password, ip=client_ip(request))
     db.commit()
     return found
@@ -315,7 +325,7 @@ def set_form_login(request: Request, workflow_id: int, node_id: str, body: FormL
 # window; in a session (a GET of require_user, as the tokens below).
 @router.get("/workflows/{workflow_id}/mail-looks/{node_id}")
 def mail_looks_of(workflow_id: int, node_id: str, user: User = Depends(require_user),
-                  db: Session = Depends(get_db)) -> dict[str, Any]:
+                  db: Session = DB) -> dict[str, Any]:
     return {"looks": mailboxes.looks(db, user, workflow_id, node_id)}
 
 
@@ -323,20 +333,20 @@ def mail_looks_of(workflow_id: int, node_id: str, user: User = Depends(require_u
 # (no API key reads them: a GET of require_user).
 @router.get("/workflows/{workflow_id}/webhook-tokens/{node_id}")
 def webhook_tokens_of(request: Request, workflow_id: int, node_id: str, user: User = Depends(require_user),
-                      db: Session = Depends(get_db)) -> dict[str, Any]:
+                      db: Session = DB) -> dict[str, Any]:
     return {"tokens": webhook_tokens.tokens(db, request.app.state.secret_box, user, workflow_id, node_id)}
 
 
 @router.get("/workflows/{workflow_id}/jira-hooks/{node_id}")
 def jira_webhook_states(workflow_id: int, node_id: str, user: User = Depends(require_user),
-                        db: Session = Depends(get_db)) -> dict[str, Any]:
+                        db: Session = DB) -> dict[str, Any]:
     """A Jira: event step's webhook in each environment (plan 70): registered by Flowyard, set up by hand, or why."""
     return jira_hooks.states(db, user, workflow_id, node_id)
 
 
 @router.post("/workflows/{workflow_id}/jira-hooks/{node_id}/forget")
 def forget_jira_webhook(request: Request, workflow_id: int, node_id: str, body: TokenRenewal,
-                        user: User = Depends(require_user), db: Session = Depends(get_db)) -> dict[str, Any]:
+                        user: User = Depends(require_user), db: Session = DB) -> dict[str, Any]:
     """Drop a webhook Flowyard could not remove from Jira, once an editor removed it there by hand (review of plans
     69-73)."""
     forgotten = jira_hooks.forget(db, user, workflow_id, node_id, body.environment, ip=client_ip(request))
@@ -346,7 +356,7 @@ def forget_jira_webhook(request: Request, workflow_id: int, node_id: str, body: 
 
 @router.put("/workflows/{workflow_id}/webhook-tokens/{node_id}")
 def make_missing_webhook_tokens(request: Request, workflow_id: int, node_id: str, user: User = Depends(require_user),
-                                db: Session = Depends(get_db)) -> dict[str, Any]:
+                                db: Session = DB) -> dict[str, Any]:
     """The step's tokens, those missing made (the window of a step whose switch is on); the same pair for
     every window asking at once."""
     found = webhook_tokens.ensure(db, request.app.state.secret_box, user, workflow_id, node_id, ip=client_ip(request))
@@ -356,7 +366,7 @@ def make_missing_webhook_tokens(request: Request, workflow_id: int, node_id: str
 
 @router.post("/workflows/{workflow_id}/webhook-tokens/{node_id}")
 def renew_webhook_token(request: Request, workflow_id: int, node_id: str, body: TokenRenewal,
-                        user: User = Depends(require_user), db: Session = Depends(get_db)) -> dict[str, Any]:
+                        user: User = Depends(require_user), db: Session = DB) -> dict[str, Any]:
     """A new token for the environment (made, or in place of the old one, which stops working at once)."""
     token = webhook_tokens.renew(db, request.app.state.secret_box, user, workflow_id, node_id, body.environment,
                                  ip=client_ip(request))
@@ -364,24 +374,34 @@ def renew_webhook_token(request: Request, workflow_id: int, node_id: str, body: 
     return {"environment": body.environment, "token": token}
 
 
+class NowBody(Body):
+    """The workflow in the editor as the step reads it (runs/preview.Now)."""
+    into: list[Annotated[list[str], Field(min_length=2, max_length=2)]] = Field(max_length=definitions.MAX_EDGES)
+    names: dict[str, str] = Field(max_length=definitions.MAX_STEPS)
+
+
 class PreviewBody(Body):
-    expression: str
-    run: int
+    value: Any = None  # a field's: a text, or JSON with texts in it
+    expression: str | None = None  # its name in the editor of 1.2.2 (web/editor.of_another_version)
+    run: int | None
     node: str
+    now: NowBody | None = None
 
 
 @router.post("/workflows/{workflow_id}/expression-preview")
 def expression_preview(workflow_id: int, body: PreviewBody, user: User = Depends(require_user),
-                       db: Session = Depends(get_db)) -> dict[str, Any]:
-    """What an expression gives for the first item of a step's input in a run of the workflow (the
+                       db: Session = DB) -> dict[str, Any]:
+    """What a field's value gives for the first item of a step's input in a run of the workflow (the
     editor's preview under a field; plan 18): for an editor of the workflow (review of plan 18, I2),
-    a POST so that a long expression fits (its address would not)."""
-    return preview.preview(db, user, workflow_id, expression=body.expression, run_id=body.run, node_id=body.node)
+    a POST so that a long value fits (its address would not)."""
+    now = body.now and preview.Now(body.now.into, body.now.names)
+    value = body.value if body.expression is None else body.expression
+    return preview.preview(db, user, workflow_id, value=value, run_id=body.run, node_id=body.node, now=now)
 
 
 @router.get("/workflows/{workflow_id}/definition")
 def workflow_definition(workflow_id: int, viewer: Viewer = Depends(require_principal("workflows:read")),
-                        db: Session = Depends(get_db)) -> dict[str, Any]:
+                        db: Session = DB) -> dict[str, Any]:
     """The newest saved version, which the editor opens, and the versions in UAT and production."""
     version, workflow = workflow_versions.latest(db, viewer, workflow_id)
     return {**_version_json(db, version),
@@ -394,14 +414,14 @@ def workflow_definition(workflow_id: int, viewer: Viewer = Depends(require_princ
 
 @router.get("/workflows/{workflow_id}/versions")
 def versions_of(workflow_id: int, viewer: Viewer = Depends(require_principal("workflows:read")),
-                db: Session = Depends(get_db)) -> dict[str, Any]:
+                db: Session = DB) -> dict[str, Any]:
     """The saved versions, the newest first: number, who, when, and the ones in UAT and production (plan 30)."""
     return {"versions": workflow_versions.history(db, viewer, workflow_id)}
 
 
 @router.get("/workflows/{workflow_id}/versions/{number}")
 def workflow_version(workflow_id: int, number: int, viewer: Viewer = Depends(require_principal("workflows:read")),
-                     db: Session = Depends(get_db)) -> dict[str, Any]:
+                     db: Session = DB) -> dict[str, Any]:
     return _version_json(db, workflow_versions.version(db, viewer, workflow_id, number))
 
 
@@ -414,7 +434,7 @@ class NextRunsBody(Body):
 
 
 @router.post("/schedule/next-runs")
-def schedule_next_runs(body: NextRunsBody, user: User = Depends(require_user), db: Session = Depends(get_db)) -> Any:
+def schedule_next_runs(body: NextRunsBody, user: User = Depends(require_user), db: Session = DB) -> Any:
     """A cron of the step Schedule in words and its next five runs in the instance's time zone (plan 63: the builder
     in the step's window); nothing is written. 422 with the reason in words when it does not read or never runs."""
     zone = instance_settings.time_zone(db)
@@ -432,62 +452,75 @@ class CodeCheckBody(Body):
 
 
 @router.post("/code/check")
-def check_code(body: CodeCheckBody, _user: User = Depends(require_user)) -> dict[str, Any]:
+def check_code(body: CodeCheckBody, _user: User = Depends(require_user), _checks: None = CHECKS) -> dict[str, Any]:
     """The Code step's syntax as it is written (plan 81): compiled only, by the same QuickJS as runs; nothing is
     written."""
     found = code_step.syntax(body.code, body.mode) if body.code.strip() else None
     if found is None:
         return {"problem": None}
-    line, column, detail = found
-    return {"problem": {"line": line, "column": column,
-                        "message": i18n.translate_with(code_step.SYNTAX, None, line=line, column=column,
-                                                       detail=detail)}}
+    message, values = code_step.syntax_said(found)
+    return {"problem": {"line": found[0], "column": found[1], "message": i18n.translate_with(message, None, **values)}}
 
 
 @router.post("/workflows/{workflow_id}/check")
-def check_definition(workflow_id: int, body: CheckBody, user: User = Depends(require_user),
-                     db: Session = Depends(get_db)) -> dict[str, Any]:
-    """What the editor's content still misses, by step (plan 57: marked as it is built): the check of a save to
-    production, for whoever sees the workflow; nothing is written."""
+def check_definition(workflow_id: int, body: CheckBody, user: User = Depends(require_user), _checks: None = CHECKS,
+                     db: Session = DB) -> dict[str, Any]:
+    """What the editor's content still misses, by step (plan 57: marked as it is built), and what in it is odd though a
+    save takes it: the check of a save to production, for whoever sees the workflow; nothing is written."""
     workflows.get_visible(db, user, workflow_id)
-    problems, _none = definitions.check(body.definition, full=True)
-    return {"problems": [_problem_json(problem) for problem in problems]}
+    db.commit()  # nothing of the database is held while the code is compiled
+    problems, warnings = definitions.check(body.definition, full=True)
+    return {"problems": [_problem_json(problem) for problem in problems],
+            "warnings": [_problem_json(warning) for warning in warnings]}
 
 
 @router.get("/workflows/{workflow_id}/draft")
-def read_draft(workflow_id: int, user: User = Depends(require_user), db: Session = Depends(get_db)) -> Any:
+def read_draft(workflow_id: int, user: User = Depends(require_user), db: Session = DB) -> Any:
     """The person's unsaved changes of the workflow, kept by the editor (the owner, 7. 12.), or null."""
     draft = workflow_drafts.get(db, user, workflow_id)
     return {"draft": None if draft is None else {"base_version": draft.base_version, "definition": draft.definition,
-                                                 "updated_at": timestamp(draft.updated_at)}}
+                                                 "updated_at": timestamp(draft.updated_at),
+                                                 "revision": workflow_drafts.revision_of(draft.page, draft.revision)}}
 
 
 @router.put("/workflows/{workflow_id}/draft")
 def keep_draft(workflow_id: int, body: DraftBody, user: User = Depends(require_user),
-               db: Session = Depends(get_db)) -> Any:
-    draft = workflow_drafts.put(db, user, workflow_id, base_version=body.base_version, definition=body.definition)
+               db: Session = DB) -> Any:
+    """What names it now; 409 with what names the one another open page of the person's keeps, which this one has not
+    seen."""
+    page = body.page and body.page.page()
+    try:
+        workflow_drafts.put(db, user, workflow_id, base_version=body.base_version, definition=body.definition, page=page)
+    except workflow_drafts.ChangedElsewhere as changed:
+        db.rollback()
+        return JSONResponse({"error": "changed_elsewhere", "revision": changed.revision}, status_code=409)
     db.commit()
-    return {"updated_at": timestamp(draft.updated_at)}
+    return {"kept": True, **({"revision": workflow_drafts.revision_of(page.name, page.revision)} if page else {})}
 
 
 @router.delete("/workflows/{workflow_id}/draft", status_code=204)
-def discard_draft(workflow_id: int, user: User = Depends(require_user), db: Session = Depends(get_db)) -> Response:
-    workflow_drafts.discard(db, user, workflow_id)
+def discard_draft(workflow_id: int, page: str = Query("", max_length=36), revision: int = Query(0, ge=0, le=2 ** 31 - 1),
+                  knows: str | None = Query(None, max_length=60), user: User = Depends(require_user),
+                  db: Session = DB) -> Response:
+    """The person's draft goes; with a `page` only one that page has seen."""
+    workflow_drafts.discard(db, user, workflow_id, workflow_drafts.Page(page, revision, knows) if page else None)
     db.commit()
     return Response(status_code=204)
 
 
 @router.post("/workflows/{workflow_id}/save")
 def save_workflow_definition(request: Request, workflow_id: int, body: SaveBody, user: User = Depends(require_user),
-                             db: Session = Depends(get_db)) -> Any:
-    """Save the editor's content to UAT or production: 200 with the version and the warnings, 409
-    when a newer version was saved meanwhile, 422 with the problems by step."""
+                             _checks: None = CHECKS, db: Session = DB) -> Any:
+    """Save the editor's content to UAT or production: 200 with the version, the warnings and which environments are
+    on, 409 when a newer version was saved meanwhile, 422 with the problems by step."""
     try:
         saved = workflow_versions.save(db, user, workflow_id, target=body.target, base_version=body.base_version,
-                               definition=body.definition, ip=client_ip(request), title=body.title, note=body.note)
+                                       definition=body.definition, ip=client_ip(request), title=body.title, note=body.note,
+                                       page=body.page and body.page.page())
         # Saved from the editor, the environment stands on (the owner, 7. 12.: on, not off, after a save), unless a
         # person turned it off (review of plan 61, I4: an incident's off stays off). An import never turns on.
-        if not workflows.turned_off_by_hand(db, workflow_id, body.target):
+        workflow = workflows.get_visible(db, user, workflow_id)
+        if not getattr(workflow, f"{body.target}_stopped"):
             workflows.switch(db, user, workflow_id, **{body.target: True}, ip=client_ip(request))
     except workflow_versions.Conflict as conflict:
         db.rollback()
@@ -495,7 +528,9 @@ def save_workflow_definition(request: Request, workflow_id: int, body: SaveBody,
                              "saved_at": timestamp(conflict.saved_at)}, status_code=409)
     except workflow_versions.DefinitionRefused as refused:
         db.rollback()
-        return JSONResponse({"error": "invalid", "problems": [_problem_json(p) for p in refused.problems]},
-                            status_code=422)
+        # "credentials": the editor asks whether to save it without them (plan 87)
+        error = "credentials" if isinstance(refused, workflow_versions.CredentialsRefused) else "invalid"
+        return JSONResponse({"error": error, "problems": [_problem_json(p) for p in refused.problems]}, status_code=422)
     db.commit()
-    return {"version": saved.number, "warnings": [_problem_json(p) for p in saved.warnings]}
+    return {"version": saved.number, "warnings": [_problem_json(p) for p in saved.warnings],
+            "uat_on": workflow.uat_active, "production_on": workflow.production_active}  # production may stay off

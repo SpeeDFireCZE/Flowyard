@@ -12,26 +12,29 @@ import logging
 import os
 import socket
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import or_, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from . import audit, backups, instance_settings, maintenance, task_jobs
-from .db import Database
+from .db import Database, added
 from .i18n_keys import N_
 from .models import MaintenanceTask, utcnow
+from .projects import FieldProblem, Invalid
 from .task_jobs import Tools
-from .task_schedule import Problems, Schedule, ScheduleInvalid, last_slot, parse
+from .task_schedule import Schedule, last_slot, parse
 from .updates import DAILY_KEY
 
 log = logging.getLogger("flowyard.tasks")
 
 LEASE = timedelta(hours=6)
+TRY_AGAIN_SECONDS = (1, 5, 30)
 FIRST_WAIT_SECONDS, INTERVAL_SECONDS = 30, 60
 TASK_FAILED = N_("The task failed; see the log.")
 
@@ -52,18 +55,17 @@ TASKS: dict[str, Task] = {
                         task_jobs.runs_upkeep),
     "trash": Task(N_("Empty the trash"), N_("What stayed in the trash longer than its days goes for good."),
                   task_jobs.HOURLY, task_jobs.empty_trash),
-    "api_log": Task(N_("Old API requests"), N_("The API log's rows older than its days (Settings → Log)."),
-                    task_jobs.HOURLY, task_jobs.old_api_requests),
-    "log_rotation": Task(N_("Rotate the log"), N_("A new log file at the time chosen, besides the one at its size "
-                                                  "(Settings → Log)."), Schedule(on=False, at="00:00", every="day"),
-                         task_jobs.rotate_log),
+    "log_rotation": Task(N_("Rotate the logs"), N_("Puts the API log and the audit log aside when it is time (Settings → Log), "
+                                                   "and deletes refused sign-ins older than 90 days. The application log "
+                                                   "rotates by itself."), task_jobs.HOURLY, task_jobs.rotate_logs),
     # The check for updates (plan 43): its switch is Settings → Updates' Check daily (updates.DAILY_KEY)
     "update_check": Task(N_("Check for updates"), N_("Asks GitHub whether a new version is out; Settings → Updates "
                                                      "shows what it found."), Schedule(on=False, at="04:00", every="day"),
                          task_jobs.check_updates),
-    # Accounts gone from LDAP (plan 47): daily, as the owner chose; nothing when LDAP is off
+    # Accounts gone from LDAP (plan 47): daily, once switched on; nothing when LDAP is off
     "ldap_accounts": Task(N_("Accounts gone from LDAP"), N_("Deletes the LDAP accounts the directory no longer has, or "
-                                                            "disables and marks those with workflows of their own."),
+                                                            "disables and marks those others rely on: with workflows, a "
+                                                            "team project or a shared credential of their own."),
                           Schedule(on=False, at="05:00", every="day"),  # an admin switches it on (review of the
                           task_jobs.check_directory),                   # night, I3: it deletes accounts)
 }
@@ -77,15 +79,10 @@ def schedule(db: Session, name: str) -> Schedule:
     """The task's schedule: Backup's of backups.py, the others' stored, or their default."""
     if name == "backup":
         return backups.schedule(db)
-    default = TASKS[name].default
+    found = instance_settings.stored(db, _key(name), TASKS[name].default)
     if name == "update_check":  # one switch with Settings → Updates (plan 43)
-        default = replace(default, on=instance_settings.get(db, DAILY_KEY) == "1")
-    try:
-        stored = json.loads(instance_settings.get(db, _key(name)) or "{}")
-        return replace(default, **{key: stored[key] for key in ("on", "at", "every", "days", "weekday", "hours")
-                                   if key in stored and not (name == "update_check" and key == "on")})
-    except (ValueError, TypeError):
-        return default
+        found = replace(found, on=instance_settings.get(db, DAILY_KEY) == "1")
+    return found
 
 
 def _counted_from_now(db: Session, name: str) -> None:
@@ -98,34 +95,26 @@ def _counted_from_now(db: Session, name: str) -> None:
         row.created_at = utcnow()
 
 
-def save_schedule(db: Session, name: str, values: dict[str, str], *, actor: Any, ip: str | None) -> Schedule:
-    """Settings → Tasks: ScheduleInvalid with each field's problem (Backup: also how many and where)."""
+def save_schedule(db: Session, name: str, values: dict[str, str], *, actor: Any, ip: str | None) -> None:
+    """Settings → Tasks: Invalid with each field's problem (Backup: also how many and where)."""
     if name == "backup":
-        chosen = backups.save_schedule(db, values, actor=actor, ip=ip)
-        _counted_from_now(db, name)
-        return chosen
-    problems: Problems = {}
-    chosen = Schedule(**parse(values, problems))
-    if problems:
-        raise ScheduleInvalid(problems)
-    instance_settings.set(db, _key(name), json.dumps(asdict(chosen)))
-    if name == "update_check":  # the switch of Settings → Updates too (plan 43)
-        instance_settings.set(db, DAILY_KEY, "1" if chosen.on else "0")
-    _counted_from_now(db, name)
-    if actor is not None:
+        backups.save_schedule(db, values, actor=actor, ip=ip)
+    else:
+        problems: list[FieldProblem] = []
+        chosen = Schedule(**parse(values, problems))
+        if problems:
+            raise Invalid(problems)
+        instance_settings.set(db, _key(name), json.dumps(asdict(chosen)))
+        if name == "update_check":  # the switch of Settings → Updates too (plan 43)
+            instance_settings.set(db, DAILY_KEY, "1" if chosen.on else "0")
         audit.record(db, "tasks.schedule_changed", actor=actor, ip=ip, details={"task": name, **asdict(chosen)})
-    return chosen
+    _counted_from_now(db, name)
 
 
 def _ensure(database: Database, name: str, now: datetime) -> None:
     with database.session() as db:
-        if db.get(MaintenanceTask, name) is not None:
-            return
-    try:
-        with database.session() as db:
-            db.add(MaintenanceTask(name=name, created_at=now))
-    except IntegrityError:  # another process made it first
-        pass
+        if db.get(MaintenanceTask, name) is None:
+            added(db, MaintenanceTask(name=name, created_at=now))  # or another process made it first
 
 
 def claim(database: Database, name: str, owner: str, now: datetime) -> bool:
@@ -140,6 +129,18 @@ def claim(database: Database, name: str, owner: str, now: datetime) -> bool:
 
 
 def finish(database: Database, name: str, owner: str, outcome: str, message: str, values: dict[str, Any]) -> None:
+    """How the run ended, its lease given back; tried again while the database is away (a restart of it), else the
+    lease would keep the task from running for hours."""
+    for wait in TRY_AGAIN_SECONDS:
+        try:
+            return _write_end(database, name, owner, outcome, message, values)
+        except SQLAlchemyError as error:
+            log.warning("the end of the task %s could not be written, trying again in %s s: %s", name, wait, error)
+            time.sleep(wait)
+    _write_end(database, name, owner, outcome, message, values)
+
+
+def _write_end(database: Database, name: str, owner: str, outcome: str, message: str, values: dict[str, Any]) -> None:
     with database.session() as db:
         db.execute(update(MaintenanceTask).where(MaintenanceTask.name == name, MaintenanceTask.lease_by == owner[:64])
                    .values(lease_until=None, lease_by=None, last_ended_at=utcnow(), outcome=outcome, message=message,
@@ -210,13 +211,16 @@ def run(database: Database, settings: Any, name: str, owner_id: str | None = Non
     return True
 
 
-def start_now(database: Database, settings: Any, name: str, tools: Tools | None = None) -> bool:
-    """Run now (Settings): the lease taken here, the work in a thread of its own; False while it runs."""
+def start_now(database: Database, settings: Any, name: str, tools: Tools | None = None, wait: float = 0) -> bool:
+    """Run now (Settings): the lease taken here, the work in a thread of its own, for whose end this waits so many seconds;
+    False while it runs."""
     owner = owner_here()
     if not claim(database, name, owner, utcnow()):
         return False
-    threading.Thread(target=_execute, args=(database, settings, name, owner, tools or Tools()),
-                     name=f"flowyard-task-{name}", daemon=True).start()
+    thread = threading.Thread(target=_execute, args=(database, settings, name, owner, tools or Tools()),
+                              name=f"flowyard-task-{name}", daemon=True)
+    thread.start()
+    thread.join(wait)
     return True
 
 
@@ -238,8 +242,9 @@ class TaskRunner:
                     if not due(db, name, now):
                         continue
                 run(self.database, self.settings, name, tools=self.tools)
-            except Exception:  # noqa: BLE001 - the next round tries again
-                log.warning("the task %s could not be started", name, exc_info=True)
+            except Exception as error:  # noqa: BLE001 - the next round tries again
+                if not self.database.away.tells(error):
+                    log.warning("the task %s could not be started", name, exc_info=True)
 
     def _loop(self) -> None:
         wait = FIRST_WAIT_SECONDS

@@ -6,11 +6,10 @@ from __future__ import annotations
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
-from xml.etree import ElementTree
 
 import httpx
 
-from . import MOST_LISTING, Remote, ask, chunks, download, readable, refused
+from . import Remote, ask, chunks, download, listed, readable
 
 LABEL = "WebDAV"
 DAV = "{DAV:}"
@@ -39,11 +38,9 @@ class WebDav:
     def files(self) -> list[Remote]:
         answer = self._ask("PROPFIND", self.base, content=ASK.encode(),
                            headers={"Depth": "1", "Content-Type": "application/xml"})
-        if len(answer.content) > MOST_LISTING:
-            raise refused(LABEL, answer.status_code, "the listing is too long")
         own = unquote(urlsplit(self.base).path)
         found = []
-        for response in ElementTree.fromstring(answer.content).iter(f"{DAV}response"):
+        for response in listed(LABEL, answer).iter(f"{DAV}response"):
             href = unquote(urlsplit(response.findtext(f"{DAV}href") or "").path)
             name = href[len(own):] if href.startswith(own) else href.rsplit("/", 1)[-1]
             if not name or "/" in name.strip("/"):

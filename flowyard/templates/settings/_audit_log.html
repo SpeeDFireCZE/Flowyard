@@ -1,0 +1,71 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- Settings → Log → Audit log (web/settings/audit_log.py; plan 84): what people did, the newest first, filtered by who,
+    what, from where and when (a GET form sent by its button), 25 a page, and its download as text. `audit` is the
+    context. An event's details stand as they were recorded. -#}
+{%- from "_macros.html" import pager %}
+{%- set f = audit.filters %}
+<section class="card table-card" id="audit-log">
+  <div class="card-head">
+    <div class="card-title"><h2>{{ _("Audit log") }}</h2><span class="card-note">{{ _n("{count} event", audit.found.total) }}</span></div>
+    {%- if audit.rows %}
+    <a class="btn" href="{{ audit.download }}" download>{{ _("Download") }}</a>
+    {%- endif %}
+  </div>
+  <p class="card-text">{{ _("What people did: who signed in and from where, who gave whom which rights, who changed a credential, a workflow or the settings. Never a password or another secret. Refused sign-ins stay for 90 days, everything else until the log rotates.") }}</p>
+  <form class="log-controls" method="get" action="/settings#audit-log">
+    <input type="hidden" name="section" value="log">
+    <input type="hidden" name="log_kind" value="audit">
+    <div class="field">
+      <label for="log-who">{{ _("Who") }}</label>
+      <input type="text" id="log-who" name="log_who" maxlength="200" value="{{ f.who }}" placeholder="{{ _('a name or an e-mail') }}" autocomplete="off" spellcheck="false">
+    </div>
+    <div class="field">
+      <label for="log-area">{{ _("What") }}</label>
+      <select id="log-area" name="log_area">
+        <option value=""{% if not f.area %} selected{% endif %}>{{ _("everything") }}</option>
+        {%- for area, words in audit.areas.items() %}
+        <option value="{{ area }}"{% if f.area == area %} selected{% endif %}>{{ _(words) }}</option>
+        {%- endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="log-ip">{{ _("IP address") }}</label>
+      <input type="text" id="log-ip" name="log_ip" maxlength="64" inputmode="decimal" placeholder="192.168." autocomplete="off" spellcheck="false" value="{{ f.ip }}">
+    </div>
+    <div class="field">
+      <label for="log-since">{{ _("From#a day") }}</label>
+      <input type="date" id="log-since" name="log_since" value="{{ f.since or '' }}">
+    </div>
+    <div class="field">
+      <label for="log-until">{{ _("To#a day") }}</label>
+      <input type="date" id="log-until" name="log_until" value="{{ f.until or '' }}">
+    </div>
+    <div class="form-actions"><button type="submit" class="btn">{{ _("Show") }}</button></div>
+  </form>
+  {%- if audit.rows %}
+  <table class="table table-stack log-table">
+    <thead>
+      <tr><th scope="col">{{ _("Time ({zone})", zone=audit.zone) }}</th><th scope="col">{{ _("Who") }}</th><th scope="col">{{ _("What") }}</th><th scope="col">{{ _("About#what an event is about") }}</th><th scope="col">{{ _("Details#of an event") }}</th><th scope="col">{{ _("Client") }}</th></tr>
+    </thead>
+    <tbody>
+      {%- for entry in audit.rows %}
+      {%- set event, target = entry.event, entry.event.target %}
+      <tr class="log-row" data-audit="{{ event.row.action }}">
+        <td class="cell-main nowrap">{{ entry.at }}</td>
+        <td data-label="{{ _('Who') }}" class="cell-who"{% if event.email %} title="{{ event.email }}"{% endif %}>{{ event.who }}</td>
+        <td data-label="{{ _('What') }}">{{ entry.what }}</td>
+        <td data-label="{{ _('About#what an event is about') }}"{% if not target.kind %} class="cell-empty"{% endif %}>
+          {%- if target.kind %}<span class="muted">{{ _(target.kind) }}</span> {% if target.href %}<a href="{{ target.href }}">{{ target.name }}</a>{% else %}{{ target.name }}{% endif %}
+          {%- else %}—{% endif %}</td>
+        <td data-label="{{ _('Details#of an event') }}" class="cell-request{% if not entry.details %} cell-empty{% endif %}">{{ entry.details|join(" · ") if entry.details else "—" }}</td>
+        <td data-label="{{ _('Client') }}" class="nowrap{% if not event.row.ip %} cell-empty{% endif %}">{{ event.row.ip or "—" }}</td>
+      </tr>
+      {%- endfor %}
+    </tbody>
+  </table>
+  {{- pager(audit.found, audit.previous, audit.next) }}
+  {%- else %}
+  <p class="card-text muted">{{ _("Nothing matches the filter.") if audit.filtered else _("Nothing has happened yet.") }}
+    {%- if older %} {{ _("The older logs below may have more.") }}{% endif %}</p>
+  {%- endif %}
+</section>

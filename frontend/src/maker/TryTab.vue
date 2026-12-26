@@ -1,10 +1,16 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- The maker's Try (plan 60): an operation with its fields typed, an item (JSON) and a credential of the step's kind,
-     run once on the server, now; what each block sent and got (the credential's secret masked) and the items that
-     would go out. No run is kept. -->
+<!-- The maker's Try (plan 60): an operation with its fields filled in, an item (JSON) and a credential of the step's
+     kind, run once on the server, now; what each block sent and got (the credential's secret masked) and the items that
+     would go out. No run is kept. A field gives the step what it gives it in a workflow (nothing of a number: null;
+     pairs: a list), one left alone its default (the server fills it in). -->
 <script setup>
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onActivated, ref, watch } from "vue";
+import { whyRefused } from "../saving.js";
+import { NOT_JSON, fromField, toField } from "../settings/fields.js";
+import { vStored } from "../settings/stored.js";
 import { t } from "../texts.js";
+import JsonText from "./JsonText.vue";
+import PairsField from "./PairsField.vue";
 import { makerApi } from "./api.js";
 
 const props = defineProps({
@@ -14,7 +20,8 @@ const props = defineProps({
   problems: { type: Array, default: () => [] },
 });
 const operation = ref(props.data.operations[0]?.name || "");
-const values = ref({});
+const values = ref({}); // what was filled in, by the field (keyOf)
+const wrong = ref({}); // whether the text of a JSON field is no JSON, by the field
 const itemText = ref('{\n  "example": true\n}');
 const credentials = ref([]);
 const credential = ref("");
@@ -22,12 +29,16 @@ const running = ref(false);
 const result = ref(null);
 const problem = ref("");
 
+watch(() => props.data.operations.map((one) => one.name), (names) => {  // renamed or removed in its stage meanwhile
+  if (!names.includes(operation.value)) operation.value = names[0] || "";
+});
 const chosen = computed(() => props.data.operations.find((one) => one.name === operation.value));
 const fields = computed(() => props.data.fields.filter((field) => chosen.value?.fields.includes(field.name)));
 
 async function loadCredentials() {
   const found = await makerApi.credentials(props.draft);
-  credentials.value = found.body?.credentials || [];
+  if (found.status !== 200) return;  // as they were
+  credentials.value = found.body.credentials;
   if (!credentials.value.some((one) => String(one.id) === credential.value)) credential.value = "";
 }
 
@@ -37,50 +48,31 @@ async function refreshCredentials() {
   loadCredentials();
 }
 
-onMounted(refreshCredentials);
+onActivated(refreshCredentials);
 watch(() => props.data.credential?.kind, refreshCredentials);
 
-function valueOf(field) {
-  const typed = values.value[field.name];
-  if (typed === undefined) return field.default ?? (field.kind === "switch" ? false : "");
-  return typed;
-}
-
-function given() {
-  const params = {};
-  for (const field of fields.value) {
-    let value = valueOf(field);
-    if (field.kind === "number" && value !== "") value = Number(value);
-    if (field.kind === "json" && typeof value === "string" && value.trim()) value = JSON.parse(value);
-    params[field.name] = value;
-  }
-  return params;
+const keyOf = (field) => `${field.kind} ${field.name}`; // of another kind since: nothing filled in
+const shownOf = (field) => toField(field, values.value[keyOf(field)]); // the default until it is filled in
+function fill(field, value) {
+  values.value = { ...values.value, [keyOf(field)]: value };
 }
 
 async function run() {
-  problem.value = "";
   result.value = null;
-  let item;
-  try {
-    item = JSON.parse(itemText.value || "{}");
-  } catch {
-    problem.value = t("The item is no JSON.");
-    return;
-  }
-  let params;
-  try {
-    params = given();
-  } catch {
-    problem.value = t("A JSON field is no JSON.");
-    return;
-  }
+  const { value: item, problem: noItem } = fromField({ kind: "json" }, itemText.value);
+  const mistyped = fields.value.find((field) => wrong.value[keyOf(field)]);
+  problem.value = noItem ? `${t("The item (JSON)")}: ${t(noItem)}`
+    : mistyped ? `${mistyped.label || mistyped.name}: ${t(NOT_JSON)}` : "";
+  if (problem.value) return;
+  const params = Object.fromEntries(fields.value.filter((field) => keyOf(field) in values.value)
+    .map((field) => [field.name, values.value[keyOf(field)]]));
   running.value = true;
-  await props.flush();
-  const found = await makerApi.tryIt(props.draft, { operation: operation.value, params, item,
+  problem.value = await props.flush();
+  const found = problem.value ? null : await makerApi.tryIt(props.draft, { operation: operation.value, params, item: item ?? {},
     credential_id: credential.value ? Number(credential.value) : null });
   running.value = false;
-  if (found.status === 200) result.value = found.body;
-  else problem.value = found.body?.problems?.map((one) => one.message).join(" ") || t("Try could not run.");
+  if (found?.status === 200) result.value = found.body;
+  else if (found) problem.value = t("Try could not run: {why}", { why: whyRefused(found.status, found.body) });
 }
 
 function shown(value) {
@@ -90,7 +82,7 @@ function shown(value) {
 
 <template>
   <div class="maker-try" data-maker-try>
-    <p v-if="problems.length" class="hint">{{ t("Try runs once the step has no problem left (see Before it can be installed).") }}</p>
+    <p v-if="problems.length" class="hint">{{ t("Try runs once the step has no problem left: each stage lists its own.") }}</p>
     <div class="maker-two">
       <div class="settings-field">
         <label for="try-operation">{{ t("Operation") }}</label>
@@ -108,18 +100,20 @@ function shown(value) {
       </div>
     </div>
     <div v-for="field in fields" :key="field.name" class="settings-field">
-      <label v-if="field.kind !== 'switch'" :for="`try-${field.name}`">{{ field.label || field.name }}</label>
-      <select v-if="field.kind === 'choice'" :id="`try-${field.name}`" :value="valueOf(field)"
-              @change="values[field.name] = $event.target.value">
+      <label v-if="!['switch', 'pairs'].includes(field.kind)" :for="`try-${field.name}`">{{ field.label || field.name }}</label>
+      <select v-if="field.kind === 'choice'" :id="`try-${field.name}`" :value="shownOf(field) || field.choices[0]"
+              @change="fill(field, $event.target.value)">
         <option v-for="choice in field.choices" :key="choice" :value="choice">{{ choice }}</option>
       </select>
       <label v-else-if="field.kind === 'switch'" class="check-line">
-        <input type="checkbox" :checked="valueOf(field) === true" @change="values[field.name] = $event.target.checked">
+        <input type="checkbox" :checked="shownOf(field)" @change="fill(field, $event.target.checked)">
         {{ field.label || field.name }}</label>
-      <textarea v-else-if="field.kind === 'json'" :id="`try-${field.name}`" class="code" rows="3" :value="valueOf(field)"
-                @input="values[field.name] = $event.target.value" />
-      <input v-else :id="`try-${field.name}`" :type="field.kind === 'number' ? 'number' : 'text'" :value="valueOf(field)"
-             @input="values[field.name] = $event.target.value">
+      <JsonText v-else-if="field.kind === 'json'" :id="`try-${field.name}`" :value="keyOf(field) in values ? values[keyOf(field)] : field.default"
+                @change="(value) => fill(field, value ?? null)" @wrong="(now) => (wrong[keyOf(field)] = now)" />
+      <PairsField v-else-if="field.kind === 'pairs'" :pairs="shownOf(field)" :legend="field.label || field.name"
+                  :add="t('Add a row')" @change="(pairs) => fill(field, pairs)" />
+      <input v-else :id="`try-${field.name}`" v-stored="shownOf(field)" :type="field.kind === 'number' ? 'number' : 'text'"
+             @change="fill(field, fromField(field, $event.target.value).value)">
     </div>
     <div class="settings-field">
       <label for="try-item">{{ t("The item (JSON)") }}</label>

@@ -4,34 +4,16 @@ member reads the list; only an owner of the project (or an admin of the instance
 it, with an audit event for every change and none for a change to the same. A personal project
 takes no members. A team project always keeps at least one active direct owner (R6), also when
 two requests take two owners away at once, on both databases."""
-import secrets
 import threading
 
 import pytest
 from sqlalchemy import func, select
 
-from flowyard import project_members, projects, roles
-from flowyard.models import Group, GroupMember, Project, ProjectMember, User
-from flowyard.text_keys import fold
-from tests._world import events_after, last_event
+from flowyard import membership, project_members, projects, roles
+from flowyard.models import Group, Project, ProjectMember
+from tests._world import add_group, add_user, events_after, last_event
 
 LAST_OWNER = "The project must keep at least one owner."
-
-
-def _user(db, name, role="member", *, disabled=False):
-    user = User(email=f"user-{secrets.token_hex(4)}@example.com", name=name, instance_role=role, disabled=disabled)
-    db.add(user)
-    db.flush()
-    projects.ensure_personal_project(db, user)
-    return user
-
-
-def _group(db, name, users=()) -> Group:
-    group = Group(name=name, name_key=fold(name))
-    db.add(group)
-    db.flush()
-    db.add_all([GroupMember(group_id=group.id, user_id=user.id) for user in users])
-    return group
 
 
 def _row(db, project_id, role, *, user=None, group=None) -> int:
@@ -48,7 +30,7 @@ def world(database):
     has Paul as a second owner, Eda as an editor and Vera as a viewer; Otto and Gina are in no
     project; the group Support holds Gina. Legal, founded by Adam, has Adam as its only owner."""
     with database.session() as db:
-        people = {key: _user(db, name, role) for key, name, role in (
+        people = {key: add_user(db, name, role) for key, name, role in (
             ("owner", "Olivia", "admin"), ("admin", "Adam", "admin"), ("paul", "Paul", "member"),
             ("eda", "Eda", "member"), ("vera", "Vera", "member"), ("otto", "Otto", "member"),
             ("gina", "Gina", "member"))}
@@ -61,7 +43,7 @@ def world(database):
         ids["olivia"] = db.scalar(select(ProjectMember.id).where(ProjectMember.project_id == ids["finance"],
                                                                  ProjectMember.user_id == people["owner"].id))
         ids["adam"] = db.scalar(select(ProjectMember.id).where(ProjectMember.project_id == ids["legal"]))
-        ids["support"] = _group(db, "Support", [people["gina"]]).id
+        ids["support"] = add_group(db, "Support", [people["gina"]]).id
         ids["otto_personal"] = projects.ensure_personal_project(db, people["otto"]).id
     return people, ids
 
@@ -89,7 +71,7 @@ def test_the_list_holds_people_by_name_then_groups(database, world):
     people, ids = world
     with database.session() as db:
         _row(db, ids["finance"], "runner", group=db.get(Group, ids["support"]))
-        _row(db, ids["finance"], "viewer", group=_group(db, "Auditors"))
+        _row(db, ids["finance"], "viewer", group=add_group(db, "Auditors"))
     expected = [("user", "Eda", "editor"), ("user", "Olivia", "owner"), ("user", "Paul", "owner"),
                 ("user", "Vera", "viewer"), ("group", "Auditors", "viewer"), ("group", "Support", "runner")]
     for key in ("vera", "eda", "paul", "admin"):  # every member reads it, and an admin who is not one
@@ -107,7 +89,7 @@ def test_a_disabled_member_is_listed_only_to_the_owners_and_admins_of_the_instan
     two owners, not three); an admin of the instance sees it, marked. A group has no state."""
     people, ids = world
     with database.session() as db:
-        _row(db, ids["finance"], "owner", user=_user(db, "Dora", disabled=True))
+        _row(db, ids["finance"], "owner", user=add_user(db, "Dora", disabled=True))
         _row(db, ids["finance"], "runner", group=db.get(Group, ids["support"]))
     for key in ("vera", "paul"):
         with database.session() as db:
@@ -232,8 +214,8 @@ def test_a_disabled_account_is_unknown_to_an_owner_who_is_no_admin(database, wor
     of Finance, so not "Already a member") are unknown, Dora's member row is not found."""
     people, ids = world
     with database.session() as db:
-        nell = _user(db, "Nell", disabled=True).id
-        dora_user = _user(db, "Dora", disabled=True)
+        nell = add_user(db, "Nell", disabled=True).id
+        dora_user = add_user(db, "Dora", disabled=True)
         dora = _row(db, ids["finance"], "editor", user=dora_user)
         dora_user = dora_user.id
     paul = people["paul"]
@@ -257,8 +239,8 @@ def test_an_owner_or_admin_of_the_instance_still_names_a_disabled_account(databa
     """They see disabled accounts (R16), so the domain takes one from them as before."""
     people, ids = world
     with database.session() as db:
-        nell = _user(db, "Nell", disabled=True).id
-        dora = _row(db, ids["finance"], "editor", user=_user(db, "Dora", disabled=True))
+        nell = add_user(db, "Nell", disabled=True).id
+        dora = _row(db, ids["finance"], "editor", user=add_user(db, "Dora", disabled=True))
     with database.session() as db:
         added = project_members.add(db, people["admin"], ids["finance"], user_id=nell, role="viewer")
         project_members.change_role(db, people["owner"], ids["finance"], dora, "runner")
@@ -275,7 +257,7 @@ def test_a_member_added_meanwhile_is_a_field_problem_and_the_session_goes_on(dat
     people, ids = world
     with database.session() as db:
         _row(db, ids["finance"], "viewer", user=people["otto"])
-    monkeypatch.setattr(project_members, "_is_member", lambda *args, **kwargs: False)
+    monkeypatch.setattr(membership.Rows, "_is_there", lambda *args, **kwargs: False)
     with database.session() as db:
         with pytest.raises(projects.Invalid) as error:
             project_members.add(db, people["paul"], ids["finance"], user_id=people["otto"].id, role="editor")
@@ -360,7 +342,7 @@ def test_the_last_owner_of_a_team_project_stays(database, world, how):
     people, ids = world
     with database.session() as db:
         _row(db, ids["legal"], "owner", group=db.get(Group, ids["support"]))
-        _row(db, ids["legal"], "owner", user=_user(db, "Dora", disabled=True))
+        _row(db, ids["legal"], "owner", user=add_user(db, "Dora", disabled=True))
     before, last = _rows(database, ids["legal"]), last_event(database)
     for actor in ("admin", "owner"):
         with database.session() as db, pytest.raises(projects.Invalid) as error:
@@ -379,8 +361,8 @@ def test_the_last_owner_stays_for_an_owner_who_is_no_admin_beside_a_disabled_mem
     people, ids = world
     with database.session() as db:
         db.get(ProjectMember, ids["olivia"]).role = "editor"
-        _row(db, ids["finance"], "owner", user=_user(db, "Dora", disabled=True))
-        _row(db, ids["finance"], "editor", user=_user(db, "Rita", disabled=True))
+        _row(db, ids["finance"], "owner", user=add_user(db, "Dora", disabled=True))
+        _row(db, ids["finance"], "editor", user=add_user(db, "Rita", disabled=True))
         _row(db, ids["finance"], "owner", group=db.get(Group, ids["support"]))
     before, last = _rows(database, ids["finance"]), last_event(database)
     for actor in ("paul", "gina"):
@@ -396,9 +378,11 @@ def test_a_disabled_owner_may_go(database, world, how):
     """Taking a disabled owner away leaves as many active owners as before."""
     people, ids = world
     with database.session() as db:
-        dora = _row(db, ids["legal"], "owner", user=_user(db, "Dora", disabled=True))
+        dora = _row(db, ids["legal"], "owner", user=add_user(db, "Dora", disabled=True))
     with database.session() as db:
         _take_away(db, people["admin"], ids["legal"], dora, how)
+        left = db.get(ProjectMember, dora)
+        assert left is None if how == "remove" else left.role == "editor"
 
 
 def _owners(database, project_id) -> int:

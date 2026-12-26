@@ -7,6 +7,7 @@
 import { inject, nextTick, onMounted, ref, watch } from "vue";
 import { t, tn } from "../texts.js";
 import { PACKAGE_ACTIONS } from "./packageActions.js";
+import Icon from "./Icon.vue";
 import { BIN } from "./icons.js";
 
 const props = defineProps({ data: { type: Object, required: true } });
@@ -17,14 +18,14 @@ const actions = inject(PACKAGE_ACTIONS);
 const naming = ref(false);
 const field = ref(null);
 const help = ref(null);  // What is a package? in a dialog over the editor, never drawn small on the canvas
-let drag = null;  // {pointer, x, y, zoom, dx, dy} while the head is dragged
+let drag = null;  // {pointer, x, y, zoom} while the head is dragged
 const head = ref(null);
 
 // The width the head takes, its parts side by side as drawn (the canvas's own pixels, at any zoom): the frame is never
 // narrower (the owner, 7. 12.: folded, the name and its buttons did not fit).
 function measure() {
   const element = head.value;
-  if (!element || !actions.measured) return;
+  if (!element) return;
   const parts = [...element.children].filter((one) => one.offsetWidth);
   const style = window.getComputedStyle(element);
   const gap = parseFloat(style.columnGap) || 0;
@@ -33,8 +34,8 @@ function measure() {
   actions.measured(props.data.packageId, Math.ceil(width));
 }
 onMounted(() => nextTick(measure));
-watch(() => [props.data.name, props.data.count, props.data.folded, naming.value], () => nextTick(measure));
-if (document.fonts?.ready) document.fonts.ready.then(() => measure());
+watch(() => [props.data.name, props.data.count, props.data.folded, props.data.marked, naming.value], () => nextTick(measure));
+document.fonts?.ready.then(measure);
 
 // The head drags the frame (with a mouse or a finger): the canvas moves it as the pointer goes (FlowView).
 function headDown(event) {
@@ -42,55 +43,48 @@ function headDown(event) {
   event.preventDefault();
   event.stopPropagation();
   event.currentTarget.setPointerCapture(event.pointerId);
-  drag = { pointer: event.pointerId, x: event.clientX, y: event.clientY, zoom: actions.zoom() || 1, dx: 0, dy: 0 };
+  drag = { pointer: event.pointerId, x: event.clientX, y: event.clientY, zoom: actions.zoom() };
 }
 
 function headMove(event) {
-  if (!drag || event.pointerId !== drag.pointer) return;
-  drag.dx = (event.clientX - drag.x) / drag.zoom;
-  drag.dy = (event.clientY - drag.y) / drag.zoom;
-  actions.moving(props.data.packageId, drag.dx, drag.dy);
+  if (event.pointerId !== drag?.pointer) return;
+  actions.moving(props.data.packageId, (event.clientX - drag.x) / drag.zoom, (event.clientY - drag.y) / drag.zoom);
 }
 
-function headUp(event) {
-  if (!drag || event.pointerId !== drag.pointer) return;
-  const { dx, dy } = drag;
+// Let go; not `kept`: given up (the browser took the pointer: a scroll, a call), the package stays where it was (review of
+// plan 61, M10).
+function endDrag(event, kept) {
+  if (event.pointerId !== drag?.pointer) return;
   drag = null;
-  actions.moved(props.data.packageId, dx, dy);
+  actions.moved(kept);
 }
 
-// A drag given up (the browser took the pointer: a scroll, a call): the package stays where it was (review of plan
-// 61, M10).
-function headCancel(event) {
-  if (!drag || event.pointerId !== drag.pointer) return;
-  drag = null;
-  actions.moved(props.data.packageId, 0, 0);
-}
-
+// Enter and Escape take the field away, and the browser says `change` as it goes: by then it is none of ours.
+const keepName = () => field.value && actions.rename(props.data.packageId, field.value.value);
 async function startNaming() {
-  if (actions.readOnly.value) return;
   naming.value = true;
   await nextTick();
   field.value?.select();
 }
 
 function endNaming(keep) {
-  if (keep && field.value) actions.rename(props.data.packageId, field.value.value);
+  if (keep) keepName();
   naming.value = false;
 }
 </script>
 
 <template>
-  <div class="package-frame" :class="{ 'package-folded': data.folded, 'package-chosen': actions.chosen?.value.includes(data.packageId) }" data-package-frame :data-package="data.packageId"
-       role="group" :aria-label="t('Package: {name}', { name: data.name })">
-    <div ref="head" class="package-head nodrag nopan" @pointerdown="headDown" @pointermove="headMove" @pointerup="headUp"
-         @pointercancel="headCancel">
+  <div class="package-frame" :class="{ 'package-folded': data.folded, 'package-chosen': actions.chosen.value.includes(data.packageId) }" data-package-frame :data-package="data.packageId">
+    <div ref="head" class="package-head nodrag nopan" @pointerdown="headDown" @pointermove="headMove"
+         @pointerup="endDrag($event, true)" @pointercancel="endDrag($event, false)">
       <input v-if="naming" ref="field" class="package-name-field nodrag" :value="data.name" maxlength="60"
              :aria-label="t('Package name')" @keydown.enter.prevent="endNaming(true)" @keydown.esc.prevent="endNaming(false)"
-             @blur="endNaming(true)">
+             @change="keepName" @blur="endNaming(true)">
       <button v-else type="button" class="package-name nodrag" :disabled="actions.readOnly.value" data-package-rename
               :title="t('Rename')" @click="startNaming">{{ data.name }}</button>
       <span class="package-count">{{ tn("{count} step", data.count) }}</span>
+      <span v-if="data.marked" class="package-marked" data-package-marked :title="tn('{count} steps are marked', data.marked)">
+        <span aria-hidden="true">!</span><span class="sr-only">{{ tn("{count} steps are marked", data.marked) }}</span></span>
       <button type="button" class="btn icon ghost small nodrag" data-package-help aria-haspopup="dialog"
               :aria-label="t('What is a package?')" :title="t('What is a package?')"
               @click="help?.showModal()">?</button>
@@ -99,8 +93,7 @@ function endNaming(keep) {
               @click="actions.fold(data.packageId, !data.folded)">{{ data.folded ? "+" : "−" }}</button>
       <button v-if="!actions.readOnly.value" type="button" class="btn icon ghost small nodrag danger" data-package-delete
               :aria-label="t('Delete the package')" :title="t('Delete the package')" @click="actions.remove(data.packageId)">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path :d="BIN" /></svg></button>
+        <Icon :path="BIN" :size="16" /></button>
       <button v-if="!actions.readOnly.value" type="button" class="btn ghost small nodrag" data-package-unpack
               @click="actions.unpack(data.packageId)">{{ t("Unpack") }}</button>
     </div>
@@ -130,9 +123,11 @@ function endNaming(keep) {
 .package-head > * { flex-shrink: 0; }
 .package-head :is(button, input) { cursor: pointer; }
 
-.package-name { border: 0; background: none; color: var(--text); font-weight: 650; font-size: 14px; padding: 2px 4px;
+.package-name { border: 0; background: none; color: var(--text); font-family: inherit; font-weight: 650; font-size: 14px; padding: 2px 4px;
   border-radius: 6px; cursor: text; }
 .package-name:disabled { cursor: default; }
-.package-name-field { font-size: 14px; padding: 2px 6px; width: 14em; }
+.package-name-field { font-family: inherit; font-size: 14px; padding: 2px 6px; width: 14em; }
+.package-marked { width: 18px; height: 18px; border-radius: 50%; background: var(--warn); color: var(--bg); font-size: 12px;
+  font-weight: 700; display: grid; place-items: center; }
 .package-count { color: var(--text-muted); font-size: 12.5px; margin-right: auto; }
 </style>

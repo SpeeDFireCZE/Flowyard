@@ -8,18 +8,22 @@ import math
 import re
 from typing import Any
 
+from .. import nodes
+from ..credentials.kinds import service_host
 from ..i18n_keys import N_
+from ..nodes.values import as_dict, as_list
 from ..projects import FieldProblem, Invalid
 
 FORMAT = 1
 TOP_KEYS = {"format", "id", "version", "name", "description", "icon", "author", "license", "homepage", "allowed",
             "credential", "fields", "operations", "scripts", "signature"}
 ID = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)+")
-VERSION = re.compile(r"(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})")
+VERSION = re.compile(r"(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})")
 NAME = re.compile(r"[a-z][a-z0-9_]{0,39}")
-# A host of the local network a protocol other than http may name (review of plan 61, M7): one name, or an address
-LOCAL_HOST = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?|((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)")
-HOST = re.compile(r"(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]")
+HOST = re.compile(r"(\*\.)?([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z][A-Za-z0-9-]{0,61}[A-Za-z0-9]")
+# A host a protocol other than http may name besides (review of plan 61, M7), as its credential may (kinds.service_host):
+# a server of the local network by its name, such as NAS or db_1, or by its address (IPv4, IPv6)
+LOCAL_HOST = re.compile(r"[A-Za-z0-9_]([A-Za-z0-9_.-]{0,251}[A-Za-z0-9_])?|[0-9A-Fa-f.]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*")
 # Where a step may connect, by protocol (plan 61): an http block to `http`, a protocol block to its own.
 PROTOCOLS = ("http", "smb", "ftp", "ssh", "sql", "smtp")
 HTTP_KINDS = ("header", "bearer", "basic", "query", "oauth2", "akamai")  # an http block signs in with one (EdgeGrid too)
@@ -47,18 +51,6 @@ MAX_BODY = 100_000
 RESERVED_FIELDS = {"operation"}
 
 NOT_A_STEP = N_("This is no custom step of Flowyard.")
-
-
-def host_fits(host: str, allowed: list[str]) -> bool:
-    """Whether `host` is one the list names: the same name, or under a `*.domain` (not the domain itself)."""
-    host = (host or "").lower().rstrip(".")
-    for pattern in allowed:
-        if pattern.startswith("*."):
-            if host.endswith(pattern[1:]) and host != pattern[2:]:
-                return True
-        elif host == pattern:
-            return True
-    return False
 
 
 class _Problems:
@@ -118,8 +110,6 @@ def _default_fits(field: dict[str, Any]) -> bool:
 
 
 def _check_head(data: dict[str, Any], problems: _Problems) -> None:
-    from .. import nodes  # the built-in steps, for an icon
-
     if data.get("format") != FORMAT:
         problems.add("format", N_("The format is {format}."), format=FORMAT)
     if not isinstance(data.get("id"), str) or len(data["id"]) > MAX_ID or not ID.fullmatch(data["id"]):
@@ -133,6 +123,8 @@ def _check_head(data: dict[str, Any], problems: _Problems) -> None:
         if key in data and not _label(data[key], MAX_TEXT, empty=True):
             problems.add(key, N_("{key}: a text of at most {most} characters, without curly brackets."), key=key,
                          most=MAX_TEXT)
+    if data.get("signature") is not None:  # whatever it held, a token too, Export gave on
+        problems.add("signature", N_("The signature is kept for a store of steps: leave it out."))
     icon = data.get("icon", "custom")
     if icon != "custom" and (not isinstance(icon, str) or icon not in nodes.BUILT_IN):
         problems.add("icon", N_("The icon is a built-in step's type, or custom."))
@@ -147,9 +139,11 @@ def _check_allowed(data: dict[str, Any], problems: _Problems) -> None:
         local = protocol != "http"  # a NAS, a database, a server of the local network
         if not isinstance(hosts, list) or len(hosts) > MAX_HOSTS or not all(
                 isinstance(host, str) and len(host) <= 253
-                and (HOST.fullmatch(host) or (local and LOCAL_HOST.fullmatch(host))) for host in hosts):
+                and (HOST.fullmatch(host) or (local and LOCAL_HOST.fullmatch(host) and service_host(host))) for host in hosts):
             problems.add("allowed", N_("{protocol}: at most {most} host names such as api.example.com or *.example.com; no "
-                                       "address, port or https://."), protocol=str(protocol)[:40], most=MAX_HOSTS)
+                                       "address, port or https://.") if not local else
+                         N_("{protocol}: at most {most} hosts such as files.example.com, *.example.com, nas or 192.168.1.10; "
+                            "no port or path."), protocol=str(protocol)[:40], most=MAX_HOSTS)
 
 
 def _check_fields(data: dict[str, Any], problems: _Problems) -> set[str]:
@@ -171,6 +165,9 @@ def _check_fields(data: dict[str, Any], problems: _Problems) -> set[str]:
         elif not _plain(field.get("default")):
             problems.add("fields", N_("{name}: a default is a plain value, without an expression: it is not worked "
                                       "out where the step runs."), name=field["name"])
+        elif field["kind"] == "json" and isinstance(field.get("default"), str) and field["default"].lstrip()[:1] in ("{", "["):
+            problems.add("fields", N_("{name}: the default is the object or the list itself, not a text of it."),
+                         name=field["name"])
         elif not _default_fits(field) or ("hint" in field and not _label(field["hint"], MAX_TEXT, empty=True)) \
                 or not isinstance(field.get("required", False), bool):
             problems.add("fields", N_("{name}: a hint is a text, required is true or false, and the default fits the "
@@ -219,8 +216,8 @@ def _check_paginate(block: dict[str, Any], before: Any, scripts: set[str], probl
                      blocks=", ".join(REPEATED), most=MAX_PAGES)
 
 
-def _check_block(block: Any, scripts: set[str], problems: _Problems, before: Any = None) -> None:
-    use = block.get("use") if isinstance(block, dict) else None
+def _check_block(block: Any, scripts: set[str], problems: _Problems, before: Any) -> None:
+    use = as_dict(block).get("use")
     if not isinstance(use, str) or use not in BLOCK_KEYS or set(block) - BLOCK_KEYS[use]:  # a list or object: none
         problems.add("operations", N_("A block is one of {uses}, with its own keys only."), uses=", ".join(BLOCK_KEYS))
         return
@@ -282,20 +279,16 @@ def _check_scripts(data: dict[str, Any], problems: _Problems) -> set[str]:
 
 def _check_credential_fits(data: dict[str, Any], problems: _Problems) -> None:
     """Every block that connects finds the step's credential of a kind it takes (plan 61): an http block that signs in
-    an http kind, a protocol block its protocol's."""
-    credential = data.get("credential")
-    kind = credential.get("kind") if isinstance(credential, dict) else None
-    operations = data.get("operations") if isinstance(data.get("operations"), list) else []  # a draft's: anything
-    blocks = [block for operation in operations if isinstance(operation, dict)
-              for block in (operation.get("blocks") if isinstance(operation.get("blocks"), list) else [])
-              if isinstance(block, dict)]
-    uses = {block["use"] for block in blocks if isinstance(block.get("use"), str)}  # a draft's may be anything
+    an http kind, a protocol block its protocol's. In a draft each of them may be anything."""
+    kind = as_dict(data.get("credential")).get("kind")
+    blocks = [as_dict(block) for operation in as_list(data.get("operations"))
+              for block in as_list(as_dict(operation).get("blocks"))]
+    uses = {block["use"] for block in blocks if isinstance(block.get("use"), str)}
     for use in sorted(uses & set(BLOCK_KINDS)):
         if kind not in BLOCK_KINDS[use]:
             problems.add("credential", N_("The {use} blocks connect with a credential of {kinds}."), use=use,
                          kinds=", ".join(BLOCK_KINDS[use]))
-    if any(block.get("use") == "http" and block.get("sign_in") is True for block in blocks) and kind is not None \
-            and kind not in HTTP_KINDS:
+    if any(block.get("use") == "http" and block.get("sign_in") is True for block in blocks) and kind not in HTTP_KINDS:
         problems.add("credential", N_("An http block signs in with {kinds}."), kinds=", ".join(HTTP_KINDS))
 
 

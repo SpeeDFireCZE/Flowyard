@@ -2,13 +2,16 @@
 // The views of a step's items (design of the runs in the editor; plan 16, Task 2): the schema - every
 // field of the items with its type and a sample - and the table, the first rows of it. Pure, so the
 // window shows a thousand items without freezing (Review Focus 3).
+import { LongNumber } from "../exact.js";
+
 const MAX_FIELDS = 200;
 const MAX_SAMPLE = 80;
-const TABLE_ROWS = 100;
+export const MOST_ITEMS = 100;  // of them the table and the JSON show
 const MAX_COLUMNS = 12;
 
 function typeOf(value) {
   if (value === null || value === undefined) return "empty";
+  if (value instanceof LongNumber) return "number";
   if (Array.isArray(value)) return "list";
   if (typeof value === "object") return "object";
   if (typeof value === "number") return "number";
@@ -25,11 +28,13 @@ function sampleOf(value) {
   return text.length > MAX_SAMPLE ? `${text.slice(0, MAX_SAMPLE)}…` : text;
 }
 
-// Adds the fields of `data` to `tree` (name -> {value, children}), the first value of each kept; the
+// Adds the fields of `data` to `tree` (name -> {value, children}), the first value of each that is not empty kept (its
+// kind decides how a field under it is read: a list that is null in the first item gave paths that read nothing); the
 // fields of the objects in a list go under the list (the usual answer {data: [{id, name}]}).
 function gather(tree, data) {
   for (const [name, value] of Object.entries(data)) {
     if (!tree.has(name)) tree.set(name, { value, children: new Map() });
+    else tree.get(name).value ??= value;
     const type = typeOf(value);
     if (type === "object") gather(tree.get(name).children, value);
     if (type === "list") {
@@ -73,17 +78,17 @@ function cell(value) {
 }
 
 // The table of the items: {columns (of the first items, at most MAX_COLUMNS), rows (the first
-// TABLE_ROWS, each its number and its cells as text), more (how many rows are not shown)}.
-export function tableOf(items, limit = TABLE_ROWS) {
+// MOST_ITEMS, each its number and its cells as text), more (how many rows are not shown)}.
+export function tableOf(items) {
   const columns = [];
-  for (const item of (items || []).slice(0, 20)) {
+  for (const item of items.slice(0, 20)) {
     for (const key of Object.keys(item?.json || {})) {
       if (!columns.includes(key) && columns.length < MAX_COLUMNS) columns.push(key);
     }
   }
-  const rows = (items || []).slice(0, limit).map((item, index) =>
+  const rows = items.slice(0, MOST_ITEMS).map((item, index) =>
     [String(index + 1), ...columns.map((column) => cell(item?.json?.[column]))]);
-  return { columns, rows, more: Math.max(0, (items || []).length - limit) };
+  return { columns, rows, more: Math.max(0, items.length - MOST_ITEMS) };
 }
 
 // A field as an expression to put in a parameter (plan 18, Task 10): of this step's input

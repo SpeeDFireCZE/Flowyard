@@ -7,7 +7,7 @@ from __future__ import annotations
 import pytest
 
 from flowyard.credentials import service
-from flowyard.models import Credential
+from flowyard.projects import Invalid
 from flowyard.secrets import placing
 from tests.test_vault_credentials import BOX, infisical, run_values, world  # noqa: F401 - fixtures
 
@@ -50,27 +50,6 @@ def test_a_missing_connection_folder_is_made_and_one_there_kept(world, infisical
     make(database, people, ids, store, name="Pay 2")
     assert kept(fake) == [("/flowyard/PAY_2_OTHERMARK", "TOKEN"), (FOLDER, "TOKEN")]
     assert [line for line in fake.log if line == "POST /api/v2/folders"] == ["POST /api/v2/folders"] * 3
-
-
-def test_an_old_credential_moves_into_its_folder_at_its_next_save(world, infisical):  # noqa: F811 - the fixtures of test_vault_credentials
-    database, people, ids = world
-    fake, store = infisical
-    made = make(database, people, ids, store)
-    comment = fake.secrets[("prod", FOLDER, "TOKEN")]["comment"]
-    with database.session() as db:  # as Flowyard kept it before plan 28: beside the others, its name its own
-        credential = db.get(Credential, made)
-        credential.refs = {**credential.refs, "production": {"token": {"ref": "PAY_TOKEN_FIXEDMARK", "own": True}}}
-    fake.secrets.clear()
-    fake.put("prod", "/flowyard", "PAY_TOKEN_FIXEDMARK", "old-tok", comment)
-    fake.folders.discard(("prod", FOLDER))
-    assert run_values(database, people, made, None)["token"] == "old-tok"  # read where it is
-    with database.session() as db:
-        service.update(db, people["mia"], BOX, made, name="Pay")  # no value typed: it stays where it is
-    assert kept(fake) == [("/flowyard", "PAY_TOKEN_FIXEDMARK")]
-    with database.session() as db:
-        service.update(db, people["mia"], BOX, made, production={"token": "new-tok"})
-    assert kept(fake) == [(FOLDER, "TOKEN")]
-    assert run_values(database, people, made, None)["token"] == "new-tok"
 
 
 def test_a_renamed_credential_keeps_its_folder(world, infisical):  # noqa: F811 - the fixtures of test_vault_credentials
@@ -122,10 +101,18 @@ def test_a_credential_of_references_only_leaves_no_folder(world, infisical):  # 
                 references={"production": {"token": "shared/API"}})
     assert run_values(database, people, made, None)["token"] == "shared-tok"
     assert ("prod", "/flowyard/REF_FIXEDMARK") not in fake.folders
-    fake.folders.add(("prod", "/flowyard/REF_FIXEDMARK"))  # as a write that failed after making it left it
     with database.session() as db:
         service.delete(db, people["mia"], made, box=BOX)
-    assert ("prod", "/flowyard/REF_FIXEDMARK") not in fake.folders and kept(fake) == [("/flowyard/shared", "API")]
+    assert kept(fake) == [("/flowyard/shared", "API")]
+
+
+def test_a_write_the_vault_breaks_off_leaves_no_folder(world, infisical):  # noqa: F811 - the fixtures of test_vault_credentials
+    database, people, ids = world
+    fake, store = infisical
+    fake.asked = lambda line: (500, {"message": "down"}) if line.startswith("POST") and line.endswith("/TOKEN") else None
+    with pytest.raises(Invalid):
+        make(database, people, ids, store)
+    assert kept(fake) == [] and ("prod", FOLDER) not in fake.folders
 
 
 def test_moving_between_two_connections_of_one_project_names_the_folder_by_its_new_mark(world, infisical, monkeypatch):  # noqa: F811

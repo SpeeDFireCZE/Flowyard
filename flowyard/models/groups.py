@@ -21,6 +21,7 @@ MANUAL_MEMBERSHIP = "manual"
 
 class Group(Base):
     __tablename__ = "groups"
+    __table_args__ = {"sqlite_autoincrement": True}  # a step names it by number: never given again
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(code_point_string(MAX_GROUP_NAME))
@@ -38,10 +39,10 @@ class GroupMember(Base):
 
     group_id: Mapped[int] = mapped_column(ForeignKey("groups.id", ondelete="CASCADE"), primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True)
-    # Who made the membership: MANUAL_MEMBERSHIP (an admin), "ldap" or "oidc:<provider id>"
-    # (the sync at sign-in, which changes only the memberships its mappings name).
+    # Who made the membership: MANUAL_MEMBERSHIP (somebody who manages the group), "ldap" or "oidc:<provider id>"
+    # (the sync at sign-in, which takes away again only what a source gave).
     source: Mapped[str] = mapped_column(String(MAX_MEMBERSHIP_SOURCE), default=MANUAL_MEMBERSHIP,
                                         server_default=MANUAL_MEMBERSHIP)
     # A group admin (plan 28d; the owner, 3. 12.): adds and removes people in this group; marked by an instance admin,
-    # never by the directory's sync (which changes only the memberships its mappings name).
+    # never by the directory's sync.
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())

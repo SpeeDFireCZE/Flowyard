@@ -8,20 +8,13 @@ import json
 from datetime import timedelta
 from types import SimpleNamespace
 
-import pytest
 from sqlalchemy import select
 
 from flowyard.models import Execution, InsightsRollup, Workflow, utcnow
 from flowyard.runs import approvals, queue, records, scheduler, service
 from flowyard.web import form_pages, webhooks
-from tests._world import build, sign_in
+from tests._world import sign_in
 from tests.test_approval_pages import FLOW
-
-
-@pytest.fixture
-def world(client):
-    people, ids = build(client.app.state.database)
-    return client, people, ids
 
 
 def _waiting(client, people, ids, **request):
@@ -45,12 +38,11 @@ def test_the_scheduler_wakes_due_requests(world):
         assert db.get(Execution, run_id).status == "queued"
 
 
-@pytest.mark.parametrize("answer", [False, True])
-def test_a_webhook_call_is_answered_when_its_run_pauses(world, answer):
+def test_a_webhook_call_is_answered_when_its_run_pauses(world):
     client, people, ids = world
     run_id = _waiting(client, people, ids)
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(database=client.app.state.database)))
-    response = asyncio.run(webhooks._wait_for_end(request, run_id, answer=answer))
+    response = asyncio.run(webhooks._wait_for_answer(request, run_id, "no_answer"))
     assert response.status_code == 202 and json.loads(response.body) == {"status": "waiting"}
 
 

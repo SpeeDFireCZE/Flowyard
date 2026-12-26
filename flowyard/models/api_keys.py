@@ -9,12 +9,11 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import JSON, Boolean, CheckConstraint, ForeignKey, Index, Integer, String, false
+from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Index, Integer, String, false
 from sqlalchemy.orm import Mapped, mapped_column
 
-from .base import Base, UTCDateTime, code_point_string, utcnow
+from .base import JSON, Base, UTCDateTime, code_point_string, utcnow
 
-API_KEY_KINDS = ("personal", "service")
 # What a service key with "only these" may read. A scope added in a later version stays off for
 # the keys that exist: they keep the list they were given.
 API_SCOPES = ("workflows:read", "executions:read", "insights:read", "projects:read", "users:read", "credentials:read")
@@ -35,13 +34,13 @@ class ApiKey(Base):
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    kind: Mapped[str] = mapped_column(String(20))  # one of API_KEY_KINDS
+    kind: Mapped[str] = mapped_column(String(20))  # personal or service
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), default=None, index=True)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), default=None)
     name: Mapped[str] = mapped_column(code_point_string(MAX_API_KEY_NAME))
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)  # SHA-256 hex of the whole key
     preview: Mapped[str] = mapped_column(String(16))  # the first characters after the key's prefix
-    # [ALL_SCOPES] or a list of API_SCOPES; a personal key ignores it (its user's rights apply).
+    # [ALL_SCOPES] or a list of API_SCOPES; none for a personal key that reads all its user may.
     scopes: Mapped[list[str]] = mapped_column(JSON, default=list)
     # Limited to the projects and workflows of api_key_projects / api_key_workflows (K1, K6): with
     # none of them left such a key reads nothing; a key never limited reads what its rights allow.
@@ -55,15 +54,15 @@ class ApiRequest(Base):
     """One request made with a key that exists (also a refused one). Rows outlive their key:
     revoking it leaves key_id NULL and the name it had."""
     __tablename__ = "api_requests"
-    __table_args__ = (Index("ix_api_requests_key_id_at", "key_id", "at"),)
+    # a number is never given twice (LogFeed goes by it), also where every older request has gone
+    __table_args__ = (Index("ix_api_requests_key_id_at", "key_id", "at"), {"sqlite_autoincrement": True})
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, index=True)
     key_id: Mapped[int | None] = mapped_column(ForeignKey("api_keys.id", ondelete="SET NULL"), default=None)
     key_name: Mapped[str] = mapped_column(String(MAX_API_KEY_NAME))
-    # The key's user at the time (NULL: a service key). SET NULL rather than no foreign key:
-    # SQLite gives a new account the id of a deleted one, which must not inherit the log. The
-    # index lets deleting a user find its rows without reading the whole log.
+    # The key's user at the time (NULL: a service key). The index lets deleting a user find its rows
+    # without reading the whole log.
     owner_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), default=None,
                                                  index=True)
     method: Mapped[str] = mapped_column(String(10))

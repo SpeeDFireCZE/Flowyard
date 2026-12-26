@@ -10,17 +10,10 @@ import json
 
 import pytest
 
-from flowyard import definitions
+from flowyard import definitions, webhook_auth
 from flowyard.credentials import service
 from tests._engine import definition, edge, fields, node
-from tests._world import build
 from tests.test_webhooks import deploy, runs
-
-
-@pytest.fixture
-def world(client):
-    people, ids = build(client.app.state.database)
-    return client, people, ids
 
 
 def credential(client, people, ids, kind, values):
@@ -101,7 +94,7 @@ def test_an_unreadable_credential_refuses(world):
     assert client.post("/webhook/orders/new", json={}, headers=basic("a", "b")).status_code == 202
     with client.app.state.database.session() as db:
         db.delete(db.get(Credential, made))
-    assert client.post("/webhook/orders/new", json={}, headers=basic("a", "b")).status_code == 401
+    assert client.post("/webhook/orders/new", json={}, headers=basic("a", "b")).status_code == 503  # not its fault
 
 
 def test_the_old_switch_still_means_a_token(world):
@@ -118,3 +111,35 @@ def test_basic_or_signature_without_a_credential_is_unfinished():
         assert any(problem.node_id == "w" for problem in found), auth
     assert not definitions.check(hooked("token"), full=True)[0]
     assert not definitions.check(hooked("none"), full=True)[0]
+
+
+def test_wrong_passwords_are_slowed_down(world, monkeypatch):
+    """Audit of 24. 12.: a stranger tried a password as fast as the server answered (600 in 4 s)."""
+    from flowyard.web import webhooks
+
+    client, people, ids = world
+    made = credential(client, people, ids, "basic", {"user": "a", "password": "b"})
+    deploy(client, people, ids, hooked("basic", "basic", made))
+
+    def call(user, password, address):
+        monkeypatch.setattr(webhooks, "client_ip", lambda request: address)
+        return client.post("/webhook/orders/new", json={}, headers=basic(user, password))
+
+    assert [call("a", "b", "192.0.2.1").status_code for _ in range(15)] == [202] * 15  # right ones never count
+    assert [call("a", f"x{number}", "192.0.2.1").status_code for number in range(12)] == [401] * 10 + [429] * 2
+    assert call("a", "b", "192.0.2.1").headers["retry-after"] == "60"  # its address waits a minute
+    assert call("a", "b", "192.0.2.2").status_code == 202
+
+
+@pytest.mark.parametrize("odd", [["basic"], {"a": 1}, 7, None])
+def test_an_odd_way_is_no_way_and_no_error(odd):
+    """A save of such a step answered 500."""
+    assert webhook_auth.method_of({"auth": odd}) == "none"
+    assert webhook_auth.unfinished({"params": {"auth": odd}, "credentials": {}}) == []
+
+
+def test_an_odd_unit_of_a_period_is_no_error():
+    from flowyard.nodes.services import approval
+
+    for odd in (["days"], {"a": 1}, None, "years"):
+        assert approval.problems({"validity": True, "valid_for": 5, "valid_unit": odd}) == []

@@ -9,9 +9,9 @@ import pytest
 from sqlalchemy import select, update
 
 from flowyard import api_keys, applog, login_throttle, project_members, update_steps, updates
-from flowyard.credentials import access, service
-from flowyard.models import ApiKey, Credential, CredentialMember, ProjectMember, User
-from tests._world import API, build, set_role, sign_in
+from flowyard.credentials import access, service, sharing
+from flowyard.models import Credential, CredentialMember, ProjectMember, User
+from tests._world import API, build, own_keys, set_role, sign_in
 from tests.test_fill_pages import waiting
 from tests.test_settings_users import PASSWORD, build_settings_world, post
 from tests.test_updates import repo  # noqa: F401 - a fixture
@@ -20,11 +20,6 @@ from tests.test_updates import repo  # noqa: F401 - a fixture
 @pytest.fixture
 def world(client):
     return build_settings_world(client.app.state.database)
-
-
-def own_keys(database, user_id):
-    with database.session() as db:
-        return list(db.scalars(select(ApiKey.name).where(ApiKey.user_id == user_id)))
 
 
 # --- 1: the API makes a key of one's own only with the password too -------------------------------------------------
@@ -98,7 +93,7 @@ def test_a_grant_whose_giver_was_deleted_still_shows_in_the_list(client, world):
         row = db.scalar(select(ProjectMember).where(ProjectMember.project_id == ids["finance"],
                                                     ProjectMember.user_id == people["otto"].id))
         project_members.remove(db, db.get(User, people["mia"].id), ids["finance"], row.id)
-        service.share(db, db.get(User, people["mia"].id), made, user_id=people["otto"].id, role="user")
+        sharing.share(db, db.get(User, people["mia"].id), made, user_id=people["otto"].id, role="user")
         db.execute(update(CredentialMember).where(CredentialMember.credential_id == made).values(added_by=None))
     with database.session() as db:
         otto, credential = db.get(User, people["otto"].id), db.get(Credential, made)

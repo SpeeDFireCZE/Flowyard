@@ -10,16 +10,16 @@ import json
 import math
 from typing import Any
 
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy import false, func, select
+from sqlalchemy.orm import Session, defer
 
-from .. import audit, definitions, nodes, roles, step_versions, workflows
+from .. import audit, definitions, i18n, nodes, roles, step_versions, workflows
 from ..engine import StepFailed, packages, walk
 from ..engine import items as item_tools
 from ..i18n_keys import N_
 from ..models import Execution, ExecutionStep, RunFile, User, Workflow, utcnow
 from ..principals import Viewer
-from ..projects import FieldProblem, Invalid, NotFound
+from ..projects import FieldProblem, Invalid, NotFound, by_id
 from ..text_keys import has_control_characters
 from ..nodes.services import mailitem
 from . import chats, mailboxes, queue
@@ -39,11 +39,11 @@ PRODUCTION_BY_ITS_START = N_("In production this start runs only when it happens
 HAND_STARTS = ("manualTrigger", "scheduleTrigger")
 CHOOSE_TRIGGER = N_("Choose the trigger to start with: {names}.")
 NOT_A_TRIGGER = N_("This step does not start the workflow.")
-NOT_REACHED = N_("The start does not reach this step.")
 CHOOSE_THE_STEP = N_("Choose the step to run up to.")  # up to a step without it (plan 26)
 NOTHING_BEFORE = N_("Nothing runs before the start.")
 WAITS_FOR_A_CALL = N_("A Webhook start waits for a call of its test address.")
 RUN_ENDED = N_("The run had already ended.")
+NOT_YOURS_TO_SEE = N_("a workflow you do not see")  # in place of its name: The workflow “…” failed
 QUEUE_FULL = N_("Too many runs of this workflow wait already. Try again in a while.")
 
 
@@ -56,13 +56,44 @@ class Page:
     pages: int
 
 
-def _triggers(definition: dict[str, Any]) -> list[dict[str, Any]]:
+class Errors:
+    """The errors of runs and steps in the reader's language. A workflow a run called is named only to one who sees it, as
+    it is to the person the run acts for (runs/calls.py; audit of 24. 12.: everybody who saw the caller read its name)."""
+
+    def __init__(self, db: Session, viewer: Viewer) -> None:
+        self.db, self.viewer = db, viewer
+        self.seen: dict[int, bool] = {}
+
+    def sees(self, workflow_id: int) -> bool:
+        if workflow_id not in self.seen:
+            try:
+                workflows.get_visible(self.db, self.viewer, workflow_id)
+                self.seen[workflow_id] = True
+            except NotFound:
+                self.seen[workflow_id] = False
+        return self.seen[workflow_id]
+
+    def text(self, message: str | None, values: dict[str, Any] | None) -> str | None:
+        if not message:
+            return None
+        values = values or {}
+        if isinstance(values.get("workflow"), int) and "name" in values and not self.sees(values["workflow"]):
+            values = {**values, "name": i18n.translate(NOT_YOURS_TO_SEE)}
+        return i18n.translate_with(message, None, **values)
+
+    def console(self, lines: list[Any] | None) -> list[str]:
+        """A step's console: the lines its code wrote as they are, the step's own sentences as text()."""
+        return [one if isinstance(one, str) else self.text(one["message"], one["values"]) for one in lines or []]
+
+
+def triggers_of(definition: dict[str, Any]) -> list[dict[str, Any]]:
+    """The steps a run of the definition can start with."""
     return [node for node in definition.get("nodes", [])
             if (step := nodes.REGISTRY.get(node.get("type"))) is not None and step.is_trigger()]
 
 
 def _start_node(definition: dict[str, Any], start_node_id: str | None) -> dict[str, Any]:
-    triggers = _triggers(definition)
+    triggers = triggers_of(definition)
     if start_node_id is not None:
         found = next((node for node in triggers if node["id"] == start_node_id), None)
         if found is None:
@@ -76,6 +107,15 @@ def _start_node(definition: dict[str, Any], start_node_id: str | None) -> dict[s
     return triggers[0]
 
 
+def check_content(definition: Any) -> None:
+    """What Save to UAT refuses, a run of the editor's content refuses too: the shape, ids, names, the values and sizes of
+    the settings, connections and circles (review of plan 12, I2, M5)."""
+    errors, _warnings = definitions.check(definition, full=False)
+    if errors:
+        raise Invalid([FieldProblem(f"definition.{problem.node_id}" if problem.node_id else "definition",
+                                    problem.message, problem.values) for problem in errors])
+
+
 def check_stop_before(start_id: str, stop_at: str | None, stop_before: bool) -> None:
     """Up to a step without it needs the step, and one after the start (plan 26)."""
     if stop_before and stop_at is None:
@@ -87,10 +127,9 @@ def check_stop_before(start_id: str, stop_at: str | None, stop_before: bool) -> 
 def check_stop_at(definition: dict[str, Any], start_id: str, stop_at: str | None) -> None:
     """A run to a step needs a step of the definition that the start reaches (the walk's own idea of it, on the steps
     as it has them: a step of a package through a Run package that calls it)."""
-    into_package = packages.through(step_versions.upgrade(definition), start_id, stop_at)[2] is not None
-    reached = into_package or stop_at in walk._reachable(start_id, definition.get("edges", []))
-    if stop_at is not None and (not reached or stop_at not in {node.get("id") for node in definition.get("nodes", [])}):
-        raise Invalid([FieldProblem("stop_at", NOT_REACHED)])
+    definition = step_versions.upgrade(definition)
+    if walk.members_of(definition, start_id, packages.through(definition, start_id, stop_at)[0]) is None:
+        raise Invalid([FieldProblem("stop_at", walk.NOT_REACHED)])
 
 
 PINS_EDITOR_ONLY = N_("Pinned data go with the editor's content only.")
@@ -115,37 +154,27 @@ def _pins(definition: dict[str, Any], pinned: Any) -> dict[str, dict[str, Any]]:
             raise refused(f"no step {str(node_id)[:64]}")
         if not isinstance(outputs, dict) or not all(isinstance(items, list) for items in outputs.values()):
             raise refused(f"the outputs of {by_id[node_id].get('name')}")
-        settings = by_id[node_id].get("settings")
-        has = {*step.outputs_of(by_id[node_id].get("params")),
-               *(["error"] if isinstance(settings, dict) and settings.get("on_error") == "error_output" else [])}
+        has = step.outputs_with(by_id[node_id])
         try:
             checked = {name: [item_tools.checked(item) for item in items] for name, items in outputs.items()
                        if name in has}
         except StepFailed:
             raise refused(f"the items of {by_id[node_id].get('name')}") from None
-        found[node_id] = {"outputs": checked, "input": []}
+        found[node_id] = {"outputs": checked, "input": [], "times": 0}  # not of the last run (runs/taken.py)
     return found
 
 
-def leading_only_to(definition: dict[str, Any], pinned: set[str], runs: set[str] | None = None) -> set[str]:
+def leading_only_to(definition: dict[str, Any], pinned: set[str], runs: set[str]) -> set[str]:
     """The steps, not pinned, whose every connection out goes to a pinned step or to another of these (plan 30):
     they need not run; a step with no way out, one way to a step that runs, or one of `runs` (the step a run to a
     step stops at: review I2) runs."""
-    runs = runs or set()
     outs: dict[str, set[str]] = {}
     for edge in definition.get("edges", []):
         if not edge.get("disabled"):
             outs.setdefault(edge["from"], set()).add(edge["to"])
     skipped: set[str] = set()
-    grew = True
-    while grew:
-        grew = False
-        for node in definition.get("nodes", []):
-            node_id = node.get("id")
-            if node_id not in pinned and node_id not in skipped and node_id not in runs and outs.get(node_id) \
-                    and outs[node_id] <= pinned | skipped:
-                skipped.add(node_id)
-                grew = True
+    while more := {one for one, after in outs.items() if one not in pinned | skipped | runs and after <= pinned | skipped}:
+        skipped |= more
     return skipped
 
 
@@ -163,9 +192,9 @@ def start_by_hand(db: Session, actor: User, workflow_id: int, *, definition: dic
     workflow = workflows.get_visible(db, actor, workflow_id)
     role = roles.require_workflow(db, actor, workflow, "runner")
     if environment == "production":
-        return _start_production(db, actor, workflow, start_node_id,
-                                 bool(definition is not None or stop_at or reuse_run is not None or stop_before
-                                      or pinned), ip)
+        if definition is not None or stop_at or reuse_run is not None or stop_before or pinned:
+            raise Invalid([FieldProblem(None, PRODUCTION_SAVED_ONLY)])
+        return _start_production(db, actor, workflow, start_node_id, ip)
     if definition is not None and not roles.at_least(role, "editor"):
         definition = None  # one who may not edit runs the UAT version, never content of their own (plan 21)
     if pinned and definition is None:  # pins are the editor's, with its content (plan 30)
@@ -175,12 +204,7 @@ def start_by_hand(db: Session, actor: User, workflow_id: int, *, definition: dic
             raise Invalid([FieldProblem(None, UAT_FIRST)])
         definition, number = workflow.uat_version.definition, workflow.uat_version.number
     else:
-        # What Save to UAT refuses, a run of the editor's content refuses too: the shape, ids, names,
-        # the values and sizes of the settings, connections and circles (review of plan 12, I2, M5).
-        errors, _warnings = definitions.check(definition, full=False)
-        if errors:
-            raise Invalid([FieldProblem(f"definition.{problem.node_id}" if problem.node_id else "definition",
-                                        problem.message, problem.values) for problem in errors])
+        check_content(definition)
         number = None
     start = _start_node(definition, start_node_id)
     check_stop_before(start["id"], stop_at, stop_before)
@@ -190,33 +214,28 @@ def start_by_hand(db: Session, actor: User, workflow_id: int, *, definition: dic
         reused = taken(db, workflow, definition, start["id"], stop_at, reuse_run, stop_before, number=number,
                        actor_id=actor.id)
     if pinned:  # the editor's pins (plan 30): their data, and no run of what leads only to them
-        pins = _pins(definition, pinned)
         # a run to a package's step: its calls run, pinned or not (code review of 1.2.1: a pinned call never called it)
-        cuts = packages.through(step_versions.upgrade(definition), start["id"], stop_at, stop_before)[2] or {}
-        calls = set().union(*(cut[1] for cut in cuts.values()))
-        pins = {node_id: pin for node_id, pin in pins.items() if node_id not in calls}
-        reused = {**reused, **pins, **{node_id: {"outputs": {}, "input": [], "status": "skipped"}
+        cut = packages.through(definition, start["id"], stop_at, stop_before)[2]
+        calls = cut.calls if cut is not None else frozenset()
+        pins = {node_id: pin for node_id, pin in _pins(definition, pinned).items() if node_id not in calls}
+        reused = {**reused, **pins, **{node_id: {"outputs": {}, "input": [], "status": "skipped", "times": 0}
                                        for node_id in leading_only_to(definition, set(pins),
                                                                       ({stop_at} | calls) - {None})
                                        if node_id not in reused}}
+    mail = None
     if start["id"] in reused:
         items = reused[start["id"]]["outputs"].get("main", [])
     elif start["type"] == "webhookTrigger":
         raise Invalid([FieldProblem("webhook_call", WAITS_FOR_A_CALL)])  # the editor listens on this field
-    else:
-        items = nodes.REGISTRY[start["type"]].sample_items(start)
-    # Telegram or Discord message by hand: the newest message its place got (plan 36), else it says there is none
-    if start["id"] not in reused and start["type"] in chats.KINDS and box is not None:
+    elif start["type"] in chats.KINDS:  # the newest message its place got (plan 36), else it says there is none
         try:
             items = [{"json": chats.newest(db, box, actor, workflow.id, start)}]
         except StepFailed as failed:
             raise Invalid([FieldProblem(None, failed.message)]) from None
-    # Email received by hand: the newest mail of its folder, when there is one (TODO, 3. 12.; was the sample)
-    mail = None
-    if start["id"] not in reused and start["type"] == mailboxes.STEP and box is not None and files is not None:
-        raw = mailboxes.newest(db, box, actor, workflow.id, start)
-        mail = mailitem.read(raw) if raw else None
-        if mail is not None:
+    else:
+        items = nodes.REGISTRY[start["type"]].sample_items(start)
+        if start["type"] == mailboxes.STEP and (raw := mailboxes.newest(db, box, actor, workflow.id, start)):
+            mail = mailitem.read(raw)  # the newest mail of its folder, when there is one
             items = [{"json": {**mail[0], "attachments": []}}]
     try:
         execution = queue_run(db, workflow, environment="uat", start_node=start, definition=definition,
@@ -236,13 +255,10 @@ def start_by_hand(db: Session, actor: User, workflow_id: int, *, definition: dic
     return execution
 
 
-def _start_production(db: Session, actor: User, workflow: Any, start_node_id: str | None, more: bool,
-                      ip: str | None) -> Execution:
-    """A run by hand of the production version, in production (plan 28): refused with editor content, a step
-    to stop at or data to take (`more`), without a production version, while production is off, and for a
-    Webhook start (its address starts it). The switch is read again under the workflow's lock (while_on)."""
-    if more:
-        raise Invalid([FieldProblem(None, PRODUCTION_SAVED_ONLY)])
+def _start_production(db: Session, actor: User, workflow: Any, start_node_id: str | None, ip: str | None) -> Execution:
+    """A run by hand of the production version, in production (plan 28): refused without a production version, while
+    production is off, and for a Webhook start (its address starts it). The switch is read again under the workflow's
+    lock (while_on)."""
     version = workflow.production_version
     if version is None:
         raise Invalid([FieldProblem(None, workflows.PRODUCTION_FIRST)])
@@ -280,12 +296,13 @@ def list_runs(db: Session, viewer: Viewer, workflow_id: int, *, status: str | No
         conditions.append(Execution.status == status)
     if environment:
         conditions.append(Execution.environment == environment)
-    if trigger:
-        conditions.append(Execution.trigger_type == trigger)
+    if trigger:  # of no such type: none (PostgreSQL refuses a NUL in a text)
+        conditions.append(Execution.trigger_type == trigger if trigger in nodes.REGISTRY else false())
     total = db.scalar(select(func.count()).select_from(Execution).where(*conditions)) or 0
     pages = max(1, math.ceil(total / PAGE_SIZE))
     shown = min(max(page, 1), pages)
-    found = db.scalars(select(Execution).where(*conditions).order_by(Execution.queued_at.desc(), Execution.id.desc())
+    found = db.scalars(select(Execution).options(defer(Execution.definition), defer(Execution.start_items))
+                       .where(*conditions).order_by(Execution.queued_at.desc(), Execution.id.desc())
                        .limit(PAGE_SIZE).offset((shown - 1) * PAGE_SIZE)).all()
     return Page(workflow=workflow, items=list(found), total=total, page=shown, pages=pages)
 
@@ -308,15 +325,18 @@ def editor_run(db: Session, user: User, workflow_id: int) -> Execution | None:
 
 
 def get_run(db: Session, viewer: Viewer, run_id: int) -> tuple[Execution, Workflow]:
-    execution = db.get(Execution, run_id) if 0 < run_id < 2**63 else None
+    execution = by_id(db, Execution, run_id)
     if execution is None:
         raise NotFound()
     return execution, workflows.get_visible(db, viewer, execution.workflow_id)
 
 
 def steps(db: Session, run_id: int) -> list[ExecutionStep]:
-    return list(db.scalars(select(ExecutionStep).where(ExecutionStep.execution_id == run_id)
-                           .order_by(ExecutionStep.position)))
+    """The run's steps, their data read only when somebody asks a step for them (audit of 24. 12.: the editor asks for a
+    run every second while it goes on, and got 60 MB out of the database for an answer of 16 KB)."""
+    return list(db.scalars(select(ExecutionStep).options(
+        defer(ExecutionStep.input), defer(ExecutionStep.outputs), defer(ExecutionStep.log))
+        .where(ExecutionStep.execution_id == run_id).order_by(ExecutionStep.position)))
 
 
 def step_data(db: Session, viewer: Viewer, run_id: int, node_id: str) -> ExecutionStep:
@@ -342,7 +362,7 @@ def file(db: Session, viewer: Viewer, run_id: int, file_id: str) -> RunFile:
 def cancel(db: Session, actor: User, run_id: int, *, ip: str | None = None) -> Execution:
     execution, workflow = get_run(db, actor, run_id)
     roles.require_workflow(db, actor, workflow, "runner")
-    if execution.status not in ("queued", "running", "waiting"):  # nothing to stop, nothing to record (review M3)
+    if execution.status in queue.FINISHED:  # nothing to stop, nothing to record (review M3)
         raise Invalid([FieldProblem(None, RUN_ENDED)])
     stopped = queue.cancel(db, execution.id, utcnow())
     audit.record(db, "workflow.run_canceled", actor=actor, target_type="workflow", target_id=workflow.id,

@@ -1,0 +1,59 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- Settings → Log → Send the log on (web/settings/log_shipping.py): the same card at each log; `shipping` is the context.
+    Of the fields only those of the chosen target show (elements.css). -#}
+{%- from "_macros.html" import field, select_field, check_cards %}
+{%- set typed, status = form.get("shipping") or shipping.chosen, shipping.status %}
+<section class="card" id="shipping" data-log-shipping>
+  <div class="card-head"><div class="card-title"><h2>{{ _("Send the log on") }}</h2></div></div>
+  <p class="card-text">
+    {%- if shipping.name == "app" %}{{ _("Each line of the log also goes elsewhere, masked as here.") }}
+    {%- elif shipping.name == "api" %}{{ _("Each request with an API key also goes elsewhere.") }}
+    {%- else %}{{ _("Each event also goes elsewhere: what another server keeps, nobody who gets into this one can change.") }}{% endif %}</p>
+  {%- if status %}
+  <p class="card-text muted" data-shipping-status>
+    {%- if status.error %}{{ _("The last try failed: {problem}", problem=status.error) }} {{ _n("{count} line waits for the next one.", status.waiting) }}
+    {%- elif status.sent_at %}{{ _("Last sent {time}.", time=status.sent_at) }}
+    {%- else %}{{ _("Nothing sent yet.") }}{% endif %}
+    {%- if status.left_out %} {{ _n("{count} line left out", status.left_out) }}{% endif %}</p>
+  {%- endif %}
+  <form method="post" action="/settings/log/{{ shipping.name }}/shipping" class="form log-shipping-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- check_cards("on", _("Send"), [("1", _("Send the log on"), None)], ["1"] if typed.on else [],
+                    problems=problems, key="shipping-on", label_hidden=true) }}
+    {{- select_field("kind", _("Where#the log goes"), shipping.kinds, value=typed.kind, problems=problems, key="shipping-kind",
+                     hint=_("Telegram, Discord and ntfy are those of Settings → Notifications; they may be switched off there.")) }}
+    <div class="to-machine">
+    {{- field("url", _("Address"), value=typed.url, problems=problems, key="shipping-url", placeholder="https://opensearch.example:9200",
+              hint=_("OpenSearch or Elasticsearch: the cluster's address (Flowyard adds /_bulk). A webhook gets the lines as a JSON array.")) }}
+    <div class="to-index">
+    {{- field("index", _("Index"), value=typed.index, problems=problems, key="shipping-index",
+              hint=_("Small letters, digits, dots, - and _.")) }}
+    </div>
+    {{- select_field("auth", _("Signing in"), shipping.auths, value=typed.auth, problems=problems, key="shipping-auth") }}
+    <div class="to-user">
+    {{- field("user", _("User"), value=typed.user, problems=problems, key="shipping-user", autocomplete="off") }}
+    </div>
+    <div class="to-secret">
+    {{- field("secret", _("Password, API key or token"), type="password", value="", problems=problems, key="shipping-secret",
+              autocomplete="new-password",
+              hint=_("Kept encrypted. Empty: the one kept stays.") if shipping.secret_kept else _("Kept encrypted.")) }}
+    </div>
+    </div>
+    <div class="to-people">
+    <div class="to-email">
+    {{- field("addresses", _("Addresses"), value=typed.addresses, problems=problems, key="shipping-addresses", placeholder="ops@example.com",
+              hint=_("Separate more of them with commas. They go through the mail server of Settings → Email.")) }}
+    </div>
+    {{- select_field("every", _("How often"), shipping.every, value=typed.every|string, problems=problems, key="shipping-every",
+                     hint=_("At most, and only when there is something new. A message has the newest lines that fit and counts the rest.")) }}
+    </div>
+    {%- if shipping.name == "app" %}
+    {{- select_field("level", _("Lowest level"), shipping.levels, value=typed.level, problems=problems, key="shipping-level",
+                     hint=_("For a message WARNING or ERROR: INFO has a line for every run.")) }}
+    {%- endif %}
+    <div class="form-actions">
+      <button type="submit" class="btn">{{ _("Save") }}</button>
+      <button type="submit" class="btn" formaction="/settings/log/{{ shipping.name }}/shipping/test">{{ _("Test and save") }}</button>
+    </div>
+  </form>
+</section>

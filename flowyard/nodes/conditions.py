@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The conditions of IF, Filter, Switch and the triggers' Only when (plan 76: does not contain, starts with, ends with
+and is not empty), in the order the step's window offers them."""
+from __future__ import annotations
+
+from typing import Any
+
+from ..engine import StepFailed, patterns
+from ..i18n_keys import N_
+from .values import UNSURE, amounts, is_empty, same, text
+
+OPERATORS = ["equals", "not_equals", "contains", "not_contains", "starts_with", "ends_with", "greater", "less",
+             "is_empty", "is_not_empty", "matches", "not_matches"]
+OPERATOR_LABELS = {"equals": N_("equals"), "not_equals": N_("does not equal"), "contains": N_("contains"),
+                   "not_contains": N_("does not contain"), "starts_with": N_("starts with"),
+                   "ends_with": N_("ends with"), "is_not_empty": N_("is not empty"),
+                   "matches": N_("matches the regular expression"),
+                   "not_matches": N_("does not match the regular expression"),
+                   "greater": N_("is greater than"), "less": N_("is less than"), "is_empty": N_("is empty")}
+UNARY = ("is_empty", "is_not_empty")  # conditions that need no value (plan 76)
+OPPOSITES = {"not_equals": "equals", "is_not_empty": "is_empty", "not_contains": "contains", "not_matches": "matches"}
+CANNOT_COMPARE = N_("“{left}” and “{right}” cannot be compared with “{operator_label}”.")
+# The parameters of a step that asks conditions (IF, Filter), and the column of rows that hold one each (Switch, Only when)
+CONDITIONS = {"name": "conditions", "label": N_("Conditions"), "kind": "conditions", "default": [], "choices": OPERATORS,
+              "choice_labels": OPERATOR_LABELS}
+COMBINE = {"name": "combine", "label": N_("Combine"), "kind": "choice", "choices": ["all", "any"],
+           "choice_labels": {"all": N_("All conditions"), "any": N_("Any condition")}, "default": "all"}
+OPERATOR = {"name": "operator", "label": N_("Condition"), "kind": "choice", "choices": OPERATORS,
+            "choice_labels": OPERATOR_LABELS}
+
+
+def compare(operator: str, left: Any, right: Any) -> bool:
+    """One condition; StepFailed for values that cannot be ordered and a pattern that fails."""
+    if operator in OPPOSITES:
+        return not compare(OPPOSITES[operator], left, right)
+    if operator == "equals":
+        return same(left, right)
+    if operator == "is_empty":
+        return is_empty(left)
+    if operator == "matches":  # the right side is the pattern (engine/patterns.py; plan 18)
+        try:
+            return patterns.test(left, right)
+        except patterns.PatternFailed as failed:
+            raise StepFailed(failed.message, **failed.values) from None
+    if operator in ("starts_with", "ends_with", "contains") and left is None:  # nothing starts with or contains anything
+        return False
+    if operator == "starts_with":
+        return text(left).startswith(text(right))
+    if operator == "ends_with":
+        return text(left).endswith(text(right))
+    if operator == "contains":
+        if isinstance(left, list):
+            return any(same(one, right) for one in left)
+        return text(right) in (left if isinstance(left, dict) else text(left))
+    read = amounts((left, right))
+    first, second = read(left), read(right)
+    if first is None or second is None:
+        by_letters = isinstance(left, str) and isinstance(right, str)
+        if by_letters and first is not second:  # one is a number: "1,250" may be more than 900 or less
+            by_letters = not any(UNSURE.fullmatch(one.strip()) for one in (left, right))
+        if not by_letters:
+            raise StepFailed(CANNOT_COMPARE, left=text(left), right=text(right), operator_label=OPERATOR_LABELS[operator])
+        first, second = left, right
+    return first > second if operator == "greater" else first < second
+
+
+def hold(rows: Any, combine: Any) -> bool:
+    """Whether the conditions {left, operator, right} hold: all of them, or any with `combine` "any"."""
+    found = [compare(row.get("operator") or "equals", row.get("left"), row.get("right")) for row in rows or []
+             if isinstance(row, dict)]
+    return any(found) if combine == "any" else all(found)

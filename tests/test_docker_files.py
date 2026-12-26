@@ -38,7 +38,7 @@ def test_the_dockerfile_runs_flowyard_as_its_own_user_with_no_database():
 def test_the_build_context_leaves_out_what_it_must():
     kept_out = {line.strip() for line in (ROOT / ".dockerignore").read_text().splitlines()
                 if line.strip() and not line.startswith("#")}
-    assert {".git", ".venv", "**/node_modules", "flowyard/static/editor", "tests", "spike", "data"} <= kept_out
+    assert {".git", ".venv", "**/node_modules", "flowyard/static/editor", "tests", "data"} <= kept_out
 
 
 def test_the_entrypoint_is_valid_sh_and_drops_root():

@@ -7,18 +7,16 @@ from __future__ import annotations
 import html
 import re
 
-import pytest
 from sqlalchemy import select
 
 from flowyard.models import Execution, FormSend, RunFile
 from flowyard.runs import webhook_tests
 from tests._engine import definition, edge, node
-from tests._world import build
 from tests.test_webhooks import deploy, runs
 
 FIELDS = [
     {"kind": "text", "label": "Name", "name": "name", "required": True, "hint": "Your full name", "options": []},
-    {"kind": "email", "label": "E-mail", "name": "email", "required": False, "hint": "", "options": []},
+    {"kind": "email", "label": "Email", "name": "email", "required": False, "hint": "", "options": []},
     {"kind": "number", "label": "Pieces", "name": "pieces", "required": False, "hint": "", "options": []},
     {"kind": "date", "label": "When", "name": "when", "required": False, "hint": "", "options": []},
     {"kind": "choice", "label": "Model", "name": "model", "required": False, "hint": "", "options": ["ThinkPad", "Mac"]},
@@ -31,12 +29,6 @@ FORM = definition([node("f", "formTrigger", "Form", {"path": "orders", "title": 
                    node("s", "set", "Set", {"fields": [{"name": "seen", "value": "1"}]}, 200)], [edge("f", "s")])
 GOOD = {"name": "Ada", "email": "ada@example.com", "pieces": "2", "when": "2026-12-24", "model": "Mac",
         "note": "Line one\nline two", "agree": "on"}
-
-
-@pytest.fixture
-def world(client):
-    people, ids = build(client.app.state.database)
-    return client, people, ids
 
 
 def token(client, path):
@@ -68,7 +60,7 @@ def test_each_field_kind_is_checked_and_a_refused_send_keeps_what_was_typed(worl
                                              "model": "Dell", "note": "Kept <b>"})
     assert sent.status_code == 422
     text = html.unescape(sent.text)
-    for said in ("Fill this in.", "An e-mail address such as ada@example.com.", "A number.", "A date.",
+    for said in ("Fill this in.", "An email address such as ada@example.com.", "A number such as", "A date.",
                  "Choose one of the options.", "Tick this."):
         assert said in text, said
     assert 'value="nobody"' in sent.text and "Kept &lt;b&gt;" in sent.text and runs(client) == []
@@ -103,13 +95,35 @@ def test_a_send_without_the_form_token_is_refused(world):
     assert runs(client) == []
 
 
+def test_a_send_and_a_call_come_in_their_time(world, monkeypatch):
+    """The addresses of strangers were the ones let out: a body could be begun by the hundred and never ended. One that comes
+    at a fair pace has all the time it needs."""
+    from flowyard.web import body_limit
+    from tests._live import served
+    from tests.test_webhooks import HOOK
+
+    client, people, ids = world
+    delete = {**HOOK, "id": "d", "name": "Gone", "params": {"path": "orders/gone", "method": "DELETE", "respond": "immediately"}}
+    deploy(client, people, ids, {**FORM, "nodes": [*FORM["nodes"], HOOK, delete]})
+    monkeypatch.setattr(body_limit, "BODY_SECONDS", 0.5)
+    monkeypatch.setattr(body_limit, "SLOWEST", 20)
+    head = "POST {} HTTP/1.1\nHost: x\nContent-Type: application/x-www-form-urlencoded\nContent-Length: 50\n\n"
+    with served(client.app) as live:
+        for address in ("/form/orders", "/webhook/orders/new"):
+            assert b"408" in live.raw(head.format(address), [b"a="]).split(b"\r\n")[0], address
+            pieces = [b"a=" + b"b" * 8, *[b"b" * 10] * 4]
+            assert b"408" not in live.raw(head.format(address), pieces, every=0.3).split(b"\r\n")[0], address
+        gone = head.format("/webhook/orders/gone").replace("POST", "DELETE")  # a call of any method may have a body
+        assert b"408" in live.raw(gone, [b"a="]).split(b"\r\n")[0]
+
+
 def test_too_big_is_said_on_the_form(world, monkeypatch):
     """Review Focus 2: the form again in its own look (413), never the webhook's JSON."""
-    from flowyard.web import webhooks
+    from flowyard.web import call_bodies
 
     client, people, ids = world
     deploy(client, people, ids, FORM)
-    monkeypatch.setattr(webhooks, "MAX_BODY", 200)
+    monkeypatch.setattr(call_bodies, "MAX_BODY", 200)
     sent = client.post("/form/orders", data={"csrf_token": token(client, "/form/orders"), **GOOD, "note": "x" * 5000})
     assert sent.status_code == 413 and "The form is too big." in html.unescape(sent.text) and "<form" in sent.text
     assert runs(client) == []

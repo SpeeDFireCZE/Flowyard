@@ -16,18 +16,27 @@ import os
 import sys
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
 log = logging.getLogger("flowyard.restart")
 
 
+def end_all(*stops: Callable[[], Any]) -> None:
+    """What the server runs ended, one after another, whatever becomes of the others: with the database away the first
+    that asked it left out the runs' time to finish, the notices and the log that wait."""
+    for stop in stops:
+        try:
+            stop()
+        except Exception:  # noqa: BLE001
+            log.warning("%s did not end in order", getattr(stop, "__qualname__", stop), exc_info=True)
+
+
 def _restart(app: Any, delay: float) -> None:
+    """What nothing after exec would do: the places being looked at given back, the log that waits sent on."""
     time.sleep(delay)
     log.info("Flowyard restarts")
-    try:
-        app.state.database.dispose()
-    except Exception:  # noqa: BLE001 - the restart goes on; the new process opens its own connections
-        log.warning("the database connections could not be closed before the restart", exc_info=True)
+    end_all(*(one.stop for one in app.state.pollers), app.state.logs.stop, app.state.database.dispose)
     for handler in logging.getLogger().handlers:
         handler.flush()
     try:

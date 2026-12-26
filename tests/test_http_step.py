@@ -13,7 +13,8 @@ import pytest
 
 from flowyard.engine import walk
 from flowyard.files import FileTooLarge
-from flowyard.nodes import steps
+from flowyard.net import client, guard
+from flowyard.nodes import base, steps
 from tests._engine import MemoryFiles, context, definition, edge, node
 
 PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4
@@ -106,7 +107,7 @@ def test_the_answer_can_be_asked_for_as_a_file_or_as_json(server):
     _outcome, record = call(server + "/text", files=files, response="file")
     assert files.files[record.outputs["main"][0]["binary"]["file"]["id"]] == b"ahoj"
     outcome, record = call(server + "/text", response="json")
-    assert (outcome.status, outcome.error_message) == ("error", steps.NOT_JSON)
+    assert (outcome.status, outcome.error_message) == ("error", client.MESSAGES["not_json"])
 
 
 def test_an_error_code_fails_the_item_unless_told_otherwise(server):
@@ -118,7 +119,7 @@ def test_an_error_code_fails_the_item_unless_told_otherwise(server):
 
 def test_an_answer_over_10_mb_fails_unless_it_is_a_file(server):
     outcome, _record = call(server + "/big")
-    assert (outcome.status, outcome.error_message) == ("error", steps.TOO_BIG)
+    assert (outcome.status, outcome.error_message) == ("error", client.MESSAGES["too_big"])
     outcome, record = call(server + "/big", response="file")
     assert outcome.status == "success" and record.outputs["main"][0]["binary"]["file"]["size"] == 10 * 2**20 + 1
 
@@ -129,7 +130,7 @@ def test_a_file_over_its_cap_fails_the_item(server):
             raise FileTooLarge(1000)
 
     outcome, _record = call(server + "/files/picture.png", files=Full())
-    assert (outcome.status, outcome.error_message) == ("error", steps.FILE_TOO_LARGE)
+    assert (outcome.status, outcome.error_message) == ("error", base.FILE_TOO_LARGE)
 
 
 @pytest.mark.parametrize(("send_as", "expected"), [("body", {"type": "image/png", "has_picture": True, "named": False}),
@@ -145,7 +146,7 @@ def test_a_file_of_the_item_is_sent_as_the_body_or_a_form_part(server, send_as, 
     if send_as == "form":
         assert body["type"].startswith("multipart/form-data")
     outcome, _record = call(server + "/upload", first=[{"json": {}}], method="POST", send_file="doc")
-    assert (outcome.status, outcome.error_message) == ("error", steps.NO_FILE)
+    assert (outcome.status, outcome.error_message) == ("error", base.NO_FILE)
 
 
 def test_a_cookie_the_answer_sets_is_never_stored(server):
@@ -157,19 +158,19 @@ def test_a_cookie_the_answer_sets_is_never_stored(server):
 @pytest.mark.parametrize("path", ["http://10.0.0.1/", "http://169.254.169.254/latest/meta-data/", "/inside"])
 def test_an_internal_address_is_refused_also_after_a_redirect(server, path):
     outcome, _record = call(path if path.startswith("http") else server + path)
-    assert (outcome.status, outcome.error_message) == ("error", steps.BLOCKED)
-    assert "SSRF guard" in outcome.error_values["detail"]
+    assert (outcome.status, outcome.error_message) == ("error", client.MESSAGES["blocked"])
+    assert outcome.error_values["refused_said"] == guard.BLOCKED
 
 
 @pytest.mark.parametrize("url", ["ftp://x.test/file", "file:///etc/passwd", "http://", "http://bad host/", "{{ json.nothing }}"])
 def test_only_http_addresses(url):
     outcome, _record = call(url)
-    assert (outcome.status, outcome.error_message) == ("error", steps.BAD_URL)
+    assert (outcome.status, outcome.error_message) == ("error", client.MESSAGES["bad_url"])
 
 
 def test_the_local_server_is_blocked_without_the_allow_list(server):
     outcome, _record = call(server + "/json", allowed=())
-    assert (outcome.status, outcome.error_message) == ("error", steps.BLOCKED)
+    assert (outcome.status, outcome.error_message) == ("error", client.MESSAGES["blocked"])
 
 
 def test_the_url_s_own_query_stays_as_typed(server):

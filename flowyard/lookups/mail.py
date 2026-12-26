@@ -3,20 +3,22 @@
 from __future__ import annotations
 
 import base64
-import binascii
-import contextlib
-import imaplib
 import re
 from typing import Any
 
-from ..credentials.runtime import mask, secrets_of
 from ..engine import StepFailed
 from ..i18n_keys import N_
-from ..nodes.services import imapconnect
+from ..nodes.services import imapconnect, words
 from . import loader
 
 NO_LIST = N_("The mailbox did not list its folders: {detail}")
-LISTED = re.compile(rb'\((?P<flags>[^)]*)\) (?:"(?:[^"\\]|\\.)*"|NIL) (?P<name>"(?:[^"\\]|\\.)*"|\S+)$')
+# each looks at a letter once: a pattern that begins anew at every "(" of a long line stopped the whole server for it
+# (Python's re lets nobody else work meanwhile; audit of 24. 12. 2026)
+LISTED = re.compile(rb'\((?P<flags>[^)]*)\) (?:"(?:[^"\\]|\\.)*"|NIL) (?P<name>"(?:[^"\\]|\\.)*"|\S+)$')  # from the start
+CODED = re.compile(r"&([A-Za-z0-9+,]*)-")
+NO_FOLDER = (b"\\noselect", b"\\nonexistent")  # flags have no case
+MOST_LISTED = 2**20  # bytes of the whole list
+LONGEST_NAME = 2**16
 
 
 def _decoded(name: bytes) -> str:
@@ -32,10 +34,14 @@ def _decoded(name: bytes) -> str:
         padded = inner.replace(",", "/") + "=" * (-len(inner) % 4)
         try:
             return base64.b64decode(padded, validate=True).decode("utf-16-be", "replace")
-        except (binascii.Error, ValueError):  # not modified UTF-7 after all: as the server wrote it
+        except ValueError:  # not modified UTF-7 after all: as the server wrote it
             return found.group(0)
 
-    return re.sub(r"&([^-]*)-", plain, text)
+    return CODED.sub(plain, text)
+
+
+def _opens(flags: bytes) -> bool:
+    return not any(flag in NO_FOLDER for flag in flags.lower().split())
 
 
 def _names(lines: list[Any]) -> list[str]:
@@ -46,25 +52,23 @@ def _names(lines: list[Any]) -> list[str]:
         if isinstance(line, tuple) and len(line) == 2 and isinstance(line[0], bytes):
             head, name = line[0], line[1]
             flags = re.match(rb"\((?P<flags>[^)]*)\)", head)
-            if flags and b"\\Noselect" not in flags.group("flags") and isinstance(name, bytes):
+            if flags and _opens(flags.group("flags")) and isinstance(name, bytes):
                 names.append(_decoded(name))
             continue
-        found = LISTED.search(line if isinstance(line, bytes) else b"")
-        if found and b"\\Noselect" not in found.group("flags"):
+        found = LISTED.match(line if isinstance(line, bytes) else b"")
+        if found and _opens(found.group("flags")):
             names.append(_decoded(found.group("name")))
     return sorted(set(names), key=str.casefold)
 
 
 @loader("emailTrigger", "folder", "move_to")
 def folders(values: Any, _params: dict[str, Any], allowed: list[str], timeout: float) -> list[dict[str, str]]:
-    client = imapconnect.connect(values, allowed, timeout)
-    try:
-        status, lines = client.list()
-    except (imaplib.IMAP4.error, OSError, EOFError) as error:
-        raise StepFailed(NO_LIST, detail=mask(str(error), secrets_of(values))[:200]) from None
-    finally:
-        with contextlib.suppress(imaplib.IMAP4.error, OSError, EOFError):
-            client.logout()
+    budget = imapconnect.Budget(timeout, MOST_LISTED, LONGEST_NAME)
+    with imapconnect.signed_in(values, allowed, timeout, budget) as client:
+        try:
+            status, lines = client.list()
+        except imapconnect.BROKEN as error:
+            raise StepFailed(NO_LIST, detail=words(str(error), values)) from None
     if status != "OK":
         raise StepFailed(NO_LIST, detail=status)
     return [{"value": name, "label": name} for name in _names(lines)]

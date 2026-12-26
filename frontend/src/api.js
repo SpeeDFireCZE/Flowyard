@@ -1,37 +1,69 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The editor's calls of Flowyard's API, with the session of the page (writes send X-Flowyard, as
-// every API write must).
+// every API write must). A read gives what was asked for or throws (Refused: its status and body, for saving.whyRefused);
+// send() gives every answer as {status, body}, status 0 when none of Flowyard's came.
+import { parseExact } from "./exact.js";
+
+const MOST_SECONDS = 60;
+const SLOWEST = 5000;  // letters a second that a line carries at least: a large workflow is not given up on its way
+
+export class Refused extends Error {
+  constructor({ status, body }) {
+    super(`refused: ${status}`);
+    Object.assign(this, { status, body });
+  }
+}
+
+// What an answer holds, undefined when it is no JSON: a page of a proxy in front.
+function parsed(text) {
+  try {
+    return parseExact(text);
+  } catch {
+    return undefined;
+  }
+}
+
+export async function send(method, url, body, { keepalive = false, seconds = MOST_SECONDS } = {}) {
+  const text = body === undefined ? undefined : JSON.stringify(body);
+  const person = globalThis.document?.documentElement.dataset.person;  // whom the page was made for (web/session_middleware.py)
+  const late = new AbortController();  // no AbortSignal.timeout: Safari before 16 has none
+  const timer = keepalive ? null : setTimeout(() => late.abort(), (seconds + (text?.length ?? 0) / SLOWEST) * 1000);
+  try {
+    const answer = await fetch(url, {
+      method, credentials: "same-origin", keepalive, body: text,
+      headers: { "Content-Type": "application/json", Accept: "application/json", "X-Flowyard": "1",
+        ...(person && { "X-Flowyard-Person": person }) },
+      signal: keepalive ? undefined : late.signal,
+    });
+    const found = parsed(await answer.text());
+    if (found === undefined && answer.ok && answer.status !== 204) return { status: 0, body: {} };
+    return { status: answer.status, body: found ?? {} };
+  } catch {
+    return { status: 0, body: {} };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function read(url) {
-  const answer = await fetch(url, { credentials: "same-origin", headers: { Accept: "application/json" } });
-  if (!answer.ok) throw new Error(`${url}: ${answer.status}`);
-  return answer.json();
+  const answer = await send("GET", url);
+  if (answer.status !== 200) throw new Refused(answer);
+  return answer.body;
 }
 
 export const api = {
   nodeTypes: () => read("/api/v1/node-types"),
-  // A field's choices loaded from the service with the step's credential (plan 67): [{value, label}]; a refusal's
-  // words as the error's message
+  // A field's choices loaded from the service with the step's credential (plan 67): [{value, label}]
   async lookup(workflow, type, param, credential, params) {
     const query = new URLSearchParams({ workflow, type, param, credential, params: JSON.stringify(params) });
-    const answer = await fetch(`/api/v1/lookups?${query}`, { credentials: "same-origin",
-      headers: { Accept: "application/json" } });
-    const body = await answer.json().catch(() => ({}));
-    if (!answer.ok) throw new Error(body.problems?.[0]?.message || `${answer.status}`);
-    return body.choices || [];
+    return read(`/api/v1/lookups?${query}`);  // {choices, more: whether the service has more of them}
   },
   definition: (workflow) => read(`/api/v1/workflows/${workflow}/definition`),
   version: (workflow, number) => read(`/api/v1/workflows/${workflow}/versions/${number}`),
   versions: (workflow) => read(`/api/v1/workflows/${workflow}/versions`),  // the saved ones, the newest first (plan 30)
-  // What an expression gives for the first item of a step's input in a run (plan 18): {ran, result, error}.
-  async preview(workflow, expression, run, node) {
-    const answer = await fetch(`/api/v1/workflows/${workflow}/expression-preview`, {
-      method: "POST", credentials: "same-origin",
-      headers: { "Content-Type": "application/json", Accept: "application/json", "X-Flowyard": "1" },
-      body: JSON.stringify({ expression, run, node }),
-    });
-    if (!answer.ok) throw new Error(`preview: ${answer.status}`);
-    return answer.json();
-  },
+  // What a field's value gives for the first item of a step's input in a run (plan 18): {ran, result, error}; `asked`:
+  // {value, run, node, now} (preview.js).
+  preview: (workflow, asked) => send("POST", `/api/v1/workflows/${workflow}/expression-preview`, asked),
   // A start step's Action on failure (plan 17): {choices: [{id, name}], chosen: {step: {workflow, name, problem}}}.
   failureWorkflows: (workflow) => read(`/api/v1/workflows/${workflow}/failure-workflows`),
   callableWorkflows: (workflow) => read(`/api/v1/workflows/${workflow}/callable-workflows`), // Run a workflow (plan 20)
@@ -44,13 +76,13 @@ export const api = {
   vaultSecrets: (store, project, workflow) => read(`/credentials/secrets?store=${encodeURIComponent(store)}` +
     `&project=${encodeURIComponent(project)}&workflow=${encodeURIComponent(workflow)}`),
   createCredential: (body) => send("POST", "/api/v1/credentials", body),
-  // The tokens of a Webhook step that requires one (plan 28): {tokens: {production, uat}}, and a new one.
   // The name and password a Form start asks for (plan 29): {username, password_set}, and setting them.
   formLogin: (workflow, node) => read(`/api/v1/workflows/${workflow}/form-login/${encodeURIComponent(node)}`),
   saveFormLogin: (workflow, node, body) => send("PUT", `/api/v1/workflows/${workflow}/form-login/${encodeURIComponent(node)}`,
     body),
   // The looks of an Email received step at its mailbox (TODO, 3. 12.): {looks: {environment: {...}}}.
   mailLooks: (workflow, node) => read(`/api/v1/workflows/${workflow}/mail-looks/${encodeURIComponent(node)}`),
+  // The tokens of a Webhook step that requires one (plan 28): {tokens: {production, uat}}, and a new one.
   webhookTokens: (workflow, node) => read(`/api/v1/workflows/${workflow}/webhook-tokens/${encodeURIComponent(node)}`),
   // a Jira: event step's webhook in each environment (plan 70): {production: {state, problem}, uat: …}
   jiraHooks: (workflow, node) => read(`/api/v1/workflows/${workflow}/jira-hooks/${encodeURIComponent(node)}`),
@@ -62,19 +94,23 @@ export const api = {
   renewWebhookToken: (workflow, node, environment) =>
     send("POST", `/api/v1/workflows/${workflow}/webhook-tokens/${encodeURIComponent(node)}`, { environment }),
   save: (workflow, body) => send("POST", `/api/v1/workflows/${workflow}/save`, body),
-  // a person's unsaved changes of the workflow (the owner, 7. 12.); keepalive: the page is being left
+  // a person's unsaved changes of the workflow (the owner, 7. 12.); `page` {name, revision, knows}: which open page keeps
+  // them (keeper.js); keepalive: the page is being left
   readDraft: (workflow) => read(`/api/v1/workflows/${workflow}/draft`),
-  keepDraft: (workflow, body, keepalive = false) => send("PUT", `/api/v1/workflows/${workflow}/draft`, body, keepalive),
-  discardDraft: (workflow, keepalive = false) => send("DELETE", `/api/v1/workflows/${workflow}/draft`, undefined, keepalive),
+  keepDraft: (workflow, body, keepalive = false) => send("PUT", `/api/v1/workflows/${workflow}/draft`, body,
+    { keepalive, seconds: 20 }),
+  discardDraft: (workflow, { name, revision, knows }, keepalive = false) => send("DELETE",
+    `/api/v1/workflows/${workflow}/draft?${new URLSearchParams({ page: name, revision, ...(knows !== null && { knows }) })}`,
+    undefined, { keepalive, seconds: 20 }),
   // what the content still misses, by step, as it is built (plan 57)
   check: (workflow, definition) => send("POST", `/api/v1/workflows/${workflow}/check`, { definition }),
-  // a Schedule's cron in words and its next five runs (plan 63): {zone, says, runs} or {error} (said in words);
-  // another answer is {error: ""}
   // the Code step's syntax as it is written (plan 81): {line, column, message} or null; null too when it cannot tell
   async codeCheck(code, mode) {
     const { status, body } = await send("POST", "/api/v1/code/check", { code, mode });
     return status === 200 ? body.problem : null;
   },
+  // a Schedule's cron in words and its next five runs (plan 63): {zone, says, runs} or {error} (said in words);
+  // another answer is {error: ""}
   async nextRuns(cron) {
     const { status, body } = await send("POST", "/api/v1/schedule/next-runs", { cron });
     return status === 200 || status === 422 ? body : { error: "" };
@@ -90,14 +126,6 @@ export const api = {
 };
 
 // Listening for a call of a Webhook step's test address (plan 18): listen, read, stop.
-async function send(method, url, body, keepalive = false) {
-  const answer = await fetch(url, {
-    method, credentials: "same-origin", keepalive,
-    headers: { "Content-Type": "application/json", Accept: "application/json", "X-Flowyard": "1" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  return { status: answer.status, body: await answer.json().catch(() => ({})) };
-}
 export const webhookTests = {
   listen: (workflow, body) => send("POST", `/api/v1/workflows/${workflow}/test-webhook`, body),
   state: (workflow) => read(`/api/v1/workflows/${workflow}/test-webhook`),
@@ -110,9 +138,8 @@ export const runs = {
   read: (run) => read(`/api/v1/runs/${run}`),
   // The person's newest run of the editor's content, debug or not (plan 26); 204 when none.
   async editorRun(workflow) {
-    const answer = await fetch(`/api/v1/workflows/${workflow}/editor-run`,
-      { credentials: "same-origin", headers: { Accept: "application/json" } });
-    return answer.status === 200 ? answer.json() : null;
+    const { status, body } = await send("GET", `/api/v1/workflows/${workflow}/editor-run`);
+    return status === 200 ? body : null;
   },
   // Stop a run: a queued one at once, a running one at its next step (review of plan 16, I2).
   cancel: (run) => send("POST", `/api/v1/runs/${run}/cancel`, {}),

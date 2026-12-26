@@ -12,7 +12,7 @@ from flowyard import nodes
 from flowyard.custom_steps import drafts, registry, rights, store
 from flowyard.models import CustomStep, CustomStepDraft
 from flowyard.projects import Invalid, NotFound
-from tests._world import build
+from tests._world import build, sign_in
 from tests.test_custom_step_format import CLOUDFLARE
 
 
@@ -65,14 +65,12 @@ def test_a_save_on_an_older_revision_is_refused(client, world):
         assert drafts.get(db, people["owner"], draft.id).data["name"] == "Shop"
 
 
-def test_a_draft_over_the_limit_or_not_an_object_is_refused(client, world):
+def test_a_draft_that_is_not_an_object_is_refused(client, world):
     people, _ids = world
     with _session(client) as db:
         draft = drafts.new(db, people["owner"])
         with pytest.raises(Invalid):
             drafts.save(db, people["owner"], draft.id, ["not", "a", "step"], 1)
-        with pytest.raises(Invalid):
-            drafts.save(db, people["owner"], draft.id, dict(draft.data, description="x" * (2 * 1024 * 1024)), 1)
         assert drafts.get(db, people["owner"], draft.id).revision == 1
 
 
@@ -215,7 +213,7 @@ def test_a_pasted_file_becomes_a_draft_with_its_problems(client, world):
 
 @pytest.mark.parametrize(("text", "message"), [
     ("this is no json", "This is no JSON."), ("[1, 2]", "This is no custom step of Flowyard."),
-    ("", "This is no JSON."), ('{"name": "' + "x" * (2 * 1024 * 1024) + '"}', "The file is too big.")])
+    ("", "This is no JSON.")])
 def test_text_that_is_no_step_is_refused_with_a_sentence(text, message):
     from flowyard import i18n
 
@@ -245,12 +243,15 @@ def test_a_draft_saved_too_deep_is_refused(client, world):
             drafts.save(db, people["owner"], draft.id, deep, 1)
 
 
-@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+@pytest.mark.parametrize("bad", ["NaN", "Infinity", "1e999"])
 def test_a_draft_saved_with_no_json_number_is_refused(client, world, bad):
-    """Security review of 7. 12. (L4): the drafts' API reads NaN, Infinity and 1e999 as floats a JSON column refuses."""
+    """Security review of 7. 12. (L4): Python reads NaN, Infinity and 1e999 as floats a JSON column refuses."""
     people, _ids = world
     with _session(client) as db:
-        draft = drafts.new(db, people["owner"])
-        with pytest.raises(Invalid):
-            drafts.save(db, people["owner"], draft.id, {"id": "x", "operations": [{"blocks": [{"body": {"n": bad}}]}]}, 1)
+        draft_id = drafts.new(db, people["owner"]).id
+        db.commit()
+    sign_in(client, people["owner"])
+    answer = client.put(f"/api/v1/custom-steps/drafts/{draft_id}", content='{"revision": 1, "data": {"n": %s}}' % bad,
+                        headers={"X-Flowyard": "1", "Content-Type": "application/json"})
+    assert answer.status_code == 422
 

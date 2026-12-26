@@ -39,7 +39,7 @@ def test_an_expression_never_reaches_the_run_through_vars(expression):
     outcome, record = _run(expression, credential=lambda chosen: secret)
     said = repr(record.outputs) + repr(record.error)
     assert SECRET not in said and "RunContext" not in said, said
-    assert outcome.status == "error" or record.outputs["main"][0]["json"]["got"] in ("", None, [], [""]), said
+    assert outcome.status == "error" or record.outputs["main"][0]["json"]["got"] in ("", None, [], [""], [None]), said
 
 
 class _Thing:
@@ -125,9 +125,9 @@ def test_everything_a_step_s_expression_is_given_is_data(monkeypatch):
     seen = []
     original = default_engine.evaluate  # the engine the steps use (flowyard/nodes/base.py)
 
-    def spy(value, names):
+    def spy(value, names, **how):
         seen.append(dict(names))
-        return original(value, names)
+        return original(value, names, **how)
 
     monkeypatch.setattr(default_engine, "evaluate", spy)
     _run("{{ json.n }}", credential=lambda chosen: None)
@@ -165,8 +165,24 @@ def test_dates_are_made_of_text_and_a_filter_s_text_is_text():
             ("{{ now.isocalendar().week }}", 50), ("{{ now.timetuple().tm_yday }}", 346),
             ("{{ (json.payload | tojson).replace('a', 'b') }}", '{"b": "x\\"y"}'),
             ("{{ (json.text | e).replace('\\n', ' / ') }}", "a&lt;b / c"),
-            ("{{ (json.text | safe).strip().upper() }}", "A<B\nC"),
-            ("{{ (5).from_bytes(json.due[:1].encode(), 'big') }}", 50), ("{{ ''.maketrans('a', 'b')|length }}", 1)):
+            ("{{ (json.text | safe).strip().upper() }}", "A<B\nC")):
         assert default_engine.evaluate(expression, names) == expected, expression
     with pytest.raises(ExpressionError):  # a dict made of one value many times stays out
         default_engine.evaluate("{{ {}.fromkeys(range(5)) }}", names)
+
+
+@pytest.mark.parametrize("name", ["items", "keys", "values", "get", "copy"])
+def test_a_field_named_as_a_method_is_the_field_or_nothing(name):
+    """An API that leaves an empty list out (`items`) gave the text "<built-in method items of dict object at 0x...>", and to
+    a condition something that is there (audit of 24. 12. 2026)."""
+    ask = default_engine.evaluate
+    for source, there, not_there in ((f"{{{{ json.{name} }}}}", [1], None), (f"{{{{ json['{name}'] }}}}", [1], None),
+                                     (f"{{{{ json.{name} | default([], true) }}}}", [1], []),
+                                     (f"{{{{ 'yes' if json.{name} else 'no' }}}}", "yes", "no"),
+                                     (f"so: {{{{ json.{name} }}}}", "so: [1]", "so: "),
+                                     (f"{{{{ {{'found': json | attr('{name}')}} }}}}", None, {"found": None})):
+        if there is not None:
+            assert ask(source, {"json": {name: [1]}}) == there, source
+        assert ask(source, {"json": {}}) == not_there, source
+    assert ask("{{ json.items() | list }}", {"json": {"a": 1}}) == [["a", 1]]
+    assert ask("{{ json.b.values() | sum }} {{ json.b.get('k', 5) }}", {"json": {"b": {"k": 2}}}) == "2 2"

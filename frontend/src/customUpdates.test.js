@@ -2,6 +2,7 @@
 import { describe, expect, test } from "vitest";
 import * as graphs from "./graph.js";
 import * as updates from "./customUpdates.js";
+import CASES from "./customUpdates.cases.json";
 
 function type(version, params = ["zone"]) {
   return { type: `custom:community.cloudflare@${version}`, label: "Cloudflare", group: "action", inputs: ["main"],
@@ -39,17 +40,39 @@ describe("a newer version of a custom step offered in the editor (plan 60)", () 
     expect(updates.offers(plain, TYPES)).toEqual([]);
   });
 
-  test("an update carries the fields by name, drops the others, and one Undo takes it back", () => {
-    const graph = flow();
-    const [offer] = updates.offers(graph, TYPES);
-    const done = updates.update(graph, offer, TYPES);
-    const node = graphs.findNode(graph, "c");
-    expect(done).toEqual({ nodeIds: ["c"], dropped: ["gone"] });
-    expect(node.type).toBe("custom:community.cloudflare@1.10.0");
-    expect(node.params).toEqual({ zone: "z1", purge_all: "" });
+  // the versions of one step as the server gives them (tests/test_custom_step_registry.py makes them anew)
+  const [OLD, NEW, BARE] = CASES.types;
+  const SERVED = Object.fromEntries(CASES.types.map((one) => [one.type, one]));
+  const FILLED = { operation: "add", zone: "shop.example.com", record: "TXT", proxied: true, ttl: 60, tags: "a=b", comment: "" };
+  function updated(params, to = NEW, types = SERVED) {
+    const graph = graphs.createGraph({ nodes: [{ id: "c", name: "DNS", type: OLD.type, type_version: 1, position: [0, 0],
+      params, credentials: { auth: 3 }, settings: {} }], edges: [] });
+    const lost = updates.update(graph, { type: to.type, nodeIds: ["c"] }, types);
+    return { graph, lost, node: graphs.findNode(graph, "c") };
+  }
+
+  test("an update carries what the newer version takes, the operation first, says what it does not, and is undone in one", () => {
+    const { graph, lost, node } = updated(FILLED);
+    expect(node.type).toBe(NEW.type);
+    // it became "purge", the first operation: choices come as {value, label}, and no value was ever among them
+    expect(node.params).toEqual({ operation: "add", zone: "shop.example.com", record: "A", proxied: true, ttl: 60, tags: [] });
+    expect(lost).toEqual(["Record", "Tags"]);  // TXT is no choice any more; tags are pairs; the comment was empty
     expect(node.credentials).toEqual({ auth: 3 });
     graphs.undo(graph);
-    expect(graphs.findNode(graph, "c").type).toBe("custom:community.cloudflare@1.9.0");
+    expect(graphs.findNode(graph, "c")).toMatchObject({ type: OLD.type, params: FILLED });
+  });
+
+  test("an expression goes along in every field that takes one", () => {
+    const { lost, node } = updated({ ...FILLED, record: "{{ json.kind }}", ttl: "{{ json.ttl }}", proxied: "{{ json.on }}",
+      tags: "{{ json.tags }}", comment: "why" });
+    expect(node.params).toMatchObject({ record: "{{ json.kind }}", ttl: "{{ json.ttl }}", proxied: "{{ json.on }}", tags: [] });
+    expect(lost).toEqual(["Tags", "Comment"]);
+  });
+
+  test("a credential goes along to the same kind of sign-in only: no save took one the step has no place for", () => {
+    expect(updated(FILLED, BARE)).toMatchObject({ lost: ["Record", "Tags", "Sign-in"], node: { credentials: {} } });
+    const basic = { ...NEW, credentials: [{ ...NEW.credentials[0], types: ["basic"] }] };
+    expect(updated(FILLED, NEW, { ...SERVED, [NEW.type]: basic }).node.credentials).toEqual({});
   });
 
   test("Not now hides an offer for that version of that workflow in this browser", () => {
@@ -67,16 +90,8 @@ describe("a newer version of a custom step offered in the editor (plan 60)", () 
   });
 
   test("a value the newer version cannot take starts from its default (review of plan 60, M8)", () => {
-    const types = { ...TYPES, "custom:community.cloudflare@1.10.0": { ...type("1.10.0"),
-      params: [{ name: "zone", kind: "choice", choices: ["a", "b"], default: "a" },
-        { name: "count", kind: "number", default: 1 }, { name: "on", kind: "switch", default: false }] } };
-    const graph = flow();
-    graphs.findNode(graph, "c").params = { zone: "z1", count: "ten", on: "yes" };
-    const [offer] = updates.offers(graph, types);
-    updates.update(graph, offer, types);
-    expect(graphs.findNode(graph, "c").params).toEqual({ zone: "a", count: 1, on: false });
-    graphs.findNode(graph, "c").params = { zone: "b", count: "{{ $json.n }}", on: true };
-    expect(updates.carried({ name: "count", kind: "number", default: 1 }, "{{ $json.n }}")).toBe("{{ $json.n }}");
+    expect(updated({ ...FILLED, proxied: "yes", ttl: "ten", zone: 7 }).node.params)
+      .toMatchObject({ proxied: false, ttl: 300, zone: "" });
   });
 
   test("the steps updated stay marked only while they are on the newer version", () => {

@@ -60,7 +60,7 @@ def _credential(client, people, ids, *, kind="bearer", owner="owner", project="o
 
 def _try(client, people, data, operation, params, credential_id=None, item=None):
     with client.app.state.database.session() as db:
-        return trying.try_operation(db, client.app.state.secret_box, people["owner"], data, operation, params,
+        return trying.try_operation(db, client.app.state.database, client.app.state.secret_box, people["owner"], data, operation, params,
                                     item or {"who": "ada"}, credential_id)
 
 
@@ -186,3 +186,52 @@ def test_an_oauth2_token_that_cannot_be_renewed_is_said_not_a_500(client, world,
     monkeypatch.setattr(oauth2, "access_token", refused)
     with pytest.raises(Invalid):
         _try(client, people, data, "list", {}, credential)
+
+
+# --- audit of 24. 12. 2026 ------------------------------------------------------------------------------------------
+
+def _tried(client, people, data, operation, **more):
+    """Try as the maker's page asks for it: over the API."""
+    from flowyard.custom_steps import drafts
+
+    with client.app.state.database.session() as db:
+        draft_id = drafts.new(db, people["owner"], data).id
+        db.commit()
+    sign_in(client, people["owner"])
+    answer = client.post(f"/api/v1/custom-steps/drafts/{draft_id}/try", headers=API, json={"operation": operation, **more})
+    assert answer.status_code == 200, answer.text
+    return answer.json()
+
+
+def test_a_step_that_breaks_says_what_broke_as_a_run_does(client, world, api, monkeypatch):  # noqa: F811
+    """The page said "server error", and nothing of it was in the audit log."""
+    from flowyard.custom_steps import runtime
+
+    people, _ids = world
+    monkeypatch.setattr(runtime, "_http", lambda *_given: {}["no such key"])
+    found = _tried(client, people, _data(api), "list")
+    assert found["error"] == "The step broke unexpectedly: KeyError: 'no such key'" and found["items"] == []
+    with client.app.state.database.session() as db:
+        assert db.scalar(select(func.count()).select_from(AuditEvent).where(AuditEvent.action == "custom_step.tried")) == 1
+
+
+@pytest.mark.parametrize(("raw", "kept"), [
+    (b'{"a": NaN}', {"a": None}), (b'{"a": 1e999}', {"a": None}), (b'{"a": "\\ud83d"}', {"a": "\ufffd"})])
+def test_an_answer_no_page_can_be_sent_is_shown_as_a_run_keeps_it(client, world, api, monkeypatch, raw, kept):  # noqa: F811
+    from tests.test_custom_step_runtime import _Api
+
+    people, _ids = world
+    monkeypatch.setattr(_Api, "do_POST", lambda self: (self.content(), self.answer(200, raw)))
+    data = _data(api)
+    data["scripts"]["tidy"] = "return answer.body;"
+    data["operations"][1]["blocks"] = [data["operations"][1]["blocks"][0], {"use": "items", "from": "{{ answer.body }}"}]
+    found = _tried(client, people, data, "purge", params={"zone": "z1"})
+    assert found["error"] is None and found["items"] == [kept] and found["blocks"][0]["got"]["body"] == kept
+
+
+def test_a_file_an_api_gives_is_shown_in_try_as_in_a_run(client, world, api):  # noqa: F811
+    people, _ids = world
+    data = _data(api)
+    data["operations"] = [{"name": "get", "label": "Get", "blocks": [{"use": "http", "url": api + "/report.pdf"}]}]
+    found = _tried(client, people, data, "get")
+    assert found["error"] is None and found["items"][0]["body"]["base64"] == "JVBERi0xLjf/ACU="

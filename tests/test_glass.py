@@ -131,11 +131,10 @@ def test_the_editor_s_bars_and_windows_are_glass(sheet):
 def test_a_step_s_window_is_no_glass(sheet):
     """The owner, 7. 12.: the aurora glowed through a step's window (under its data): the window is opaque, as a
     page's card, in both looks, with or without glass."""
-    for prelude, body in sheet:
-        for selector, found in rules(body).items() if prelude.startswith("@") else []:
-            if ".settings-window" in selector:
-                assert "backdrop-filter" not in found or found["backdrop-filter"] == "none", selector
-                assert "var(--glass" not in found.get("background", ""), selector
+    assert not [prelude for prelude, body in sheet if ".settings-window" in prelude + body]  # the glass leaves it alone
+    editor = (Path(flowyard.__file__).resolve().parents[1] / "frontend" / "src" / "editor.css").read_text(encoding="utf-8")
+    (window,) = re.findall(r"^\.settings-window \{([^}]*)\}", editor, flags=re.M)
+    assert "background: var(--surface);" in window and "backdrop-filter" not in window
 
 
 def test_steps_glow_in_their_kind_s_colour_and_are_never_blurred(sheet):

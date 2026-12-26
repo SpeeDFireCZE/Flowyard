@@ -5,11 +5,10 @@ A workflow is visible when its project is (flowyard.projects decides that, R3 an
 granted to the viewer (design of roles and workflow permissions, W3; readable_condition); what
 somebody may not see is NotFound. A change needs the role editor on the workflow, a copy an editor
 of its project, a move and a delete its owner (and a move an editor of the other project; W2,
-flowyard.roles): a lower role is roles.Forbidden, checked before the values of the change. Lists sort and search by the folded names (R7), so they and
-their pages are the same on SQLite and PostgreSQL. Every change records an audit event in the
-caller's transaction; a save that changes nothing records nothing. A workflow or project that
-another request deletes between the check and the write is NotFound too (projects.not_found_if_gone).
-The tags are in flowyard.workflow_tags."""
+flowyard.roles): a lower role is roles.Forbidden, checked before the values of the change. Lists sort and search by the
+folded names (R7), so they and their pages are the same on SQLite and PostgreSQL. Every change records an audit event in
+the caller's transaction; a save that changes nothing records nothing. A workflow or project that another request deletes
+between the check and the write is NotFound too (projects.not_found_if_gone). The tags are in flowyard.workflow_tags."""
 from __future__ import annotations
 
 import copy
@@ -22,18 +21,20 @@ from sqlalchemy import update as update_rows
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from . import audit, authors, i18n, instance_settings, projects, roles, workflow_tags
+from .db import begin_writing
 from .i18n_keys import N_
-from .models import (EMPTY_DEFINITION, MAX_WORKFLOW_DESCRIPTION, MAX_WORKFLOW_NAME, AuditEvent, Credential, Execution,
+from .models import (EMPTY_DEFINITION, MAX_WORKFLOW_DESCRIPTION, MAX_WORKFLOW_NAME, Credential, Execution,
                      Project, Tag, User, Workflow, WorkflowTag, WorkflowVersion, utcnow)
-from .models.workflows import MAX_WORKFLOW_NAME_KEY
+from .models.workflows import MAX_WORKFLOW_NAME_KEY, PATH_KINDS
 from .principals import Viewer
 from .projects import FieldProblem, Invalid, NotFound
 from .text_keys import fold, has_control_characters, one_line_break
 from .workflow_tags import visible_tags
+from .whole_numbers import WHOLE_NUMBER
 
 __all__ = ["PAGE_SIZE", "FieldProblem", "Filters", "Invalid", "NotFound", "Page", "create", "delete", "duplicate",
-           "failure_workflow_choices", "get_visible", "list_visible", "move", "switch", "update",
-           "visible_tags"]
+           "failure_workflow_choices", "get_as", "get_visible", "list_visible", "move", "switch",
+           "update", "visible_tags"]
 
 PAGE_SIZE = 50
 COPY_NAME = N_("{name} (copy)")
@@ -162,6 +163,22 @@ def get_visible(db: Session, viewer: Viewer, workflow_id: int) -> Workflow:
     return workflow
 
 
+def get_as(db: Session, actor: User, workflow_id: int, minimum: str) -> Workflow:
+    """The workflow, if the actor sees it (NotFound) and holds the role `minimum` on it (Forbidden): an
+    editor changes it, an owner moves and deletes it (W2)."""
+    workflow = get_visible(db, actor, workflow_id)
+    roles.require_workflow(db, actor, workflow, minimum)
+    return workflow
+
+
+def hold(db: Session, workflow_id: int) -> None:
+    """Lock the workflow's row until the transaction ends and read it again: NotFound when it went
+    to the trash meanwhile. The row alone: PostgreSQL refuses FOR UPDATE on the outer joins the workflow is loaded with."""
+    begin_writing(db)
+    if not db.scalar(select(Workflow.deleted_at.is_(None)).where(Workflow.id == workflow_id).with_for_update()):
+        raise NotFound()
+
+
 def _reloaded(db: Session, workflow_id: int) -> Workflow:
     """The workflow after a change, with what _shown_with_it() loads read again."""
     return db.scalar(select(Workflow).where(Workflow.id == workflow_id).options(*_shown_with_it())
@@ -171,14 +188,6 @@ def _reloaded(db: Session, workflow_id: int) -> Workflow:
 def _name(name: str) -> tuple[str, list[FieldProblem]]:
     name = name.strip()
     return name, projects.name_problems(name, max_length=MAX_WORKFLOW_NAME, max_key_length=MAX_WORKFLOW_NAME_KEY)
-
-
-def _editable(db: Session, actor: User, workflow_id: int, minimum: str = "editor") -> Workflow:
-    """The workflow, if the actor sees it (NotFound) and holds `minimum` on it (Forbidden): an
-    editor changes it, an owner moves and deletes it (W2)."""
-    workflow = get_visible(db, actor, workflow_id)
-    roles.require_workflow(db, actor, workflow, minimum)
-    return workflow
 
 
 def _insert(db: Session, actor: User, *, project_id: int, name: str, description: str,
@@ -234,7 +243,6 @@ def _record_update(db: Session, actor: User, workflow: Workflow, *, old_name: st
 
 
 TIME_SAVED_RANGE = (0, 1440)
-WHOLE_NUMBER = N_("Enter a whole number from {low} to {high}.")
 
 
 def update(db: Session, actor: User, workflow_id: int, *, name: str, description: str, tags: list[str],
@@ -243,7 +251,7 @@ def update(db: Session, actor: User, workflow_id: int, *, name: str, description
     at most workflow_tags.MAX_TAGS) and the minutes a successful production run saves (insights,
     design of runs B8; None keeps them). Records workflow.renamed and workflow.updated, each only
     for what changed; tags no workflow has any more are deleted."""
-    workflow = _editable(db, actor, workflow_id)
+    workflow = get_as(db, actor, workflow_id, "editor")
     name, problems = _name(name)
     description = one_line_break(description).strip()
     wanted, tag_problems = workflow_tags.normalize(tags)
@@ -253,6 +261,8 @@ def update(db: Session, actor: User, workflow_id: int, *, name: str, description
         problems.append(FieldProblem("time_saved_minutes", WHOLE_NUMBER, {"low": low, "high": high}))
     if problems:
         raise Invalid(problems)
+    hold(db, workflow.id)  # one Save after the other (a double click): the second gave it the first one's new tags again
+    workflow = _reloaded(db, workflow.id)
     minutes = workflow.time_saved_minutes if time_saved_minutes is None else time_saved_minutes
     old_tags = {tag.name_key: tag for tag in workflow.tags}
     removed = [old_tags[key] for key in sorted(old_tags) if key not in wanted]
@@ -266,7 +276,7 @@ def update(db: Session, actor: User, workflow_id: int, *, name: str, description
         return workflow
     with projects.not_found_if_gone(db, (Workflow, workflow.id)):
         if "tags" in changed:
-            workflow.tags = workflow_tags.resolve(db, wanted)
+            workflow.tags = workflow_tags.resolve(db, wanted, [tag.id for tag in removed])
         workflow.name, workflow.name_key, workflow.description = name, fold(name), description
         workflow.time_saved_minutes = minutes
         workflow.updated_at, workflow.updated_by = utcnow(), actor.id
@@ -293,16 +303,15 @@ def _without_webhook_paths(definition: dict[str, Any]) -> dict[str, Any]:
     environment (design of the editor, E4), so a copy gets one of its own when it is saved."""
     copied = copy.deepcopy(definition)
     for node in copied.get("nodes", []):
-        # a Form start's path too (review of plan 29, 2): a copy's form is no other workflow's address
-        if isinstance(node, dict) and node.get("type") in ("webhookTrigger", "formTrigger", "jiraTrigger") \
-                and isinstance(node.get("params"), dict):
+        if isinstance(node, dict) and node.get("type") in PATH_KINDS and isinstance(node.get("params"), dict):
             node["params"]["path"] = ""
     return copied
 
 
 def duplicate(db: Session, actor: User, workflow_id: int, *, ip: str | None = None) -> Workflow:
     """A copy in the same project with the same description and tags, named "{name} (copy)" in the
-    instance's language; its version 1 is a copy of the UAT definition, production not deployed."""
+    instance's language; its version 1 is a copy of the UAT definition, without the credentials the actor may not use,
+    production not deployed."""
     source = get_visible(db, actor, workflow_id)
     # A copy is a new workflow of the project: an editor of the project makes it, not somebody granted
     # this workflow alone (W3), who sees the workflow and so is refused, not told it is gone.
@@ -316,13 +325,16 @@ def duplicate(db: Session, actor: User, workflow_id: int, *, ip: str | None = No
         if definition is None:  # the source was deleted meanwhile, its versions with it
             raise NotFound()
         definition = _without_webhook_paths(definition)
-        from .runs import failure_actions  # it reads this module
+        from .credentials import service as credentials  # these read this module
+        from .runs import failure_actions
 
         definition = failure_actions.for_copy(db, actor, definition)  # who chose a workflow on failure
+        definition = credentials.for_copy(db, actor, definition)
     projects.lock_live(db, source.project_id)
     with projects.not_found_if_gone(db, (Workflow, source.id), (Project, source.project_id)):
+        tags = workflow_tags.resolve(db, {tag.name_key: tag.name for tag in source.tags})
         copied = _insert(db, actor, project_id=source.project_id, name=name, description=source.description,
-                         definition=definition, tags=list(source.tags))
+                         definition=definition, tags=tags)
     audit.record(db, "workflow.duplicated", actor=actor, target_type="workflow", target_id=copied.id,
                  details={"source_id": source.id, "name": name}, ip=ip)
     return _reloaded(db, copied.id)
@@ -332,7 +344,7 @@ def move(db: Session, actor: User, workflow_id: int, project_id: int, *, ip: str
     """Move a workflow into another project; the actor owns the workflow (W2) and is an editor of
     the other project (a project the actor does not see: NotFound, a lower role: Forbidden;
     nothing moves, nothing is recorded). Its grants (W3) go with it."""
-    workflow = _editable(db, actor, workflow_id, "owner")
+    workflow = get_as(db, actor, workflow_id, "owner")
     target = projects.get_visible(db, actor, project_id)
     roles.require(db, actor, target, "editor")
     if target.id == workflow.project_id:
@@ -365,33 +377,22 @@ PRODUCTION_FIRST = N_("Save it to production first.")
 def switch(db: Session, actor: User, workflow_id: int, *, uat: bool | None = None, production: bool | None = None,
            ip: str | None = None) -> Workflow:
     """Turn the workflow's environments on or off (design of runs, B4): UAT and production (only with a version in
-    it); None leaves one as it is. An editor and up; audit workflow.environment_switched with what changed. Whether
-    a schedule or a mailbox runs in UAT too is its step's switch (plan 28b)."""
-    workflow = _editable(db, actor, workflow_id)
+    it); None leaves one as it is. An editor and up; audit workflow.environment_switched with what changed. One turned
+    off here stays off at the next save (`stopped`). Whether a schedule or a mailbox runs in UAT too is its step's switch
+    (plan 28b)."""
+    workflow = get_as(db, actor, workflow_id, "editor")
     if production and workflow.production_version_id is None:
         raise Invalid([FieldProblem("production", PRODUCTION_FIRST)])
-    columns = {"uat": "uat_active", "production": "production_active"}
     changed = {name: value for name, value in (("uat", uat), ("production", production))
-               if value is not None and getattr(workflow, columns[name]) != value}
+               if value is not None and getattr(workflow, f"{name}_active") != value}
     for name, value in changed.items():
-        setattr(workflow, columns[name], value)
+        setattr(workflow, f"{name}_active", value)
+        setattr(workflow, f"{name}_stopped", not value)
     if changed:
         db.flush()
         audit.record(db, "workflow.environment_switched", actor=actor, target_type="workflow", target_id=workflow.id,
                      details=changed, ip=ip)
     return workflow
-
-
-def turned_off_by_hand(db: Session, workflow_id: int, environment: str) -> bool:
-    """Whether a person's last switch of `environment` turned it off (review of plan 61, I4: a save turns on what
-    nobody turned off by hand; production turned off in an incident stays off)."""
-    events = db.scalars(select(AuditEvent.details).where(
-        AuditEvent.action == "workflow.environment_switched", AuditEvent.target_type == "workflow",
-        AuditEvent.target_id == str(workflow_id)).order_by(AuditEvent.id.desc()))
-    for details in events:
-        if isinstance(details, dict) and environment in details:
-            return details[environment] is False
-    return False
 
 
 # An Action on failure that runs a workflow the saver may not choose (runs/failure_actions.py).
@@ -448,7 +449,7 @@ def delete(db: Session, actor: User, workflow_id: int, *, ip: str | None = None)
     is switched off and out of production, so a restore brings it back to be deployed again. Its
     versions, tags and grants stay for a restore; flowyard.trash deletes them with it for good. An
     owner of the workflow deletes it (W2)."""
-    workflow = _editable(db, actor, workflow_id, "owner")
+    workflow = get_as(db, actor, workflow_id, "owner")
     production = workflow.production_version_id
     # One statement, under the row's lock: another request that deleted it meanwhile changes no row.
     moved = db.execute(update_rows(Workflow).where(Workflow.id == workflow.id, Workflow.deleted_at.is_(None)).values(
@@ -456,8 +457,10 @@ def delete(db: Session, actor: User, workflow_id: int, *, ip: str | None = None)
         production_version_id=None).execution_options(synchronize_session="fetch")).rowcount
     if not moved:
         raise NotFound()
-    # Its queued runs do not run any more; the running ones end (design of runs, B4).
-    db.execute(update_rows(Execution).where(Execution.workflow_id == workflow.id, Execution.status == "queued")
+    # Its queued runs do not run any more; the running ones end (design of runs, B4). One that waited for an answer and
+    # was woken is ended by the queue, which closes its request too (runs/queue.claim).
+    db.execute(update_rows(Execution).where(Execution.workflow_id == workflow.id, Execution.status == "queued",
+                                            Execution.started_at.is_(None))
                .values(status="canceled", finished_at=utcnow(), duration_ms=0)
                .execution_options(synchronize_session=False))
     audit.record(db, "workflow.trashed", actor=actor, target_type="workflow", target_id=workflow_id,

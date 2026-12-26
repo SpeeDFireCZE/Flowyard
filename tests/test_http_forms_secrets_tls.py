@@ -8,8 +8,6 @@ import datetime
 import ipaddress
 import json
 import ssl
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
 import pytest
@@ -17,23 +15,20 @@ import pytest
 from flowyard.credentials.runtime import Values
 from flowyard.engine import walk
 from flowyard.engine.expressions import SECRET_MARK
+from flowyard.net import client
 from flowyard.nodes import http_secret
 from tests._engine import context, definition, edge, node
+from tests.fakes.http import Handler, serving
 
 SEEN: list[dict] = []
 SECRET = "pfx-password-of-a-test"
 
 
-class _Echo(BaseHTTPRequestHandler):
+class _Echo(Handler):
     def _seen(self, body: bytes) -> None:
         SEEN.append({"path": self.path, "type": self.headers.get("Content-Type"), "body": body.decode(),
-                     "headers": {key.lower(): value for key, value in self.headers.items()}})
-        answer = json.dumps({"ok": True}).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(answer)))
-        self.end_headers()
-        self.wfile.write(answer)
+                     "headers": self.lowered()})
+        self.answer(200, {"ok": True})
 
     other = ""  # the echo on another host (127.0.0.2): where a redirect goes
 
@@ -41,36 +36,19 @@ class _Echo(BaseHTTPRequestHandler):
         self._seen(b"")
 
     def do_POST(self):  # noqa: N802
-        content = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        content = self.content()
         if self.path.startswith("/away"):  # sends the call on, body and headers again, to another host
             SEEN.append({"path": self.path, "away": True})
-            self.send_response(307)
-            self.send_header("Location", f"{_Echo.other}/caught")
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+            self.answer(307, Location=f"{_Echo.other}/caught")
             return
         self._seen(content)
-
-    def log_message(self, *_args):
-        return
-
-
-def _serve(wrap=None, host="127.0.0.1"):
-    httpd = ThreadingHTTPServer((host, 0), _Echo)
-    if wrap:
-        httpd.socket = wrap(httpd.socket)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    return httpd
 
 
 @pytest.fixture(scope="module")
 def server():
-    httpd, other = _serve(), _serve(host="127.0.0.2")
-    _Echo.other = f"http://127.0.0.2:{other.server_address[1]}"
-    yield f"http://127.0.0.1:{httpd.server_address[1]}"
-    for one in (httpd, other):
-        one.shutdown()
-        one.server_close()
+    with serving(_Echo) as address, serving(_Echo, "127.0.0.2") as other:
+        _Echo.other = f"http://{other}"
+        yield f"http://{address}"
 
 
 @pytest.fixture(scope="module")
@@ -95,10 +73,8 @@ def tls_server(tmp_path_factory):
                                                        serialization.NoEncryption()))
     served = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     served.load_cert_chain(folder / "cert.pem", folder / "key.pem")
-    httpd = _serve(lambda sock: served.wrap_socket(sock, server_side=True))
-    yield f"https://127.0.0.1:{httpd.server_address[1]}"
-    httpd.shutdown()
-    httpd.server_close()
+    with serving(_Echo, wrap=lambda sock: served.wrap_socket(sock, server_side=True)) as address:
+        yield f"https://{address}"
 
 
 def call(params, credentials=None, values=None, first=None):
@@ -166,7 +142,7 @@ def test_the_secret_never_follows_a_redirect_to_another_host(server):  # code re
     outcome, record = call({"url": server + "/away", "method": "POST",
                             "headers": [{"name": "X-Pass", "value": "{{ secret }}"}], "body": {"pwd": "{{ secret }}"}},
                            credentials={"secret": 9}, values=_secret())
-    assert outcome.status == "error" and record.error["message"] == http_secret.REDIRECTED
+    assert outcome.status == "error" and record.error["message"] == client.MESSAGES["not_listed"]
     assert [one.get("path") for one in SEEN] == ["/away"]  # the other host got nothing
     assert SECRET not in json.dumps(record.error)
 

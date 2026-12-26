@@ -27,7 +27,7 @@ def test_expanded_unless_somebody_chose(client, world):
     with client.app.state.database.session() as db:
         mia = db.get(User, people["mia"].id)
         assert instance_settings.sidebar_default(db) == "expanded"
-        assert preferences.sidebar_of(db, mia) is None and preferences.effective_sidebar(db, mia) == "expanded"
+        assert preferences.own(db, mia)["sidebar"] is None and preferences.look_of(db, mia)["sidebar"] == "expanded"
 
 
 def test_the_instance_s_default_and_an_account_s_own_choice(client, world):
@@ -36,15 +36,15 @@ def test_the_instance_s_default_and_an_account_s_own_choice(client, world):
     with database.session() as db:
         owner, mia = db.get(User, people["owner"].id), db.get(User, people["mia"].id)
         instance_settings.set_sidebar_default(db, "folded", actor=owner, ip="10.0.0.1")
-        assert preferences.effective_sidebar(db, mia) == "folded"
-        preferences.set_sidebar(db, mia, "expanded", ip="10.0.0.2")
-        assert preferences.effective_sidebar(db, mia) == "expanded" and preferences.sidebar_of(db, mia) == "expanded"
-        preferences.set_sidebar(db, mia, None, ip=None)  # as the instance again
-        assert preferences.sidebar_of(db, mia) is None and preferences.effective_sidebar(db, mia) == "folded"
+        assert preferences.look_of(db, mia)["sidebar"] == "folded"
+        preferences.choose(db, mia, "sidebar", "expanded", ip="10.0.0.2")
+        assert preferences.look_of(db, mia)["sidebar"] == "expanded" and preferences.own(db, mia)["sidebar"] == "expanded"
+        preferences.choose(db, mia, "sidebar", None, ip=None)  # as the instance again
+        assert preferences.own(db, mia)["sidebar"] is None and preferences.look_of(db, mia)["sidebar"] == "folded"
         with pytest.raises(ValueError):
             instance_settings.set_sidebar_default(db, "sideways", actor=owner, ip=None)
         with pytest.raises(ValueError):
-            preferences.set_sidebar(db, mia, "sideways", ip=None)
+            preferences.choose(db, mia, "sidebar", "sideways", ip=None)
     with database.session() as db:
         actions = [(event.action, event.details) for event in db.scalars(select(AuditEvent).order_by(AuditEvent.id))
                    if "sidebar" in event.action]
@@ -57,7 +57,7 @@ def test_the_choice_goes_with_its_account(client, world):
     people, _ids = world
     database = client.app.state.database
     with database.session() as db:
-        preferences.set_sidebar(db, db.get(User, people["mia"].id), "folded", ip=None)
+        preferences.choose(db, db.get(User, people["mia"].id), "sidebar", "folded", ip=None)
     with database.session() as db:
         db.delete(db.get(User, people["mia"].id))
     with database.session() as db:

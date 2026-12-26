@@ -10,11 +10,11 @@ import calendar
 import copy
 import hashlib
 import hmac
-import json
-import math
+import re
 import secrets
 import string
 import uuid
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
@@ -22,49 +22,37 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 from ..engine import StepFailed
 from ..i18n_keys import N_
 from .base import NodeType, StepContext
-from .steps import _number, _pairs, _set_path
+from .values import MISSING, Reader, amounts, at, last_key, names, nothing, number, order, pairs, put, take, text, written
 
-_MISSING = object()
 MAX_ITEMS = 100_000
 BAD_COUNT = N_("Keep 1 to 100 000 items.")
 DIRECTIONS = ["asc", "desc"]
 DIRECTION_LABELS = {"asc": N_("Ascending"), "desc": N_("Descending")}
+NO_ITEM_HAS = N_("No item has the field “{field}”.")
 
 
-def at(data: Any, dotted: str) -> Any:
-    """The value at a dotted path of an item's data, or _MISSING."""
-    for part in dotted.split("."):
-        if not isinstance(data, dict) or part not in data:
-            return _MISSING
-        data = data[part]
-    return data
+def data_of(one: dict[str, Any]) -> dict[str, Any]:
+    return one.get("json", {})
 
 
-def _names(text: Any) -> list[str]:
-    """Field names written as a list separated by commas."""
-    return [name.strip() for name in str(text or "").split(",") if name.strip()]
+def with_fields(item: dict[str, Any], *fields: Iterable[Any]) -> dict[str, Any]:
+    """The item with the `fields`, (name, value) each, in its data; the item itself, which other steps read, stays as it
+    was."""
+    data = copy.deepcopy(data_of(item))
+    for name, value in fields:
+        put(data, name, value)
+    return {**item, "json": data}
 
 
-def _key(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, default=str, ensure_ascii=False)
+def tell_unknown(ctx: StepContext, fields: Iterable[str]) -> list[str]:
+    """The fields a step names that no item has, a typing error mostly: said in the step's console."""
+    unknown = [field for field in fields if ctx.items and all(at(one, field) is MISSING for one in ctx.items_data)]
+    for field in unknown:
+        ctx.say(NO_ITEM_HAS, field=field)
+    return unknown
 
 
 # -- Task 4 -------------------------------------------------------------------------------------------------
-def _empty(value: Any) -> bool:
-    return value is _MISSING or value is None or value == ""
-
-
-def _order_of(value: Any) -> tuple[int, Any]:
-    """Numbers as numbers, then texts by their letters, then the rest as JSON; "NaN" or "inf" is a text
-    (review of plan 19, I5: a name like Nan broke the order)."""
-    number = _number(value)
-    if number is not None and math.isfinite(number):
-        return (0, number)
-    if isinstance(value, str):
-        return (1, value.casefold())
-    return (2, _key(value))
-
-
 class Sort(NodeType):
     """Sorts the items by its rows of fields (plan 66: up to ten, the first row first); an item without the field goes
     last either way."""
@@ -85,16 +73,15 @@ class Sort(NodeType):
     @staticmethod
     def run_batch(ctx: StepContext) -> Any:
         items = list(ctx.items)
-        rows = [row for row in (ctx.param("order", 0) or []) if isinstance(row, dict)]
-        for row in reversed(rows):  # the last key first: stable sorts keep the earlier keys' order
-            field = str(row.get("field") or "").strip()
-            if not field:
-                continue
-            descending = row.get("direction") == "desc"
-            present = [one for one in items if not _empty(at(one.get("json", {}), field))]  # empties last (I5)
-            absent = [one for one in items if _empty(at(one.get("json", {}), field))]
-            present.sort(key=lambda one: _order_of(at(one.get("json", {}), field)), reverse=descending)
-            items = present + absent
+        rows = [(str(row.get("field") or "").strip(), row.get("direction") == "desc")
+                for row in ctx.param("order", 0) or [] if isinstance(row, dict)]
+        rows = [(field, descending) for field, descending in rows if field]
+        tell_unknown(ctx, (field for field, _descending in rows))
+        for field, descending in reversed(rows):  # the last key first: stable sorts keep the earlier keys' order
+            found = [(at(data_of(one), field), one) for one in items]
+            there, read = [pair for pair in found if not nothing(pair[0])], amounts(value for value, _one in found)
+            there.sort(key=lambda pair: order(pair[0], read), reverse=descending)
+            items = [one for _value, one in there] + [one for value, one in found if nothing(value)]
         return {"main": items}
 
 
@@ -112,11 +99,28 @@ class Limit(NodeType):
 
     @staticmethod
     def run_batch(ctx: StepContext) -> Any:
-        count = _number(ctx.param("count", 0))
+        count = number(ctx.param("count", 0))
         if count is None or count != int(count) or not 1 <= count <= MAX_ITEMS:
             raise StepFailed(BAD_COUNT)
         count = int(count)
         return {"main": list(ctx.items[-count:] if ctx.param("keep", 0) == "last" else ctx.items[:count])}
+
+
+NO_FIELDS = N_("Name the fields.")
+FIELDS = {"name": "fields", "from_input": "field", "several": True, "label": N_("Fields"), "kind": "text", "default": "",
+          "required": True, "hint": N_("Separated by commas, a dot for depth, e.g. email, customer.id.")}
+
+
+def named(ctx: StepContext) -> list[str]:
+    fields = names(ctx.param("fields", 0))
+    if not fields:
+        raise StepFailed(NO_FIELDS)
+    return fields
+
+
+def values_of(data: dict[str, Any], fields: list[str]) -> list[Any]:
+    """The values of the fields, null for one that is not there."""
+    return [None if value is MISSING else value for value in (at(data, field) for field in fields)]
 
 
 class RemoveDuplicates(NodeType):
@@ -128,18 +132,19 @@ class RemoveDuplicates(NodeType):
     params = [
         {"name": "compare", "label": N_("Compare"), "kind": "choice", "choices": ["all", "fields"],
          "choice_labels": {"all": N_("All fields"), "fields": N_("The fields named")}, "default": "all"},
-        {"name": "fields", "from_input": "field", "several": True, "label": N_("Fields"), "kind": "text", "default": "",
-         "hint": N_("Separated by commas, a dot for depth, e.g. email, customer.id.")},
+        {**FIELDS, "shown_when": {"compare": ["fields"]}},
     ]
 
     @staticmethod
     def run_batch(ctx: StepContext) -> Any:
-        names = _names(ctx.param("fields", 0)) if ctx.param("compare", 0) == "fields" else None
+        fields = named(ctx) if ctx.param("compare", 0) == "fields" else None
+        unknown = tell_unknown(ctx, fields or [])  # none has a phone today: they are told apart by the other fields
+        if fields and len(unknown) == len(fields) and len(ctx.items) > 1:  # all of them would be one
+            raise StepFailed(NO_ITEM_HAS, field=unknown[0])
         seen, kept = set(), []
         for one in ctx.items:
-            data = one.get("json", {})
-            key = _key(data) if names is None else _key([at(data, name) if at(data, name) is not _MISSING else None
-                                                           for name in names])
+            data = data_of(one)
+            key = written(data if fields is None else values_of(data, fields))
             if key not in seen:
                 seen.add(key)
                 kept.append(one)
@@ -147,7 +152,7 @@ class RemoveDuplicates(NodeType):
 
 
 class RenameKeys(NodeType):
-    """Renames fields: pairs of the old name and the new one, a dot for depth."""
+    """Renames fields: pairs of the old name and the new one, a dot for depth; all at once, so two may change places."""
     type = "renameKeys"
     label = N_("Rename fields")
     description = N_("Gives fields new names.")
@@ -156,13 +161,11 @@ class RenameKeys(NodeType):
 
     @classmethod
     def run_item(cls, ctx: StepContext, index: int, item: dict[str, Any]) -> Any:
-        data = copy.deepcopy(item.get("json", {}))
-        for old, new in _pairs(ctx.param("pairs", index)):
-            parts = old.split(".")
-            holder = at(data, ".".join(parts[:-1])) if len(parts) > 1 else data
-            if not isinstance(holder, dict) or parts[-1] not in holder or not new.strip():
-                continue
-            _set_path(data, new.strip(), holder.pop(parts[-1]))
+        data = copy.deepcopy(data_of(item))
+        taken = [(new.strip(), take(data, old)) for old, new in pairs(ctx.param("pairs", index)) if new.strip()]
+        for new, value in taken:
+            if value is not MISSING:
+                put(data, new, value)
         return {"main": [{**item, "json": data}]}
 
 
@@ -181,33 +184,29 @@ class SplitOut(NodeType):
         {"name": "field", "from_input": "list",
          "label": N_("Field with the list"), "kind": "text", "default": "", "required": True,
          "hint": N_("A dot for depth, e.g. order.lines.")},
-        {"name": "keep_other", "label": N_("Keep the other fields"), "kind": "switch", "default": True},
+        {"name": "keep_other", "label": N_("Keep other fields"), "kind": "switch", "default": True},
     ]
 
     @classmethod
     def run_item(cls, ctx: StepContext, index: int, item: dict[str, Any]) -> Any:
-        field = str(ctx.param("field", index) or "").strip()
-        data = item.get("json", {})
-        found = at(data, field) if field else _MISSING
+        field, data = ctx.text("field", index), data_of(item)
+        found = at(data, field) if field else MISSING
         if not isinstance(found, list):
             raise StepFailed(NO_LIST, field=field)
-        rest = copy.deepcopy(data) if ctx.param("keep_other", index) else {}
-        if rest:
-            parts = field.split(".")
-            holder = at(rest, ".".join(parts[:-1])) if len(parts) > 1 else rest
-            if isinstance(holder, dict):
-                holder.pop(parts[-1], None)
-        name = field.split(".")[-1]
-        made = []
-        for element in found:
-            one = {**rest, **element} if isinstance(element, dict) else {**rest, name: element}
-            made.append({"json": one, **({"binary": item["binary"]} if rest and item.get("binary") else {})})
-        return {"main": made}
+        kept, rest = ctx.param("keep_other", index), {}
+        if kept:
+            rest = copy.deepcopy(data)
+            take(rest, field)
+        files = {"binary": item["binary"]} if kept and item.get("binary") else {}
+        name = last_key(data, field)
+        # one at a time, as the walk counts them: a list of 100 000 beside 10 000 fields filled the memory
+        return {"main": ({"json": {**rest, **(element if isinstance(element, dict) else {name: element})}, **files}
+                         for element in found)}
 
 
 class Aggregate(NodeType):
     """Puts all items into one: the whole items as a list under a name, or the values of fields named
-    as lists, each under its field's name."""
+    as lists, each under its field's name. The items' files are left out."""
     type = "aggregate"
     label = N_("Aggregate")
     description = N_("Puts all items into one item.")
@@ -216,19 +215,19 @@ class Aggregate(NodeType):
         {"name": "mode", "label": N_("Put together"), "kind": "choice", "choices": ["items", "fields"],
          "choice_labels": {"items": N_("Whole items as a list"), "fields": N_("Values of the fields named")},
          "default": "items"},
-        {"name": "name", "label": N_("Name of the list"), "kind": "text", "default": "items"},
-        {"name": "fields", "from_input": "field", "several": True, "label": N_("Fields"), "kind": "text", "default": "",
-         "hint": N_("Separated by commas, a dot for depth, e.g. email, customer.id.")},
+        {"name": "name", "label": N_("Name of the list"), "kind": "text", "default": "items",
+         "shown_when": {"mode": ["items"]}},
+        {**FIELDS, "shown_when": {"mode": ["fields"]}},
     ]
 
     @staticmethod
     def run_batch(ctx: StepContext) -> Any:
-        data = [one.get("json", {}) for one in ctx.items]
         if ctx.param("mode", 0) == "fields":
-            names = _names(ctx.param("fields", 0))
-            return {"main": [{"json": {name: [at(one, name) for one in data if at(one, name) is not _MISSING]
-                                       for name in names}}]}  # by the whole name: a.id and b.id stay apart
-        return {"main": [{"json": {str(ctx.param("name", 0) or "items"): data}}]}
+            fields = named(ctx)
+            tell_unknown(ctx, fields)
+            return {"main": [{"json": {field: [value for value in (at(one, field) for one in ctx.items_data)
+                                               if value is not MISSING] for field in fields}}]}  # a.id and b.id stay apart
+        return {"main": [{"json": {str(ctx.param("name", 0) or "items"): ctx.items_data}}]}
 
 
 OPERATIONS = ["count", "sum", "average", "min", "max", "join"]
@@ -236,26 +235,48 @@ OPERATION_LABELS = {"count": N_("Count"), "sum": N_("Sum"), "average": N_("Avera
                     "max": N_("Maximum"), "join": N_("Join texts")}
 
 
-def _whole(number: float) -> Any:
-    return int(number) if number == int(number) else number
+WITH_COMMA = re.compile(r"\s*[-+]?\d[\d\s.]*(?:,\d+)+(?:\.\d+)?\s*")  # "1,250" is more than "900", and by its letters less
+NOT_A_NUMBER = N_("“{value}” in the field “{field}” is no number.")
+LEFT_OUT = N_("“{value}” in the field “{field}” is no number: it was left out, and so was whatever else is none.")
+TOO_LARGE = N_("The numbers in the field “{field}” are too large.")
 
 
-def _summed(operation: str, values: list[Any]) -> Any:
+def _numbers(field: str, values: list[Any], left_out: dict[str, str], read: Reader) -> list[int | float]:
+    """The numbers among the values. One that cannot be read, "1,250" or "10 EUR", fails the step, as a comparison does: it
+    was left out of a sum without a word (audit of 24. 12. 2026). A cell with a dash or "N/A" holds none: it is left out, and
+    `left_out` has the first of a field."""
+    found = []
+    for value in values:
+        if (one := read(value)) is not None:
+            found.append(one)
+        elif any(sign.isdigit() for sign in text(value)):
+            raise StepFailed(NOT_A_NUMBER, value=text(value)[:100], field=field)
+        elif text(value).strip():
+            left_out.setdefault(field, text(value)[:100])
+    return found
+
+
+def _summed(operation: str, field: str, values: list[Any], left_out: dict[str, str], read: Reader) -> Any:
+    """What the calculation gives for the values that are there. The least and the greatest of texts, such as dates, are by
+    their letters; "1,250" is a number, though nobody can tell which."""
+    values = [value for value in values if not nothing(value)]
     if operation == "join":
-        return ", ".join(str(value) for value in values if value is not None and value != "")
-    numbers = [number for number in (_number(value) for value in values) if number is not None and math.isfinite(number)]
+        return ", ".join(text(value) for value in values)
+    if values and operation in ("min", "max") and not any(read(value) is not None or WITH_COMMA.fullmatch(text(value)) for value in values):
+        return (min if operation == "min" else max)(values, key=order)
+    numbers = _numbers(field, values, left_out, read)
     if not numbers:
         return 0 if operation == "sum" else None
-    if operation == "sum":
-        return _whole(sum(numbers))
-    if operation == "average":
-        return _whole(sum(numbers) / len(numbers))
-    return _whole(min(numbers) if operation == "min" else max(numbers))
+    try:
+        found = {"sum": sum, "min": min, "max": max, "average": lambda given: sum(given) / len(given)}[operation](numbers)
+    except OverflowError:  # whole numbers of hundreds of digits beside one with a decimal point
+        raise StepFailed(TOO_LARGE, field=field) from None
+    return int(found) if isinstance(found, float) and found.is_integer() and abs(found) < 2**53 else found
 
 
 class Summarize(NodeType):
-    """Groups the items by up to three fields and gives one item for each group: the group's values and its sums
-    (plan 66: rows, up to ten: count, sum, average, minimum, maximum, or the joined texts of a field)."""
+    """Groups the items by fields and gives one item for each group: the group's values and its sums (plan 66: rows, up
+    to ten: count, sum, average, minimum, maximum, or the joined texts of a field)."""
     type = "summarize"
     type_version = 2  # version 1 had three fixed pairs operation1/field1… (step_versions.py)
     label = N_("Summarize")
@@ -264,7 +285,7 @@ class Summarize(NodeType):
     params = [
         {"name": "group_by", "from_input": "field", "several": True,
          "label": N_("Group by"), "kind": "text", "default": "",
-         "hint": N_("Up to three fields separated by commas; empty: all items are one group.")},
+         "hint": N_("Fields separated by commas; empty: all items are one group.")},
         {"name": "sums", "label": N_("Calculations"), "kind": "rows", "max": 10,
          "default": [{"operation": "count", "field": ""}],
          "columns": [{"name": "operation", "label": N_("Calculation"), "kind": "choice", "choices": OPERATIONS,
@@ -274,32 +295,34 @@ class Summarize(NodeType):
 
     @staticmethod
     def run_batch(ctx: StepContext) -> Any:
-        by = _names(ctx.param("group_by", 0))[:3]
-        sums = [(row.get("operation"), str(row.get("field") or "").strip()) for row in (ctx.param("sums", 0) or [])
+        by = names(ctx.param("group_by", 0))
+        sums = [(row.get("operation"), str(row.get("field") or "").strip()) for row in ctx.param("sums", 0) or []
                 if isinstance(row, dict)]
-        sums = [(operation, field) for operation, field in sums if operation in OPERATIONS]
-        groups: dict[str, tuple[dict[str, Any], list[dict[str, Any]]]] = {}
+        sums = [(operation, field) for operation, field in sums if operation in OPERATIONS and (field or operation == "count")]
+        tell_unknown(ctx, dict.fromkeys([*by, *(field for _operation, field in sums if field)]))
+        groups: dict[str, tuple[list[Any], list[dict[str, Any]]]] = {}
+        left_out: dict[str, str] = {}
         for one in ctx.items:
-            data = one.get("json", {})
-            values = {name: (None if at(data, name) is _MISSING else at(data, name)) for name in by}
-            groups.setdefault(_key(values), (values, []))[1].append(data)
+            values = values_of(data_of(one), by)
+            groups.setdefault(written(values), (values, []))[1].append(data_of(one))
         made = []
+        readers = {field: amounts(at(data_of(one), field) for one in ctx.items) for operation, field in sums if operation not in ("count", "join")}
         for values, members in groups.values():
-            result = dict(values)  # by the whole name: a.id and b.id stay apart
+            result = dict(zip(by, values, strict=True))  # by the whole name: a.id and b.id stay apart
             for operation, field in sums:
-                if operation == "count":
-                    result[f"count_{field}" if field else "count"] = len(
-                        [one for one in members if at(one, field) is not _MISSING]) if field else len(members)
-                else:
-                    found = [at(one, field) for one in members if field and at(one, field) is not _MISSING]
-                    result[f"{operation}_{field}"] = _summed(operation, found)
+                found = [value for value in (at(one, field) for one in members) if value is not MISSING] if field else members
+                result[f"{operation}_{field}" if field else operation] = \
+                    len(found) if operation == "count" else _summed(operation, field, found, left_out, readers.get(field, number))
             made.append({"json": result})
+        for field, value in left_out.items():
+            ctx.say(LEFT_OUT, value=value, field=field)
         return {"main": made}
 
 
 # -- Task 6 -------------------------------------------------------------------------------------------------
 NO_DATE = N_("“{value}” is no date.")
 OUT_OF_RANGE = N_("The date would be out of range.")
+WHOLE_MONTHS = N_("Only whole months are added; {amount} is no number of them.")
 NO_ZONE = N_("The time zone “{zone}” is unknown.")
 UNITS = ["seconds", "minutes", "hours", "days", "weeks", "months", "years"]
 UNIT_LABELS = {"seconds": N_("Seconds"), "minutes": N_("Minutes"), "hours": N_("Hours"), "days": N_("Days"),
@@ -309,8 +332,10 @@ SECONDS_OF = {"seconds": 1, "minutes": 60, "hours": 3600, "days": 86400, "weeks"
 ZONES = ["UTC", *sorted(available_timezones() - {"UTC"})]
 PATTERNS = ["DD.MM.YYYY", "DD.MM.YYYY HH:mm", "DD.MM.YYYY HH:mm:ss", "YYYY-MM-DD", "YYYY-MM-DD HH:mm:ss",
             "MM/DD/YYYY", "DD/MM/YYYY", "HH:mm", "HH:mm:ss", "YYYYMMDD"]
-# Flowyard's own tokens of a pattern, as strftime's directives.
-TOKENS = (("YYYY", "%Y"), ("MM", "%m"), ("DD", "%d"), ("HH", "%H"), ("mm", "%M"), ("ss", "%S"))
+# Flowyard's own tokens of a pattern, as strftime's directives; the editor shows a pattern the same way (datePattern.js)
+TOKENS = {"YYYY": "%Y", "MM": "%m", "DD": "%d", "HH": "%H", "mm": "%M", "ss": "%S", "%": "%%"}
+TOKEN = re.compile("|".join(TOKENS))
+DAY = re.compile(r"[0-9]{8}")
 
 
 def _zone(name: Any) -> Any:
@@ -321,39 +346,66 @@ def _zone(name: Any) -> Any:
 
 
 def _directives(pattern: str) -> str:
-    text = pattern.replace("%", "%%")
-    for token, directive in TOKENS:
-        text = text.replace(token, directive)
-    return text
+    return TOKEN.sub(lambda found: TOKENS[found[0]], pattern)
 
 
-def _date(value: Any, zone: Any, pattern: str = "") -> Any:
-    """A date of a value: ISO text, a pattern's text, or a number of seconds since 1970; a date
-    without its zone is in `zone`."""
-    if isinstance(value, str) and not pattern and _number(value) is not None and value.strip().lstrip("-").replace(".", "", 1).isdigit():
-        value = _number(value)  # seconds since 1970 written as text (a CSV, a query)
-    if isinstance(value, datetime):
-        found = value
-    elif isinstance(value, (int, float)) and not isinstance(value, bool):
-        seconds = value / 1000 if abs(value) > 1e11 else value  # milliseconds
-        try:
-            found = datetime.fromtimestamp(seconds, UTC)
-        except (OverflowError, OSError, ValueError):
-            raise StepFailed(NO_DATE, value=str(value)[:80]) from None
-    else:
-        text = str(value if value is not None else "").strip()
-        try:
-            found = datetime.strptime(text, _directives(pattern)) if pattern else \
-                datetime.fromisoformat(text.replace("Z", "+00:00"))
-        except ValueError:
-            raise StepFailed(NO_DATE, value=text[:80]) from None
+def _date(value: Any, zone: Any, pattern: str = "") -> datetime:
+    """A date of a value: ISO text (20261224 too), a pattern's text, or a number of seconds or milliseconds since 1970;
+    a date without its zone is in `zone`."""
+    said = text(value).strip()
+    try:
+        since = None if pattern or DAY.fullmatch(said) and _is_day(said) else number(value)
+        if since is not None:
+            found = datetime.fromtimestamp(since / 1000 if abs(since) > 1e11 else since, UTC)
+        else:
+            found = datetime.strptime(said, _directives(pattern)) if pattern else datetime.fromisoformat(said)
+    except (OverflowError, OSError, ValueError):
+        raise StepFailed(NO_DATE, value=said) from None
     return found.replace(tzinfo=zone) if found.tzinfo is None else found
 
 
-def _plus_months(moment: Any, months: int) -> Any:
+def _is_day(digits: str) -> bool:
+    """Whether eight digits are a day, as YYYYMMDD writes one; as seconds they would be a moment of 1970 to 1973."""
+    try:
+        return bool(datetime.fromisoformat(digits))
+    except ValueError:
+        return False
+
+
+def _plus_months(moment: datetime, months: int) -> datetime:
     year, month = divmod(moment.month - 1 + months, 12)
     year, month = moment.year + year, month + 1
     return moment.replace(year=year, month=month, day=min(moment.day, calendar.monthrange(year, month)[1]))
+
+
+def _added(moment: datetime, amount: float, unit: str, zone: Any) -> datetime:
+    """`amount` units later: seconds, minutes and hours of real time, across a change of summer time (review of plan 19,
+    I6); days and weeks on the clock of the zone, months and years by its calendar."""
+    if unit in ("months", "years"):
+        months = amount * (12 if unit == "years" else 1)
+        if months != int(months):
+            raise StepFailed(WHOLE_MONTHS, amount=text(round(months, 4)))
+        return _plus_months(moment.astimezone(zone), int(months))
+    if unit in ("seconds", "minutes", "hours"):
+        return moment.astimezone(UTC) + timedelta(seconds=amount * SECONDS_OF[unit])
+    local = moment.astimezone(zone).replace(tzinfo=None)
+    return (local + timedelta(seconds=amount * SECONDS_OF[unit])).replace(tzinfo=zone)
+
+
+def _between(first: datetime, second: datetime, unit: str, zone: Any) -> float:
+    """How many units later the second is, as _added counts them: from 1 January to the next one is a year. A part of a
+    month is the part of that very month."""
+    if unit in ("seconds", "minutes", "hours"):
+        return (second.astimezone(UTC) - first.astimezone(UTC)).total_seconds() / SECONDS_OF[unit]
+    first, second = (one.astimezone(zone).replace(tzinfo=None) for one in (first, second))
+    if unit not in ("months", "years"):
+        return (second - first).total_seconds() / SECONDS_OF[unit]
+    way = 1 if second >= first else -1
+    whole = abs((second.year - first.year) * 12 + second.month - first.month)
+    while whole and (_plus_months(first, way * whole) - second) * way > timedelta(0):
+        whole -= 1
+    here, next_ = _plus_months(first, way * whole), _plus_months(first, way * (whole + 1))
+    return way * (whole + (second - here) / (next_ - here)) / (12 if unit == "years" else 1)
 
 
 class DateTime(NodeType):
@@ -369,12 +421,16 @@ class DateTime(NodeType):
          "choice_labels": {"now": N_("Now"), "format": N_("Format"), "add": N_("Add"), "subtract": N_("Subtract"),
                            "difference": N_("Difference of two dates"), "parse": N_("Read a text")}, "default": "now"},
         {"name": "value", "label": N_("Date"), "kind": "text", "default": "",
+         "shown_when": {"operation": ["format", "add", "subtract", "difference", "parse"]},
          "hint": N_("ISO text, a number of seconds since 1970, or (Read a text) a text in the pattern.")},
-        {"name": "second", "label": N_("Second date"), "kind": "text", "default": "", "hint": N_("For the difference.")},
-        {"name": "amount", "label": N_("Amount"), "kind": "number", "default": 1},
+        {"name": "second", "label": N_("Second date"), "kind": "text", "default": "",
+         "shown_when": {"operation": ["difference"]}},
+        {"name": "amount", "label": N_("Amount"), "kind": "number", "default": 1,
+         "shown_when": {"operation": ["add", "subtract"]}},
         {"name": "unit", "label": N_("Unit"), "kind": "choice", "choices": UNITS, "choice_labels": UNIT_LABELS,
-         "default": "days"},
+         "default": "days", "shown_when": {"operation": ["add", "subtract", "difference"]}},
         {"name": "pattern", "label": N_("Pattern"), "kind": "text", "default": "",
+         "shown_when": {"operation": ["now", "format", "add", "subtract", "parse"]},
          "hint": N_("YYYY MM DD HH mm ss, e.g. DD.MM.YYYY HH:mm; empty: ISO."), "suggestions": PATTERNS,
          "sample": "date_pattern"},  # the window writes now in it (plan 64)
         {"name": "zone", "label": N_("Time zone"), "kind": "text", "default": "UTC", "hint": N_("E.g. Europe/Prague."),
@@ -385,47 +441,23 @@ class DateTime(NodeType):
     @classmethod
     def run_item(cls, ctx: StepContext, index: int, item: dict[str, Any]) -> Any:
         operation, zone = ctx.param("operation", index), _zone(ctx.param("zone", index))
-        pattern = str(ctx.param("pattern", index) or "")
-        if operation == "now":
-            result: Any = ctx.run.clock().astimezone(zone).isoformat(timespec="seconds")
-        elif operation == "difference":
-            first, second, unit = _date(ctx.param("value", index), zone), _date(ctx.param("second", index), zone), \
-                ctx.param("unit", index)
-            if unit in ("seconds", "minutes", "hours"):  # real time, across a change of summer time (review I6)
-                seconds = (second.astimezone(UTC) - first.astimezone(UTC)).total_seconds()
-            else:  # calendar time on the clock of the zone
-                seconds = (second.astimezone(zone).replace(tzinfo=None)
-                           - first.astimezone(zone).replace(tzinfo=None)).total_seconds()
-            if unit in ("months", "years"):
-                seconds /= 86400 * (30.436875 if unit == "months" else 365.2425)
-                result = round(seconds, 4)
+        pattern, unit = text(ctx.param("pattern", index)), ctx.param("unit", index)
+        moment = ctx.run.clock() if operation == "now" else \
+            _date(ctx.param("value", index), zone, pattern if operation == "parse" else "")
+        try:
+            if operation == "difference":
+                result: Any = round(_between(moment, _date(ctx.param("second", index), zone), unit, zone), 4)
+                result = int(result) if result.is_integer() else result
             else:
-                result = seconds / SECONDS_OF.get(unit, 86400)
-            result = int(result) if result == int(result) else round(result, 4)
-        else:
-            moment = _date(ctx.param("value", index), zone, pattern if operation == "parse" else "")
-            if operation in ("add", "subtract"):
-                amount = _number(ctx.param("amount", index)) or 0
-                amount = -amount if operation == "subtract" else amount
-                unit = ctx.param("unit", index)
-                try:
-                    if not math.isfinite(amount):
-                        raise OverflowError(amount)
-                    if unit in ("months", "years"):
-                        moment = _plus_months(moment.astimezone(zone), int(amount) * (12 if unit == "years" else 1))
-                    elif unit in ("seconds", "minutes", "hours"):  # real time (review of plan 19, I6)
-                        moment = moment.astimezone(UTC) + timedelta(seconds=amount * SECONDS_OF[unit])
-                    else:  # days and weeks on the clock of the zone
-                        local = moment.astimezone(zone).replace(tzinfo=None)
-                        moment = (local + timedelta(seconds=amount * SECONDS_OF.get(unit, 86400))).replace(tzinfo=zone)
-                except (OverflowError, ValueError):
-                    raise StepFailed(OUT_OF_RANGE) from None
-            moment = moment.astimezone(zone)
-            result = moment.strftime(_directives(pattern)) if operation == "format" and pattern \
-                else moment.isoformat(timespec="seconds")
-        data = copy.deepcopy(item.get("json", {}))
-        _set_path(data, str(ctx.param("into", index) or "date").strip(), result)
-        return {"main": [{**item, "json": data}]}
+                if operation in ("add", "subtract"):
+                    amount = number(ctx.param("amount", index)) or 0
+                    moment = _added(moment, -amount if operation == "subtract" else amount, unit, zone)
+                moment = moment.astimezone(zone)
+                result = moment.strftime(_directives(pattern)) if pattern and operation != "parse" \
+                    else moment.isoformat(timespec="seconds")
+        except (OverflowError, ValueError):
+            raise StepFailed(OUT_OF_RANGE) from None
+        return {"main": [with_fields(item, (ctx.text("into", index, "date"), result))]}
 
 
 NO_BASE64 = N_("This is no Base64.")
@@ -439,52 +471,53 @@ class Crypto(NodeType):
     label = N_("Cryptography")
     description = N_("Hashes, signs, encodes and makes random values.")
     group = "data"
-    credential_slots = [{"name": "secret", "label": N_("Secret credential"), "types": ["secret"],
-                         "optional": True}]  # HMAC's own check says when it is needed
+    credential_slots = [{"name": "secret", "label": N_("Secret credential"), "types": ["secret"], "optional": True,
+                         "shown_when": {"operation": ["hmac"]}}]  # HMAC's own check says when it is needed
     params = [
         {"name": "operation", "label": N_("Operation"), "kind": "choice",
          "choices": ["hash", "hmac", "uuid", "random", "base64_encode", "base64_decode"],
          "choice_labels": {"hash": N_("Hash"), "hmac": N_("HMAC signature"), "uuid": N_("UUID"),
                            "random": N_("Random text"), "base64_encode": N_("Base64 encode"),
                            "base64_decode": N_("Base64 decode")}, "default": "hash"},
-        {"name": "value", "label": N_("Value"), "kind": "text", "default": ""},
-        {"name": "algorithm", "label": N_("Algorithm"), "kind": "choice", "choices": ALGORITHMS, "default": "sha256"},
-        {"name": "secret", "label": N_("Secret"), "kind": "text", "default": "",
+        {"name": "value", "label": N_("Value"), "kind": "text", "default": "",
+         "shown_when": {"operation": ["hash", "hmac", "base64_encode", "base64_decode"]}},
+        {"name": "algorithm", "label": N_("Algorithm"), "kind": "choice", "choices": ALGORITHMS, "default": "sha256",
+         "shown_when": {"operation": ["hash", "hmac"]}},
+        {"name": "secret", "label": N_("Secret"), "kind": "text", "default": "", "shown_when": {"operation": ["hmac"]},
          "hint": N_("For the HMAC signature, when no Secret credential is chosen. It is stored in the workflow: its versions and runs show it.")},
         {"name": "encoding", "label": N_("Written as"), "kind": "choice", "choices": ["hex", "base64"],
-         "choice_labels": {"hex": N_("Hexadecimal"), "base64": N_("Base64")}, "default": "hex"},
-        {"name": "length", "label": N_("Length"), "kind": "number", "default": 32, "hint": N_("Of the random text, 1 to 1024.")},
+         "choice_labels": {"hex": N_("Hexadecimal"), "base64": N_("Base64")}, "default": "hex",
+         "shown_when": {"operation": ["hash", "hmac"]}},
+        {"name": "length", "label": N_("Length"), "kind": "number", "default": 32, "hint": N_("Of the random text, 1 to 1024."),
+         "shown_when": {"operation": ["random"]}},
         {"name": "into", "label": N_("Into the field"), "kind": "text", "default": "result"},
     ]
 
     @classmethod
     def run_item(cls, ctx: StepContext, index: int, item: dict[str, Any]) -> Any:
-        operation, value = ctx.param("operation", index), ctx.param("value", index)
-        text = "" if value is None else (value if isinstance(value, str) else json.dumps(value, ensure_ascii=False))
+        operation, value = ctx.param("operation", index), text(ctx.param("value", index))
         algorithm = ctx.param("algorithm", index) if ctx.param("algorithm", index) in ALGORITHMS else "sha256"
         if operation in ("hash", "hmac"):
             if operation == "hmac":  # a Secret credential (plan 21), else the old parameter; a hash asks for none
                 secret = ctx.credential("secret")["secret"] if (ctx.node.get("credentials") or {}).get("secret") \
                     else str(ctx.param("secret", index) or "")
-                digest = hmac.new(secret.encode(), text.encode(), algorithm).digest()
+                digest = hmac.new(secret.encode(), value.encode(), algorithm).digest()
             else:
-                digest = hashlib.new(algorithm, text.encode()).digest()
+                digest = hashlib.new(algorithm, value.encode()).digest()
             result = base64.b64encode(digest).decode() if ctx.param("encoding", index) == "base64" else digest.hex()
         elif operation == "uuid":
             result = str(uuid.uuid4())
         elif operation == "random":
-            length = int(min(max(_number(ctx.param("length", index)) or 32, 1), 1024))
+            length = int(min(max(number(ctx.param("length", index)) or 32, 1), 1024))
             result = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(length))
         elif operation == "base64_decode":
             try:
-                result = base64.b64decode(text, validate=True).decode("utf-8", "replace")
+                result = base64.b64decode("".join(value.split()), validate=True).decode("utf-8", "replace")  # MIME's lines too
             except (binascii.Error, ValueError):
                 raise StepFailed(NO_BASE64) from None
         else:
-            result = base64.b64encode(text.encode()).decode()
-        data = copy.deepcopy(item.get("json", {}))
-        _set_path(data, str(ctx.param("into", index) or "result").strip(), result)
-        return {"main": [{**item, "json": data}]}
+            result = base64.b64encode(value.encode()).decode()
+        return {"main": [with_fields(item, (ctx.text("into", index, "result"), result))]}
 
 
 STEPS: tuple[type[NodeType], ...] = (Sort, Limit, RemoveDuplicates, RenameKeys, SplitOut, Aggregate, Summarize,

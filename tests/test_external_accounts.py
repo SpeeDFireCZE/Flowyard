@@ -17,7 +17,7 @@ sign-in through LDAP and OpenID Connect, S3-S6, S11-S15, S18 and section 4):
 - every outcome is audited (user.created_from_ldap, user.created_from_oidc, user.linked_to_oidc,
   user.sign_in_refused, group.synced, user.role_changed, user.login)."""
 import dataclasses
-import threading
+from datetime import timedelta
 
 import pytest
 from cryptography.fernet import Fernet
@@ -28,9 +28,10 @@ from flowyard.auth import external, settings
 from flowyard.models import AuditEvent, Group, GroupMember, OidcProvider, Project, User, UserSession
 from flowyard.roles import Forbidden
 from flowyard.secret_box import SecretBox
+from tests._world import Beside, stored_user
 from tests.test_users_admin import _user
 
-BOX = SecretBox([Fernet.generate_key().decode()])
+BOX = SecretBox(Fernet.generate_key().decode())
 SYSTEM = users_admin.SYSTEM
 IP = "10.0.0.9"
 ISSUER = "https://idp.example.com/realms/staff"
@@ -98,25 +99,14 @@ def _oidc(provider_id, subject="s-1", *, issuer=ISSUER, email="nora@example.com"
                              groups=None if groups is None else list(groups))
 
 
-def _rules(db, identity) -> external.Rules:
-    if identity.source == "ldap":
-        return external.rules_for_ldap(settings.load_ldap(db))
-    return external.rules_for_provider(db.get(OidcProvider, identity.provider_id))
-
-
-def _attempt(database, identity, rules=None) -> int | str:
+def _attempt(database, identity) -> int | str:
     """The id of the account that signed in, or the reason of the refusal (whose audit event the
     session commits, as the sign-in pages must)."""
     with database.session() as db:
         try:
-            return external.sign_in(db, identity, rules or _rules(db, identity), ip=IP).id
+            return external.sign_in(db, identity, ip=IP).id
         except external.Refused as refused:
             return refused.reason
-
-
-def _account(database, user_id) -> User:
-    with database.session() as db:
-        return db.get(User, user_id)
 
 
 def _accounts(database) -> int:
@@ -147,15 +137,14 @@ def _sessions(database, user_id) -> int:
 
 def _signed_in(database, user_id) -> None:
     with database.session() as db:
-        web_sessions.create_session(db, db.get(User, user_id), max_age=web_sessions.DEFAULT_EXTERNAL_MAX_AGE,
-                                    ip=None, user_agent=None)
+        web_sessions.create_session(db, db.get(User, user_id), max_age=timedelta(hours=1))
 
 
 # --- the first sign-in ----------------------------------------------------------------------------
 
 def test_the_first_ldap_sign_in_creates_a_member_without_a_password(database, world):
     lena_id = _attempt(database, _ldap("lena", groups=[], name="Lena Svoboda"))
-    lena = _account(database, lena_id)
+    lena = stored_user(database, lena_id)
     assert (lena.email, lena.name, lena.auth_source, lena.external_id, lena.password_hash, lena.instance_role,
             lena.disabled) == ("lena@example.com", "Lena Svoboda", "ldap", f"uid=lena,{PEOPLE}", None, "member", False)
     assert lena.last_login_at is not None
@@ -174,13 +163,13 @@ def test_a_later_sign_in_finds_the_account_by_the_entry_never_by_the_email(datab
     again = external.Identity(source="ldap", provider_id=None, external_id="UID=Lena , OU=People,DC=Example,DC=com",
                               email="lena.svoboda@example.com", email_verified=True, name="Lena", groups=[OPS_DN])
     assert _attempt(database, again) == lena_id
-    assert _account(database, lena_id).email == "lena@example.com"
+    assert stored_user(database, lena_id).email == "lena@example.com"
     assert _accounts(database) == 4
 
 
 def test_the_first_oidc_sign_in_creates_an_account_named_by_issuer_and_subject(database, world):
     nora_id = _attempt(database, _oidc(world["staff"], email="Nora@Example.COM"))
-    nora = _account(database, nora_id)
+    nora = stored_user(database, nora_id)
     assert (nora.email, nora.name, nora.auth_source, nora.external_id, nora.password_hash, nora.instance_role) == \
         ("nora@example.com", "Nora", "oidc", f"{ISSUER}|s-1", None, "member")
     assert _events(database, "user.created_from_oidc") == [
@@ -193,9 +182,9 @@ def test_the_first_oidc_sign_in_creates_an_account_named_by_issuer_and_subject(d
 
 def test_a_name_that_does_not_fit_falls_back_to_the_email(database, world):
     lena_id = _attempt(database, _ldap("lena", name="Lena\x00"))
-    assert _account(database, lena_id).name == "lena"
+    assert stored_user(database, lena_id).name == "lena"
     leo_id = _attempt(database, _ldap("leo", name="  Leo   Novak  " + "x" * 300))
-    assert _account(database, leo_id).name == ("Leo Novak " + "x" * 300)[:200]
+    assert stored_user(database, leo_id).name == ("Leo Novak " + "x" * 300)[:200]
 
 
 def test_a_provider_without_groups_or_domains_creates_no_accounts(database, world):
@@ -218,7 +207,7 @@ def test_an_unverified_email_creates_no_account_unless_the_provider_is_trusted(d
     assert _accounts(database) == 3
     _change_provider(database, world["staff"], trust_email_without_verified=True)
     nora_id = _attempt(database, _oidc(world["staff"], verified=False))
-    assert _account(database, nora_id).external_id == f"{ISSUER}|s-1"
+    assert stored_user(database, nora_id).external_id == f"{ISSUER}|s-1"
 
 
 @pytest.mark.parametrize("email", ["mia@example.com", "MIA@Example.com "])
@@ -228,7 +217,7 @@ def test_an_email_of_another_account_is_refused_never_merged(database, world, em
     mia = world["mia"]
     assert _attempt(database, _oidc(world["staff"], email=email)) == "email_conflict"
     assert _attempt(database, _ldap("mia2", email=email)) == "email_conflict"
-    stored = _account(database, mia.id)
+    stored = stored_user(database, mia.id)
     assert (stored.auth_source, stored.external_id, stored.password_hash is not None) == ("local", None, True)
     assert _accounts(database) == 3
     assert [(action, actor, actor_email, target_type, target, details["reason"], details["source"])
@@ -257,7 +246,7 @@ def _created_beforehand(database, world, email="nora@example.com", provider="sta
 
 def test_an_admin_creates_an_oidc_account_beforehand(database, world):
     nora_id = _created_beforehand(database, world, email=" Nora@Example.com")
-    nora = _account(database, nora_id)
+    nora = stored_user(database, nora_id)
     assert (nora.email, nora.name, nora.auth_source, nora.external_id, nora.password_hash, nora.instance_role,
             nora.link_provider_id) == ("nora@example.com", "Nora", "oidc", None, None, "member", world["staff"])
     with database.session() as db:
@@ -304,7 +293,7 @@ def test_an_account_created_beforehand_is_linked_at_its_first_sign_in(database, 
     account gets the provider's issuer and subject and is the one that signs in from then on."""
     nora_id = _created_beforehand(database, world)
     assert _attempt(database, _oidc(world["staff"], email="NORA@example.com")) == nora_id
-    nora = _account(database, nora_id)
+    nora = stored_user(database, nora_id)
     assert (nora.external_id, nora.link_provider_id, nora.email) == (f"{ISSUER}|s-1", None, "nora@example.com")
     assert _events(database, "user.linked_to_oidc") == [
         ("user.linked_to_oidc", nora_id, "nora@example.com", "user", str(nora_id),
@@ -327,7 +316,7 @@ def test_an_account_created_beforehand_needs_a_verified_email(database, world):
     _change_provider(database, world["staff"], allowed_domains=[])
     nora_id = _created_beforehand(database, world)
     assert _attempt(database, _oidc(world["staff"], verified=False)) == "email_not_verified"
-    assert _account(database, nora_id).external_id is None
+    assert stored_user(database, nora_id).external_id is None
     assert _events(database, "user.sign_in_refused")[-1][3:5] == ("user", str(nora_id))
 
 
@@ -336,7 +325,7 @@ def test_an_account_created_beforehand_links_only_through_its_provider(database,
     assert _attempt(database, _oidc(world["staff"], email="nora@example.org")) == "not_allowed"  # S13: the domain
     _change_provider(database, world["staff"], allowed_domains=["example.org"])
     assert _attempt(database, _oidc(world["staff"], email="nora@example.org")) == "email_conflict"
-    nora = _account(database, nora_id)
+    nora = stored_user(database, nora_id)
     assert (nora.external_id, nora.link_provider_id) == (None, world["partner"])
     assert _attempt(database, _oidc(world["partner"], issuer=OTHER_ISSUER, email="nora@example.org")) == nora_id
 
@@ -346,7 +335,7 @@ def test_an_account_created_beforehand_still_meets_the_required_groups(database,
     _change_provider(database, world["staff"], allowed_domains=[], required_groups=["staff"])
     nora_id = _created_beforehand(database, world)
     assert _attempt(database, _oidc(world["staff"], groups=["ops"])) == "not_allowed"
-    assert _account(database, nora_id).external_id is None
+    assert stored_user(database, nora_id).external_id is None
     assert _attempt(database, _oidc(world["staff"], groups=["ops", "staff"])) == nora_id
 
 
@@ -355,7 +344,7 @@ def test_a_disabled_account_created_beforehand_is_not_linked(database, world):
     with database.session() as db:
         users_admin.disable(db, world["admin"], nora_id)
     assert _attempt(database, _oidc(world["staff"])) == "disabled"
-    assert _account(database, nora_id).external_id is None
+    assert stored_user(database, nora_id).external_id is None
 
 
 # --- S13: groups and domains, at every sign-in -----------------------------------------------------
@@ -392,7 +381,7 @@ def test_somebody_out_of_the_required_group_is_refused_at_the_next_sign_in(datab
     nora_id = _attempt(database, _oidc(world["staff"], groups=["staff", "ops"]))
     _signed_in(database, nora_id)
     assert _attempt(database, _oidc(world["staff"], groups=["ops"])) == "not_allowed"
-    nora = _account(database, nora_id)
+    nora = stored_user(database, nora_id)
     assert (nora.disabled, nora.instance_role, _memberships(database, nora_id)) == (False, "member", {"Ops": f"oidc:{world['staff']}"})
     assert _sessions(database, nora_id) == 0
     assert _events(database, "user.sign_in_refused")[-1] == (
@@ -408,8 +397,8 @@ def test_the_required_ldap_group_is_checked_at_every_sign_in(database, world):
     _change_ldap(database, required_group="CN=Staff, OU=Groups, DC=Example, DC=com")
     assert _attempt(database, _ldap("lena", groups=[OPS_DN])) == "not_allowed"
     assert _accounts(database) == 3
-    lena_id = _attempt(database, _ldap("lena", groups=["cn=STAFF,ou=groups,dc=example,dc=com"]))
-    assert _account(database, lena_id).auth_source == "ldap"
+    lena_id = _attempt(database, _ldap("lena", groups=[STAFF_DN]))
+    assert stored_user(database, lena_id).auth_source == "ldap"
     assert _attempt(database, _ldap("lena", groups=[])) == "not_allowed"
     assert _attempt(database, _ldap("lena", groups=None)) == "not_allowed"
     assert _attempt(database, _ldap("lena", groups=[STAFF_DN])) == lena_id
@@ -420,7 +409,7 @@ def test_a_disabled_account_is_refused_and_left_as_it_is(database, world):
     with database.session() as db:
         users_admin.disable(db, world["admin"], lena_id)
     assert _attempt(database, _ldap("lena", groups=[ADMINS_DN])) == "disabled"
-    lena = _account(database, lena_id)
+    lena = stored_user(database, lena_id)
     assert (lena.disabled, lena.instance_role, _memberships(database, lena_id)) == (True, "member", {"Ops": "ldap"})
 
 
@@ -431,7 +420,7 @@ def test_a_source_turned_off_signs_nobody_in(database, world):
     assert _attempt(database, _ldap("lena")) == "not_allowed"
     _change_provider(database, world["staff"], enabled=False)
     assert _attempt(database, _oidc(world["staff"])) == "not_allowed"
-    assert _accounts(database) == 4 and _account(database, lena_id).disabled is False
+    assert _accounts(database) == 4 and stored_user(database, lena_id).disabled is False
 
 
 def test_an_identity_must_belong_to_its_provider(database, world):
@@ -453,7 +442,7 @@ def test_an_external_id_longer_than_1000_bytes_is_refused(database, world):
     longest = dataclasses.replace(_ldap("lena", groups=[]), external_id="uid=" + "ž" * 498)
     assert len(longest.external_id.encode()) == 1000
     lena_id = _attempt(database, longest)
-    assert _account(database, lena_id).external_id == longest.external_id
+    assert stored_user(database, lena_id).external_id == longest.external_id
     too_long = dataclasses.replace(_ldap("leo", groups=[]), external_id=longest.external_id + "a")
     assert _attempt(database, too_long) == "not_allowed"
     assert _events(database, "user.sign_in_refused")[-1][5]["external_id"] == too_long.external_id[:200]
@@ -488,7 +477,7 @@ def test_the_mappings_add_and_remove_only_their_memberships(database, world):
         groups.add_member(db, world["admin"], found["Kitchen"], lena_id)
     assert _attempt(database, _ldap("lena", groups=[])) == lena_id
     assert _memberships(database, lena_id) == {"Sales": "manual", "Kitchen": "manual"}
-    assert _attempt(database, _ldap("lena", groups=["CN=Ops,OU=Groups,DC=example,DC=com"])) == lena_id
+    assert _attempt(database, _ldap("lena", groups=[OPS_DN])) == lena_id
     assert _memberships(database, lena_id) == {"Ops": "ldap", "Sales": "manual", "Kitchen": "manual"}
 
 
@@ -506,10 +495,10 @@ def test_a_source_that_sent_no_groups_changes_no_membership_and_no_role(database
     lena_id = _attempt(database, _ldap("lena", groups=[OPS_DN, ADMINS_DN]))
     before = _events(database)
     assert _attempt(database, _ldap("lena", groups=None)) == lena_id
-    assert (_memberships(database, lena_id), _account(database, lena_id).instance_role) == ({"Ops": "ldap"}, "admin")
+    assert (_memberships(database, lena_id), stored_user(database, lena_id).instance_role) == ({"Ops": "ldap"}, "admin")
     assert [event[0] for event in _events(database)[len(before):]] == ["user.login"]
     assert _attempt(database, _ldap("lena", groups=[])) == lena_id
-    assert (_memberships(database, lena_id), _account(database, lena_id).instance_role) == ({}, "member")
+    assert (_memberships(database, lena_id), stored_user(database, lena_id).instance_role) == ({}, "member")
 
 
 def test_a_membership_whose_mapping_is_gone_goes_too(database, world):
@@ -550,10 +539,10 @@ def test_the_sync_records_what_it_added_and_removed(database, world):
 
 def test_the_admin_rows_decide_the_role_at_every_sign_in(database, world):
     lena_id = _attempt(database, _ldap("lena", groups=[ADMINS_DN]))
-    assert _account(database, lena_id).instance_role == "admin"
+    assert stored_user(database, lena_id).instance_role == "admin"
     _signed_in(database, lena_id)
     assert _attempt(database, _ldap("lena", groups=[OPS_DN])) == lena_id
-    assert _account(database, lena_id).instance_role == "member"
+    assert stored_user(database, lena_id).instance_role == "member"
     assert _sessions(database, lena_id) == 0  # R3: a new role ends the account's sessions
     assert [details for action, *_rest, details, _ip in _events(database, "user.role_changed")] == [
         {"from": "member", "to": "admin", "source": "ldap", "sessions_ended": 0},
@@ -563,18 +552,18 @@ def test_the_admin_rows_decide_the_role_at_every_sign_in(database, world):
 def test_without_admin_rows_the_role_is_left_alone(database, world):
     _change_ldap(database, mappings=[{"group": OPS_DN, "group_id": world["groups"]["Ops"]}])
     lena_id = _attempt(database, _ldap("lena", groups=[ADMINS_DN]))
-    assert _account(database, lena_id).instance_role == "member"
+    assert stored_user(database, lena_id).instance_role == "member"
     with database.session() as db:
         users_admin.set_role(db, world["owner"], lena_id, "admin")
     assert _attempt(database, _ldap("lena", groups=[])) == lena_id
-    assert _account(database, lena_id).instance_role == "admin"
+    assert stored_user(database, lena_id).instance_role == "admin"
 
 
 def test_a_provider_makes_admins_through_its_claim(database, world):
     nora_id = _attempt(database, _oidc(world["staff"], groups=["flowyard-admins"]))
-    assert _account(database, nora_id).instance_role == "admin"
+    assert stored_user(database, nora_id).instance_role == "admin"
     assert _attempt(database, _oidc(world["staff"], groups=["ops"])) == nora_id
-    assert _account(database, nora_id).instance_role == "member"
+    assert stored_user(database, nora_id).instance_role == "member"
 
 
 def test_no_source_makes_an_owner(database, world):
@@ -586,7 +575,7 @@ def test_no_source_makes_an_owner(database, world):
         rules = external.rules_for_provider(db.get(OidcProvider, world["staff"]))
     assert [(mapping.value, mapping.role) for mapping in rules.mappings] == [("flowyard-admins", "admin")]
     nora_id = _attempt(database, _oidc(world["staff"], groups=["boss"]))
-    assert _account(database, nora_id).instance_role == "member"
+    assert stored_user(database, nora_id).instance_role == "member"
     with pytest.raises(ValueError):
         external.Mapping("boss", role="owner")
     with pytest.raises(ValueError):
@@ -609,19 +598,19 @@ def test_the_role_from_a_source_is_locked_by_hand(database, world):
             ("lena", lena_id), ("nora", nora_id), ("kim", beforehand), ("mia", world["mia"].id))}
         assert {key: external.role_managed_by_source(db, user) for key, user in accounts.items()} == \
             {"lena": True, "nora": True, "kim": True, "mia": False}
-        assert users_admin.actions(db, world["owner"])[lena_id].roles == ()
+        assert users_admin.actions(db, world["owner"], lena_id).roles == ()
     for user_id in (lena_id, nora_id):
         with database.session() as db, pytest.raises(Forbidden) as refused:
             users_admin.set_role(db, world["owner"], user_id, "admin")
         assert str(refused.value) == ROLE_FROM_SOURCE
     with database.session() as db:
         assert not users_admin.set_role(db, world["owner"], lena_id, "member").changed  # nothing to change
-    assert _account(database, lena_id).instance_role == "member"
+    assert stored_user(database, lena_id).instance_role == "member"
     _change_ldap(database, mappings=[])
     _change_provider(database, world["staff"], mappings=[])
     with database.session() as db:
         assert not external.role_managed_by_source(db, db.get(User, lena_id))
-        assert users_admin.actions(db, world["owner"])[lena_id].roles == ("admin", "member")
+        assert users_admin.actions(db, world["owner"], lena_id).roles == ("admin", "member")
         assert users_admin.set_role(db, world["owner"], lena_id, "admin").changed
         assert users_admin.set_role(db, world["owner"], nora_id, "admin").changed
 
@@ -633,8 +622,8 @@ def test_the_lock_follows_the_provider_of_the_account(database, world):
         db.execute(OidcProvider.__table__.delete().where(OidcProvider.id == world["staff"]))
     with database.session() as db:
         nora, kim = db.get(User, nora_id), db.get(User, kim_id)
-        assert (external.provider_of(db, nora), external.role_managed_by_source(db, nora)) == (None, False)
-        assert external.provider_of(db, kim).id == world["partner"]
+        assert (external.Providers(db).of(nora), external.role_managed_by_source(db, nora)) == (None, False)
+        assert external.Providers(db).of(kim).id == world["partner"]
 
 
 def test_the_sentence_of_the_lock_is_translated():
@@ -659,18 +648,6 @@ def test_accounts_from_a_source_have_no_api_keys_of_their_own(database, world):
 
 # --- two sign-ins at once ------------------------------------------------------------------------
 
-def _in_a_thread(database, identity) -> tuple[threading.Thread, list[object]]:
-    outcome: list[object] = []
-
-    def run() -> None:
-        try:
-            outcome.append(_attempt(database, identity))
-        except Exception as error:  # the test shows what went wrong
-            outcome.append(f"{type(error).__name__}: {error}")
-
-    return threading.Thread(target=run), outcome
-
-
 @pytest.mark.parametrize("source", ["ldap", "oidc"])
 def test_two_first_sign_ins_at_once_make_one_account(database, world, source):
     """The first sign-in has inserted the account but not committed it when the second looks: the
@@ -678,13 +655,12 @@ def test_two_first_sign_ins_at_once_make_one_account(database, world, source):
     account instead of failing (PostgreSQL; on SQLite the first holds the write lock and the
     second waits)."""
     identity = _ldap("lena", groups=[OPS_DN]) if source == "ldap" else _oidc(world["staff"])
-    thread, outcome = _in_a_thread(database, identity)
+    second = Beside(lambda: _attempt(database, identity))
     with database.session() as other:
-        first = external.sign_in(other, identity, _rules(other, identity), ip=IP)
-        thread.start()
-        thread.join(1)
-    thread.join(30)
-    assert outcome == [first.id], outcome
+        first = external.sign_in(other, identity, ip=IP)
+        second.start()
+        second.join(1)
+    assert second.end() is None and second.gave == first.id
     assert _accounts(database) == 4
     assert list(_memberships(database, first.id)) == ["Ops"]
 
@@ -693,12 +669,11 @@ def test_two_sign_ins_of_one_account_at_once_sync_it_once(database, world):
     """The second sign-in waits for the account the first locked, then finds its memberships."""
     lena_id = _attempt(database, _ldap("lena", groups=[]))
     identity = _ldap("lena", groups=[OPS_DN, ADMINS_DN])
-    thread, outcome = _in_a_thread(database, identity)
+    second = Beside(lambda: _attempt(database, identity))
     with database.session() as other:
-        external.sign_in(other, identity, _rules(other, identity), ip=IP)
-        thread.start()
-        thread.join(1)
-    thread.join(30)
-    assert outcome == [lena_id], outcome
-    assert (_memberships(database, lena_id), _account(database, lena_id).instance_role) == ({"Ops": "ldap"}, "admin")
+        external.sign_in(other, identity, ip=IP)
+        second.start()
+        second.join(1)
+    assert second.end() is None and second.gave == lena_id
+    assert (_memberships(database, lena_id), stored_user(database, lena_id).instance_role) == ({"Ops": "ldap"}, "admin")
     assert len(_events(database, "group.synced")) == 1 and len(_events(database, "user.role_changed")) == 1

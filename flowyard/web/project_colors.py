@@ -26,7 +26,7 @@ from collections.abc import Callable, Iterable
 from functools import lru_cache
 from pathlib import Path
 
-from ..project_colors import channels, from_channels, from_oklch, normalize, oklch
+from ..project_colors import channels, from_channels, from_oklch, linear, normalize, oklch
 
 TOKENS = Path(__file__).resolve().parent.parent / "static" / "css" / "tokens.css"
 SHEET_PATH = "/project-colors.css"
@@ -59,8 +59,7 @@ def theme_colors() -> dict[str, dict[str, str]]:
 
 def luminance(color: str) -> float:
     """WCAG 2.2 relative luminance of a #rrggbb colour."""
-    red, green, blue = (value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
-                        for value in channels(color))
+    red, green, blue = (linear(value) for value in channels(color))
     return 0.2126 * red + 0.7152 * green + 0.0722 * blue
 
 

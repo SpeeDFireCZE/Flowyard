@@ -302,6 +302,8 @@ def test_only_a_version_keeps_a_file_long_and_the_editor_s_built_files_are_kept(
 
     assert client.get("/static/css/app.css?nov=1").headers["cache-control"] == "no-cache"
     assert client.get("/static/css/app.css?x=1&v=").headers["cache-control"] == "no-cache"
-    built = next((Path(flowyard.__file__).parent / "static" / "editor" / "assets").glob("main-*.js")).name
-    answer = client.get(f"/static/editor/assets/{built}")
+    built = next((Path(flowyard.__file__).parent / "static" / "editor" / "assets").glob("main-*.js"), None)
+    if built is None:
+        pytest.skip("the editor is not built here")
+    answer = client.get(f"/static/editor/assets/{built.name}")
     assert answer.status_code == 200 and answer.headers["cache-control"] == "public, max-age=31536000, immutable"

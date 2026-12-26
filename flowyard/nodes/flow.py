@@ -3,14 +3,16 @@
 No operation, Stop and error, Filter, Switch and Wait. Designed for Flowyard (clean room)."""
 from __future__ import annotations
 
-import json
+from collections.abc import Iterator
 from typing import Any
 
 from ..engine import StepFailed
+from ..files import free_name
 from ..i18n_keys import N_
 from .base import NodeType, StepContext
-from .data import _MISSING, at
-from .steps import OPERATOR_LABELS, OPERATORS, UNARY, _bool_text, _number, compare, is_empty
+from .conditions import COMBINE, CONDITIONS, OPERATOR, UNARY, compare, hold
+from .data import data_of, tell_unknown
+from .values import at, is_empty, join_key, nothing, number, text
 
 STOPPED_WITH = N_("Stopped with the error: {text}")
 BAD_SECONDS = N_("Wait 1 to 300 seconds.")
@@ -43,16 +45,7 @@ class StopAndError(NodeType):
 
     @staticmethod
     def run_batch(ctx: StepContext) -> Any:
-        message = ctx.param("message", 0)
-        raise StepFailed(STOPPED_WITH, text="" if message is None else str(message)[:500])
-
-
-def _passes(ctx: StepContext, index: int) -> bool:
-    found = [compare(row.get("operator", "equals"), row.get("left"), row.get("right"))
-             for row in ctx.param("conditions", index) or [] if isinstance(row, dict)]
-    if not found:  # no condition keeps every item, whatever they combine (review of plan 18, M2)
-        return True
-    return all(found) if ctx.param("combine", index) != "any" else any(found)
+        raise StepFailed(STOPPED_WITH, text=text(ctx.param("message", 0)))
 
 
 class Filter(NodeType):
@@ -61,27 +54,23 @@ class Filter(NodeType):
     label = N_("Filter")
     description = N_("Keeps the items that meet the conditions.")
     group = "data"
-    params = [
-        {"name": "conditions", "label": N_("Conditions"), "kind": "conditions", "default": [],
-         "choices": OPERATORS, "choice_labels": OPERATOR_LABELS},
-        {"name": "combine", "label": N_("Combine"), "kind": "choice", "choices": ["all", "any"],
-         "choice_labels": {"all": N_("All conditions"), "any": N_("Any condition")}, "default": "all"},
-    ]
+    params = [CONDITIONS, COMBINE]
 
     @classmethod
     def run_item(cls, ctx: StepContext, index: int, item: dict[str, Any]) -> Any:
-        return {"main": [item] if _passes(ctx, index) else []}
+        rows = ctx.param("conditions", index)  # none keeps every item, whatever they combine (review of plan 18, M2)
+        return {"main": [item] if not rows or hold(rows, ctx.param("combine", index)) else []}
 
 
 class Switch(NodeType):
-    """Sends each item to the output of the first case equal to its value (as IF's "equals"), else to
+    """Sends each item to the output of the first case whose condition its value meets (as IF's), else to
     Other; an empty case matches nothing. Its cases are rows (plan 66: up to 25), each with an id of its own that is
     its output, so a case keeps its connections while others are added, removed or moved; version 1's cases
     1–10 kept their numbers (step_versions.py)."""
     type = "switch"
     type_version = 3  # plan 76: a condition for each case
     label = N_("Switch")
-    description = N_("Sends each item to the output of the first case equal to its value.")
+    description = N_("Sends each item to the output of the first case whose condition its value meets.")
     group = "logic"
     outputs = ("other",)  # after the cases' own (outputs_of)
     output_labels = {"other": N_("Other#an output of Switch")}
@@ -92,9 +81,7 @@ class Switch(NodeType):
          "hint": N_("What the cases are compared with (usually an expression).")},
         {"name": "cases", "label": N_("Cases"), "kind": "rows", "max": 25, "ids": True,
          "default": [{"id": str(number), "operator": "equals", "value": ""} for number in range(1, 5)],
-         "columns": [{"name": "operator", "label": N_("Condition"), "kind": "choice", "choices": OPERATORS,
-                      "choice_labels": OPERATOR_LABELS},
-                     {"name": "value", "label": N_("Case"), "kind": "text"}]},
+         "columns": [OPERATOR, {"name": "value", "label": N_("Case"), "kind": "text"}]},
         {"name": "other", "label": N_("Output Other"), "kind": "switch", "default": True,
          "hint": N_("Off: an item no case matches goes nowhere.")},
         # what names its outputs on the canvas (the owner, 9. 12. 2026): a case's text, or its number; the run never
@@ -108,8 +95,6 @@ class Switch(NodeType):
     def run_item(cls, ctx: StepContext, index: int, item: dict[str, Any]) -> Any:
         value = ctx.param("value", index)
         for row in ctx.param("cases", index) or []:
-            if not isinstance(row, dict):
-                continue
             wanted, operator = row.get("value"), row.get("operator") or "equals"
             # an empty case holds for nothing, but is empty and is not empty, which need no value (plan 76)
             if (operator in UNARY or not is_empty(wanted)) and compare(operator, value, wanted):
@@ -129,7 +114,7 @@ class Wait(NodeType):
 
     @staticmethod
     def run_batch(ctx: StepContext) -> Any:
-        seconds = _number(ctx.param("seconds", 0))  # a number, or its text (review of plan 18, M13)
+        seconds = number(ctx.param("seconds", 0))
         if seconds is None or not 1 <= seconds <= MAX_WAIT:
             raise StepFailed(BAD_SECONDS)
         ctx.pause(float(seconds))
@@ -139,27 +124,28 @@ class Wait(NodeType):
 NO_FIELD = N_("Name the field to join by.")
 
 
-def _join_key(value: Any) -> str:
-    """A value as Merge By a field compares it, as IF's equals does: 42 meets "42", true meets "true"
-    (review of plan 18, I5)."""
-    if isinstance(value, bool):
-        return f"b:{value}"
-    number = _number(value)
-    if number is not None:
-        return f"n:{number!r}"
-    if isinstance(value, str):
-        truth = _bool_text(value)
-        return f"b:{truth}" if truth is not None else f"s:{value}"
-    return "j:" + json.dumps(value, sort_keys=True, default=str)
-
-
 def _joined(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
-    """Two items as one: the fields and the files of both, the second's winning."""
-    joined = {"json": {**first.get("json", {}), **second.get("json", {})}}
-    files = {**(first.get("binary") or {}), **(second.get("binary") or {})}
-    if files:
-        joined["binary"] = files
-    return joined
+    """Two items as one: the fields of both, the second's winning, and the files of both: one of the first with the name
+    of another of the second goes under a free name (file_2), as every download is called "file"."""
+    files = dict(second.get("binary") or {})
+    for name, ref in (first.get("binary") or {}).items():
+        if ref not in files.values():  # the same file came along both branches
+            files[free_name(name, files)] = ref
+    return {"json": {**data_of(first), **data_of(second)}, **({"binary": files} if files else {})}
+
+
+def _by_field(first: list[dict[str, Any]], second: list[dict[str, Any]], field: str) -> Iterator[dict[str, Any]]:
+    """Each item of the first with the first of the second whose field has the same value; one without a value has no
+    partner: customers without an e-mail were joined with each other (audit of 24. 12. 2026)."""
+    partners: dict[Any, dict[str, Any]] = {}
+    for other in second:
+        value = at(data_of(other), field)
+        if not nothing(value):
+            partners.setdefault(join_key(value), other)
+    for one in first:
+        value = at(data_of(one), field)
+        if not nothing(value) and (partner := partners.get(join_key(value))):
+            yield _joined(one, partner)
 
 
 class Merge(NodeType):
@@ -178,8 +164,8 @@ class Merge(NodeType):
          "choice_labels": {"append": N_("A, then B"), "position": N_("By position"), "field": N_("By a field")},
          "default": "append"},
         {"name": "field", "from_input": "field",
-         "label": N_("Field"), "kind": "text", "default": "", "shown_when": {"mode": ["field"]},
-         "hint": N_("Its name, a dot for depth, e.g. customer.id; 42 meets \"42\" as in IF.")},
+         "label": N_("Field"), "kind": "text", "default": "", "shown_when": {"mode": ["field"]}, "required": True,
+         "hint": N_("Its name, a dot for depth, e.g. customer.id; 42 meets \"42\".")},
         {"name": "require_both", "label": N_("Only when both branches give items"), "kind": "switch", "default": False},
     ]
 
@@ -190,30 +176,20 @@ class Merge(NodeType):
             return {"main": []}
         mode = ctx.param("mode", 0)
         if mode == "position":
-            return {"main": [_joined(one, other) for one, other in zip(first, second, strict=False)]}
+            return {"main": (_joined(one, other) for one, other in zip(first, second, strict=False))}
         if mode == "field":
-            field = str(ctx.param("field", 0) or "").strip()
+            field = ctx.text("field")
             if not field:
                 raise StepFailed(NO_FIELD)
-            partners: dict[str, dict[str, Any]] = {}
-            for other in second:
-                value = at(other.get("json", {}), field)
-                if value is not _MISSING:
-                    partners.setdefault(_join_key(value), other)
-            joined = []
-            for one in first:
-                value = at(one.get("json", {}), field)
-                partner = partners.get(_join_key(value)) if value is not _MISSING else None
-                if partner is not None:
-                    joined.append(_joined(one, partner))
-            return {"main": joined}
+            tell_unknown(ctx, [field])
+            return {"main": _by_field(first, second, field)}
         return {"main": [*first, *second]}
 
 
 class Loop(NodeType):
     """Loop in batches (plan 20): the steps after Batch run once for each batch of the items; what comes
     back into Back is gathered, and after the last batch Done gives it (with no way back, the items as
-    they came). The engine walks it (engine/walk.py, engine/loops.py); the step itself only says how."""
+    they came). The engine walks it itself (engine/walk.py, engine/loops.py)."""
     type = "loop"
     label = N_("Loop in batches")
     description = N_("Runs the steps after it once for each batch of the items.")
@@ -225,14 +201,6 @@ class Loop(NodeType):
     settings_tab = False  # no retry or On error of its own: its steps have theirs (review of plan 20, M4)
     params = [{"name": "batch_size", "label": N_("Batch size"), "kind": "number", "default": 10, "required": True,
                "hint": N_("1 to 10 000 items in a batch.")}]
-
-    @staticmethod
-    def run_batch(ctx: StepContext) -> Any:  # the engine walks a loop itself (plan 20, Task 3)
-        raise StepFailed(NOT_WALKED)
-
-
-NOT_WALKED = N_("A loop runs only in a run of its workflow.")
-NO_CALLS = N_("Run a sub-workflow runs only in a run on the server.")
 
 
 class CalledByWorkflow(NodeType):
@@ -270,20 +238,14 @@ class RunWorkflow(NodeType):
 
     @staticmethod
     def run_batch(ctx: StepContext) -> Any:  # All items in one run
-        call = ctx.run.call_workflow
-        if call is None:
-            raise StepFailed(NO_CALLS)
-        wait = ctx.param("wait", 0) not in (False, "false")
-        given = call(ctx.param("workflow", 0), list(ctx.items), wait)
+        wait = ctx.param("wait", 0) is not False
+        given = ctx.run.call_workflow(ctx.param("workflow", 0), list(ctx.items), wait)
         return {"main": given if wait else list(ctx.items)}
 
     @classmethod
     def run_item(cls, ctx: StepContext, index: int, item: dict[str, Any]) -> Any:  # Each item in a run of its own
-        call = ctx.run.call_workflow
-        if call is None:
-            raise StepFailed(NO_CALLS)
-        wait = ctx.param("wait", index) not in (False, "false")
-        given = call(ctx.param("workflow", index), [item], wait)
+        wait = ctx.param("wait", index) is not False
+        given = ctx.run.call_workflow(ctx.param("workflow", index), [item], wait)
         return {"main": given if wait else [item]}
 
 

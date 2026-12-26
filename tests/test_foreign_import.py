@@ -4,12 +4,15 @@ as far as they have a counterpart. The files here are written for these tests (c
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
 from flowyard import definitions, foreign, workflow_files
+from flowyard.engine.expressions import default_engine
+from flowyard.foreign import steps as foreign_steps
 from flowyard.projects import Invalid
-from tests._world import API, build, sign_in
+from tests._world import API, sign_in
 
 
 def _node(name, kind, parameters=None, version=1, position=(0, 0), **more):
@@ -201,12 +204,6 @@ def test_odd_files_are_converted_or_refused_in_words():  # Review Focus 4
             pass
 
 
-@pytest.fixture
-def world(client):
-    people, ids = build(client.app.state.database)
-    return client, people, ids
-
-
 def test_the_editor_and_the_overview_take_a_foreign_file(world):
     client, people, ids = world
     sign_in(client, people["mia"])
@@ -270,6 +267,39 @@ def test_after_a_call_the_answer_s_data_is_its_body_and_its_file_is_file():
     assert "outputPrefix" in said[steps["Unpack"]["id"]]
     assert "cred-of-a-test" not in json.dumps(definition)
 
+
+@pytest.mark.parametrize(("name", "written"), [
+    ("Joe's list", r"$('Joe\'s list')"), ('The "big" one', "$('The \"big\" one')"), ('The "big" one', r'$("The \"big\" one")'),
+    ("Orders ", "$('Orders ')"), ("orders", "$('orders')"), ("Faktury č. 5 🚀", "$node['Faktury č. 5 🚀']"), ("a\\b", r"$('a\\b')"),
+    # a name of theirs that is none here: an emoji of two, blanks of a web page, a tab, two hundred letters
+    ("👩\u200d💻 Deploy", "$('👩\u200d💻 Deploy')"), ("a\u00a0b\tc", "$('a\u00a0b\tc')"), ("n" * 200, f"$('{'n' * 200}')"), ("\u200b", "$('\u200b')")])
+def test_a_step_is_named_in_an_expression_as_it_is_called_here(name, written):
+    """The backslash of JavaScript's text was a part of the name, and a step that got another name kept its old one there:
+    both gave nothing, and nobody said so (review of the audit's changes)."""
+    rows = {"assignments": {"assignments": [{"name": "id", "value": 8}]}}
+    read = written + (".json.id" if written.startswith("$node") else ".item.json.id")
+    _name, definition = workflow_files.read_file(_file(
+        [_node("Start", "manualTrigger"), _node("Orders", "set", {"assignments": {"assignments": [{"name": "id", "value": 7}]}}, 3.4),
+         _node(name, "set", rows, 3.4), _node("Use", "set", {"assignments": {"assignments": [
+             {"name": "x", "value": "={{ " + read + " }}"}]}}, 3.4)], {}))
+    assert definitions.check(definition, full=False)[0] == []
+    names = [step["name"] for step in definition["nodes"]]
+    value = definition["nodes"][-1]["params"]["fields"][0]["value"]
+    given = {one: [{"id": 8 if one == names[2] else 7}] for one in names}
+    assert default_engine.evaluate(value, {"steps": given, "json": {}}) == 8, value
+
+
+def test_only_what_names_a_secret_is_one():
+    """?passengers=2 became {{ secret }}, and the 2 was gone (review of the audit's changes)."""
+    secret = ["password", "userPass", "dbpass", "PASS", "pass", "smtp_pass", "accessToken", "token", "clientSecret", "X-Api-Key", "passphrase"]
+    plain = ["passengers", "bypass", "compass", "tokenize", "page_token", "nextPageToken", "max_tokens", "passport", "page", "key"]
+    assert [name for name in [*secret, *plain] if foreign_steps.names_a_secret(name)] == secret
+    call = _call("Search", "https://flights.example.com/search?passengers=2&api_key=typed-one&token=typed-two")
+    _name, definition = workflow_files.read_file(_file([_node("Start", "manualTrigger"), call], {"Start": {"main": _to("Search")}}))
+    [step] = [one for one in definition["nodes"] if one["name"] == "Search"]
+    assert step["params"]["url"] == "https://flights.example.com/search?passengers=2&api_key={{ secret }}&token=typed-two"
+    [said] = [note["text"] for note in definition["notes"] if note.get("step") == step["id"]]
+    assert "typed into api_key;" in said and "token may be another password" in said and "typed-two" not in said
 
 
 def test_a_typed_password_goes_out_of_the_workflow_and_files_as_base64():  # plan 80
@@ -347,3 +377,114 @@ def test_a_switch_of_more_rules_than_flowyard_s_cases_is_a_placeholder():  # cod
     _name, definition = workflow_files.read_file(_file([_node("Start", "manualTrigger"), many],
                                                        {"Start": {"main": _to("Many")}}))
     assert _steps(definition)["Many"]["type"] == "noOp"
+
+
+# --- audit of 24. 12. 2026 (area A3): anybody's file, and what nobody would write ------------------------------------
+
+def _one(kind, parameters=None, version=4, **more):
+    """The definition made of one node, and the texts of its notes."""
+    made = foreign.convert(_file([_node("A", kind, parameters, version, **more)], {}))[1]
+    return made["nodes"][0], " ".join(note["text"] for note in made["notes"])
+
+
+HARD = {"braces": "{{" * 40_000, "spaces": "{{" + " " * 80_000 + "x}}", "backslashes in a name": '{{ $("' + "\\" * 60 + " }}",
+        "quotes that end nowhere": "{{" + "'" + "\\'" * 40_000 + "}}", "brackets": "{{" + "$binary[" * 20_000 + "}}",
+        "names that end nowhere": "{{" + "$('" * 20_000 + "}}", "steps": "{{" + 'steps["' * 20_000 + "}}"}
+
+
+@pytest.mark.parametrize("name", list(HARD))
+def test_no_text_of_a_file_keeps_everybody_waiting(name):
+    """Python's `re` holds the whole server while it matches: eighty thousand braces were half a minute, sixty backslashes
+    in a quoted name for ever. Anybody who is signed in may import a file."""
+    started = time.monotonic()
+    _one("httpRequest", {"url": "=" + HARD[name], "sendBody": True, "specifyBody": "json", "jsonBody": "=" + HARD[name]})
+    _one("set", {"assignments": {"assignments": [{"name": "x", "value": "=" + HARD[name]}]}})
+    assert time.monotonic() - started < 3
+
+
+def test_a_file_of_many_loops_and_connections_is_refused_at_once():
+    names = [f"L{number}" for number in range(400)]
+    nodes = [_node(name, "splitInBatches", {}, 3) for name in names]
+    started = time.monotonic()
+    with pytest.raises(Invalid) as refused:
+        foreign.convert(_file(nodes, {name: {"main": [*_to(*names), *_to(*names)]} for name in names}))
+    assert refused.value.problems[0].message == definitions.TOO_MANY and time.monotonic() - started < 3
+    ring = {name: {"main": [[], *_to(names[(at + 1) % 400])]} for at, name in enumerate(names)}
+    foreign.convert(_file(nodes, ring))
+    assert time.monotonic() - started < 6
+
+
+@pytest.mark.parametrize(("kind", "parameters"), [
+    ("wait", {"amount": "Infinity"}), ("wait", {"amount": 1, "unit": ["hours"]}), ("webhook", {"responseMode": ["x"]}),
+    ("if", {"conditions": {"string": [{"value1": "a", "operation": {"a": 1}, "value2": "b"}]}}),
+    ("limit", {"maxItems": 10**400}), ("merge", {"mode": {}}), ("httpRequest", {"options": {"response": {"response": {
+        "responseFormat": ["file"]}}}}), ("scheduleTrigger", {"rule": {"interval": [{"field": ["days"]}]}}),
+    ("respondToWebhook", {"respondWith": {}}), ("convertToFile", {"operation": []}), ("extractFromFile", {"operation": {}})])
+@pytest.mark.parametrize("version", [1, 4])
+def test_a_node_whose_settings_are_not_as_it_writes_them_is_still_a_step(kind, parameters, version):
+    """The page said "server error" of the whole file."""
+    step, said = _one(kind, parameters, version)
+    assert step["type"] == "noOp" and kind in said or step["type"] != "noOp"
+
+
+def test_odd_marks_of_a_node_and_of_a_connection_break_nothing():
+    step, _said = _one("noOp", retryOnFail=True, maxTries="inf", waitBetweenTries="nan", onError=["x"])
+    assert step["settings"] == {"retry": {"max": 2, "wait_seconds": 1}}
+    connections = {"A": {"main": [[{"node": ["A"]}, {"node": None}, "A", {"node": "A", "index": True}]]}, "B": 5, "C": {"main": 1}}
+    made = foreign.convert(_file([_node("A", "noOp")], connections))[1]
+    assert [edge["to"] for edge in made["edges"]] == ["n1"]
+
+
+def test_a_file_nested_too_deep_is_none():
+    deep = "x"
+    for _level in range(300):
+        deep = [deep]
+    with pytest.raises(Invalid) as refused:
+        foreign.convert(_file([_node("A", "nothingHere", {"a": deep})], {}))
+    assert refused.value.problems[0].message == foreign.NOT_ONE
+    body = "[" * 5000 + "]" * 5000  # a body in JSON written as a text stays a text
+    assert _one("httpRequest", {"url": "x", "sendBody": True, "specifyBody": "json", "jsonBody": body})[0]["params"]["body"] == body
+    assert _one("respondToWebhook", {"respondWith": "json", "responseBody": "[" * 200_000})[0]["params"]["json"][:2] == "[["
+
+
+def test_a_text_that_looks_like_our_own_mark_stays():
+    step, _said = _one("httpRequest", {"url": "x", "sendBody": True, "specifyBody": "json",
+                                       "jsonBody": '={"a": "@@5@@ @@0@@", "b": {{ $json.n }}, "c": "{{ $json.t }}!"}'})
+    assert step["params"]["body"] == {"a": "@@5@@ @@0@@", "b": "{{ json.n }}", "c": "{{ json.t }}!"}
+
+
+def test_a_text_in_quotes_is_no_expression():
+    """`'fish && chips'` became 'fish and chips', and a "$" in a text was JavaScript left over."""
+    step, said = _one("set", {"assignments": {"assignments": [
+        {"name": "a", "value": "={{ $json.a === 'fish && chips || $json.b' && $json[\"x === y\"] }}"}]}})
+    assert step["params"]["fields"][0]["value"] == "{{ json.a == 'fish && chips || $json.b' and json[\"x === y\"] }}" and not said
+    _step, said = _one("set", {"assignments": {"assignments": [{"name": "a", "value": "={{ $json.a + 'no end }}"}]}})
+    assert "a" in said  # an expression nobody can read is said
+
+
+@pytest.mark.parametrize(("kind", "parameters", "method", "said"), [
+    ("httpRequest", {"method": "OPTIONS", "url": "x"}, "GET", "method: OPTIONS"),
+    ("httpRequest", {"method": "HEAD", "url": "x"}, "HEAD", None), ("webhook", {"httpMethod": "HEAD"}, "GET", "method: HEAD"),
+    ("webhook", {"httpMethod": ["POST", "PUT"]}, "POST", "method: PUT")])
+def test_a_method_no_step_here_has_is_said(kind, parameters, method, said):
+    """A call with OPTIONS became one with GET, and a webhook of two methods one of the first, without a word."""
+    step, note = _one(kind, parameters)
+    assert step["params"]["method"] == method and (said is None and not note or said in note)
+
+
+def test_tries_are_counted_as_here():
+    """Three tries there are the first and two more; here the retries after the first are counted."""
+    assert [_one("noOp", retryOnFail=True, maxTries=tries)[0]["settings"].get("retry", {}).get("max") for tries in (1, 2, 3, 9)] == \
+        [None, 1, 2, 5]
+
+
+def test_no_secret_stands_in_a_note_or_an_address():
+    """A header typed as a row of a name and a value is as much a secret as a field called password."""
+    rows = {"headerParameters": {"parameters": [{"name": "Authorization", "value": "Bearer made-up-1"},
+                                                {"name": "Accept", "value": "text/plain"}]},
+            "more": [{"key": "api_key", "value": "made-up-2"}], "password": "made-up-3"}
+    _step, said = _one("someService", rows)
+    assert "made-up" not in said and "Authorization" in said and "text/plain" in said
+    step, said = _one("httpRequest", {"url": "https://api.example.com/x?page=1&api_key=made-up-4&q={{ $json.a }}"})
+    assert step["params"]["url"] == "https://api.example.com/x?page=1&api_key={{ secret }}&q={{ $json.a }}"
+    assert "made-up" not in said and "api_key" in said

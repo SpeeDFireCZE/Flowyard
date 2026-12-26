@@ -13,7 +13,7 @@ def test_record_writes_event_with_actor(database):
         session.add(user)
         session.flush()
         audit.record(session, "user.created", actor=user, target_type="user", target_id=user.id,
-                     details={"role": "member"}, ip="10.0.0.1", request_id="r1")
+                     details={"role": "member"}, ip="10.0.0.1")
     with database.session() as session:
         event = session.scalar(select(AuditEvent))
     assert (event.action, event.actor_email, event.target_id, event.details, event.ip) == \
@@ -31,7 +31,7 @@ def test_record_without_actor_keeps_email_snapshot(database):
 def test_record_is_part_of_the_callers_transaction(database):
     with pytest.raises(RuntimeError):
         with database.session() as session:
-            audit.record(session, "something.happened")
+            audit.record(session, "user.logout")
             session.flush()
             raise RuntimeError("the change failed")
     with database.session() as session:
@@ -45,11 +45,11 @@ def test_record_is_part_of_the_callers_transaction(database):
 def test_secret_like_detail_keys_rejected(database, details):
     with database.session() as session:
         with pytest.raises(ValueError):
-            audit.record(session, "x.y", details=details)
+            audit.record(session, "user.login", details=details)
 
 
 def test_long_ip_is_cut_to_the_column(database):
     with database.session() as session:
-        audit.record(session, "x.y", ip="1" * 200)
+        audit.record(session, "user.login", ip="1" * 200)
     with database.session() as session:
         assert len(session.scalar(select(AuditEvent.ip))) == 64

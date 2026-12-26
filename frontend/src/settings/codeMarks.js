@@ -18,7 +18,7 @@ export const GLOBALS = ["AggregateError", "Array", "ArrayBuffer", "AsyncDisposab
   "parseFloat", "parseInt", "performance", "queueMicrotask", "undefined", "unescape"];
 const OWN = ["console", "arguments"];  // the sandbox's console (nodes/code_child.py); a function's arguments
 // the names the code's function takes (nodes/code.py NAMES)
-export const MODE_NAMES = { all: ["items", "files", "steps", "env", "vars"],
+const MODE_NAMES = { all: ["items", "files", "steps", "env", "vars"],
   each: ["item", "index", "files", "steps", "env", "vars"] };
 
 function isNode(value) {
@@ -105,10 +105,11 @@ export function nameMarks(code, mode = "all") {
       column: one.loc.start.column + 1, start: one.start, end: one.end }));
 }
 
-// The caret's place of a line and a column, each from 1 (a column past its line: the line's end).
+// The caret's place of a line and a column, each from 1 (a column past its line: the line's end); a column counts
+// letters, as the server's, a letter of two halves (an emoji) once.
 export function offsetOf(text, line, column) {
   const lines = String(text || "").split("\n");
   if (line > lines.length) return String(text || "").length;
   const before = lines.slice(0, Math.max(0, line - 1)).reduce((sum, one) => sum + one.length + 1, 0);
-  return before + Math.min(Math.max(0, column - 1), lines[Math.max(0, line - 1)].length);
+  return before + [...lines[Math.max(0, line - 1)]].slice(0, Math.max(0, column - 1)).join("").length;
 }

@@ -1,0 +1,13 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- On the way to a provider's page (web/oauth2_pages.py): it goes on by itself, a navigation of its own, which no
+    form-action of the page before it stops. -#}
+{%- extends "base.html" %}
+{% block title %}{{ _("Connect") }}{% endblock %}
+{% block scripts %}<meta http-equiv="refresh" content="0; url={{ address }}">{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>{{ _("Connect") }}</h1>
+  <p class="card-text">{{ _("Going on to {name}…", name=name) }}</p>
+  <div class="form-actions"><a class="btn primary" href="{{ address }}" data-going-on>{{ _("Continue") }}</a></div>
+</section>
+{% endblock %}

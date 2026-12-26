@@ -131,7 +131,7 @@ def test_a_credential_of_a_kind_the_step_does_not_take_is_refused_unread(client,
                                uat_uses_production=True).id
         db.commit()
     read = []
-    monkeypatch.setattr(runtime, "values_for", lambda *args, **kwargs: read.append(args) or (_ for _ in ()).throw(
+    monkeypatch.setattr(runtime, "reader", lambda *args, **kwargs: read.append(args) or (_ for _ in ()).throw(
         AssertionError("its values were read")))
     sign_in(client, people["mia"])
     answer = _ask(client, ids, token)

@@ -13,7 +13,7 @@ from starlette.exceptions import HTTPException
 from .. import accounts, password_links
 from ..models import User
 from ..projects import Invalid
-from .base import client_ip, get_db, render_anonymous_form, require_pre_session_csrf
+from .base import DB, client_ip, render_anonymous_form, require_pre_session_csrf
 from .forms import problems_of
 
 router = APIRouter()
@@ -28,51 +28,48 @@ def _on(request: Request, db: Session) -> str:
 
 
 @router.get("/password/forgot")
-def forgot_page(request: Request, db: Session = Depends(get_db)) -> Response:
+def forgot_page(request: Request, db: Session = DB) -> Response:
     _on(request, db)
     return render_anonymous_form(request, "password_forgot.html", {"problems": [], "values": {}})
 
 
 @router.post("/password/forgot")
 def forgot_submit(request: Request, later: BackgroundTasks, _csrf: None = Depends(require_pre_session_csrf),
-                  email: str = Form(""), db: Session = Depends(get_db)) -> Response:
-    """The letter is decided and committed here and sent after the answer: the answer's time tells no account
-    (review of 3. 12., 1)."""
-    origin = _on(request, db)
-    letter = password_links.forgot(db, email, public_origin=origin, ip=client_ip(request))
-    db.commit()
-    if letter is not None:
-        later.add_task(password_links.deliver_later, request.app.state.database, letter, request.app.state.secret_box)
+                  email: str = Form(""), db: Session = DB) -> Response:
+    """Everything after the answer, which is the same for every address, its time too (review of 3. 12., 1)."""
+    origin, state = _on(request, db), request.app.state
+    later.add_task(password_links.forgot, state.database, state.askings, email, public_origin=origin,
+                   ip=client_ip(request), box=state.secret_box)
     return RedirectResponse("/login?saved=password_link_sent", status_code=303)
 
 
 def _link_page(request: Request, db: Session, token: str, problems: list, status_code: int = 200) -> Response:
-    link = password_links.find(db, token) if status_code != 410 else None
-    if link is None:
-        status_code = 410
+    """The page of a link; 410 when it no longer works."""
+    link = password_links.find(db, token)
     user = db.get(User, link.user_id) if link is not None else None
     response = render_anonymous_form(request, "password_set.html",
-                                     {"problems": problems, "token": token, "gone": status_code == 410,
+                                     {"problems": problems, "token": token, "gone": link is None,
                                       "email": user.email if user else "",  # for password managers: whose it is
-                                      "min_password_length": accounts.MIN_PASSWORD_LENGTH}, status_code)
+                                      "min_password_length": accounts.MIN_PASSWORD_LENGTH},
+                                     410 if link is None else status_code)
     response.headers["Referrer-Policy"] = "no-referrer"  # its address holds the token
     return response
 
 
 @router.get("/password/set")
-def set_page(request: Request, token: str = "", db: Session = Depends(get_db)) -> Response:
-    return _link_page(request, db, token, [])  # 410 when the link no longer works
+def set_page(request: Request, token: str = "", db: Session = DB) -> Response:
+    return _link_page(request, db, token, [])
 
 
 @router.post("/password/set")
 def set_submit(request: Request, _csrf: None = Depends(require_pre_session_csrf), token: str = Form(""),
-               password: str = Form(""), again: str = Form(""), db: Session = Depends(get_db)) -> Response:
+               password: str = Form(""), again: str = Form(""), db: Session = DB) -> Response:
     try:
         user = password_links.use(db, token, password, again, ip=client_ip(request))
     except Invalid as refused:
         db.rollback()
         return _link_page(request, db, token, problems_of(refused), 422)
     if user is None:
-        return _link_page(request, db, token, [], 410)
+        return _link_page(request, db, token, [])
     db.commit()
     return RedirectResponse("/login?saved=password_set_from_link", status_code=303)

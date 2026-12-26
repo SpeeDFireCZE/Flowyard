@@ -2,8 +2,8 @@
 // Changes and merge (design of the editor, E6): what differs between the editor's content and a
 // version, and that version with copies of the editor's added and changed steps beside it.
 import { describe, expect, test } from "vitest";
-import { createGraph, replace, toDefinition, undo } from "./graph.js";
-import { diff, merge } from "./changes.js";
+import { createGraph, replace, undo } from "./graph.js";
+import { diff, merge, nothingIn, notTaken } from "./changes.js";
 
 const step = (id, name, type, params = {}, x = 0, y = 0) =>
   ({ id, name, type, type_version: 1, position: [x, y], params, credentials: {}, settings: {} });
@@ -74,7 +74,7 @@ describe("merge", () => {
     const graph = createGraph(MINE);
     replace(graph, merge(THEIRS, MINE, diff(MINE, THEIRS), " (yours)"));
     undo(graph);
-    expect(toDefinition(graph)).toEqual(MINE);
+    expect(graph.definition).toEqual(MINE);
   });
 });
 
@@ -177,6 +177,47 @@ describe("notes in Changes and a merge (plan 62)", () => {
     expect(merged.notes.map((one) => [one.text, one.step ?? null])).toEqual([["on my new step", copy.id],
       ["free", null], ["on a step of theirs", "a"]]);
     expect(new Set(merged.notes.map((one) => one.id)).size).toBe(3);
+  });
+});
+
+describe("what a merge does not take over (audit of 24. 12. 2026, area A12)", () => {
+  const base = { ...definition([step("a", "Start", "manualTrigger"), step("b", "Call", "httpRequest", {}, 300),
+    step("c", "Mail", "sendEmail", {}, 600), step("x", "Old", "set", {}, 900)],
+  [edge("a", "b"), edge("b", "c"), edge("c", "x")]), packages: [{ id: "p", name: "Billing" }],
+  notes: [{ id: "n1", text: "gone", position: [0, 0] }] };
+  const mine = { ...definition([...base.nodes.slice(0, 2), { ...base.nodes[2], params: { to: "x" } }, step("d", "Log", "set"),
+    step("e", "End", "set")], [{ ...edge("a", "b"), disabled: true }, edge("a", "c"), edge("c", "d"), edge("d", "e"), edge("b", "d")]),
+  packages: [{ id: "p", name: "Invoices" }], notes: [{ id: "n2", text: "on b", step: "b", side: "top" }] };
+  const theirs = definition([base.nodes[0], base.nodes[2], base.nodes[3]], [edge("c", "x")]);  // b removed by the colleague
+
+  test("is told by name: steps, connections that lead to an uncopied step, packages and notes", () => {
+    const found = diff(mine, base);
+    const left = notTaken(found, mine, theirs);
+    const ways = (edges) => edges.map((one) => `${one.from} → ${one.to}`);
+    expect(left.removed.map((node) => node.name)).toEqual(["Old"]);
+    expect(ways(left.edgesAdded)).toEqual(["Start → Mail", "Call → Log"]);  // Mail → Log → End came with the copies
+    expect(ways(left.edgesRemoved)).toEqual(["Call → Mail"]);  // Mail → Old went with the step
+    expect([ways(left.edgesOff), left.edgesOn]).toEqual([["Start → Call"], []]);
+    expect(left.packages).toEqual([{ id: "p", name: "Invoices", change: "renamed", from: "Billing" }]);
+    expect([left.notesRemoved.length, left.notesLost.map((note) => note.text)]).toEqual([1, ["on b"]]);
+  });
+
+  test("nothing is left when all of it came over, and nothing is found where only places differ", () => {
+    const added = definition([...base.nodes, step("d", "Log", "set"), step("e", "End", "set")], [...base.edges, edge("d", "e")]);
+    const left = notTaken(diff(added, definition(base.nodes, base.edges)), added, base);
+    expect(Object.values(left).every((list) => !list.length)).toBe(true);
+    const moved = definition(base.nodes.map((node) => ({ ...node, position: [9, 9] })), base.edges);
+    expect([nothingIn(diff(moved, definition(base.nodes, base.edges))), nothingIn(diff(mine, base))]).toEqual([true, false]);
+  });
+
+  test("a copy reads the copy of the step it names, and its name fits with the ending", () => {
+    const long = "é".repeat(100);
+    const old = definition([step("o", long, "set", { fields: [] })]);
+    const changed = definition([step("o", long, "set", { fields: [{ name: "x", value: "1" }] }),
+      step("r", "Reads", "set", { fields: [{ name: "y", value: `{{ steps["${long}"][0].x }}` }] })]);
+    const [reads, copy] = merge(old, changed, diff(changed, old), " (yours)").nodes.slice(1);
+    expect(copy.name).toBe(`${"é".repeat(92)} (yours)`);
+    expect(reads.params.fields[0].value).toBe(`{{ steps["${copy.name}"][0].x }}`);
   });
 });
 

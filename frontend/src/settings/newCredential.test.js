@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, test } from "vitest";
-import { STALE, bodyOf, emptyTyped, fieldsOf, keepListed, latestOnly, problemsByField } from "./newCredential.js";
+import { bodyOf, emptyTyped, fieldsOf, keepListed, problemsByField } from "./newCredential.js";
 
 const description = {
   may_create: true, reason: null, project: { id: 3, name: "Finance" }, workflow: { id: 7, name: "Invoices" },
@@ -101,18 +101,5 @@ describe("a new credential from the editor (plan 25, Task 2)", () => {
                             { field: "production.token", message: "Too long." },
                             { field: "uat.user", message: "Odd." }, { field: null, message: "No." }], shown))
       .toEqual({ name: ["Fill this in."], "production.token": ["Fill this in.", "Too long."], "": ["Odd.", "No."] });
-  });
-
-  test("keeps only the answer of the latest call (Review Focus 3)", async () => {
-    const waiting = [];
-    const ask = latestOnly((value) => new Promise((resolve) => waiting.push(() => resolve(value))));
-    const first = ask("older");
-    const second = ask("newer");
-    const none = latestOnly(() => null);
-    expect(await none()).toBe(null);  // a call that asks nothing counts as the latest too
-    waiting[1]();
-    waiting[0]();
-    expect(await second).toBe("newer");
-    expect(await first).toBe(STALE);
   });
 });

@@ -3,7 +3,7 @@
     admin's Members… opens a window to add people and remove those they may. -#}
 {%- extends "base.html" %}
 {%- from "_macros.html" import dialog, dialog_button, select_field %}
-{%- from "_list_parts.html" import cancel %}
+{%- from "_list_parts.html" import cancel, question %}
 {% block title %}{{ _("Groups") }}{% endblock %}
 {% block content %}
 <div class="page-head">
@@ -39,23 +39,19 @@
 {#- Leave a group (the owner, 3. 12.): asked first, as its roles in projects go with it. #}
 {%- for card in cards if card.group.may_leave %}
 {%- set group = card.group %}
-{% call dialog("leave-group-" ~ group.id, _("Leave “{name}”?", name=group.name),
-               text=_("The roles the group gives you in projects are no longer yours. A group admin or an admin can add you again.")) %}
-  <form method="post" action="/groups/{{ group.id }}/leave" class="dialog-form">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn danger">{{ _("Leave the group") }}</button></div>
-  </form>
-{% endcall %}
+{{ question("leave-group-" ~ group.id, _("Leave “{name}”?", name=group.name), "/groups/" ~ group.id ~ "/leave",
+            _("Leave the group"), csrf_token,
+            text=_("The roles the group gives you in projects are no longer yours. A group admin or an admin can add you again.")) }}
 {%- endfor %}
 {%- for card in cards if card.members is defined %}
 {%- set group = card.group %}
-{% call dialog("group-" ~ group.id ~ "-members", _("Members of “{name}”", name=group.name), size="wide",
-               open=true) %}  {#- ?group=<id> asks for it #}
+{%- set key = "group-" ~ group.id ~ "-members" %}
+{% call dialog(key, _("Members of “{name}”", name=group.name), size="wide", open=open_form == key) %}
   {%- if card.members %}
   <ul class="member-list" aria-label="{{ _('Members') }}">
     {%- for row in card.members %}
     <li class="member-row">
-      <span class="member-text"><span class="member-name">{{ row.member.name }}</span><span class="cell-sub">{{ row.member.email }}{% if row.member.group_admin %} · {{ _("Group admin") }}{% endif %}</span></span>
+      <span class="member-text"><span class="member-name">{{ row.member.name }}</span><span class="cell-sub">{{ [row.member.email, _("Group admin") if row.member.group_admin]|select|join(" · ") }}</span></span>
       {%- if row.removable %}
       <form method="post" action="/groups/{{ group.id }}/members/{{ row.member.id }}/remove">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

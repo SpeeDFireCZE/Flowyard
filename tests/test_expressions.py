@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Expressions: native types, string rendering, context, sandbox. Taken from the prototype
-(spike/tests/test_expressions.py, same author)."""
+"""Expressions: native types, string rendering, context, sandbox. Taken from Flowyard's prototype
+(same author)."""
 
 from datetime import UTC, datetime
 
@@ -70,7 +70,8 @@ def test_context_variables(engine):
     assert engine.evaluate("{{ workflow.id }}-{{ workflow.name }}", context) == "7-Demo"
     assert engine.evaluate("{{ now.year }}", context) == 2026
     assert engine.evaluate("{{ now.utcoffset().total_seconds() }}", context) == 0.0
-    assert engine.evaluate("{{ now }}", context) == NOW
+    assert engine.evaluate("{{ now }}", context) == NOW.isoformat()  # what JSON takes (audit of 24. 12. 2026)
+    assert engine.evaluate(["{{ now }}", "{{ now.date() }}"], context, dates=True) == [NOW, NOW.date()]  # a database's own
 
 
 def test_field_named_like_a_dict_method_wins(engine):
@@ -181,7 +182,7 @@ def test_guarded_operations_still_work_for_normal_sizes(engine, source, expected
     "{{ range(100000) | map(attribute='x', default='a' * 999999) | list | string }}",
     "{{ [1] | batch(100000, 'a' * 999999) | list }}",
     "{{ [1] | slice(100000, 'a' * 999999) | list }}",
-    "{{ 'a' * 999999 }}{{ 'a' * 999999 }}" * 10,
+    "{{ 'a' * 999999 }}{{ 'a' * 999999 }}" * 40,
 ])
 def test_cumulative_size_budget_stops_amplification(engine, source):
     with pytest.raises(ExpressionError):

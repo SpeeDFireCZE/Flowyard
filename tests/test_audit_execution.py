@@ -7,17 +7,10 @@ import io
 import pytest
 
 from flowyard import webhook_auth
-from flowyard.web import webhooks
+from flowyard.web import call_bodies
 from tests.test_respond_step import _respond
 from tests.test_webhook_auth import _signed, credential, hooked
 from tests.test_webhooks import deploy, runs
-from tests._world import build
-
-
-@pytest.fixture
-def world(client):
-    people, ids = build(client.app.state.database)
-    return client, people, ids
 
 
 # --- I1: an answer's headers act on that answer only ---------------------------------------------------------------
@@ -71,13 +64,13 @@ def test_a_big_signed_form_goes_through_a_file_not_memory(world, monkeypatch):
     made = credential(client, people, ids, "secret", {"secret": "k"})
     deploy(client, people, ids, hooked("hmac", "signature", made))
     spooled = []
-    real = webhooks.tempfile.SpooledTemporaryFile
+    real = call_bodies.tempfile.SpooledTemporaryFile
 
     def spool(*args, **kwargs):
         spooled.append(kwargs.get("max_size"))
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(webhooks.tempfile, "SpooledTemporaryFile", spool)
+    monkeypatch.setattr(call_bodies.tempfile, "SpooledTemporaryFile", spool)
     boundary = "b0undary"
     body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nhello\r\n"
             f"--{boundary}\r\nContent-Disposition: form-data; name=\"scan\"; filename=\"a.bin\"\r\n"
@@ -89,7 +82,7 @@ def test_a_big_signed_form_goes_through_a_file_not_memory(world, monkeypatch):
     signed = client.post("/webhook/orders/new", content=body,
                          headers={**headers, "X-Signature-256": _signed("k", body)})
     assert signed.status_code == 202 and len(runs(client)) == 1
-    assert spooled and all(size == webhooks.MAX_BODY for size in spooled)  # past 2 MB the body is on disk
+    assert spooled and all(size == call_bodies.MAX_BODY for size in spooled)  # past 2 MB the body is on disk
 
 
 def test_a_call_without_its_signature_header_is_refused_before_its_body_is_read(world, monkeypatch):
@@ -100,6 +93,6 @@ def test_a_call_without_its_signature_header_is_refused_before_its_body_is_read(
     async def never(request, cap):
         raise AssertionError("the body was read")
 
-    monkeypatch.setattr(webhooks, "_raw_body", never)
+    monkeypatch.setattr(call_bodies, "kept", never)
     answer = client.post("/webhook/orders/new", content=b"{}", headers={"Content-Type": "application/json"})
     assert answer.status_code == 401

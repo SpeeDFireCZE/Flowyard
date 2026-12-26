@@ -7,8 +7,8 @@ change, disable, enable and delete accounts (design of users and API keys, R1-R3
 - R2: the last active local owner with a password stays, also when two requests take two owners
   away at the same moment, on both databases;
 - R3: a change of role, a disable, a delete or a password set by an admin ends the sessions;
-- P2 (formerly R14): the team projects whose last active direct owner is disabled or deleted stay without an owner; formerly they passed to whoever
-  does it; the personal project of a deleted user stays, without an owner.
+- P2 (formerly R14): the team projects whose last active direct owner is disabled or deleted stay without an owner;
+  formerly they passed to whoever does it; the personal project of a deleted user stays, without an owner.
 Every change records its audit event; a change to the same records nothing."""
 import dataclasses
 import threading
@@ -22,7 +22,7 @@ from flowyard.models import AuditEvent, Project, ProjectMember, User, UserSessio
 from flowyard.principals import ServiceKeyViewer
 from flowyard.roles import Forbidden
 from flowyard.text_keys import fold
-from tests._world import events_after, last_event
+from tests._world import events_after, last_event, personal_id, problems_of, sessions_of, stored_user
 
 PASSWORD = "a-good-password-1"
 HASH = accounts.hash_password(PASSWORD)
@@ -78,21 +78,7 @@ def world(database):
 
 def _sign_in(database, user: User) -> None:
     with database.session() as db:
-        web_sessions.create_session(db, db.get(User, user.id), max_age=timedelta(hours=1), ip=None, user_agent=None)
-
-
-def _sessions(database, user: User) -> int:
-    with database.session() as db:
-        return db.scalar(select(func.count()).select_from(UserSession).where(UserSession.user_id == user.id))
-
-
-def _stored(database, user_id: int) -> User | None:
-    with database.session() as db:
-        return db.get(User, user_id)
-
-
-def _problems(error) -> list[tuple]:
-    return [(problem.field, problem.message, dict(problem.values)) for problem in error.value.problems]
+        web_sessions.create_session(db, db.get(User, user.id), max_age=timedelta(hours=1))
 
 
 def _members(database, project_id) -> list[tuple]:
@@ -100,12 +86,6 @@ def _members(database, project_id) -> list[tuple]:
     with database.session() as db:
         return sorted((row.user_id, row.role) for row in db.scalars(
             select(ProjectMember).where(ProjectMember.project_id == project_id, ProjectMember.user_id.is_not(None))))
-
-
-def _actor_emails(database, last) -> list[tuple]:
-    with database.session() as db:
-        return [(event.action, event.actor_id, event.actor_email)
-                for event in db.scalars(select(AuditEvent).where(AuditEvent.id > last).order_by(AuditEvent.id))]
 
 
 def _admin(db, key, name, **fields) -> User:
@@ -139,7 +119,7 @@ def test_the_directory_shows_anybody_else_only_the_names(database, world, viewer
     """R16: who chooses members reads the ids and names of every account; a member (and a
     member from LDAP) also every detail of their own account, a service key of none."""
     people, _ids = world
-    asking = ServiceKeyViewer(1, "backup", frozenset({"users:read"})) if viewer == "key" else people[viewer]
+    asking = ServiceKeyViewer(frozenset({"users:read"})) if viewer == "key" else people[viewer]
     with database.session() as db:
         found = users_admin.directory(db, asking)
     assert [entry.name for entry in found] == ["Adam", "Dee", "Mia", "Olivia", "Otto"]
@@ -161,7 +141,7 @@ def test_a_disabled_account_is_not_in_the_directory_of_anybody_else(database, wo
     people, _ids = world
     with database.session() as db:
         db.get(User, people["otto"].id).disabled = True
-    asking = ServiceKeyViewer(1, "backup", frozenset({"users:read"})) if viewer == "key" else people[viewer]
+    asking = ServiceKeyViewer(frozenset({"users:read"})) if viewer == "key" else people[viewer]
     with database.session() as db:
         assert [entry.name for entry in users_admin.directory(db, asking)] == ["Adam", "Dee", "Mia", "Olivia"]
         assert "Otto" in [entry.name for entry in users_admin.directory(db, people["admin"])]
@@ -209,7 +189,7 @@ def test_an_admin_creates_a_member_with_a_personal_project(database, world):
         user = users_admin.create(db, people["admin"], name="  Nina  ", email=" Nina@Example.com ", role="member",
                                   password="nina-password-1", ip="10.0.0.9")
         user_id = user.id
-    stored = _stored(database, user_id)
+    stored = stored_user(database, user_id)
     assert (stored.name, stored.email, stored.instance_role, stored.auth_source, stored.disabled) == (
         "Nina", "nina@example.com", "member", "local", False)
     assert accounts.verify_password("nina-password-1", stored.password_hash)
@@ -230,7 +210,7 @@ def test_nobody_becomes_an_owner_of_the_instance(database, world):
     with database.session() as db, pytest.raises(projects.Invalid) as error:
         users_admin.create(db, people["admin"], name="Nina", email="nina@example.com", role="owner",
                            password="nina-password-1")
-    assert _problems(error) == [("role", ROLE_UNKNOWN, {})]
+    assert problems_of(error) == [("role", ROLE_UNKNOWN, {})]
     assert events_after(database, last) == []
 
 
@@ -245,7 +225,7 @@ def test_a_new_account_with_every_problem(database, world):
     people, _ids = world
     with database.session() as db, pytest.raises(projects.Invalid) as error:
         users_admin.create(db, people["admin"], name="N" * 201, email="no address", role="boss", password="short")
-    assert _problems(error) == [
+    assert problems_of(error) == [
         ("name", "The name can have at most {max} characters.", {"max": 200}),
         ("email", "Enter a valid email address.", {}),
         ("role", ROLE_UNKNOWN, {}),
@@ -266,7 +246,7 @@ def test_a_new_account_is_refused(database, world, fields, problem):
         before = db.scalar(select(func.count()).select_from(User))
     with database.session() as db, pytest.raises(projects.Invalid) as error:
         users_admin.create(db, people["admin"], **values)
-    assert _problems(error) == [problem]
+    assert problems_of(error) == [problem]
     with database.session() as db:
         assert db.scalar(select(func.count()).select_from(User)) == before
 
@@ -280,7 +260,7 @@ def test_an_address_taken_meanwhile_is_a_field_problem(database, world, monkeypa
         with pytest.raises(projects.Invalid) as error:
             users_admin.create(db, people["admin"], name="Mia 2", email="mia@example.com", role="member",
                                password="nina-password-1")
-        assert _problems(error) == [("email", EMAIL_TAKEN, {})]
+        assert problems_of(error) == [("email", EMAIL_TAKEN, {})]
         assert db.scalar(select(func.count()).select_from(User)) == 5
 
 
@@ -294,8 +274,8 @@ def test_a_new_role_ends_the_sessions(database, world):
     with database.session() as db:
         change = users_admin.set_role(db, people["admin"], people["mia"].id, "admin", ip="10.0.0.9")
     assert (change.changed, change.sessions_ended) == (True, 2)
-    assert _stored(database, people["mia"].id).instance_role == "admin"
-    assert _sessions(database, people["mia"]) == 0
+    assert stored_user(database, people["mia"].id).instance_role == "admin"
+    assert sessions_of(database, people["mia"]) == 0
     assert events_after(database, last) == [
         ("user.role_changed", people["admin"].id, "user", str(people["mia"].id),
          {"from": "member", "to": "admin", "sessions_ended": 2}, "10.0.0.9")]
@@ -308,7 +288,7 @@ def test_the_same_role_changes_nothing(database, world):
     with database.session() as db:
         change = users_admin.set_role(db, people["admin"], people["mia"].id, "member")
     assert not change.changed
-    assert _sessions(database, people["mia"]) == 1
+    assert sessions_of(database, people["mia"]) == 1
     assert events_after(database, last) == []
 
 
@@ -318,7 +298,7 @@ def test_an_admin_makes_an_admin_and_takes_the_role_away_again(database, world):
         users_admin.set_role(db, people["admin"], people["mia"].id, "admin")
     with database.session() as db:
         users_admin.set_role(db, people["owner"], people["mia"].id, "member")
-    assert _stored(database, people["mia"].id).instance_role == "member"
+    assert stored_user(database, people["mia"].id).instance_role == "member"
 
 
 def test_admins_may_step_down_while_another_stays(database, world):
@@ -329,9 +309,9 @@ def test_admins_may_step_down_while_another_stays(database, world):
         users_admin.set_role(db, people["admin"], people["admin"].id, "member")
     with database.session() as db:
         users_admin.set_role(db, people["owner"], people["owner"].id, "member")
-    assert _stored(database, people["admin"].id).instance_role == "member"
-    assert _stored(database, people["owner"].id).instance_role == "member"
-    assert _stored(database, oscar.id).instance_role == "admin"
+    assert stored_user(database, people["admin"].id).instance_role == "member"
+    assert stored_user(database, people["owner"].id).instance_role == "member"
+    assert stored_user(database, oscar.id).instance_role == "admin"
 
 
 @pytest.mark.parametrize("actor", ["owner", "system"])
@@ -344,14 +324,14 @@ def test_an_admin_may_come_from_the_directory_or_have_no_password(database, worl
     for user_id in (people["dee"].id, nopass.id):
         with database.session() as db:
             users_admin.set_role(db, by, user_id, "admin")
-        assert _stored(database, user_id).instance_role == "admin"
+        assert stored_user(database, user_id).instance_role == "admin"
 
 
 def test_an_unknown_role_is_refused(database, world):
     people, _ids = world
     with database.session() as db, pytest.raises(projects.Invalid) as error:
         users_admin.set_role(db, people["owner"], people["mia"].id, "boss")
-    assert _problems(error) == [("role", ROLE_UNKNOWN, {})]
+    assert problems_of(error) == [("role", ROLE_UNKNOWN, {})]
 
 
 @pytest.mark.parametrize("user_id", [0, -1, 2**31, 99999])
@@ -420,8 +400,8 @@ def test_the_last_local_owner_keeps_the_role(database, world, actor):
     last = last_event(database)
     with database.session() as db, pytest.raises(projects.Invalid) as error:
         users_admin.set_role(db, by, people["owner"].id, "member")
-    assert _problems(error) == [("role", LAST_ADMIN, {})]
-    assert _stored(database, people["owner"].id).instance_role == "admin"
+    assert problems_of(error) == [("role", LAST_ADMIN, {})]
+    assert stored_user(database, people["owner"].id).instance_role == "admin"
     assert events_after(database, last) == []
 
 
@@ -435,8 +415,8 @@ def test_the_last_local_owner_is_neither_disabled_nor_deleted(database, world, h
     for by in (SYSTEM, nora):
         with database.session() as db, pytest.raises(projects.Invalid) as error:
             getattr(users_admin, how)(db, by, people["owner"].id)
-        assert _problems(error) == [(None, LAST_ADMIN, {})]
-    stored = _stored(database, people["owner"].id)
+        assert problems_of(error) == [(None, LAST_ADMIN, {})]
+    stored = stored_user(database, people["owner"].id)
     assert stored is not None and not stored.disabled
     assert events_after(database, last) == []
 
@@ -458,7 +438,7 @@ def test_a_disabled_owner_may_be_demoted_and_deleted(database, world):
         users_admin.set_role(db, SYSTEM, dora.id, "member")
     with database.session() as db:
         users_admin.delete(db, SYSTEM, dora.id)
-    assert _stored(database, dora.id) is None
+    assert stored_user(database, dora.id) is None
 
 
 def _take_away(database, actor, user_id, how) -> None:
@@ -491,7 +471,7 @@ def test_nobody_disables_deletes_or_sets_the_password_of_themselves(database, wo
                    lambda db: users_admin.revoke_sessions(db, me, me.id)):
         with database.session() as db, pytest.raises(Forbidden):
             change(db)
-    stored = _stored(database, me.id)
+    stored = stored_user(database, me.id)
     assert stored is not None and not stored.disabled and accounts.verify_password(PASSWORD, stored.password_hash)
     assert events_after(database, last) == []
 
@@ -506,7 +486,7 @@ def test_an_owner_manages_an_admin(database, world):
         users_admin.set_password(db, people["owner"], people["admin"].id, "adams-new-password")
     with database.session() as db:
         users_admin.delete(db, people["owner"], people["admin"].id)
-    assert _stored(database, people["admin"].id) is None
+    assert stored_user(database, people["admin"].id) is None
 
 
 # --- disable and enable ---------------------------------------------------------------------------
@@ -518,7 +498,7 @@ def test_disable_ends_the_sessions_and_enable_lets_the_user_back(database, world
     with database.session() as db:
         change = users_admin.disable(db, people["admin"], people["otto"].id, ip="10.0.0.9")
     assert (change.changed, change.sessions_ended, change.left_without_owner) == (True, 1, [])
-    assert _stored(database, people["otto"].id).disabled and _sessions(database, people["otto"]) == 0
+    assert stored_user(database, people["otto"].id).disabled and sessions_of(database, people["otto"]) == 0
     with database.session() as db:
         again = users_admin.disable(db, people["admin"], people["otto"].id)
     assert not again.changed
@@ -526,7 +506,7 @@ def test_disable_ends_the_sessions_and_enable_lets_the_user_back(database, world
         enabled = users_admin.enable(db, people["admin"], people["otto"].id, ip="10.0.0.9")
     with database.session() as db:
         assert not users_admin.enable(db, people["admin"], people["otto"].id).changed
-    assert enabled.changed and not _stored(database, people["otto"].id).disabled
+    assert enabled.changed and not stored_user(database, people["otto"].id).disabled
     otto = str(people["otto"].id)
     assert events_after(database, last) == [
         ("user.disabled", people["admin"].id, "user", otto, {"sessions_ended": 1, "projects_left_without_owner": []},
@@ -543,8 +523,8 @@ def test_an_admin_sets_a_password_and_ends_the_sessions(database, world):
     with database.session() as db:
         change = users_admin.set_password(db, people["admin"], people["mia"].id, "mias-new-password", ip="10.0.0.9")
     assert (change.changed, change.sessions_ended) == (True, 1)
-    assert accounts.verify_password("mias-new-password", _stored(database, people["mia"].id).password_hash)
-    assert _sessions(database, people["mia"]) == 0
+    assert accounts.verify_password("mias-new-password", stored_user(database, people["mia"].id).password_hash)
+    assert sessions_of(database, people["mia"]) == 0
     assert events_after(database, last) == [
         ("user.password_set_by_admin", people["admin"].id, "user", str(people["mia"].id), {"sessions_ended": 1},
          "10.0.0.9")]
@@ -554,16 +534,16 @@ def test_a_directory_account_has_no_password_here(database, world):
     people, _ids = world
     with database.session() as db, pytest.raises(projects.Invalid) as error:
         users_admin.set_password(db, people["admin"], people["dee"].id, "dees-new-password")
-    assert _problems(error) == [("password", NO_PASSWORD_HERE, {})]
-    assert _stored(database, people["dee"].id).password_hash is None
+    assert problems_of(error) == [("password", NO_PASSWORD_HERE, {})]
+    assert stored_user(database, people["dee"].id).password_hash is None
 
 
 def test_a_short_password_is_refused(database, world):
     people, _ids = world
     with database.session() as db, pytest.raises(projects.Invalid) as error:
         users_admin.set_password(db, people["admin"], people["mia"].id, "short")
-    assert _problems(error) == [("password", "Password must have at least {min} characters.", {"min": 8})]
-    assert accounts.verify_password(PASSWORD, _stored(database, people["mia"].id).password_hash)
+    assert problems_of(error) == [("password", "Password must have at least {min} characters.", {"min": 8})]
+    assert accounts.verify_password(PASSWORD, stored_user(database, people["mia"].id).password_hash)
 
 
 # --- delete ---------------------------------------------------------------------------------------
@@ -582,9 +562,9 @@ def test_delete_keeps_the_personal_project_without_an_owner(database, world):
     last = last_event(database)
     with database.session() as db:
         report = users_admin.delete(db, people["admin"], people["otto"].id, ip="10.0.0.9")
-    assert isinstance(report, users_admin.DeleteReport)
+    assert isinstance(report, users_admin.Change)
     assert (report.left_without_owner, report.sessions_ended) == ([], 1)
-    assert _stored(database, people["otto"].id) is None
+    assert stored_user(database, people["otto"].id) is None
     with database.session() as db:
         assert db.get(Project, personal).owner_user_id is None
         assert db.get(Workflow, workflow_id).project_id == personal
@@ -650,7 +630,7 @@ def test_manage_py_leaves_them_without_an_owner_too(database, world):
     with database.session() as db:
         change = users_admin.disable(db, SYSTEM, people["mia"].id)
     assert change.left_without_owner == ["Marketing", "Ops"]
-    assert _stored(database, people["mia"].id).disabled
+    assert stored_user(database, people["mia"].id).disabled
     assert _members(database, ids["ops"]) == [(people["mia"].id, "owner")]  # disabled: no active owner
 
 
@@ -679,7 +659,7 @@ def test_the_exception_for_api_keys(database, world):
     for value in ("allow", "allow", "deny", None):
         with database.session() as db:
             users_admin.set_api_keys_override(db, people["admin"], people["mia"].id, value)
-    assert _stored(database, people["mia"].id).api_keys_override is None
+    assert stored_user(database, people["mia"].id).api_keys_override is None
     mia = str(people["mia"].id)
     assert [event[:5] for event in events_after(database, last)] == [
         ("user.api_keys_override_changed", people["admin"].id, "user", mia, {"from": None, "to": "allow"}),
@@ -687,7 +667,7 @@ def test_the_exception_for_api_keys(database, world):
         ("user.api_keys_override_changed", people["admin"].id, "user", mia, {"from": "deny", "to": None})]
     with database.session() as db, pytest.raises(projects.Invalid) as error:
         users_admin.set_api_keys_override(db, people["admin"], people["mia"].id, "always")
-    assert _problems(error) == [("api_keys_override", OPTION_UNKNOWN, {})]
+    assert problems_of(error) == [("api_keys_override", OPTION_UNKNOWN, {})]
 
 
 def test_an_account_from_a_directory_gets_no_exception_for_api_keys(database, world):
@@ -705,7 +685,7 @@ def test_an_account_from_a_directory_gets_no_exception_for_api_keys(database, wo
         db.get(User, dee).api_keys_override = "allow"  # set before the rule, or by hand
     with database.session() as db:
         assert users_admin.set_api_keys_override(db, people["owner"], dee, None).changed is True
-    assert _stored(database, dee).api_keys_override is None
+    assert stored_user(database, dee).api_keys_override is None
     assert [event[0] for event in events_after(database, last)] == ["user.api_keys_override_changed"]
 
 
@@ -840,14 +820,9 @@ def test_deleting_a_disabled_last_owner_names_no_projects(database, world):
 # A deleted user's personal project stays only while it holds a workflow to move (the owner, 11. 12. 2026: the
 # empty ones stayed listed under All projects → Personal for good, and a personal project cannot be deleted): an
 # empty one goes to the trash with the user, as an empty team project would; so does one emptied later by a move.
-def _personal_of(database, user):
-    with database.session() as db:
-        return db.scalar(select(Project.id).where(Project.kind == "personal", Project.owner_user_id == user.id))
-
-
 def test_delete_trashes_a_personal_project_without_a_live_workflow(database, world):
     people, _ids = world
-    personal = _personal_of(database, people["otto"])
+    personal = personal_id(database, people["otto"])
     with database.session() as db:  # one in the trash holds it no more than a team project
         db.add(Workflow(project_id=personal, name="Old", name_key="old", created_by=people["otto"].id,
                         updated_by=people["otto"].id, deleted_at=func.now()))
@@ -864,7 +839,7 @@ def test_moving_the_last_workflow_out_trashes_the_deleted_user_s_project(databas
     from flowyard import workflows
 
     people, _ids = world
-    personal = _personal_of(database, people["otto"])
+    personal = personal_id(database, people["otto"])
     with database.session() as db:
         workflow = Workflow(project_id=personal, name="Otto's list", name_key="otto's list",
                             created_by=people["otto"].id, updated_by=people["otto"].id)
@@ -875,6 +850,6 @@ def test_moving_the_last_workflow_out_trashes_the_deleted_user_s_project(databas
         users_admin.delete(db, people["admin"], people["otto"].id)
     with database.session() as db:
         assert db.get(Project, personal).deleted_at is None  # it holds a workflow to move
-        workflows.move(db, people["owner"], workflow_id, _personal_of(database, people["owner"]))
+        workflows.move(db, people["owner"], workflow_id, personal_id(database, people["owner"]))
     with database.session() as db:
         assert db.get(Project, personal).deleted_at is not None

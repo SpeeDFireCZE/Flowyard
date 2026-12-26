@@ -5,35 +5,35 @@
 - make() makes a link of an account (an invitation for 7 days, a forgotten password for an hour) and ends the
   account's earlier link of that kind; only the SHA-256 of its token is kept. find() is the link while it works;
   use() sets the password once, ends every session of the account and every link of it.
-- invite() sends an invitation; forgot() answers a forgotten password: a local account gets a link, an account from
+- invite() makes an invitation; forgot() answers a forgotten password: a local account gets a link, an account from
   LDAP or SSO a message that it changes its password there, an unknown address nothing. The page that asks says the
-  same to all, so nobody learns who has an account here.
+  same to all and is answered before forgot() begins, so nobody learns who has an account here, not by the time either.
 - Both need the mail server (Settings → Email) and FLOWYARD_PUBLIC_URL, the address the links take (available())."""
 from __future__ import annotations
 
 import hashlib
 import logging
 import secrets
+import threading
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.orm import Session
 
-from . import accounts, audit, i18n, instance_settings, mail, web_sessions
+from . import accounts, api_keys, audit, i18n, instance_settings, mail
 from .i18n_keys import N_
-from .login_throttle import RateLimiter
-from .models import OidcProvider, PasswordLink, User, utcnow
+from .login_throttle import ClientLimit, RateLimiter
+from .models import PasswordLink, User, utcnow
 from .projects import FieldProblem, Invalid
 from .secret_box import SecretBox
+from .text_keys import has_control_characters
 
 log = logging.getLogger(__name__)
 
 LIFETIMES = {"invite": timedelta(days=7), "reset": timedelta(hours=1)}
 PER_ADDRESS = 3  # forgotten passwords asked for one address an hour
-PER_CLIENT = 10  # and from one client
-_by_address = RateLimiter(limit=PER_ADDRESS, window_seconds=3600)
-_by_client = RateLimiter(limit=PER_CLIENT, window_seconds=3600)
+PER_CLIENT = 10  # and from one client (login_throttle.ClientLimit: an IPv6 /64 is one)
 
 NOT_THE_SAME = N_("The two passwords differ.")
 SEND_FAILED = N_("The account is made, but its invitation was not sent: {detail}. Send it again from the account's menu.")
@@ -54,11 +54,21 @@ def _hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def forget_limits() -> None:
-    """For the tests: the limits of asking start again."""
-    global _by_address, _by_client
-    _by_address = RateLimiter(limit=PER_ADDRESS, window_seconds=3600)
-    _by_client = RateLimiter(limit=PER_CLIENT, window_seconds=3600)
+class Askings:
+    """How often forgotten passwords are asked for, of one instance (app.state.askings)."""
+
+    def __init__(self) -> None:
+        self._by_address = RateLimiter(limit=PER_ADDRESS, window_seconds=3600)
+        self._by_client = ClientLimit(limit=PER_CLIENT, window_seconds=3600)
+        self._lock = threading.Lock()  # so that allow() checks and counts at once
+
+    def allow(self, address: str, ip: str) -> bool:
+        """Count one more; False (not counted) past a limit."""
+        with self._lock:
+            if self._by_address.blocked(address) or not self._by_client.allow(ip):
+                return False
+            self._by_address.hit(address)
+            return True
 
 
 def available(db: Session, public_origin: str | None) -> bool:
@@ -67,12 +77,12 @@ def available(db: Session, public_origin: str | None) -> bool:
 
 
 def make(db: Session, user: User, kind: str, *, actor: User | None, keep_earlier: bool = False) -> str:
-    """A new link of `kind` for the account (its earlier one of that kind ends, unless kept); the token, which is
-    kept nowhere."""
-    if not keep_earlier:
-        db.execute(delete(PasswordLink).where(PasswordLink.user_id == user.id, PasswordLink.kind == kind))
+    """A new link of `kind` for the account (its earlier one of that kind ends, unless kept, and any past its time);
+    the token, which is kept nowhere."""
+    now, past = utcnow(), PasswordLink.expires_at <= utcnow()
+    db.execute(delete(PasswordLink).where(and_(
+        PasswordLink.user_id == user.id, past if keep_earlier else or_(past, PasswordLink.kind == kind))))
     token = secrets.token_urlsafe(32)
-    now = utcnow()
     db.add(PasswordLink(user_id=user.id, kind=kind, token_hash=_hash(token), created_at=now,
                         expires_at=now + LIFETIMES[kind], created_by=actor.id if actor is not None else None))
     db.flush()
@@ -96,26 +106,23 @@ def use(db: Session, token: str, password: str, again: str, *, ip: str | None) -
     link = find(db, token)
     if link is None:
         return None
-    problem = accounts.password_problem(password)
-    if problem is not None:
-        raise Invalid([FieldProblem("password", problem, {"min": accounts.MIN_PASSWORD_LENGTH}
-                                    if "{min}" in problem else {})])
+    problems = accounts.password_problems(password)
+    if problems:
+        raise Invalid(problems)
     if password != again:
         raise Invalid([FieldProblem("again", NOT_THE_SAME)])
-    kind, user_id = link.kind, link.user_id
+    kind, user_id, hashed = link.kind, link.user_id, accounts.hash_password(password)  # before anything is locked
+    # the account first, as an admin who changes it takes it: the other way round each waited for the other. A sign-in
+    # with the old password under way waits, and is refused then
+    user = accounts.locked(db, user_id)
     # once, even twice at once: only the use that deletes the link goes on (review of 3. 12., 4)
-    if not db.execute(delete(PasswordLink).where(PasswordLink.id == link.id)).rowcount:
+    if user is None or not db.execute(delete(PasswordLink).where(PasswordLink.id == link.id)).rowcount:
         return None
-    user = db.get(User, user_id)
-    user.password_hash = accounts.hash_password(password)
+    user.password_hash = hashed
     forget_links(db, user.id)
     db.flush()
-    ended = web_sessions.revoke_user_sessions(db, user.id)
-    from . import api_keys
-
-    keys = api_keys.revoke_own_keys(db, user.id)  # a key made with a stolen session goes too (audit of 5. 12., I1)
     audit.record(db, "password.set_from_link", actor=user, target_type="user", target_id=user.id, ip=ip,
-                 details={"kind": kind, "sessions_ended": ended, **({"api_access_ended": keys} if keys else {})})
+                 details={"kind": kind, **api_keys.end_access(db, user.id)})
     return user
 
 
@@ -147,22 +154,32 @@ def _way(db: Session, user: User, language: str) -> str:
     """How an account from elsewhere signs in, in words: LDAP, or its provider by name."""
     if user.auth_source == "ldap":
         return i18n.translate(THROUGH_LDAP, language)
-    provider = db.get(OidcProvider, user.link_provider_id) if user.link_provider_id else None
-    if provider is None and user.external_id:
-        provider = db.scalar(select(OidcProvider).where(OidcProvider.issuer == user.external_id.split("|", 1)[0]))
+    from .auth import external  # flowyard.auth.settings imports what imports this module
+
+    provider = external.Providers(db).of(user)
     return i18n.translate_with(THROUGH_PROVIDER, language, name=provider.name if provider else "SSO")
 
 
-def forgot(db: Session, email: str, *, public_origin: str, ip: str) -> mail.Letter | None:
-    """Answer a forgotten password: the letter to send, decided and recorded here and sent by the caller after its
-    answer and commit, so neither the answer's time nor a held write tells an account (review of 3. 12., 1 and 2).
-    A link to a local account, a message to an account from LDAP or SSO, None to an unknown address or past the
-    limits of asking."""
+def forgot(database: Any, askings: Askings, email: str, *, public_origin: str, ip: str, box: SecretBox) -> None:
+    """Answer a forgotten password: a link to a local account, a message to one from LDAP or SSO, nothing to an unknown
+    address or past the limits of asking. The page runs it after its answer (review of 3. 12., 1); no session is held
+    while the letter goes out, and a failure goes to the log only."""
     address = accounts.login_address(email)
-    if not address or _by_address.blocked(address) or _by_client.blocked(ip):
-        return None
-    _by_address.hit(address)
-    _by_client.hit(ip)
+    if not address or has_control_characters(address) or not askings.allow(address, ip):
+        return
+    try:
+        with database.session() as db:
+            letter = _letter(db, address, public_origin, ip)
+        if letter is None:
+            return
+        with database.session() as db:
+            server, password = mail.prepare(db, box)
+        mail.send_prepared(server, password, letter.to, letter.subject, letter.text)
+    except (mail.MailFailed, mail.NotConfigured) as failed:
+        log.warning("The email of a forgotten password was not sent: %s", getattr(failed, "detail", "no mail server"))
+
+
+def _letter(db: Session, address: str, public_origin: str, ip: str) -> mail.Letter | None:
     user = db.scalar(select(User).where(User.email == address))
     if user is None or user.disabled:
         return None
@@ -177,13 +194,3 @@ def forgot(db: Session, email: str, *, public_origin: str, ip: str) -> mail.Lett
     audit.record(db, "password.reset_requested", target_type="user", target_id=user.id, ip=ip,
                  details={"kind": "link" if user.auth_source == "local" else user.auth_source})
     return mail.Letter(user.email, i18n.translate(RESET_SUBJECT, language), text)
-
-
-def deliver_later(database: Any, letter: mail.Letter, box: SecretBox) -> None:
-    """Send a forgotten password's letter after the answer, in a session of its own; a failure goes to the log only
-    (the page said the same to everybody)."""
-    try:
-        with database.session() as db:
-            mail.deliver(db, letter, box=box)
-    except (mail.MailFailed, mail.NotConfigured) as failed:
-        log.warning("The email of a forgotten password was not sent: %s", getattr(failed, "detail", "no mail server"))

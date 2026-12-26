@@ -8,6 +8,8 @@ from typing import Any
 
 from ..i18n_keys import N_
 from ..text_keys import LINE_BREAKS, has_control_characters
+from ..whole_numbers import is_number
+from . import listed
 
 MAX_NOTES, MAX_TEXT, MAX_ID = 200, 1000, 64
 SIDES = ("top", "right", "bottom", "left")
@@ -15,17 +17,6 @@ BAD_NOTES = N_("The notes are a list of at most 200, each with an id of its own 
 BAD_NOTE_TEXT = N_("A note has at most 1000 characters, without control characters.")
 BAD_NOTE_PLACE = N_("A note is stuck to a step's side (top, right, bottom, left) or lies at a place.")
 NOTE_OF_NO_STEP = N_("A note is stuck to a step this workflow does not have.")
-SENTENCES = (BAD_NOTES, BAD_NOTE_TEXT, BAD_NOTE_PLACE, NOTE_OF_NO_STEP)
-
-
-def listed(definition: dict[str, Any]) -> list[dict[str, Any]]:
-    """The notes that are objects (none when the definition has no list of them)."""
-    found = definition.get("notes", [])
-    return [one for one in found if isinstance(one, dict)] if isinstance(found, list) else []
-
-
-def _number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _placed(note: dict[str, Any]) -> bool:
@@ -35,14 +26,14 @@ def _placed(note: dict[str, Any]) -> bool:
     if stuck:
         return isinstance(note.get("step"), str) and note.get("side") in SIDES
     position = note["position"]
-    return isinstance(position, list) and len(position) == 2 and all(_number(one) for one in position)
+    return isinstance(position, list) and len(position) == 2 and all(is_number(one) for one in position)
 
 
 def check(definition: dict[str, Any]) -> list[tuple[str | None, str | None, str]]:
     """(step id, field, sentence) of each problem of the definition's notes (flowyard.definitions): one sentence for
     the list, then the first problem of each note."""
     raw = definition.get("notes", [])
-    if not isinstance(raw, list) or len(raw) > MAX_NOTES or len(listed(definition)) != len(raw):
+    if not isinstance(raw, list) or len(raw) > MAX_NOTES or len(listed(definition, "notes")) != len(raw):
         return [(None, None, BAD_NOTES)]
     ids = [one.get("id") for one in raw]
     if any(not (isinstance(one, str) and 0 < len(one) <= MAX_ID) for one in ids) or len(set(ids)) != len(ids):

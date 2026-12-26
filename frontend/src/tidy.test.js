@@ -37,6 +37,15 @@ describe("tidy up", () => {
     expect(at(graph)).toEqual({ a: [40, 20], b: [40 + COLUMN, 20], c: [40 + 2 * COLUMN, 20] });
   });
 
+  it("leaves a wide step its room, in the flow and among the loose ones (audit of 24. 12. 2026)", () => {
+    const graph = flow([["a", 0, 0], ["b", 300, 0], ["c", 600, 0], ["l1", 0, 600], ["l2", 300, 600]], [["a", "b"], ["b", "c"]]);
+    const widths = { a: 446, l1: 351.4 };  // names of 60 letters, as the canvas measured them
+    const sizeOf = (id) => (id in widths ? { width: widths[id], height: 72 } : null);
+    expect(tidy(graph, null, sizeOf)).toBe(true);
+    expect(at(graph)).toEqual({ a: [0, 0], b: [506, 0], c: [786, 0], l1: [0, 110], l2: [412, 110] });
+    expect(tidy(graph, null, sizeOf)).toBe(false);
+  });
+
   it("puts the branches of an IF under each other, centred on their step", () => {
     const graph = flow([["i", 0, 0], ["t", 500, 500], ["f", 500, -500]], [["i", "t", "true"], ["i", "f", "false"]]);
     tidy(graph);

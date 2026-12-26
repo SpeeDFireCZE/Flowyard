@@ -36,12 +36,6 @@ _used: dict[str, float] = {}  # challenge -> when it expires
 _lock = threading.Lock()
 
 
-def forget() -> None:
-    """For the tests: no challenge was used."""
-    with _lock:
-        _used.clear()
-
-
 def _sign(key: str, challenge: str, place: str) -> str:
     """Signed for one form (`place`: its environment and path): a check solved on one form is no use on another
     (review of the night, minor)."""
@@ -78,22 +72,15 @@ def solved(key: str, challenge_text: Any, signature: Any, nonce: Any, place: str
     return True
 
 
-def _send(*args: Any, **kwargs: Any) -> Any:
-    return http.send(*args, **kwargs)
-
-
 def turnstile_ok(secret: str, answer: Any, remote_ip: str | None) -> bool:
     """Whether Cloudflare says the widget's answer is good (a failure to ask is a no)."""
     if not isinstance(answer, str) or not answer or len(answer) > 4096 or not secret:
         return False
 
-    def no_file(*_args: Any) -> Any:
-        raise RequestFailed("file")
-
     data = {"secret": secret, "response": answer, **({"remoteip": remote_ip} if remote_ip else {})}
     try:
-        found = _send("POST", TURNSTILE_VERIFY, params=[], headers=[], data=data, timeout=10, allowed=[],
-                      form="json", to_file=no_file)
+        found = http.send("POST", TURNSTILE_VERIFY, params=[], headers=[], data=data, timeout=10, allowed=[],
+                          form="json")
     except RequestFailed:
         return False
-    return found.status == 200 and isinstance(found.body, dict) and found.body.get("success") is True
+    return found.status == 200 and found.fields.get("success") is True

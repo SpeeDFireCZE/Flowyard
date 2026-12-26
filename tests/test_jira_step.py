@@ -11,7 +11,7 @@ from flowyard import definitions, nodes
 from flowyard.credentials.runtime import Values
 from flowyard.engine import walk
 from flowyard.files import FileTooLarge
-from flowyard.nodes.steps import FILE_TOO_LARGE
+from flowyard.nodes.base import FILE_TOO_LARGE
 from tests._engine import MemoryFiles, context, definition, edge, node
 from tests.fake_jira import KINDS, installed
 
@@ -63,6 +63,9 @@ def test_a_search_gives_an_item_for_each_issue(jira):
     _outcome, record = run(kind, {"what": "issue", "issue_operation": "search", "jql": "project = ACME",
                                   "return_all": False, "limit": 2})
     assert len(out(record)) == 2
+    for none in (0, -1, "", None):  # 0 gave nothing at all, and the run was green
+        _outcome, record = run(kind, {"what": "issue", "issue_operation": "search", "jql": "project = ACME", "return_all": False, "limit": none})
+        assert len(out(record)) == 5
 
 
 def test_the_status_changes_and_a_comment_is_added(jira):
@@ -135,14 +138,14 @@ def test_labels_of_commas_only_change_no_labels(jira):
 
 def test_a_search_gives_at_most_fifty_unless_all_are_asked_and_all_stop_at_the_run_s_cap(jira, monkeypatch):
     """Review of plans 69-73, minor 15: a broad JQL never pulls every issue into memory by default."""
-    from flowyard.nodes.services import jira_api
+    from flowyard.engine import walk
 
     kind, fake = jira
     for number in range(1, 61):
         fake.add_issue(f"ACME-{number}", f"Issue {number}")
     _outcome, record = run(kind, {"what": "issue", "issue_operation": "search", "jql": "project = ACME"})
     assert len(out(record)) == 50
-    monkeypatch.setattr(jira_api, "MAX_ISSUES", 55)
+    monkeypatch.setattr(walk, "MAX_ITEMS", 55)
     _outcome, record = run(kind, {"what": "issue", "issue_operation": "search", "jql": "project = ACME",
                                   "return_all": True})
     assert len(out(record)) == 55

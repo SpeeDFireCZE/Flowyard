@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from flowyard.nodes.steps import OPERATOR_LABELS, OPERATORS, compare
+from flowyard.nodes.conditions import OPERATOR_LABELS, OPERATORS, compare
 
 
 def test_the_conditions_in_their_order_each_with_its_words():

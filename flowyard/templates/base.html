@@ -6,13 +6,13 @@
     top of the content, above the heading. It floats at the top of the window (app.css); without
     JavaScript noscript.css keeps it in the page. -#}
 {%- from "_icons.html" import icon -%}
-{%- from "_macros.html" import dialog, dialog_button, toast -%}
+{%- from "_macros.html" import dialog_button, toast -%}
 {#- A link of the side panel named in its tooltip while the panel is folded (plan 51); app.js sets and drops the
     tooltip from data-fold-title when it folds the panel in place. -#}
 {%- macro fold_title(text) %}{% if folded %} title="{{ text }}"{% endif %} data-fold-title="{{ text }}"{% endmacro -%}
 {#- The projects under the overview in the side panel (web/navigation.py side_panel): a square of
     the project's colour, its name and its number of workflows (said in words to screen readers),
-    then "New project" for admins and "All projects". The current project's page is
+    then "New project" and "All projects". The current project's page is
     marked like a menu item. The panel is read once, in the head: its style sheet of the colours
     of every project the user sees (/project-colors.css) draws the squares and tiles of the page. -#}
 {%- macro side_projects(panel) -%}
@@ -23,9 +23,7 @@
               {%- for project in panel.projects %}
               <li><a class="side-link project-link" href="{{ project.href }}"{{ fold_title(project.label) }}{% if section == "project" and current_project_id == project.id %} aria-current="page"{% endif %}><span class="swatch {{ project.color|color_class }}" aria-hidden="true"></span><span class="side-text">{{ project.label }}</span><span class="side-count" aria-hidden="true">{{ project.count }}</span><span class="sr-only">, {{ _n("{count} workflow", project.count) }}</span></a></li>
               {%- endfor %}
-              {%- if panel.may_create %}
               <li><a class="side-link side-quiet" href="{{ new_project_href }}"{{ fold_title(_('New project')) }}>{{ icon("plus", 16) }}<span>{{ _("New project") }}</span></a></li>
-              {%- endif %}
               <li><a class="side-link side-quiet" href="{{ all_projects_href }}"{{ fold_title(_('All projects')) }}{% if section == "projects" %} aria-current="page"{% endif %}>{{ icon("chevron-right", 16) }}<span>{{ _("All projects") }}</span></a></li>
             </ul>
           </li>
@@ -35,7 +33,7 @@
 {%- from "_look.html" import look_attributes, look_sheets with context -%}
 <!DOCTYPE html>
 {#- "enter": the content comes in (motion.css), on a page opened by a link, not one shown again after a save #}
-<html lang="{{ current_language() }}" data-theme="{{ theme }}"{{ look_attributes(viewer, section == "overview") }}{% if viewer and not request.query_params.get("saved") %} class="enter"{% endif %}>
+<html lang="{{ current_language() }}" data-theme="{{ theme }}"{{ look_attributes(viewer, section == "overview") }}{% if viewer %} data-person="{{ viewer.id }}"{% if not request.query_params.get("saved") %} class="enter"{% endif %}{% endif %}>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -61,13 +59,14 @@
   <a class="skip-link" href="#content">{{ _("Skip to content") }}</a>
   {%- set saved = saved_message(request) %}
   {%- if viewer %}
+  {%- set back = return_path(request, section|default(none), here|default(none)) %}
   <div class="sidebar">
     <div class="brand-row">
       <a class="brand" href="/"{{ fold_title("Flowyard") }}>{{ icon("mark", 22) }}<span>Flowyard</span></a>
       {#- Fold or expand the panel (plan 51): saves the account's own choice and comes back to the page. #}
       <form method="post" action="/account/sidebar" class="sidebar-toggle-form">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <input type="hidden" name="next" value="{{ return_path(request, section|default(none), here|default(none)) }}" data-list-next>
+        <input type="hidden" name="next" value="{{ back }}" data-list-next>
         <input type="hidden" name="sidebar" value="{{ 'expanded' if folded else 'folded' }}">
         {%- set fold_words = _("Expand the side panel") if folded else _("Fold the side panel") %}
         {#- Both icons and both words: app.js folds the panel in place (review of plans 51-54, M12). #}
@@ -89,7 +88,7 @@
       <div class="sidebar-foot">
         <form method="post" action="/account/theme">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <input type="hidden" name="next" value="{{ return_path(request, section|default(none), here|default(none)) }}" data-list-next>
+          <input type="hidden" name="next" value="{{ back }}" data-list-next>
           {%- if theme == "light" %}
           <input type="hidden" name="theme" value="dark">
           <button type="submit" class="side-link">{{ icon("moon") }}<span>{{ _("Switch to dark theme") }}</span></button>
@@ -100,7 +99,7 @@
         </form>
         <a class="account-button" href="/account"{{ fold_title(_('My account')) }}{% if section == "account" %} aria-current="page"{% endif %}>
           <span class="avatar" aria-hidden="true">{{ viewer.name|initials }}</span>
-          <span class="account-text"><span class="account-name">{{ viewer.name }}</span><span class="account-role">{{ _(role_names[viewer.instance_role]) if viewer.instance_role in role_names else viewer.instance_role }}</span><span class="sr-only">, {{ _("My account") }}</span></span>
+          <span class="account-text"><span class="account-name">{{ viewer.name }}</span><span class="account-role">{{ _(role_names[viewer.instance_role]) }}</span><span class="sr-only">, {{ _("My account") }}</span></span>
           {{ icon("chevron-right", 16) }}
         </a>
         <form method="post" action="/logout">
@@ -123,11 +122,11 @@
   {%- endif %}
   {%- set paused = maintenance_state() %}
   {%- if paused.on %}
-  <div class="maintenance-bar" role="status" data-maintenance>{{ icon("info", 18) }}<span>{{ _(paused.reason) }}{% if paused.step %} <span class="muted">{{ paused.step }}</span>{% endif %}</span></div>
+  <div class="maintenance-bar" role="status" data-maintenance>{{ icon("info", 18) }}<span>{{ _(paused.reason) }}{% if paused.says %} <span class="muted">{{ _(paused.says) }}{% if paused.table %} {{ paused.table }} ({{ paused.done * 100 // paused.total if paused.total else 100 }} %){% endif %}</span>{% endif %}</span></div>
   {%- endif %}
     {%- if saved %}{{ toast(_(saved), saved_level(request)) }}{% endif %}
     {% block content %}{% endblock %}
   </main>
-  {%- if viewer and panel and panel.update %}{% include "_update_dialog.html" %}{% endif %}
+  {%- if panel and panel.update %}{% include "_update_dialog.html" %}{% endif %}
 </body>
 </html>

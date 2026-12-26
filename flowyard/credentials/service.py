@@ -1,106 +1,54 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Credentials: list, read without values, create, change, delete, share (spec
-2026-11-29-flowyard-credentials-design.md; plan 21, Task 2). Rights in access.py; values only through
-store.py. Nothing here returns a value: view() says which values are set, by name."""
+"""Credentials: list, read without values, create, change and delete (spec
+2026-11-29-flowyard-credentials-design.md; plan 21, Task 2). Rights in access.py; what a kind holds in kinds.py; values
+only through store.py, or in a vault through keeping.py; sharing in sharing.py. Nothing here returns a value: view() says
+which values are set, by name.
+
+A credential whose values are in a vault, before or after a change, is changed in three steps: what the database knows
+is read and checked, the vault is asked and written with nothing of the database held, and then the database takes the
+change - these commit by themselves. One kept in Flowyard is changed in the caller's transaction."""
 from __future__ import annotations
 
-import ipaddress
-import re
+import contextlib
+import copy
+import dataclasses
+from collections.abc import Callable, Iterable
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import Text, cast, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .. import audit, projects, roles
-from ..config import load_settings
+from .. import audit, projects, roles, workflows
+from ..definitions import Problem
 from ..i18n_keys import N_
-from ..models import (CREDENTIAL_ROLES, CREDENTIAL_TYPES, Credential, CredentialMember, Group, Project, SecretStore, User,
+from ..models import (CREDENTIAL_ENVIRONMENTS, CREDENTIAL_TYPES, Credential, CredentialMember, Project, SecretStore, User,
                       Workflow, WorkflowVersion, utcnow)
 from ..models.credentials import MAX_CREDENTIAL_NAME, MAX_CREDENTIAL_NAME_KEY
-from ..net.hosts import ascii_host
 from ..projects import FieldProblem, Invalid, NotFound
 from ..secret_box import SecretBox
-from ..text_keys import fold
-from ..secrets import placing
+from ..secrets import connections, placing
 from ..secrets import values as kept_values
 from ..secrets.base import StoreFailed
-from . import access, places, service_values, store
-
-# The values of each type, in the order its form asks for them.
-FIELDS = {"header": ("name", "value"), "bearer": ("token",), "basic": ("user", "password"), "query": ("name", "value"),
-          "secret": ("secret",),
-          # services (plan 22): the host is one of their values, where they go
-          "smtp": ("host", "port", "security", "user", "password", "from"),
-          "ftp": ("host", "port", "security", "user", "password"),
-          "ssh": ("host", "port", "user", "password", "private_key", "host_key"),
-          "smb": ("host", "port", "share", "domain", "user", "password"),
-          "postgres": ("host", "port", "database", "user", "password", "ssl"),
-          "mysql": ("host", "port", "database", "user", "password", "ssl"),
-          "imap": ("host", "port", "security", "user", "password"),  # the email trigger (plan 23)
-          # chats (the owner, 3. 12.): a bot's token; a channel's webhook address (itself a secret)
-          "telegram": ("token",), "discord": ("webhook_url",), "discord_bot": ("token",),  # reads a channel (plan 36)
-          # Akamai's API client (plan 37), as its .edgerc gives it: the values go only to its host
-          "akamai": ("host", "client_token", "client_secret", "access_token"),
-          "jira_cloud": ("site", "email", "api_token"), "jira_dc": ("address", "token"),  # Jira's (plan 70)
-          # ntfy (plan 30): its server (empty: https://ntfy.sh), the topic, a token for a server that wants one
-          "ntfy": ("server", "topic", "token"),
-          # the step AI (plan 32): a provider's API key; a gateway's address (LiteLLM, Bifrost) and its key, if any
-          "anthropic": ("api_key",), "openai": ("api_key",), "gemini": ("api_key",),
-          "ai_gateway": ("base_url", "api_key"),
-          # a generic OAuth2 client (plan 45): its token goes to the hosts listed, as a bearer token's
-          "oauth2": ("grant", "authorization_url", "token_url", "client_id", "client_secret", "scope")}
-SENT = frozenset({"header", "bearer", "basic", "query", "oauth2"})  # sent to hosts: they need the hosts to be shared
-SERVICES = frozenset({"smtp", "ftp", "ssh", "smb", "postgres", "mysql", "imap"})
-# Values a kind may leave empty (a port: the service's own), and the choices of some fields with their default.
-# (FTP without a user signs in as anonymous)
-OPTIONAL = {"smtp": {"port", "user", "password"}, "ftp": {"port", "user", "password"},
-            "ssh": {"port", "password", "private_key", "host_key"},
-            "smb": {"port", "domain"}, "postgres": {"port", "password"}, "mysql": {"port", "password"}, "imap": {"port"},
-            "ntfy": {"server", "token"}, "ai_gateway": {"api_key"},
-            "oauth2": {"authorization_url", "scope"}}  # no authorization address for client credentials
-CHOICES = {("smtp", "security"): ("starttls", "tls", "none"), ("ftp", "security"): ("none", "tls"),
-           ("imap", "security"): ("tls", "starttls", "none"),
-           # TLS in each database's own words: when the server offers it, always unchecked, always checked, never
-           ("postgres", "ssl"): ("prefer", "require", "verify-full", "disable"),
-           ("mysql", "ssl"): ("preferred", "required", "verify_identity", "disabled"),
-           ("oauth2", "grant"): ("authorization_code", "client_credentials")}
-UNTRIMMED = ("password", "private_key", "secret", "token", "value", "api_token")  # as typed; an API key has no spaces
-
-
-class _Clear:
-    """A value to remove on edit (review of plan 22): left empty, a field keeps its value."""
-
-    def __repr__(self) -> str:
-        return "CLEAR"
-
-
-CLEAR = _Clear()
-_LABEL = re.compile(r"(?!-)[a-z0-9_-]{1,63}(?<!-)\Z")
-MAX_VALUE = 10_000
+from ..text_keys import fold
+from . import access, cleanup, keeping, kinds, oauth2, places, store
 
 NAME_MISSING = N_("A name has 1 to 100 characters.")
 NAME_TAKEN = N_("Another credential of the project has this name.")
 UNKNOWN_TYPE = N_("This kind of credential is unknown.")
-REQUIRED = N_("Fill this in.")
-VALUE_TOO_LONG = N_("A value has at most 10 000 characters.")
-BAD_CHOICE = N_("This value does not fit here.")
-BAD_PORT = N_("A port is a number from 1 to 65535.")
-SSH_NEEDS_A_SECRET = N_("A password or a private key.")
-BAD_HOST = N_("A host is a name such as db.example.com or an address such as 10.0.0.5.")
 CHOOSE_WORKFLOW = N_("Choose its workflow, or tick For the whole project.")
 NO_SUCH_STORE = N_("Choose Flowyard or a connection.")
+NO_STORE = N_("A secret comes from a vault: choose where the values are kept.")
 OTHER_WORKFLOW = N_("This credential belongs to another workflow.")
 KEEP = object()  # update(store_id=KEEP): where its values are kept stays
 NOT_ITS_WORKFLOW = N_("Choose a workflow of its project that you may edit.")
 BAD_HOSTS = N_("One host a line: a name such as api.example.com or *.example.com.")
-# The kinds sent to a list of hosts (a service's host is a value): without one their values go nowhere (30. 11.)
-HOST_KINDS = ("header", "bearer", "basic", "query", "oauth2")
 HOSTS_REQUIRED = N_("Fill in the hosts it may go to: without them its values go nowhere.")
-SHARE_NEEDS_HOSTS = N_("Sharing needs the hosts its values may go to.")
-UNKNOWN_ROLE = N_("This role is unknown.")
 MAY_NOT_MANAGE = N_("You may not change this credential. Ask its project's owner.")
 MAY_NOT_CREATE = N_("An editor of the project makes its credentials.")
 NAME_TEXTS = (NAME_MISSING, NAME_MISSING, NAME_MISSING)
+
+References = dict[str, dict[str, str]]  # environment -> field -> a secret of the vault
 
 
 def list_visible(db: Session, viewer: Any) -> list[Credential]:
@@ -109,11 +57,18 @@ def list_visible(db: Session, viewer: Any) -> list[Credential]:
 
 
 def get_visible(db: Session, viewer: Any, credential_id: Any) -> Credential:
-    found = db.get(Credential, credential_id) if isinstance(credential_id, int) and projects.known_id(credential_id) else None
+    found = projects.by_id(db, Credential, credential_id)
     if found is None or not access.may_read(db, viewer, found) \
             or db.scalar(select(Project.deleted_at).where(Project.id == found.project_id)) is not None:
         raise NotFound()
     return found
+
+
+def managed(db: Session, actor: User, credential_id: Any) -> Credential:
+    credential = get_visible(db, actor, credential_id)
+    if not access.may_manage(db, actor, credential):
+        raise roles.Forbidden(MAY_NOT_MANAGE)
+    return credential
 
 
 def project_label(db: Session, viewer: Any, project_id: int) -> str:
@@ -125,19 +80,23 @@ def project_label(db: Session, viewer: Any, project_id: int) -> str:
         return ""
 
 
+def views(db: Session, box: SecretBox, viewer: Any, found: list[Credential]) -> list[dict[str, Any]]:
+    """What a reader sees of each: never a value. Which values are set, by name, for one who may use or manage it; who
+    made it, for a person."""
+    rights, stores = access.rights(db, viewer, found), dict(db.execute(select(SecretStore.id, SecretStore.name)).all())
+    makers = dict(db.execute(select(User.id, User.name).where(User.id.in_({one.created_by for one in found}))).all())
+    return [{"id": one.id, "name": one.name, "type": one.type, "project": one.project_id,
+             "production_hosts": access.parse_hosts(one.production_hosts), "uat_hosts": access.parse_hosts(one.uat_hosts),
+             "uat_uses_production": one.uat_uses_production,
+             "set": {environment: kept_values.names(box, one, environment) for environment in CREDENTIAL_ENVIRONMENTS}
+             if any(rights[one.id]) else None,
+             "store": stores.get(one.store_id), "workflow": one.workflow_id, "may_use": rights[one.id][0],
+             "may_manage": rights[one.id][1], **({"created_by": makers.get(one.created_by)} if isinstance(viewer, User) else {})}
+            for one in found]
+
+
 def view(db: Session, box: SecretBox, viewer: Any, credential: Credential) -> dict[str, Any]:
-    """What a reader sees: never a value. Which values are set, by name, for one who may use or manage it."""
-    usable = access.may_use(db, viewer, credential)
-    manages = access.may_manage(db, viewer, credential)
-    maker = db.get(User, credential.created_by) if credential.created_by is not None else None
-    return {"id": credential.id, "name": credential.name, "type": credential.type, "project": credential.project_id,
-            "production_hosts": access.parse_hosts(credential.production_hosts),
-            "uat_hosts": access.parse_hosts(credential.uat_hosts),
-            "uat_uses_production": credential.uat_uses_production,
-            "set": {environment: kept_values.names(box, credential, environment)
-                    for environment in ("production", "uat")} if usable or manages else None,
-            "store": store_name(db, credential), "workflow": credential.workflow_id,
-            "may_use": usable, "may_manage": manages, "created_by": maker.name if maker is not None else None}
+    return views(db, box, viewer, [credential])[0]
 
 
 def store_name(db: Session, credential: Credential) -> str | None:
@@ -146,14 +105,11 @@ def store_name(db: Session, credential: Credential) -> str | None:
     return found.name if found is not None else None
 
 
-def box_of(db: Session) -> SecretBox:
-    """The instance's box of secrets, for what deletes without a request (the trash): from the settings."""
-    return SecretBox([load_settings().encryption_key])
+# --- what a form gives, checked ---------------------------------------------------------------------------------------
 
-
-def _hosts(field: str, text: str | None, problems: list[FieldProblem]) -> str:
+def _hosts(field: str, text: str, problems: list[FieldProblem]) -> str:
     try:
-        return "\n".join(access.parse_hosts(text or ""))
+        return "\n".join(access.parse_hosts(text))
     except ValueError:
         problems.append(FieldProblem(field, BAD_HOSTS))
         return ""
@@ -161,7 +117,7 @@ def _hosts(field: str, text: str | None, problems: list[FieldProblem]) -> str:
 
 def _hosts_needed(kind: str, hosts: str, uat_hosts: str, uat_has_values: bool, problems: list[FieldProblem]) -> None:
     """A kind sent to hosts needs them for production, and for UAT when it has values of its own."""
-    if kind not in HOST_KINDS:
+    if kind not in kinds.HOST_KINDS or any(one.field in ("production_hosts", "uat_hosts") for one in problems):
         return
     if not hosts:
         problems.append(FieldProblem("production_hosts", HOSTS_REQUIRED))
@@ -169,83 +125,16 @@ def _hosts_needed(kind: str, hosts: str, uat_hosts: str, uat_has_values: bool, p
         problems.append(FieldProblem("uat_hosts", HOSTS_REQUIRED))
 
 
-def _hosts_of_update(credential: Credential, production_hosts: str | None, uat_hosts: str | None, uat_has: bool,
-                     problems: list[FieldProblem]) -> tuple[str, str]:
-    """The hosts after an update (None: kept), and whether they are needed (_hosts_needed)."""
-    hosts = _hosts("production_hosts", production_hosts, problems) if production_hosts is not None \
-        else credential.production_hosts
-    uat_list = _hosts("uat_hosts", uat_hosts, problems) if uat_hosts is not None else credential.uat_hosts
-    if not any(problem.field in ("production_hosts", "uat_hosts") for problem in problems):
-        _hosts_needed(credential.type, hosts, uat_list, uat_has, problems)
-    return hosts, uat_list
-
-
-def service_host(text: str) -> str | None:
-    """A service's host as it is kept (review of plan 22): an IP address (IPv6 without brackets) or a name (in
-    ASCII, lower case; an underscore as Windows names have); None when it is neither (a port, a path, a scheme)."""
-    text = text.strip()
-    if text.startswith("[") and text.endswith("]"):
-        text = text[1:-1]
-    try:
-        return str(ipaddress.ip_address(text))
-    except ValueError:
-        pass
-    name = ascii_host(text)
-    if name is None or len(name) > 253 or not all(_LABEL.match(label) for label in name.split(".")):
-        return None
-    return name
-
-
-def _values(field: str, kind: str, given: dict[str, Any] | None, before: dict[str, str] | None,
-            problems: list[FieldProblem], *, required: bool) -> dict[str, str] | None:
-    """The values of one environment: a field left empty keeps its value before, CLEAR removes it; None for none
-    at all."""
-    if given is None:
-        return before
-    found: dict[str, str] = {}
-    # begun: whole (a choice alone, which a list always sends, is no beginning)
-    required = required or any(isinstance(value, str) and value for name, value in given.items()
-                               if (kind, name) not in CHOICES)
-    for name in FIELDS.get(kind, ()):
-        value = given.get(name)
-        cleared = value is CLEAR
-        # a chat's token or webhook address is a value of the service's, copied with a stray space or line at times
-        # (review of 3. 12., 11)
-        trimmed = name not in UNTRIMMED or (kind, name) in service_values.CHECKED
-        value = value if isinstance(value, str) else ""
-        value = value.strip() if trimmed else value
-        if len(value) > MAX_VALUE:
-            problems.append(FieldProblem(f"{field}.{name}", VALUE_TOO_LONG))
-        choices = CHOICES.get((kind, name))
-        if choices:
-            value = value.lower()
-        if value and name == "host" and kind in SERVICES:
-            host = service_host(value)
-            if host is None:
-                problems.append(FieldProblem(f"{field}.{name}", BAD_HOST))
-            value = host or value
-        kept = value or ("" if cleared else (before or {}).get(name, "")) or (choices[0] if choices and required else "")
-        if not kept and required and name not in OPTIONAL.get(kind, ()):
-            problems.append(FieldProblem(f"{field}.{name}", REQUIRED))
-        if kept and choices and kept not in choices:
-            problems.append(FieldProblem(f"{field}.{name}", BAD_CHOICE))
-        if kept and name == "port" and not (kept.isdigit() and 1 <= int(kept) <= 65535):
-            problems.append(FieldProblem(f"{field}.{name}", BAD_PORT))
-        if kept and value and not service_values.fits(kind, name, kept):
-            problems.append(FieldProblem(f"{field}.{name}", service_values.CHECKED[(kind, name)]))
-        found[name] = kept
-    if kind == "ssh" and required and not (found.get("password") or found.get("private_key")):
-        problems.append(FieldProblem(f"{field}.password", SSH_NEEDS_A_SECRET))
-    return found if any(found.values()) or required else before
+def _name_taken(db: Session, project_id: int, name: str, except_id: int | None) -> bool:
+    return db.scalar(select(Credential.id).where(Credential.project_id == project_id, Credential.name_key == fold(name),
+                                                 Credential.id != (except_id or 0))) is not None
 
 
 def _name(db: Session, project_id: int, name: str, except_id: int | None, problems: list[FieldProblem]) -> str:
     name = (name or "").strip()
     found = projects.name_problems(name, max_length=MAX_CREDENTIAL_NAME, max_key_length=MAX_CREDENTIAL_NAME_KEY,
                                    texts=NAME_TEXTS)
-    if not found and db.scalar(select(Credential.id).where(Credential.project_id == project_id,
-                                                           Credential.name_key == fold(name),
-                                                           Credential.id != (except_id or 0))) is not None:
+    if not found and _name_taken(db, project_id, name, except_id):
         found = [FieldProblem("name", NAME_TAKEN)]
     problems += found
     return name
@@ -260,317 +149,386 @@ def _workflow(db: Session, actor: User, project_id: int, for_whole_project: bool
     if workflow_id in (None, ""):
         problems.append(FieldProblem("workflow", CHOOSE_WORKFLOW))
         return None
-    workflow = db.get(Workflow, workflow_id) if isinstance(workflow_id, int) and 0 < workflow_id < 2**63 else None
-    try:
-        allowed = workflow is not None and workflow.project_id == project_id and workflow.deleted_at is None
-        if allowed:
-            roles.require_workflow(db, actor, workflow, "editor")
-    except (NotFound, roles.Forbidden):
-        allowed = False
-    if not allowed:
-        problems.append(FieldProblem("workflow", NOT_ITS_WORKFLOW))
+    with contextlib.suppress(NotFound, roles.Forbidden):
+        workflow = workflows.get_as(db, actor, workflow_id, "editor")
+        if workflow.project_id == project_id:
+            return workflow.id
+    problems.append(FieldProblem("workflow", NOT_ITS_WORKFLOW))
+    return None
+
+
+def _store(db: Session, store_id: Any, problems: list[FieldProblem]) -> SecretStore | None:
+    if store_id is None:
         return None
-    return workflow.id
+    found = projects.by_id(db, SecretStore, store_id)
+    if found is None:
+        problems.append(FieldProblem("store", NO_SUCH_STORE))
+    return found
+
+
+def _with(given: dict[str, Any] | None, chosen: dict[str, str]) -> dict[str, Any]:
+    """The typed values with a sign for each field a secret of the vault was chosen for: it counts as set."""
+    return {**(given or {}), **dict.fromkeys(chosen, kinds.REFERENCED)}
+
+
+def _written(db: Session, credential: Credential, write: Callable[[], None]) -> None:
+    """The credential written; Invalid when its name was taken at the same moment, NotFound when what it belongs to is
+    gone."""
+    rows = [(Project, credential.project_id), *([(Credential, credential.id)] if credential.id else []),
+            *([(Workflow, credential.workflow_id)] if credential.workflow_id else []),
+            *([(SecretStore, credential.store_id)] if credential.store_id else [])]
+    try:
+        with projects.not_found_if_gone(db, *rows):
+            write()
+            db.flush()
+    except IntegrityError:
+        raise Invalid([FieldProblem("name", NAME_TAKEN)]) from None
+
+
+# --- create -----------------------------------------------------------------------------------------------------------
+
+def _editable(db: Session, actor: User, project_id: Any) -> Project:
+    project = projects.get_visible(db, actor, project_id)
+    if not roles.at_least(roles.effective_role(db, actor, project), "editor"):
+        raise roles.Forbidden(MAY_NOT_CREATE)
+    return project
 
 
 def create(db: Session, actor: User, box: SecretBox, *, project_id: int, name: str, type: str,
            production: dict[str, Any], uat: dict[str, Any] | None = None, production_hosts: str = "",
            uat_hosts: str = "", uat_uses_production: bool = False, for_whole_project: bool = True,
-           workflow_id: Any = None, store_id: int | None = None, references: dict[str, dict[str, str]] | None = None,
+           workflow_id: Any = None, store_id: int | None = None, references: References | None = None,
            ip: str | None = None) -> Credential:
     """A credential; its values kept in Flowyard (`store_id` None) or in a connection to a vault, where a secret
-    field may instead reference an existing secret (`references`: environment -> field -> ref; plan 24)."""
-    project = projects.get_visible(db, actor, project_id)
-    if not roles.at_least(roles.effective_role(db, actor, project), "editor"):
-        raise roles.Forbidden(MAY_NOT_CREATE)
+    field may instead reference an existing secret (`references`; plan 24)."""
+    project = _editable(db, actor, project_id)
     problems: list[FieldProblem] = []
     name = _name(db, project.id, name, None, problems)
     workflow = _workflow(db, actor, project.id, for_whole_project, workflow_id, problems)
     if type not in CREDENTIAL_TYPES:
         problems.append(FieldProblem("type", UNKNOWN_TYPE))
     connection = _store(db, places.placed(db, actor, store_id), problems)
-    references = {environment: chosen for environment, chosen in (references or {}).items() if chosen}
-    values = _values("production", type, placing.with_marks(production, references.get("production")), None, problems,
-                     required=True)
-    uat_given = placing.with_marks(uat, references.get("uat")) if (uat or references.get("uat")) else None
-    uat_values = _values("uat", type, uat_given, None, problems, required=False) if uat_given else None
+    chosen = {environment: dict((references or {}).get(environment) or {}) for environment in CREDENTIAL_ENVIRONMENTS}
+    values = {environment: kinds.checked(environment, type, _with(given, chosen[environment]), None, problems,
+                                         required=environment == "production")
+              for environment, given in (("production", production), ("uat", uat))}
     hosts, uat_list = _hosts("production_hosts", production_hosts, problems), _hosts("uat_hosts", uat_hosts, problems)
-    _hosts_needed(type, hosts, uat_list, bool(uat_given), problems)
-    if references and connection is None:
-        problems.append(FieldProblem("store", placing.NO_STORE))
-    elif references and not problems:
-        placing.check_references(db, box, connection, project.id, workflow, references, problems, actor)
+    _hosts_needed(type, hosts, uat_list, bool(values["uat"]), problems)
+    if any(chosen.values()) and connection is None:
+        problems.append(FieldProblem("store", NO_STORE))
     if problems:
         raise Invalid(problems)
-    now = utcnow()
-    credential = Credential(project_id=project.id, name=name, name_key=fold(name), type=type, production_hosts=hosts,
-                            uat_hosts=uat_list, uat_uses_production=bool(uat_uses_production), created_by=actor.id,
-                            created_at=now, updated_at=now, workflow_id=workflow)
-    db.add(credential)
-    db.flush()  # its id names its own secrets in a vault
-    written = _keep(db, box, credential, connection, {"production": values, "uat": uat_values}, references, {}, workflow)
-    # its maker manages it (review of plan 21, I3: an editor could not rotate the token they made)
-    db.add(CredentialMember(credential_id=credential.id, user_id=actor.id, role="owner", added_by=actor.id,
-                            added_at=now))
-    db.flush()
-    audit.record(db, "credential.created", actor=actor, target_type="credential", target_id=credential.id,
-                 details={"name": name, "type": type, "project": project.id, "maker_owns_it": True,
-                          "workflow": workflow}, ip=ip)
-    if written:
-        audit.record(db, "credential.values_in_vault", actor=actor, target_type="credential", target_id=credential.id,
-                     details={"store": connection.name, "names": written}, ip=ip)
-    if credential.uat_uses_production:  # the explicit exception of M22, audited as when it is ticked later
-        audit.record(db, "credential.uat_uses_production", actor=actor, target_type="credential",
-                     target_id=credential.id, details={"on": True}, ip=ip)
-    return credential
 
+    def made(refs: placing.Refs | None) -> Credential:
+        now = utcnow()
+        credential = Credential(project_id=project_id, name=name, name_key=fold(name), type=type, production_hosts=hosts,
+                                uat_hosts=uat_list, uat_uses_production=bool(uat_uses_production), created_by=actor.id,
+                                created_at=now, updated_at=now, workflow_id=workflow, refs=refs,
+                                store_id=connection.id if connection else None)
+        if connection is None:
+            _keep_here(box, credential, values)
+        _written(db, credential, lambda: db.add(credential))
+        # its maker manages it (review of plan 21, I3: an editor could not rotate the token they made)
+        db.add(CredentialMember(credential_id=credential.id, user_id=actor.id, role="owner", added_by=actor.id,
+                                added_at=now))
+        _said(db, actor, credential, "created", ip, name=name, type=type, project=project_id, maker_owns_it=True,
+              workflow=workflow)
+        if placing.names(refs):
+            _said(db, actor, credential, "values_in_vault", ip, store=connection.name, names=placing.names(refs))
+        if credential.uat_uses_production:  # the explicit exception of M22, audited as when it is ticked later
+            _said(db, actor, credential, "uat_uses_production", ip, on=True)
+        db.flush()
+        return credential
 
-def _managed(db: Session, actor: User, credential_id: Any) -> Credential:
-    credential = get_visible(db, actor, credential_id)
-    if not access.may_manage(db, actor, credential):
-        raise roles.Forbidden(MAY_NOT_MANAGE)
-    return credential
-
-
-def _store(db: Session, store_id: Any, problems: list[FieldProblem]) -> SecretStore | None:
-    if store_id is None:
-        return None
-    found = db.get(SecretStore, store_id) if isinstance(store_id, int) and 0 < store_id < 2**63 else None
-    if found is None:
-        problems.append(FieldProblem("store", NO_SUCH_STORE))
-    return found
-
-
-def _keep(db: Session, box: SecretBox, credential: Credential, connection: SecretStore | None,
-          values: dict[str, dict[str, Any] | None], references: dict[str, dict[str, str]],
-          foreign: dict[str, dict[str, str]], workflow: int | None) -> list[str]:
-    """The values of each environment kept where the credential keeps them now (None: none); a vault that fails
-    undoes what it wrote and says so (Invalid). The refs of the own secrets written (for the audit)."""
     if connection is None:
-        for environment, found in values.items():
-            if found:
-                store.put(db, box, credential, environment, found)
+        return made(None)
+    asked = _Asked(db, box, actor, connection, project_id, workflow, chosen)
+    db.commit()
+    with keeping.undoing(db) as back:
+        refs = asked.fill(name, values, None, CREDENTIAL_ENVIRONMENTS, back)
+        db.expire_all()  # the vault took its time: what was read before is read again
+        _editable(db, actor, project_id)
+        asked.still_there(db)
+        credential = made(refs)
+        db.commit()
+    return credential
+
+
+def _keep_here(box: SecretBox, credential: Credential, values: dict[str, dict[str, str]]) -> None:
+    """The values kept in Flowyard, encrypted; of an environment without any, nothing."""
+    for environment, found in values.items():
+        if found:
+            store.put(box, credential, environment, found)
+        else:
+            store.delete(credential, environment)
+
+
+def _said(db: Session, actor: User, credential: Credential, action: str, ip: str | None, **details: Any) -> None:
+    audit.record(db, f"credential.{action}", actor=actor, target_type="credential", target_id=credential.id,
+                 details=details, ip=ip)
+
+
+class _Asked:
+    """What a vault is asked for a credential of a project, or of its one workflow: everything of the database it takes is
+    read here, and the keys made when missing, so that the caller commits before the vault is asked."""
+
+    def __init__(self, db: Session, box: SecretBox, actor: User, connection: SecretStore, project_id: int,
+                 workflow_id: int | None, chosen: References, before: Credential | None = None) -> None:
+        self.client, self.name, self.references = connections.client(box, connection), connection.name, chosen
+        self.store_id = connection.id
+        self.keys = placing.keys_for(db, project_id, workflow_id)
+        self.allowed = self.keys | placing.keys_for(db, project_id, None)  # what a referenced secret may carry
+        # until the database has another workflow of it, its secrets carry the keys of both
+        self.rekeyed = before is not None and before.workflow_id != workflow_id
+        self.carried = self.keys | (placing.keys_for(db, project_id, before.workflow_id) if self.rekeyed else set())
+        # a secret chosen anew, by an editor of the project by membership: an admin's override takes no secret
+        self.may_choose = access.may_take_secrets(db, actor, db.get(Project, project_id))
+
+    def _check(self, refs: placing.Refs | None) -> None:
+        problems: list[FieldProblem] = []
+        if self.may_choose:
+            placing.check(self.client, self.references, self.allowed, problems)
+        else:
+            problems = [FieldProblem(f"{environment}.{field}", placing.NOT_ITS_SECRET)
+                        for environment, chosen in self.references.items() for field in chosen]
+        if self.rekeyed:  # what it takes already must carry a key it may use now (review of plan 24, I7)
+            placing.check(self.client, {one: placing.foreign(refs, one) for one in CREDENTIAL_ENVIRONMENTS}, self.allowed,
+                          problems)
+        if problems:
+            raise Invalid(problems)
+
+    def fill(self, name: str, values: dict[str, dict[str, str]], refs: placing.Refs | None, environments: Iterable[str],
+             back: keeping.Back) -> placing.Refs:
+        """The refs once the values of `environments` are in the vault; the others stay as they were in `refs`."""
+        self._check(refs)
+        marks, found = {}, {}
+        for environment in CREDENTIAL_ENVIRONMENTS:
+            if environment in environments:
+                mark, named = keeping.write(self.client, name, self.carried, environment, values[environment],
+                                            self.references[environment], refs, back)
             else:
-                store.delete(credential, environment)
-        credential.store_id, credential.refs = None, None
-        return []
-    same_place = credential.store_id == connection.id
-    mark = (placing.mark_of(credential) if same_place else None) or placing.new_mark()
-    carried = placing.keys_for(db, credential.project_id, workflow)
-    refs: dict[str, Any] = {}
-    try:
-        for environment, found in values.items():
-            refs[environment] = placing.write(box, credential, connection, environment, found, references.get(environment)
-                                              or {}, foreign.get(environment) or {}, carried, mark) if found else {}
-            if not found:
-                placing.remove_own(box, connection, mark, [environment])
-    except StoreFailed as failed:
-        try:
-            if not same_place:  # a new place: nothing of it is left there
-                placing.remove_own(box, connection, mark, ["production", "uat"])
-        except StoreFailed:
-            pass
-        raise Invalid([FieldProblem("store", failed.message, failed.values)]) from None
-    for environment in ("production", "uat"):
-        store.delete(credential, environment)  # nothing of it stays in Flowyard
-    credential.store_id = connection.id
-    credential.refs = {"_mark": mark, **{key: value for key, value in refs.items() if value}}
-    kept_values.forget(connection.id)  # a run reads what was just written, not a minute old memory
-    return [f"{environment}:{ref['ref']}" for environment, found in refs.items() for ref in found.values() if ref.get("own")]
+                mark, named = placing.mark_of(refs, environment), (refs or {}).get(environment) or {}
+                if mark and self.rekeyed:
+                    self.client.rekey_own(environment, mark, self.carried)
+            marks.update({environment: mark} if mark else {})
+            found.update({environment: named} if named else {})
+        return {"_mark": marks, **found}
+
+    def still_there(self, db: Session) -> None:
+        """Invalid when the connection was deleted meanwhile: nobody used it."""
+        if db.get(SecretStore, self.store_id) is None:
+            raise Invalid([FieldProblem("store", NO_SUCH_STORE)])
+
+    def settle(self, refs: placing.Refs) -> None:
+        """Another workflow's key once the database has it: the former one goes. One left there does no harm."""
+        if self.rekeyed:
+            with contextlib.suppress(StoreFailed):
+                for environment, mark in refs["_mark"].items():
+                    self.client.anew().rekey_own(environment, mark, self.keys)
 
 
-def _typed(given: dict[str, Any] | None) -> bool:
-    """A form that changes a value: one typed, or one to remove."""
-    return any(value is CLEAR or (isinstance(value, str) and value) for value in (given or {}).values())
+# --- change -----------------------------------------------------------------------------------------------------------
+
+@dataclasses.dataclass
+class _Change:
+    """A change of a credential as its form asks for it, checked against what the database knows."""
+
+    name: str
+    production_hosts: str
+    uat_hosts: str
+    workflow_id: int | None
+    old: SecretStore | None  # where the values are kept, and where after it (None: in Flowyard)
+    connection: SecretStore | None
+    values: dict[str, dict[str, str]]  # of each environment after it: typed, or a sign of kinds (KEPT, REFERENCED)
+    references: References  # chosen anew
+    environments: list[str]  # whose values change; all that have any when they move
+    disconnected: list[str]  # an OAuth2 credential's, whose tokens were got with other settings
+    said: list[str]  # what the audit names as changed
+
+    @property
+    def moving(self) -> bool:
+        return self.old is not self.connection
+
+
+def _change(db: Session, actor: User, box: SecretBox, credential: Credential, store_id: Any, *, name: str | None,
+            typed: dict[str, dict[str, Any] | None], clear_uat: bool, production_hosts: str | None,
+            uat_hosts: str | None, for_whole_project: bool | None, workflow_id: Any,
+            references: References | None) -> _Change:
+    problems: list[FieldProblem] = []
+    workflow = credential.workflow_id
+    if for_whole_project or for_whole_project is False and (workflow_id is None or workflow_id != credential.workflow_id):
+        # else as it is, also for one who does not see its workflow (an owner by sharing had to open it to the project to
+        # change its token)
+        workflow = _workflow(db, actor, credential.project_id, for_whole_project, workflow_id, problems)
+    new_name = _name(db, credential.project_id, name, credential.id, problems) if name is not None else credential.name
+    old = db.get(SecretStore, credential.store_id) if credential.store_id is not None else None
+    connection = old if store_id is KEEP else _store(db, store_id, problems)
+    moving = old is not connection
+    chosen, values, before = {}, {}, {}
+    for environment in CREDENTIAL_ENVIRONMENTS:
+        # where a secret of the vault itself was taken, one is chosen again in another place
+        there = {} if moving else placing.foreign(credential.refs, environment)
+        if old is None:
+            kept = store.get(box, credential, environment) or {}
+            before[environment] = {field: value for field, value in kept.items() if value}
+        else:
+            before[environment] = {**dict.fromkeys(placing.own(credential.refs, environment), kinds.KEPT),
+                                   **dict.fromkeys(there, kinds.REFERENCED)}
+        chosen[environment] = {field: ref for field, ref in ((references or {}).get(environment) or {}).items()
+                               if there.get(field) != ref}  # the form sends again what is chosen already
+        if clear_uat and environment == "uat":
+            values[environment], chosen[environment] = {}, {}
+            continue
+        values[environment] = kinds.checked(environment, credential.type, _with(typed[environment], chosen[environment]),
+                                            before[environment], problems,
+                                            required=environment == "production" and not before[environment])
+    hosts = credential.production_hosts if production_hosts is None \
+        else _hosts("production_hosts", production_hosts, problems)
+    uat_list = credential.uat_hosts if uat_hosts is None else _hosts("uat_hosts", uat_hosts, problems)
+    _hosts_needed(credential.type, hosts, uat_list, bool(values["uat"]), problems)
+    if any(chosen.values()) and connection is None:
+        problems.append(FieldProblem("store", NO_STORE))
+    if problems:
+        raise Invalid(problems)
+    changed = [one for one in CREDENTIAL_ENVIRONMENTS if values[one] != before[one] or chosen[one]]
+    said = [key for key, was, now in (
+        ("name", credential.name, new_name), ("production_hosts", credential.production_hosts, hosts),
+        ("uat_hosts", credential.uat_hosts, uat_list), ("workflow", credential.workflow_id, workflow),
+        ("store", credential.store_id, connection.id if connection else None)) if was != now] + changed
+    return _Change(new_name, hosts, uat_list, workflow, old, connection, values, chosen,
+                   [one for one in CREDENTIAL_ENVIRONMENTS if one in changed or moving and values[one]],
+                   [one for one in changed if credential.type == "oauth2" and any(
+                       values[one].get(field) != before[one].get(field) for field in oauth2.SETTINGS)], sorted(said))
+
+
+def _save(db: Session, actor: User, credential: Credential, change: _Change, uat_uses_production: bool | None,
+          ip: str | None) -> None:
+    """The change taken by the database, but for the values, with its audit."""
+    turned = uat_uses_production is not None and bool(uat_uses_production) != credential.uat_uses_production
+
+    def write() -> None:
+        credential.name, credential.name_key = change.name, fold(change.name)
+        credential.production_hosts, credential.uat_hosts = change.production_hosts, change.uat_hosts
+        credential.workflow_id, credential.updated_at = change.workflow_id, utcnow()
+        if turned:
+            credential.uat_uses_production = bool(uat_uses_production)
+
+    _written(db, credential, write)
+    if change.disconnected:
+        oauth2.disconnect(db, credential.id, change.disconnected)
+    if turned:  # the explicit exception of M22: a UAT run then takes the production values
+        _said(db, actor, credential, "uat_uses_production", ip, on=credential.uat_uses_production)
+    _said(db, actor, credential, "updated", ip, changed=change.said)
 
 
 def update(db: Session, actor: User, box: SecretBox, credential_id: Any, *, name: str | None = None,
            production: dict[str, Any] | None = None, uat: dict[str, Any] | None = None, clear_uat: bool = False,
            production_hosts: str | None = None, uat_hosts: str | None = None, uat_uses_production: bool | None = None,
            for_whole_project: bool | None = None, workflow_id: Any = None, store_id: Any = KEEP,
-           references: dict[str, dict[str, str]] | None = None, ip: str | None = None,
-           by_admin: bool = False) -> Credential:
+           references: References | None = None, ip: str | None = None, by_admin: bool = False) -> Credential:
     """Change a credential; a value left empty stays as it was (nobody reads it back to send it again);
     `for_whole_project` None: its project or workflow as it was; `store_id` another place: its values move
     there (Flowyard's own; a referenced secret is chosen again), and what Flowyard made in the old place goes.
-    A vault that does not answer stops only a change of values: a name, hosts or scope change go on. When the
-    old place cannot be cleaned, `credential.left_in_vault` names it (the page says so)."""
-    credential, store_id = places.target(db, actor, credential_id, store_id, by_admin)
-    problems: list[FieldProblem] = []
-    workflow = credential.workflow_id if for_whole_project is None else \
-        _workflow(db, actor, credential.project_id, for_whole_project, workflow_id, problems)
-    new_name = _name(db, credential.project_id, name, credential.id, problems) if name is not None else credential.name
-    old = db.get(SecretStore, credential.store_id) if credential.store_id is not None else None
-    connection = old if store_id is KEEP else _store(db, store_id, problems)
-    moving = (connection.id if connection else None) != credential.store_id
-    references = {environment: chosen for environment, chosen in (references or {}).items() if chosen}
-    touched = moving or clear_uat or bool(references) or _typed(production) or _typed(uat)
-    foreign = {} if moving else {environment: {field: str(ref.get("ref") or "")
-                                               for field, ref in ((credential.refs or {}).get(environment) or {}).items()
-                                               if not ref.get("own")} for environment in ("production", "uat")}
-    values = uat_values = before_values = None
-    if touched:  # the values change: Flowyard's own are read where they are (a vault must answer)
-        try:
-            kept = {environment: placing.current(box, credential, old, environment)[0]
-                    for environment in ("production", "uat")}
-        except StoreFailed as failed:
-            if not moving:
-                raise Invalid([FieldProblem("store", failed.message, failed.values)]) from None
-            kept = {"production": {}, "uat": {}}  # out of a vault that does not answer: its values typed anew
-        before_values = {environment: {**kept[environment], **{field: placing.MARK for field in
-                                                                 foreign.get(environment, {})}}
-                         for environment in ("production", "uat")}
-        values = _values("production", credential.type, placing.with_marks(production, references.get("production")),
-                         before_values["production"], problems, required=True)
-        uat_values = None if clear_uat else _values(
-            "uat", credential.type, placing.with_marks(uat, references.get("uat")) if (uat is not None or
-                                                                                      references.get("uat")) else None,
-            before_values["uat"] or None, problems, required=False)
-    hosts, uat_list = _hosts_of_update(credential, production_hosts, uat_hosts,
-                                       (not clear_uat and bool(uat_values)) if touched
-                                       else kept_values.is_set(credential, "uat"), problems)
-    if references and connection is None:
-        problems.append(FieldProblem("store", placing.NO_STORE))
-    elif connection is not None and not problems:
-        # what is referenced, chosen now or kept, must carry the key the credential needs now (review of plan 24, I7)
-        checking = {environment: {**({} if references.get(environment) else
-                                     (foreign.get(environment, {}) if workflow != credential.workflow_id else {})),
-                                  **references.get(environment, {})} for environment in ("production", "uat")}
-        if any(checking.values()):
-            placing.check_references(db, box, connection, credential.project_id, workflow, checking, problems,
-                                     actor if any(references.values()) else None)
-    if problems:
-        raise Invalid(problems)
-    changed = [key for key, before, after in (
-        ("name", credential.name, new_name), ("production_hosts", credential.production_hosts, hosts),
-        ("uat_hosts", credential.uat_hosts, uat_list), ("workflow", credential.workflow_id, workflow),
-        ("store", credential.store_id, connection.id if connection else None)) if before != after]
-    if touched:
-        changed += [environment for environment, after in (("production", values), ("uat", uat_values or None))
-                    if (before_values[environment] or None) != after]
-    old_mark = placing.mark_of(credential)
-    credential.name, credential.name_key = new_name, fold(new_name)
-    credential.production_hosts, credential.uat_hosts = hosts, uat_list
-    workflow_changed = workflow != credential.workflow_id
-    credential.workflow_id = workflow
-    written: list[str] = []
-    if touched and ("production" in changed or "uat" in changed or moving):
-        written = _keep(db, box, credential, connection, {"production": values, "uat": uat_values}, references,
-                        foreign, workflow)
-    elif workflow_changed and connection is not None:
-        try:  # only its scope: its own secrets carry the new key
-            placing.rekey(box, connection, old_mark, placing.keys_for(db, credential.project_id, workflow))
-        except StoreFailed as failed:
-            raise Invalid([FieldProblem("store", failed.message, failed.values)]) from None
-    if written:
-        audit.record(db, "credential.values_in_vault", actor=actor, target_type="credential", target_id=credential.id,
-                     details={"store": connection.name, "names": written}, ip=ip)
-    if moving and old is not None:
-        try:
-            gone = placing.remove_own(box, old, old_mark, ["production", "uat"])
-            audit.record(db, "credential.vault_secrets_deleted", actor=actor, target_type="credential",
-                         target_id=credential.id, details={"store": old.name, "names": gone}, ip=ip)
-        except StoreFailed as failed:  # the new place holds it: what the old one keeps is said, not lost silently
-            credential.left_in_vault = old.name
-            audit.record(db, "credential.left_in_vault", actor=actor, target_type="credential", target_id=credential.id,
-                         details={"store": old.name, "why": failed.message}, ip=ip)
-    if uat_uses_production is not None and bool(uat_uses_production) != credential.uat_uses_production:
-        credential.uat_uses_production = bool(uat_uses_production)
-        # the explicit exception of M22: a UAT run then takes the production values
-        audit.record(db, "credential.uat_uses_production", actor=actor, target_type="credential",
-                     target_id=credential.id, details={"on": credential.uat_uses_production}, ip=ip)
-    credential.updated_at = utcnow()
-    db.flush()
-    audit.record(db, "credential.updated", actor=actor, target_type="credential", target_id=credential.id,
-                 details={"changed": sorted(changed)}, ip=ip)
+    A vault that does not answer stops only a change of values, or of the scope: a name or hosts change go on. When
+    the old place cannot be cleaned, `credential.left_in_vault` names it (the page says so)."""
+    def found() -> tuple[Credential, _Change]:
+        credential, place = places.target(db, actor, credential_id, store_id, by_admin)
+        return credential, _change(
+            db, actor, box, credential, place, name=name, typed={"production": production, "uat": uat},
+            clear_uat=clear_uat, production_hosts=production_hosts, uat_hosts=uat_hosts,
+            for_whole_project=for_whole_project, workflow_id=workflow_id, references=references)
+
+    credential, _ = found()
+    with keeping.alone(db, credential.id):  # one kept here too: another may be moving it into a vault
+        credential, change = found()  # as it is now that nobody else changes it
+        in_vault = change.old is not None or change.connection is not None
+        if in_vault and (change.environments or change.moving or change.workflow_id != credential.workflow_id):
+            _update_in_vault(db, actor, box, credential, change, uat_uses_production, ip, by_admin)
+        else:
+            if change.environments:
+                _keep_here(box, credential, change.values)
+            _save(db, actor, credential, change, uat_uses_production, ip)
+        db.commit()
     return credential
 
 
+def _update_in_vault(db: Session, actor: User, box: SecretBox, credential: Credential, change: _Change,
+                     uat_uses_production: bool | None, ip: str | None, by_admin: bool) -> None:
+    """A change of what a vault keeps, or is to keep, or kept."""
+    credential_id, refs, before = credential.id, credential.refs, keeping.left(db, box, credential)
+    read_at = credential.updated_at
+    asked = _Asked(db, box, actor, change.connection, credential.project_id, change.workflow_id, change.references,
+                   credential) if change.connection is not None else None
+    db.commit()
+    with keeping.undoing(db) as back:
+        values = keeping.read_kept(before.client if before else None, refs, {
+            one: change.values[one] if one in change.environments else {} for one in CREDENTIAL_ENVIRONMENTS},
+            change.moving)
+        new = asked.fill(change.name, values, None if change.moving else refs, change.environments, back) if asked else None
+        db.expire_all()  # the vault took its time: what was read before is read again
+        places.target(db, actor, credential_id, KEEP, by_admin)
+        if credential.updated_at != read_at:  # another server on the same database changed it meanwhile
+            raise Invalid([FieldProblem("store", keeping.BUSY)])
+        if asked:
+            asked.still_there(db)
+        _keep_here(box, credential, values if new is None else dict.fromkeys(CREDENTIAL_ENVIRONMENTS, {}))
+        credential.store_id, credential.refs = change.connection.id if change.connection else None, new
+        _save(db, actor, credential, change, uat_uses_production, ip)
+        if placing.names(new, change.environments):
+            _said(db, actor, credential, "values_in_vault", ip, store=asked.name,
+                  names=placing.names(new, change.environments))
+        db.commit()
+    if asked:
+        asked.settle(new)
+    if before:  # all it had there, or what the environments no longer keep
+        gone = tuple(one for one in CREDENTIAL_ENVIRONMENTS
+                     if change.moving or placing.mark_of(refs, one) != placing.mark_of(new, one))
+        credential.left_in_vault = ", ".join(keeping.clean(db, actor, [dataclasses.replace(before, environments=gone)], ip))
+
+
 def delete(db: Session, actor: User, credential_id: Any, *, box: SecretBox | None = None,
-           even_if_vault_fails: bool = False, ip: str | None = None) -> None:
+           even_if_vault_fails: bool = False, ip: str | None = None) -> str:
     """Delete it, and the secrets Flowyard made for it in a vault (one it only references stays); the versions
     that name it keep the id (never given again), and their steps fail at run. A vault that fails: it stays,
-    unless `even_if_vault_fails` (its secrets there are said in the audit)."""
-    from .cleanup import forget, vacate
+    unless `even_if_vault_fails`. The name of the vault that keeps its secrets there, having failed; "" for none."""
+    credential = managed(db, actor, credential_id)
+    if credential.store_id is None:
+        if not cleanup.forget(db, actor, credential, ip):
+            raise NotFound()
+        return ""
+    with keeping.alone(db, credential.id):
+        gone = keeping.left(db, box, managed(db, actor, credential_id))
+        db.commit()
+        if gone is not None and not even_if_vault_fails:
+            keeping.reachable(gone)
+        db.expire_all()
+        cleanup.forget(db, actor, managed(db, actor, credential_id), ip)
+        db.commit()
+        kept = keeping.clean(db, actor, [gone], ip)
+        db.commit()
+    return ", ".join(kept)
 
-    credential = _managed(db, actor, credential_id)
-    vacate(db, actor, box or box_of(db), credential, ip, strict=not even_if_vault_fails)
-    forget(db, actor, credential, ip)
 
-
-def named_by(db: Session, credential_id: int) -> int:
+def named_by(db: Session, credential: Credential) -> int:
     """How many workflows name the credential in a version that runs or is edited: the newest, the UAT and
-    the production one (what the page says before Delete; review of plan 21, I2)."""
-    newest = select(WorkflowVersion.workflow_id, func.max(WorkflowVersion.number).label("number")) \
-        .group_by(WorkflowVersion.workflow_id).subquery()
-    live = set(db.scalars(select(WorkflowVersion.id).join(
-        newest, (newest.c.workflow_id == WorkflowVersion.workflow_id) & (newest.c.number == WorkflowVersion.number))))
-    for uat, production in db.execute(select(Workflow.uat_version_id, Workflow.production_version_id)
-                                      .where(Workflow.deleted_at.is_(None))):
-        live |= {one for one in (uat, production) if one is not None}
-    naming = set()
-    for workflow_id, content in db.execute(select(WorkflowVersion.workflow_id, WorkflowVersion.definition)
-                                           .where(WorkflowVersion.id.in_(sorted(live)))):
-        if any(credential_id in (node.get("credentials") or {}).values() for node in (content or {}).get("nodes", [])):
-            naming.add(workflow_id)
-    return len(naming)
+    the production one (what the page says before Delete; review of plan 21, I2); none in the trash."""
+    newest = select(func.max(WorkflowVersion.number)).where(WorkflowVersion.workflow_id == Workflow.id) \
+        .correlate(Workflow).scalar_subquery()
+    # a definition names it as {"slot": id}: only one that may is read
+    text = cast(WorkflowVersion.definition, Text)
+    query = select(Workflow.id, WorkflowVersion.definition).join(WorkflowVersion, WorkflowVersion.workflow_id == Workflow.id) \
+        .where(Workflow.deleted_at.is_(None), or_(text.contains(f"{credential.id}}}"), text.contains(f"{credential.id},")),
+               or_(WorkflowVersion.number == newest, WorkflowVersion.id == Workflow.uat_version_id,
+                   WorkflowVersion.id == Workflow.production_version_id))
+    if credential.workflow_id is not None:
+        query = query.where(Workflow.id == credential.workflow_id)
+    return len({workflow_id for workflow_id, definition in db.execute(query)
+                if credential.id in _named(definition).values()})
 
 
-def members(db: Session, viewer: Any, credential_id: Any) -> list[CredentialMember]:
-    credential = get_visible(db, viewer, credential_id)
-    rows = db.scalars(select(CredentialMember).where(CredentialMember.credential_id == credential.id)
-                      .order_by(CredentialMember.id))
-    # without its maker's own grant once that counts no more (audit of 5. 12., access I2)
-    return [row for row in rows if not access.lapsed(db, credential, row.user_id, row.added_by)]
-
-
-def share(db: Session, actor: User, credential_id: Any, *, user_id: int | None = None, group_id: int | None = None,
-          role: str, ip: str | None = None) -> CredentialMember:
-    """Share it with a user or a group (exactly one): user (use it without seeing it) or owner (manage it)."""
-    credential = _managed(db, actor, credential_id)
-    problems: list[FieldProblem] = []
-    if role not in CREDENTIAL_ROLES:
-        problems.append(FieldProblem("role", UNKNOWN_ROLE))
-    if credential.type in SENT and not access.parse_hosts(credential.production_hosts):
-        problems.append(FieldProblem(None, SHARE_NEEDS_HOSTS))
-    if user_id is not None:
-        target = db.get(User, user_id)
-    else:
-        target = db.get(Group, group_id) if group_id is not None else None
-    if target is None or (user_id is None) == (group_id is None):
-        raise NotFound()
-    if problems:
-        raise Invalid(problems)
-    row = db.scalar(select(CredentialMember).where(CredentialMember.credential_id == credential.id,
-                                                   CredentialMember.user_id == user_id if user_id is not None
-                                                   else CredentialMember.group_id == group_id))
-    if row is None:
-        row = CredentialMember(credential_id=credential.id, user_id=user_id, group_id=group_id, role=role,
-                               added_by=actor.id, added_at=utcnow())
-        db.add(row)
-    elif user_id is not None and user_id != actor.id:
-        row.added_by = actor.id  # given by somebody else now: no longer only its maker's own (access.lapsed)
-    row.role = role
-    db.flush()
-    audit.record(db, "credential.shared", actor=actor, target_type="credential", target_id=credential.id,
-                 details={"user": user_id, "group": group_id, "role": role,
-                          "to_themselves": user_id == actor.id}, ip=ip)
-    return row
-
-
-def unshare(db: Session, actor: User, credential_id: Any, member_id: Any, *, ip: str | None = None) -> None:
-    credential = _managed(db, actor, credential_id)
-    row = db.get(CredentialMember, member_id) if isinstance(member_id, int) else None
-    if row is None or row.credential_id != credential.id:
-        raise NotFound()
-    audit.record(db, "credential.unshared", actor=actor, target_type="credential", target_id=credential.id,
-                 details={"user": row.user_id, "group": row.group_id}, ip=ip)
-    db.delete(row)
-    db.flush()
-
+# --- the credentials a workflow names ---------------------------------------------------------------------------------
 
 MAY_NOT_USE = N_("You may not use this credential.")
-NOT_FOR_YOU = N_("Runs of this version act for you, and you may not use this credential: this step will fail.")
 
 
 def _named(definition: Any) -> dict[tuple[str, str], Any]:
@@ -578,23 +536,28 @@ def _named(definition: Any) -> dict[tuple[str, str], Any]:
             for slot, chosen in (node.get("credentials") or {}).items() if chosen is not None}
 
 
-def saved_problems(db: Session, actor: User, definition: Any, before: Any,
-                   workflow_id: int | None = None) -> tuple[list[Any], list[Any]]:
-    """A save's problems with credentials (review of plan 21, C1, I4): a credential a step names anew must
-    be one the saver may use (an id of somebody else's, put in by a co-editor, would act for whoever runs
-    it); one kept that the saver may not use is a warning (the version's runs act for its author)."""
-    from ..definitions import Problem
-
-    errors, warnings = [], []
-    kept = _named(before)
+def unusable(db: Session, actor: User, definition: Any, workflow_id: int | None) -> list[Problem]:
+    """The credentials its steps name that the actor may not use in the workflow (None: in a new one), each at its step
+    and slot, with its name for who may see it. A version they save has none of them: its runs act for them (the owner, 26.
+    12. 2026; until then one that was there before was a warning, and its step failed at the run)."""
+    found = []
     for (node_id, slot), chosen in _named(definition).items():
-        credential = db.get(Credential, chosen) if isinstance(chosen, int) and projects.known_id(chosen) else None
-        was_kept = kept.get((node_id, slot)) == chosen
-        if credential is not None and credential.workflow_id is not None and workflow_id is not None \
-                and credential.workflow_id != workflow_id:  # another workflow's (plan 24): its runs would fail
-            (warnings if was_kept else errors).append(Problem(node_id, slot, OTHER_WORKFLOW))
+        credential = projects.by_id(db, Credential, chosen)
+        if credential is not None and credential.workflow_id not in (None, workflow_id):
+            said = OTHER_WORKFLOW
+        elif credential is None or not access.may_use(db, actor, credential):
+            said = MAY_NOT_USE
+        else:
             continue
-        if credential is not None and access.may_use(db, actor, credential):
-            continue
-        (warnings if was_kept else errors).append(Problem(node_id, slot, NOT_FOR_YOU if was_kept else MAY_NOT_USE))
-    return errors, warnings
+        name = credential.name if credential is not None and access.may_read(db, actor, credential) else None
+        found.append(Problem(node_id, slot, said, {"credential": name}))
+    return found
+
+
+def for_copy(db: Session, actor: User, definition: dict[str, Any]) -> dict[str, Any]:
+    """The definition of a copy the actor makes: without what they may not use there."""
+    copied = copy.deepcopy(definition)
+    steps = {node["id"]: node for node in copied.get("nodes", [])}
+    for one in unusable(db, actor, definition, None):
+        del steps[one.node_id]["credentials"][one.field]
+    return copied

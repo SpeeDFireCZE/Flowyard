@@ -12,7 +12,8 @@ from sqlalchemy import select, text, update
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError, StatementError
 
 from flowyard.config import load_settings
-from flowyard.db import PG_CONNECT_TIMEOUT_SECONDS, DatabaseUnavailable, describe_database_error, lock_row, make_engine
+from flowyard.db import (PG_CONNECT_TIMEOUT_SECONDS, DatabaseUnavailable, added, comes_back, describe_database_error,
+                         lock_row, make_engine)
 from flowyard.dbmigrate import upgrade_to_head
 from flowyard.models import User
 from flowyard.web import create_app
@@ -83,6 +84,13 @@ def test_email_unique(database):
         add_user(database)
 
 
+def test_an_error_says_no_value_of_its_statement(database):
+    """They are people's data, and the log keeps the traceback of an error nothing caught (audit of 24. 12.)."""
+    with pytest.raises(Exception) as refused, database.session() as db:
+        db.execute(text("INSERT INTO nowhere (email) VALUES (:email)"), {"email": "ada@example.com"})
+    assert "nowhere" in str(refused.value) and "ada@example.com" not in str(refused.value)
+
+
 def test_lock_row_serializes(database):
     add_user(database)
     locked = threading.Event()
@@ -109,6 +117,25 @@ def test_lock_row_serializes(database):
     for thread in threads:
         thread.join(10)
     assert seen["name"] == "Changed by first"
+
+
+def test_a_row_another_request_made_meanwhile_is_not_added_and_the_session_goes_on(database):
+    add_user(database)
+    with database.session() as session:
+        assert not added(session, User(email="ann@example.com", name="Another Ann"))
+        assert added(session, User(email="bob@example.com", name="Bob"))
+    with database.session() as session:
+        assert set(session.scalars(select(User.name))) == {"Ann", "Bob"}
+
+
+def test_a_transaction_that_waited_in_vain_to_write_is_worth_another_try(database):
+    """SQLite's write lock is asked for by itself, before the first write (begin_writing); db.comes_back must know that
+    error too, or a run that meets another writer there breaks and a page says "server error" instead of "busy"."""
+    if database.backend != "sqlite":
+        pytest.skip("SQLite only")
+    with write_lock(database, "users", 1), pytest.raises(OperationalError) as refused, database.quick_session() as session:
+        added(session, User(email="ann@example.com", name="Ann"))
+    assert comes_back(refused.value)
 
 
 def _lock_wait(database, session):

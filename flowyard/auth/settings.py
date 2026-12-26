@@ -20,35 +20,32 @@ number of OpenID Connect providers. Settings, manage.py and the sign-in read and
 - Every change records its audit event in the caller's transaction (auth.settings_changed,
   oidc.provider_created, oidc.provider_updated, oidc.provider_deleted); a secret only by name, in
   the list "changed". A save that changes nothing records nothing."""
-# Adapted from the prototype (spike/flowyard_spike/ldap_auth.py and web/routes_ldap.py, same author):
-# the write-only bind password and the rule that a new target needs it again.
+# Adapted from Flowyard's prototype (same author): the write-only bind password and the rule that a new target needs it
+# again.
 from __future__ import annotations
 
 import dataclasses
 import json
 from typing import Any
 
-from sqlalchemy import ColumnElement, and_, delete, func, or_, select
+from sqlalchemy import ColumnElement, and_, delete, false, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .. import audit, instance_settings, projects
-from ..db import savepoint
+from .. import audit, instance_settings, projects, roles
+from ..db import WAYS_OF_SIGNING_IN, hold, savepoint
 from ..i18n_keys import N_
 from ..instance_settings import LDAP_DEFAULTS, LDAP_KEY_PREFIX, LDAP_PASSWORD_KEY, LOCAL_SIGN_IN_KEY
 from ..models import ADMIN_ROLES, Group, OidcProvider, Setting, User, UserSession, utcnow
 from ..projects import FieldProblem, Invalid, NotFound
-from ..roles import Forbidden
 from ..secret_box import SecretBox
-from ..text_keys import fold
-from ..users_admin import SystemActor
+from ..text_keys import by_name
+from ..users_admin import Actor, SystemActor
 from .checks import (ISSUER_TAKEN, LDAP_FIELDS, LDAP_TARGET, MAX_SECRET, PASSWORD_AGAIN, PROVIDER_DEFAULTS,
                      PROVIDER_FIELDS, TOO_LONG, check_fields, client_secret_problem, in_order, ldap_values,
                      provider_problems, secret_of, taken)
 
 SIGN_IN_FORBIDDEN = N_("Only an admin of the instance changes how people sign in.")
-
-Actor = User | SystemActor
 
 
 @dataclasses.dataclass(frozen=True)
@@ -121,16 +118,20 @@ def ldap_bind_password(db: Session, box: SecretBox) -> str | None:
 
 def providers(db: Session) -> list[OidcProvider]:
     """Every provider, by the folded name."""
-    return sorted(db.scalars(select(OidcProvider)), key=lambda provider: (fold(provider.name), provider.name,
-                                                                          provider.id))
+    return by_name(db.scalars(select(OidcProvider)))
 
 
 def get_provider(db: Session, provider_id: int) -> OidcProvider:
     """The provider; NotFound for any other id."""
-    provider = db.get(OidcProvider, provider_id) if projects.known_id(provider_id) else None
+    provider = projects.by_id(db, OidcProvider, provider_id)
     if provider is None:
         raise NotFound()
     return provider
+
+
+def callback_address(public_origin: str | None, provider_id: int) -> str | None:
+    """The address a provider sends people back to (its redirect URI); None without FLOWYARD_PUBLIC_URL."""
+    return f"{public_origin}/auth/oidc/{provider_id}/callback" if public_origin else None
 
 
 def provider_secret(provider: OidcProvider, box: SecretBox) -> str | None:
@@ -164,39 +165,28 @@ def _provider_accounts(provider: OidcProvider) -> ColumnElement[bool]:
                                                 User.link_provider_id == provider.id))
 
 
-def _accounts(db: Session, *, ldap: bool, provider_id: int | None, local: bool) -> list[ColumnElement[bool]]:
-    found = []
+def _live_sessions(db: Session, *, ldap: bool = False, provider_id: int | None = None,
+                   local: bool = False) -> ColumnElement[bool]:
+    """The live sessions of every LDAP account (ldap), of the accounts of a provider (provider_id; an unknown one has
+    none), of the local accounts but the admins (local)."""
+    found = [false()]
     if ldap:
         found.append(User.auth_source == "ldap")
-    if provider_id is not None:
-        provider = db.get(OidcProvider, provider_id) if projects.known_id(provider_id) else None
-        if provider is not None:
-            found.append(_provider_accounts(provider))
+    if (provider := projects.by_id(db, OidcProvider, provider_id)) is not None:
+        found.append(_provider_accounts(provider))
     if local:
         found.append(and_(User.auth_source == "local", User.instance_role.not_in(ADMIN_ROLES)))
-    return found
+    return and_(UserSession.user_id.in_(select(User.id).where(or_(*found))), UserSession.expires_at > utcnow())
 
 
-def _live_sessions(accounts: list[ColumnElement[bool]]) -> ColumnElement[bool]:
-    return and_(UserSession.user_id.in_(select(User.id).where(or_(*accounts))), UserSession.expires_at > utcnow())
+def sessions_to_end(db: Session, **off: Any) -> int:
+    """How many sessions turning these (as _live_sessions has them) off would end."""
+    return db.scalar(select(func.count()).select_from(UserSession).where(_live_sessions(db, **off))) or 0
 
 
-def sessions_to_end(db: Session, *, ldap: bool = False, provider_id: int | None = None, local: bool = False) -> int:
-    """How many sessions turning these off would end: of every LDAP account (ldap), of the accounts
-    of a provider (provider_id; an unknown one has none), of the local accounts but the admins
-    (local)."""
-    accounts = _accounts(db, ldap=ldap, provider_id=provider_id, local=local)
-    if not accounts:
-        return 0
-    return db.scalar(select(func.count()).select_from(UserSession).where(_live_sessions(accounts))) or 0
-
-
-def _end_sessions(db: Session, *, ldap: bool = False, provider_id: int | None = None, local: bool = False) -> int:
+def _end_sessions(db: Session, **off: Any) -> int:
     """End the sessions sessions_to_end() counts; how many it ended."""
-    accounts = _accounts(db, ldap=ldap, provider_id=provider_id, local=local)
-    if not accounts:
-        return 0
-    return db.execute(delete(UserSession).where(_live_sessions(accounts))
+    return db.execute(delete(UserSession).where(_live_sessions(db, **off))
                       .execution_options(synchronize_session=False)).rowcount or 0
 
 
@@ -204,16 +194,17 @@ def _end_sessions(db: Session, *, ldap: bool = False, provider_id: int | None = 
 
 def require_admin(actor: Actor) -> None:
     """Forbidden unless the actor may change sign-in (an admin, or the system)."""
-    if isinstance(actor, SystemActor):
-        return
-    if not isinstance(actor, User) or actor.instance_role not in ADMIN_ROLES or actor.disabled:
-        raise Forbidden(SIGN_IN_FORBIDDEN)
+    if not isinstance(actor, SystemActor):
+        roles.require_admin(actor, SIGN_IN_FORBIDDEN)
 
 
-def _record(db: Session, action: str, actor: Actor, *, target_type: str, target_id: str | int,
-            details: dict[str, Any], ip: str | None) -> None:
-    who = {"actor_email": actor.audit_email} if isinstance(actor, SystemActor) else {"actor": actor}
-    audit.record(db, action, **who, target_type=target_type, target_id=target_id, details=details, ip=ip)
+def _alone(db: Session, actor: Actor) -> None:
+    """One change of the ways of signing in at a time, which decides on what the one before wrote: two admins at once
+    turned the last two ways off. It waits for the sign-ins under way, so it ends their sessions too (audit of
+    24. 12. 2026)."""
+    require_admin(actor)
+    hold(db, WAYS_OF_SIGNING_IN)
+    require_admin(actor)
 
 
 def _change_details(before: dict[str, Any], after: dict[str, Any], changed: list[str]) -> dict[str, Any]:
@@ -242,15 +233,15 @@ def _keep_a_way(db: Session, actor: Actor, *, ip: str | None, cause: str) -> Non
     if _another_way_on(db):
         return
     instance_settings.set(db, LOCAL_SIGN_IN_KEY, _encode(True))
-    _record(db, "auth.settings_changed", actor, target_type="settings", target_id=LOCAL_SIGN_IN_KEY, ip=ip,
-            details={**_change_details({"local_enabled": False}, {"local_enabled": True}, ["local_enabled"]),
-                     "automatic": True, "because": cause})
+    audit.record(db, "auth.settings_changed", actor=actor, target_type="settings", target_id=LOCAL_SIGN_IN_KEY, ip=ip,
+                 details={**_change_details({"local_enabled": False}, {"local_enabled": True}, ["local_enabled"]),
+                          "automatic": True, "because": cause})
 
 
 def set_local_enabled(db: Session, actor: Actor, enabled: bool, *, ip: str | None) -> bool:
     """Turn sign-in with local passwords on or off; whether it changed. Off ends the sessions of
     the local accounts but the admins (S16), who still sign in at /login?local=1."""
-    require_admin(actor)
+    _alone(db, actor)
     if not isinstance(enabled, bool):
         raise TypeError("enabled must be True or False")
     before = instance_settings.local_sign_in_enabled(db)
@@ -260,9 +251,9 @@ def set_local_enabled(db: Session, actor: Actor, enabled: bool, *, ip: str | Non
         raise Invalid([FieldProblem("enabled", NO_WAY_LEFT)])
     instance_settings.set(db, LOCAL_SIGN_IN_KEY, _encode(enabled))
     ended = 0 if enabled else _end_sessions(db, local=True)
-    _record(db, "auth.settings_changed", actor, target_type="settings", target_id=LOCAL_SIGN_IN_KEY, ip=ip,
-            details={**_change_details({"local_enabled": before}, {"local_enabled": enabled}, ["local_enabled"]),
-                     "sessions_ended": ended})
+    audit.record(db, "auth.settings_changed", actor=actor, target_type="settings", target_id=LOCAL_SIGN_IN_KEY, ip=ip,
+                 details={**_change_details({"local_enabled": before}, {"local_enabled": enabled}, ["local_enabled"]),
+                          "sessions_ended": ended})
     return True
 
 
@@ -274,7 +265,7 @@ def save_ldap(db: Session, actor: Actor, changes: dict[str, Any], *, box: Secret
     (empty: keep the stored one) and forget_bind_password. With `demo` (a demo directory stands in
     for a real one, S8) LDAP is turned on without an address. Turning LDAP off ends the sessions of
     every LDAP account (S16)."""
-    require_admin(actor)
+    _alone(db, actor)
     check_fields(changes, (*LDAP_FIELDS, "bind_password", "forget_bind_password"))
     before = load_ldap(db)
     values, found = ldap_values(db, dataclasses.asdict(before), changes, demo=demo)
@@ -299,8 +290,8 @@ def save_ldap(db: Session, actor: Actor, changes: dict[str, Any], *, box: Secret
         return before
     turned_off = before.enabled and not values["enabled"]
     ended = _end_sessions(db, ldap=True) if turned_off else 0
-    _record(db, "auth.settings_changed", actor, target_type="settings", target_id="ldap", ip=ip,
-            details={**_change_details(dataclasses.asdict(before), values, changed), "sessions_ended": ended})
+    audit.record(db, "auth.settings_changed", actor=actor, target_type="settings", target_id="ldap", ip=ip,
+                 details={**_change_details(dataclasses.asdict(before), values, changed), "sessions_ended": ended})
     if turned_off:
         _keep_a_way(db, actor, ip=ip, cause="ldap")
     return load_ldap(db)
@@ -334,6 +325,8 @@ def _checked_provider(db: Session, provider_id: int | None, changes: dict[str, A
     check_fields(changes, (*PROVIDER_FIELDS, "client_secret"))
     provider = None if provider_id is None else get_provider(db, provider_id)
     before = _provider_values(provider)
+    if not changes.get("issuer", before["issuer"]):
+        db.commit()  # the connection goes back to the pool while the provider is asked for its issuer
     values = {field: taken(changes, field, before[field]) for field in PROVIDER_FIELDS}
     secret = secret_of(changes, "client_secret")
     found = provider_problems(db, provider, values, changes, public_origin=public_origin)
@@ -361,24 +354,28 @@ def save_provider(db: Session, actor: Actor, provider_id: int | None, changes: d
                   public_origin: str | None, ip: str | None) -> OidcProvider:
     """Create a provider (provider_id None) or change one: the fields of PROVIDER_FIELDS and
     client_secret (empty: keep the stored one). A provider is turned on only with a public address
-    (public_origin, FLOWYARD_PUBLIC_URL), to which it sends people back. Turning one off ends the
-    sessions of its accounts (S16)."""
+    (public_origin, FLOWYARD_PUBLIC_URL), to which it sends people back. Turning one off, or another
+    issuer, ends the sessions of its accounts (S16)."""
     require_admin(actor)
-    provider, before, values, secret = _checked_provider(db, provider_id, changes, public_origin=public_origin)
+    _provider, _before, values, _secret = _checked_provider(db, provider_id, changes, public_origin=public_origin)
+    _alone(db, actor)  # with the issuer found: nobody who signs in waits for the provider's answer to it
+    provider, before, values, secret = _checked_provider(db, provider_id, {**changes, "issuer": values["issuer"]},
+                                                         public_origin=public_origin)
     changed = [field for field in PROVIDER_FIELDS if provider is None or values[field] != before[field]]
     if provider is not None and not changed and not secret:
         return provider
-    # Selected by the old issuer, before the change writes a new one.
+    # Selected by the old issuer, before the change writes a new one: with that they are nobody's, and a provider turned
+    # off later did not end them (audit of 24. 12. 2026).
     turned_off = provider is not None and before["enabled"] and not values["enabled"]
-    ended = _end_sessions(db, provider_id=provider.id) if turned_off else 0
+    ended = _end_sessions(db, provider_id=provider.id) if turned_off or provider is not None and "issuer" in changed else 0
     saved = _write(db, provider, {**values, "internal_url": values["internal_url"] or None}, changed, secret, box)
     changed += ["client_secret"] if secret else []
     if provider is None:
-        _record(db, "oidc.provider_created", actor, target_type="oidc_provider", target_id=saved.id, ip=ip,
-                details={"changed": changed, "to": values})
+        audit.record(db, "oidc.provider_created", actor=actor, target_type="oidc_provider", target_id=saved.id, ip=ip,
+                     details={"changed": changed, "to": values})
     else:
-        _record(db, "oidc.provider_updated", actor, target_type="oidc_provider", target_id=saved.id, ip=ip,
-                details={**_change_details(before, values, changed), "sessions_ended": ended})
+        audit.record(db, "oidc.provider_updated", actor=actor, target_type="oidc_provider", target_id=saved.id, ip=ip,
+                     details={**_change_details(before, values, changed), "sessions_ended": ended})
         if turned_off:
             _keep_a_way(db, actor, ip=ip, cause=f"provider:{saved.id}")
     return saved
@@ -388,7 +385,7 @@ def delete_provider(db: Session, actor: Actor, provider_id: int, *, ip: str | No
     """Delete a provider: the sessions of its accounts end (S16), the accounts stay (one created
     to be linked through it is no longer linked: link_provider_id NULL). A provider with the same
     issuer later finds them again by "<issuer>|<subject>"."""
-    require_admin(actor)
+    _alone(db, actor)
     provider = get_provider(db, provider_id)
     was_on = provider.enabled
     ended = _end_sessions(db, provider_id=provider.id)
@@ -398,7 +395,7 @@ def delete_provider(db: Session, actor: Actor, provider_id: int, *, ip: str | No
     from ..notifications import events
 
     events.forget(db, f"signin:oidc:{provider.id}")  # a new provider with this id starts from nothing (review I6)
-    _record(db, "oidc.provider_deleted", actor, target_type="oidc_provider", target_id=provider_id, ip=ip,
-            details=details)
+    audit.record(db, "oidc.provider_deleted", actor=actor, target_type="oidc_provider", target_id=provider_id, ip=ip,
+                 details=details)
     if was_on:
         _keep_a_way(db, actor, ip=ip, cause=f"provider:{provider_id}")

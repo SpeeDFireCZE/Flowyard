@@ -13,7 +13,6 @@ from tests.test_migrations import _migrate
 
 
 def test_0053_trashes_the_empty_personal_projects_of_deleted_users(database_url):
-    _migrate(database_url, command.downgrade, "0052")
     database = Database(database_url)
     try:
         with database.session() as db:
@@ -25,6 +24,13 @@ def test_0053_trashes_the_empty_personal_projects_of_deleted_users(database_url)
                             updated_by=holding.id))
             db.flush()
             db.execute(delete(User).where(User.id.in_([empty.id, holding.id])))
+    finally:
+        database.dispose()
+    _migrate(database_url, command.downgrade, "0052")
+    database = Database(database_url)
+    try:
+        with database.session() as db:
+            assert db.scalar(select(Project.deleted_at).where(Project.id == ids["Ema"])) is None
     finally:
         database.dispose()
     _migrate(database_url, command.upgrade, "head")

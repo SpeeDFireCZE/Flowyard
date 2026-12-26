@@ -20,10 +20,11 @@ from flowyard.models import Execution, MailState, RunFile, Workflow
 from flowyard.runs import mailboxes
 from flowyard.secret_box import SecretBox
 from tests._engine import definition, edge, node
+from tests._looks import one_round
 from tests._world import add_user
 from tests.fakes import imap
 
-BOX = SecretBox([Fernet.generate_key().decode()])
+BOX = SecretBox(Fernet.generate_key().decode())
 START = datetime(2026, 11, 29, 8, 0, tzinfo=UTC)
 
 
@@ -76,7 +77,7 @@ def deploy(database, user, workflow_id, definition_, *, production=True, uat=Fal
 
 
 def look(database, files, now):
-    return mailboxes.look(database, files, BOX, now)
+    return one_round(mailboxes.poller(database, files, BOX), now)
 
 
 def runs(database):
@@ -377,7 +378,7 @@ def test_a_full_queue_is_said_once_and_a_mail_passed_over_is_said(database, serv
     def full(*_args, **_kwargs):
         raise mailboxes.QueueFull()
 
-    monkeypatch.setattr(mailboxes, "queue_run", full)
+    monkeypatch.setattr(mailboxes, "queue_start", full)
     with caplog.at_level(logging.WARNING, logger="flowyard.runs"):
         look(database, files, START + timedelta(minutes=5))
         look(database, files, START + timedelta(minutes=10))
@@ -400,7 +401,7 @@ def test_where_a_mailbox_is_is_written_only_over_what_was_read(database, server,
         state = db.scalar(select(MailState))
         state.last_uid, read = 9, (state.uid_validity, None, state.account)  # moved on since it was read
         state_id = state.id
-    mailboxes._remember(database, {"state": state_id}, read, 7, 0, "another")
+    mailboxes._remember(database, {"id": state_id, "mailbox": "m"}, read, 7, 0, "another")
     with database.session() as db:
         assert db.get(MailState, state_id).last_uid == 9
 

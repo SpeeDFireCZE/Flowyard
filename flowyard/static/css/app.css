@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* Look C "Calm": the app shell and the components. Every colour comes from tokens.css (variables
-   of both themes); no inline styles anywhere (CSP style-src 'self'), so all looks live here.
+/* The app shell and the components, laid out; glass.css over it makes the look Aurora (plan 50). Every colour comes from
+   tokens.css (variables of both themes); no inline styles anywhere (CSP style-src 'self'), so all looks live here.
    The layout is adapted from Jellyscope (same author): a side panel instead of a top bar, the page
-   head, flat cards and one rhythm of 18 px between blocks. Its colours are not.
+   head, cards and one rhythm of 18 px between blocks. Its colours are not.
    Rule of the tokens: form fields and bordered controls stand on --surface, --field or --bg, never
    on --raised or --rail, where --line-strong has less than 3 : 1. */
 
@@ -19,7 +19,7 @@ body {
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
 }
-h1, h2, h3 { margin: 0 0 8px; line-height: 1.3; }
+h1, h2, h3 { margin: 0 0 8px; line-height: 1.3; overflow-wrap: anywhere; }
 h1 { font-size: 24px; font-weight: 650; letter-spacing: -0.01em; }
 h2 { font-size: 19px; font-weight: 650; letter-spacing: -0.005em; }
 h3 { font-size: 16px; font-weight: 600; }
@@ -143,7 +143,6 @@ main:focus { outline: none; }
   padding-top: 14px;
   border-top: 1px solid var(--line);
 }
-.sidebar-foot form { margin: 0; }
 .account-button {
   position: relative;
   display: flex;
@@ -214,8 +213,9 @@ main:focus { outline: none; }
   gap: 12px 16px;
   margin-bottom: 20px;
 }
+.page-head > div { min-width: 0; }
 .page-head h1 { margin: 0; line-height: 36px; }
-.page-head .subtitle { margin: 2px 0 0; color: var(--text-muted); font-size: 14px; }
+.page-head .subtitle { margin: 2px 0 0; color: var(--text-muted); font-size: 14px; overflow-wrap: anywhere; }
 .page-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 /* Run's menu on the workflow's page (plan 28): UAT or production, a details element (no script needed). */
 .run-menu { position: relative; }
@@ -300,8 +300,10 @@ main:focus { outline: none; }
 .btn.ghost:hover { background: var(--raised); }
 .btn.icon { width: 36px; padding: 0; }
 .btn.small { height: 30px; padding: 0 10px; font-size: 13px; }
-.btn.small.icon { width: 30px; padding: 0; }
-.btn:disabled, .btn[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
+/* a button that holds a state: pressed, its thing is so (Settings → Groups, Group admin) */
+.btn[aria-pressed="true"] { border-color: var(--ok); }
+.btn[aria-pressed="true"]::before { content: "✓"; margin-right: 6px; color: var(--ok); }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .btn:disabled:hover { background: var(--surface); }
 .btn.primary:disabled:hover { background: var(--primary); }
 
@@ -320,6 +322,9 @@ main:focus { outline: none; }
 .hint { margin: 4px 0 0; color: var(--text-muted); font-size: 12.5px; line-height: 1.45; }
 .form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 20px; }
 .field + .form-actions { margin-top: 4px; }
+.number-unit { display: flex; gap: 8px; }
+.number-unit > input { flex: 0 1 120px; }
+.number-unit > select { flex: none; width: auto; }
 input:not([type="checkbox"], [type="radio"], [type="hidden"]), select, textarea {
   width: 100%;
   min-width: 0;
@@ -564,7 +569,6 @@ html:not([data-js]) .toast-success, html:not([data-js]) .toast-info {
 
 /* --- the panel's own button, and the panel folded to a strip of icons (plan 51) ------------------ */
 .brand-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-.sidebar-toggle-form { margin: 0; }
 .sidebar-toggle { color: var(--text-muted); }
 .sidebar-toggle > span { display: inline-flex; }
 .sidebar-toggle > .expand-icon, .sidebar-folded .sidebar-toggle > .fold-icon { display: none; }
@@ -711,19 +715,18 @@ html:not([data-js]) .toast-success, html:not([data-js]) .toast-info {
 .run-noscript-body { max-width: 1100px; margin: 0 auto; padding: 16px; }
 .run-noscript-head { margin-bottom: 12px; }
 
-/* Settings → Notifications (plan 31): the watched workflows, the variables of an event's texts */
+/* Settings → Notifications (plan 31): the variables of an event's texts */
 .variables { margin: 4px 0 8px; }
 .variables summary { cursor: pointer; color: var(--text-muted); }
 
 /* A part of a settings page above its cards (the owner, 4. 12.: Notifications' channels and events apart) */
 .settings-part { margin: 36px 0 14px; padding-top: 22px; border-top: 1px solid var(--line); }
-.settings-part:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.tabs-bar + .settings-part { margin-top: 0; padding-top: 0; border-top: 0; }
 .settings-part h2 { margin: 0 0 4px; }
 .settings-part .hint { margin: 0; }
-/* Cards side by side where the page is wide (the review of the GUI, 4. 12.): Notifications' channels and events */
-/* Settings straightened (the owner, 7. 12.): the cards of a row as high as each other (no holes under the short ones),
-   a long form across the whole row (.card-wide; the short cards close up beside each other: dense), the same gap
-   under the grid as between its cards. */
+/* Cards side by side where the page is wide (the owner, 7. 12.): those of a row as high as each other (no holes under
+   the short ones), a long form across the whole row (.card-wide; the short cards close up beside each other: dense),
+   the same gap under the grid as between its cards. */
 .settings-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr)); gap: 16px;
   grid-auto-flow: row dense; align-items: stretch; margin-bottom: 16px; }
 .settings-grid > .card { max-width: none; margin: 0; }
@@ -735,13 +738,13 @@ html:not([data-js]) .toast-success, html:not([data-js]) .toast-info {
 .event-texts > summary { cursor: pointer; font-weight: 600; margin-bottom: 8px; }
 .event-says { margin: -4px 0 6px; }
 
-/* The dialog Variables of a project (plan 36): one row a variable, its form folded under Edit. */
+/* The dialog Variables of a project (plan 36): one row a variable, the form of the one the address names under it. */
 .variable-list { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 10px; }
 .variable-row { padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-card); }
 .variable-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; }
 .variable-head code { font-weight: 650; }
-.variable-edit, .variable-new { margin-top: 8px; }
-.variable-edit > summary, .variable-new > summary { cursor: pointer; font-weight: 600; }
+.variable-new { margin-top: 8px; }
+.variable-new > summary { cursor: pointer; font-weight: 600; }
 .variable-form { margin-top: 8px; }
 
 /* The guide of custom steps (plan 61) */

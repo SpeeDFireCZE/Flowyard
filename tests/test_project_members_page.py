@@ -19,7 +19,7 @@ from flowyard import i18n, projects
 from flowyard.models import Group, GroupMember, Project, ProjectMember, User
 from tests._world import build, events_after, last_event, set_role, sign_in
 from tests.conftest import form_token
-from tests.test_forms import Page
+from tests.test_forms import Page, page_of
 from tests.test_no_inline_js import inline_problems
 from tests.test_settings_users import open_dialogs, text_of
 
@@ -38,12 +38,6 @@ def world(client):
         db.add(GroupMember(group_id=support.id, user_id=people["otto"].id))
         ids["support"] = support.id
     return people, ids
-
-
-def page_of(client, path: str, status: int = 200) -> Page:
-    response = client.get(path)
-    assert response.status_code == status, (path, response.status_code)
-    return Page(response.text)
 
 
 def post(client, path: str, data: dict | None = None):
@@ -652,7 +646,7 @@ def test_an_admin_who_owns_through_a_group_is_no_admin_here(client, world):
 
 
 def test_the_plain_page_links_to_the_choice_of_new_members(client, world):
-    """Left in TODO.md: with a large directory every page of a project carried every account and
+    """With a large directory every page of a project carried every account and
     group as a choice; the choice is drawn on the dialog's own address only (?members=1)."""
     people, ids = world
     sign_in(client, people["owner"])

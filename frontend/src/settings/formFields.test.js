@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, test } from "vitest";
-import { FORM_PREFIXES, addresses } from "./webhook.js";
+import CASES from "./formFields.cases.json";
 import { FORM_CONDITIONS, addField, conditionChoices, moveField, nameOf, removeField, setCondition, setField } from "./formFields.js";
 
 describe("a form's fields (plan 29)", () => {
@@ -19,21 +19,13 @@ describe("a form's fields (plan 29)", () => {
     const two = addField(one, "choice");
     expect(two[1].name).toBe("field_2");
     expect(moveField(two, 1, -1).map((field) => field.kind)).toEqual(["choice", "text"]);
-    expect(moveField(two, 0, -1)).toBe(two); // nothing above the first
+    expect(moveField(two, 0, -1)).toEqual(two); // nothing above the first
     const named = setField(two, 0, "label", "Your name");
     expect(named[0]).toMatchObject({ label: "Your name", name: "your_name" }); // a name not changed by hand follows
     const kept = setField(setField(named, 0, "name", "who"), 0, "label", "Who are you");
     expect(kept[0].name).toBe("who"); // one written by hand stays
     expect(setField(two, 1, "options", "A\n\nB \n")[1].options).toEqual(["A", "B"]);
     expect(removeField(two, 0).map((field) => field.kind)).toEqual(["choice"]);
-  });
-
-  test("a form's addresses take their own prefixes", () => {
-    expect(addresses("https://f.example", "/Orders/", { production: true, uat: false }, FORM_PREFIXES)
-      .map((row) => [row.kind, row.url, row.off])).toEqual([
-      ["test", "https://f.example/form-test/orders", false],
-      ["uat", "https://f.example/form-uat/orders", true],
-      ["production", "https://f.example/form/orders", false]]);
   });
 
   test("a name written by hand is made fit: lower case ASCII and _ (review of plan 29, 11)", () => {
@@ -76,6 +68,31 @@ describe("pages and conditions (plan 44)", () => {
     const shown = setCondition(fields, 3, { field: "who", is: "company" });
     expect(setField(shown, 0, "name", "kind")[3].show_if).toEqual({ field: "kind", is: "company" });
     expect("show_if" in setField(shown, 0, "kind", "file")[3]).toBe(false);
+  });
+});
+
+// audit of 24. 12. 2026, area A13: the server refused a whole form for what nobody saw in one label
+test.each(CASES.cases)("typed %j it is a field the server takes", (typed, field) => {
+  expect(typed.reduce((fields, [what, value]) => setField(fields, 0, what, value), addField([], "text"))).toEqual([field]);
+});
+
+describe("a condition follows the field it names", () => {
+  const field = (kind, name) => ({ kind, label: name, name, required: false, hint: "", options: [] });
+  const by = (name, more = {}) => ({ show_if: { field: name, is: "CZ", ...more } });
+
+  test("a name another field has gets a number, so naming it apart takes no condition of the other one along", () => {
+    const fields = [field("text", "a"), field("text", "b"), { ...field("text", "c"), ...by("a") }];
+    const twice = setField(fields, 1, "name", "a");
+    expect(twice.map((one) => one.name)).toEqual(["a", "a_2", "c"]);
+    expect(setField(twice, 1, "name", "b2")[2].show_if.field).toBe("a");
+  });
+
+  test("a field that becomes a checkbox or a choice, or stops being one, is asked anew: \"contains nothing\" always holds", () => {
+    const fields = [field("text", "vat"), { ...field("text", "c"), ...by("vat", { operator: "contains" }) }];
+    expect(setField(fields, 0, "kind", "checkbox")[1].show_if).toEqual({ field: "vat", is: "" });
+    expect(setField(fields, 0, "kind", "long_text")[1].show_if).toEqual({ field: "vat", operator: "contains", is: "CZ" });
+    expect(setField([field("choice", "vat"), { ...field("text", "c"), ...by("vat") }], 0, "kind", "text")[1].show_if)
+      .toEqual({ field: "vat", is: "" });
   });
 });
 

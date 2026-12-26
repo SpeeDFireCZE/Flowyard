@@ -5,17 +5,17 @@
 The list of tags somebody is offered holds only the tags of the workflows they see (design 0.1
 section 6.5). Being shared, a tag still says a little: who tags a workflow with a name that only a
 project they do not see has gets that tag, in its first spelling, so a guessed name can tell that
-it exists and how it is spelled (TODO.md: scope tags by project with stage 4)."""
+it exists and how it is spelled (tags of a project's own would end that)."""
 from __future__ import annotations
 
 from collections.abc import Iterable
+from typing import Any
 
-from sqlalchemy import and_, delete, exists, select, true
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import and_, delete, exists, or_, select, true
 from sqlalchemy.orm import Session
 
 from . import projects
-from .db import savepoint
+from .db import added
 from .i18n_keys import N_
 from .models import MAX_TAG_NAME, Project, Tag, Workflow, WorkflowTag
 from .models.workflows import MAX_TAG_NAME_KEY
@@ -63,29 +63,30 @@ def normalize(names: Iterable[str]) -> tuple[dict[str, str], list[FieldProblem]]
     return wanted, problems
 
 
+def _held(db: Session, which: Any) -> list[Tag]:
+    """The tags, held until the transaction ends, always in one order (two requests never wait for each other): a tag that
+    one gives never goes as another's orphan at the same moment (audit of 24. 12. 2026)."""
+    return list(db.scalars(select(Tag).where(which).order_by(Tag.id).with_for_update()))
+
+
 def _tag(db: Session, key: str, name: str) -> Tag:
-    tag = db.scalar(select(Tag).where(Tag.name_key == key))
-    if tag is not None:
-        return tag
-    try:
-        with savepoint(db):
-            tag = Tag(name=name, name_key=key)
-            db.add(tag)
-            db.flush()
-        return tag
-    except IntegrityError:  # another request created it meanwhile
-        return db.scalar(select(Tag).where(Tag.name_key == key))
+    """A new tag, or the one another request made meanwhile."""
+    tag = Tag(name=name, name_key=key)
+    return tag if added(db, tag) else db.scalar(select(Tag).where(Tag.name_key == key))
 
 
-def resolve(db: Session, wanted: dict[str, str]) -> list[Tag]:
-    """The tags for normalize()'s keys, existing ones reused and missing ones created, by key."""
-    return [_tag(db, key, wanted[key]) for key in sorted(wanted)]
+def resolve(db: Session, wanted: dict[str, str], removed: Iterable[int] = ()) -> list[Tag]:
+    """The tags for normalize()'s keys, existing ones reused and missing ones created, by key; those `removed` are held
+    with them (drop_orphans comes after)."""
+    found = {tag.name_key: tag for tag in _held(db, or_(Tag.name_key.in_(sorted(wanted)), Tag.id.in_(list(removed))))}
+    return [found[key] if key in found else _tag(db, key, wanted[key]) for key in sorted(wanted)]
 
 
 def drop_orphans(db: Session, tag_ids: Iterable[int]) -> None:
     """Delete those of the tags that no workflow has any more."""
     tag_ids = list(tag_ids)
     if tag_ids:
+        _held(db, Tag.id.in_(tag_ids))
         db.execute(delete(Tag).where(Tag.id.in_(tag_ids), ~exists().where(WorkflowTag.tag_id == Tag.id))
                    .execution_options(synchronize_session="fetch"))
 

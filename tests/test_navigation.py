@@ -35,11 +35,10 @@ def test_an_unknown_role_sees_only_what_everyone_sees():
 
 
 def test_the_menu_items():
-    assert [(item.key, item.href, item.icon, item.roles) for item in navigation.MENU] == [
-        ("overview", "/", "overview", None), ("insights", "/insights", "chart", None),
-        ("credentials", "/credentials", "key", None),
-        ("groups", "/groups", "users", None),  # plan 28d
-        ("custom-steps", "/custom-steps", "puzzle", None), ("settings", "/settings", "settings", ("admin",))]
+    assert [(item.key, item.href, item.icon) for item in navigation.MENU] == [
+        ("overview", "/", "overview"), ("insights", "/insights", "chart"), ("credentials", "/credentials", "key"),
+        ("groups", "/groups", "users"),  # plan 28d
+        ("custom-steps", "/custom-steps", "puzzle"), ("settings", "/settings", "settings")]
     assert navigation.MENU[0].label == "Overview"
     for item in navigation.MENU:
         assert item.label in i18n.TRANSLATIONS["en"], item.label  # a translation key (N_)

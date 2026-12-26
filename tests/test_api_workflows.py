@@ -10,15 +10,9 @@ import pytest
 
 from flowyard import projects, workflows
 from flowyard.models import Project, Workflow
-from tests._world import API, build, delete_meanwhile, events_after, last_event, set_role, sign_in, stored_workflow
+from tests._world import API, delete_meanwhile, events_after, last_event, set_role, sign_in, stored_workflow
 
 ROLE_TOO_LOW = "You don't have permission for this in the project. Ask the project's owner."
-
-
-@pytest.fixture
-def world(client):
-    people, ids = build(client.app.state.database)
-    return client, people, ids
 
 
 def _names(response) -> list[str]:
@@ -433,7 +427,7 @@ def test_a_body_that_is_no_json_names_no_field_and_many_wrong_items_answer_brief
                                                                            "Content-Type": "application/json"})
     assert broken.status_code == 422
     assert broken.json()["problems"] == [{"field": None, "message": "The body is not JSON."}]
-    many = client.patch(f"/api/v1/workflows/{ids['Notes']}", json={"tags": [1] * 500}, headers={"X-Flowyard": "1"})
-    problems = many.json()["problems"]
-    assert many.status_code == 422 and len(problems) == 20
-    assert problems[0] == {"field": "tags.0", "message": "This value does not fit here."}
+    for count, field, problems in ((100, "tags.0", 20), (500, "tags", 1)):  # more than a list may have: said once
+        many = client.patch(f"/api/v1/workflows/{ids['Notes']}", json={"tags": [1] * count}, headers={"X-Flowyard": "1"})
+        assert many.status_code == 422 and len(many.json()["problems"]) == problems
+        assert many.json()["problems"][0] == {"field": field, "message": "This value does not fit here."}

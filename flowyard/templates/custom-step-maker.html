@@ -4,15 +4,9 @@
     /editor-texts.json. Without a build, or without JavaScript, the page says so and leads back to the section. -#}
 {%- extends "base.html" %}
 {%- from "_icons.html" import icon %}
+{%- from "_macros.html" import built_app %}
 {% block title %}{{ draft.data.get("name") or _("Unnamed step") }} · {{ _("Custom steps") }}{% endblock %}
-{% block scripts %}
-{%- if built %}
-{%- for sheet in built.css %}
-<link rel="stylesheet" href="/static/editor/{{ sheet }}">
-{%- endfor %}
-<script type="module" src="/static/editor/{{ built.js }}"></script>
-{%- endif %}
-{% endblock %}
+{% block scripts %}{{ built_app(built) }}{% endblock %}
 {% block content %}
 <div id="maker" data-draft="{{ draft.id }}" data-texts="/editor-texts.json" data-back="/custom-steps"
      data-guide="/custom-steps/guide" data-kinds="{{ kinds|tojson|forceescape }}"

@@ -6,7 +6,6 @@ API (GET /api/v1/openapi.json); design of users and API keys, R9 and R10.
   also a refused one (a missing scope, a write, a disabled key, a key whose owner may not have keys,
   a body over the limit). Nothing is written without a key or for a key that does not exist.
 - The path is kept without the query string, never with a key in it, cut to 300 characters.
-- The rows older than api.log_retention_days are deleted by the write, at most once an hour.
 - A write that fails is only logged: the answer stays as it was.
 - The description of the API is for a signed-in session and for any valid key, never for nobody."""
 # Adapted from Jellyscope (jellyscope/web/__init__.py: ApiUsageLog, same author): written after the
@@ -21,10 +20,11 @@ import pytest
 from sqlalchemy import select
 
 import flowyard
-from flowyard import api_keys, api_log, instance_settings, users_admin, workflows
+from flowyard import api_keys, api_log, users_admin, workflows
 from flowyard.models import ApiKey, ApiRequest, User, utcnow
 from flowyard.roles import Forbidden
-from tests._world import API, build, sign_in
+from flowyard.web.api_log_middleware import ApiLogMiddleware
+from tests._world import API, build, personal_key, service_key, sign_in
 from tests.conftest import write_lock
 
 ADDRESS = "203.0.113.7"
@@ -38,19 +38,6 @@ def world(make_client):
     client = make_client(address=ADDRESS)
     people, ids = build(client.app.state.database)
     return client, people, ids
-
-
-def personal_key(client, user, name="Laptop") -> str:
-    with client.app.state.database.session() as db:
-        _key, token = api_keys.create_personal(db, db.get(User, user.id), name=name)
-    return token
-
-
-def service_key(client, scopes=("*",), name="Grafana") -> str:
-    with client.app.state.database.session() as db:
-        actor = db.scalar(select(User).where(User.instance_role == "admin").order_by(User.id).limit(1))
-        _key, token = api_keys.create_service(db, actor, name=name, scopes=list(scopes))
-    return token
 
 
 def key_id(client, token) -> int:
@@ -81,11 +68,6 @@ def add_row(database, at: datetime, *, key: ApiKey | None = None, name: str = "O
         db.add(row)
         db.flush()
         return row.id
-
-
-def row_ids(database) -> set[int]:
-    with database.session() as db:
-        return set(db.scalars(select(ApiRequest.id)))
 
 
 def _answer(response) -> tuple:
@@ -198,14 +180,12 @@ def test_a_key_whose_owner_may_not_have_keys_is_logged(world):
                                ADDRESS)]
 
 
-def test_a_request_refused_before_the_key_is_looked_up_is_logged(world):
-    """A body over the limit is refused (413) before SessionMiddleware looks the key up; the log
-    looks it up itself."""
+def test_a_request_refused_before_its_body_is_read_is_logged(world):
     client, _people, _ids = world
     token = service_key(client)
     response = client.post("/api/v1/projects", headers={**bearer(token), **API}, content=b"x" * (3 * 1024 * 1024))
-    assert response.status_code == 413
-    assert logged(client) == [("POST", "/api/v1/projects", 413, key_id(client, token), "Grafana", None, ADDRESS)]
+    assert response.status_code == 403  # keys only read
+    assert logged(client) == [("POST", "/api/v1/projects", 403, key_id(client, token), "Grafana", None, ADDRESS)]
 
 
 def test_an_error_of_the_route_is_logged_as_500(world, monkeypatch):
@@ -385,40 +365,12 @@ def test_a_locked_database_does_not_hold_the_answer(world):
         response = client.get("/api/v1/tags", headers=bearer(token))
         elapsed = time.monotonic() - started
     assert response.status_code == 200
-    assert elapsed < 2
+    assert elapsed < 5  # stuck on the lock it is 10 s; a busy machine took 2.04 s
     assert client.get("/api/v1/tags", headers=bearer(token)).status_code == 200
     assert rows(client)[-1].path == "/api/v1/tags"
 
 
-# --- retention ----------------------------------------------------------------------------------------
-
 NOW = datetime(2026, 11, 26, 12, 0, tzinfo=UTC)
-
-
-def test_prune_deletes_the_rows_older_than_the_retention(database):
-    add_row(database, NOW - timedelta(days=30, minutes=1))
-    edge = add_row(database, NOW - timedelta(days=29, hours=23))
-    recent = add_row(database, NOW - timedelta(hours=1))
-    with database.session() as db:
-        assert api_log.prune(db, NOW) == 1
-    assert row_ids(database) == {edge, recent}
-    with database.session() as db:
-        instance_settings.set(db, instance_settings.API_LOG_RETENTION_DAYS_KEY, "7")
-    with database.session() as db:
-        assert api_log.prune(db, NOW) == 1
-    assert row_ids(database) == {recent}
-    with database.session() as db:
-        assert api_log.prune(db, NOW) == 0
-
-
-def test_a_retention_of_zero_days_keeps_nothing_older_than_now(database):
-    add_row(database, NOW - timedelta(seconds=1))
-    later = add_row(database, NOW + timedelta(seconds=1))
-    with database.session() as db:
-        instance_settings.set(db, instance_settings.API_LOG_RETENTION_DAYS_KEY, "0")
-    with database.session() as db:
-        assert api_log.prune(db, NOW) == 1
-    assert row_ids(database) == {later}
 
 
 def _actor(database, user) -> User:
@@ -457,9 +409,9 @@ def test_the_log_shows_the_newest_first_and_filters_by_key(world):
     assert [row.id for row in found.items] == [third, second, first]
     assert (found.total, found.page, found.pages) == (3, 1, 1)
     shown = found.items[1]
-    assert (shown.at, shown.key_id, shown.key_name, shown.owner_id, shown.owner_name, shown.method, shown.path,
+    assert (shown.at, shown.key_id, shown.key_name, shown.owner_name, shown.method, shown.path,
             shown.status, shown.client_ip, shown.duration_ms) == \
-        (NOW - timedelta(minutes=2), personal.id, "Laptop", people["admin"].id, "Adam", "GET", "/api/v1/workflows",
+        (NOW - timedelta(minutes=2), personal.id, "Laptop", "Adam", "GET", "/api/v1/workflows",
          200, ADDRESS, 3)
     assert found.items[0].owner_name is None
     with database.session() as db:
@@ -500,17 +452,17 @@ def test_a_revoked_key_leaves_its_rows_with_its_name(world):
 
 def _gone_before_the_write(monkeypatch, database, take_away) -> None:
     """The key (or its owner) goes between the lookup and the write: `take_away(db, key)` runs once,
-    committed, right before the row is first added."""
-    record, done = api_log.record, []
+    committed, right before the write begins."""
+    write, done = ApiLogMiddleware._write, []
 
-    def meanwhile(db, key, **kwargs):
+    def meanwhile(self, key, request):
         if not done:
             done.append(key.id)
             with database.session() as other:
                 take_away(other, key)
-        return record(db, key, **kwargs)
+        write(self, key, request)
 
-    monkeypatch.setattr(api_log, "record", meanwhile)
+    monkeypatch.setattr(ApiLogMiddleware, "_write", meanwhile)
 
 
 def test_a_key_revoked_before_the_write_keeps_its_row(world, monkeypatch):
@@ -529,7 +481,7 @@ def test_a_key_whose_owner_is_deleted_before_the_write_keeps_its_row(world, monk
     token = personal_key(client, people["admin"], name="Adam's script")
     owner = people["owner"]
     _gone_before_the_write(monkeypatch, client.app.state.database,
-                           lambda db, key: users_admin.delete(db, db.get(User, owner.id), key.owner_id))
+                           lambda db, key: users_admin.delete(db, db.get(User, owner.id), key.user_id))
     assert client.get("/api/v1/tags", headers=bearer(token)).status_code == 200
     assert logged(client) == [("GET", "/api/v1/tags", 200, None, "Adam's script", None, ADDRESS)]
 

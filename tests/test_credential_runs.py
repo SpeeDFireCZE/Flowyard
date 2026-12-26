@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import select
 
 from flowyard import nodes, workflow_versions
-from flowyard.credentials import service
+from flowyard.credentials import service, sharing
 from flowyard.engine import StepFailed
 from flowyard.models import Execution, ExecutionStep, Workflow
 from flowyard.nodes.base import NodeType
@@ -100,11 +100,11 @@ def test_a_run_uses_a_credential_only_for_one_who_may_use_it(world):
     status, _steps = run_now(client, run := start(client, people["otto"], ids["Invoices"], using(credential)))
     assert status == "error" and step_u(client, run).error["message"] == "The credential is not there."
     with client.app.state.database.session() as db:
-        service.share(db, people["mia"], credential, user_id=people["otto"].id, role="user")
+        sharing.share(db, people["mia"], credential, user_id=people["otto"].id, role="user")
     status, _steps = run_now(client, start(client, people["otto"], ids["Invoices"], using(credential)))
     assert status == "success"
     with client.app.state.database.session() as db:
-        service.unshare(db, people["mia"], credential, next(row.id for row in service.members(db, people["mia"], credential) if row.user_id == people["otto"].id))
+        sharing.unshare(db, people["mia"], credential, next(row.id for row in sharing.members(db, people["mia"], credential) if row.user_id == people["otto"].id))
     status, _steps = run_now(client, run := start(client, people["otto"], ids["Invoices"], using(credential)))
     assert status == "error" and step_u(client, run).error["message"] == "The credential is not there."
 
@@ -186,8 +186,8 @@ def test_the_answer_of_respond_to_webhook_and_the_items_of_a_called_run_are_mask
         run = queue_run(db, flow, environment="uat", start_node=hooked["nodes"][0], definition=hooked, version_number=None,
                         items=[{"json": {}}], triggered_by=people["mia"].id).id
     asked = []
-    real = runtime.resolve
-    monkeypatch.setattr(runtime, "resolve", lambda *args: asked.append(args[3]) or real(*args))
+    real = runtime.of_run
+    monkeypatch.setattr(runtime, "of_run", lambda *args: asked.append(args[3]) or real(*args))
     status, _steps = run_now(client, run)
     with client.app.state.database.session() as db:
         assert status == "success" and db.get(Execution, run).response["body"] == {"t": "••••"}

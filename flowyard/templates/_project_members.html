@@ -11,8 +11,8 @@
     by name, and the role. A personal project lists its owner and says that it takes nobody else.
     Each form carries the list's address (next), as the other forms of the page. -#}
 {%- from "_icons.html" import icon %}
-{%- from "_macros.html" import badge, dialog, dialog_button, select_field %}
-{%- from "_list_parts.html" import cancel %}
+{%- from "_macros.html" import badge, dialog, select_field %}
+{%- from "_list_parts.html" import cancel, member_change, member_who, question %}
 {%- if members.personal %}
 {%- set intro = _("A personal project has only its owner. To work on a workflow with others, move it to a team project.") %}
 {%- elif members.manage %}
@@ -32,25 +32,12 @@
   <ul class="member-list project-members" aria-label="{{ _('Members') }}">
     {%- for member in members.entries %}
     <li class="member-row">
-      <span class="member-who">
-        <span class="member-icon" aria-hidden="true">{{ icon("users" if member.kind == "group" else "user", 18) }}</span>
-        <span class="member-text"><span class="member-name">{{ member.name }}</span><span class="member-kind">{{ member.kind_name }}</span></span>
-        {%- if member.disabled %}{{ badge(_("Disabled"), "warn") }}{% endif %}
-      </span>
+      {{ member_who(member) }}
       {%- if members.manage and member.last_owner %}
       <span class="member-actions member-kept">{{ badge(member.role_name, "role-" ~ member.role) }}<span class="member-note">{{ _("The last owner") }}</span></span>
       {%- elif members.manage %}
-      <span class="member-actions">
-        <form method="post" action="/projects/{{ project.id }}/members/{{ member.id }}" class="member-role">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <input type="hidden" name="next" value="{{ here }}" data-list-next>
-          {{- select_field("role", _("Role of {name}", name=member.name), members.roles, member.role, problems=problems,
-                           key="role-" ~ member.id, label_hidden=true) }}
-          <button type="submit" class="btn small" aria-label="{{ _('Change role for {name}', name=member.name) }}">{{ _("Change role") }}</button>
-        </form>
-        {{ dialog_button("member-" ~ member.id ~ "-remove", _("Remove…"), "btn small",
-                         aria_label=_("Remove {name}…", name=member.name)) }}
-      </span>
+      {{ member_change(member, "/projects/" ~ project.id ~ "/members/" ~ member.id, "member-" ~ member.id ~ "-remove",
+                       members.roles, problems, csrf_token, here=here) }}
       {%- else %}
       {{ badge(member.role_name, "role-" ~ member.role) }}
       {%- endif %}
@@ -74,7 +61,7 @@
       {{- select_field("role", _("Role"), members.roles, members.new.role, problems=problems, key="new-role") }}
       <button type="submit" class="btn">{{ _("Add member") }}</button>
     </form>
-    <p class="hint member-roles">{{ _("Viewer: sees the workflows. Runner: also runs them, once runs exist. Editor: also creates, changes and copies them. Owner: also moves and deletes them, and manages the members and the project.") }}</p>
+    <p class="hint member-roles">{{ _("Viewer: sees the workflows and their runs. Runner: also runs them. Editor: also creates, changes and copies them. Owner: also moves and deletes them, and manages the members and the project.") }}</p>
     {%- else %}
     <p class="dialog-note">{{ _("Every person and group is a member already.") }}</p>
     {%- endif %}
@@ -84,14 +71,9 @@
 {% endcall %}
 {%- if members.manage %}
 {%- for member in members.entries if not member.last_owner %}
-{% call dialog("member-" ~ member.id ~ "-remove", _("Remove “{name}” from the project?", name=slot), name=member.name,
-               text=_("Its people no longer get a role in the project through it.") if member.kind == "group"
-               else _("They no longer see the project, unless one of their groups is a member.")) %}
-  <form method="post" action="/projects/{{ project.id }}/members/{{ member.id }}/remove" class="dialog-form">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <input type="hidden" name="next" value="{{ here }}" data-list-next>
-    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn danger">{{ _("Remove member") }}</button></div>
-  </form>
-{% endcall %}
+{{ question("member-" ~ member.id ~ "-remove", _("Remove “{name}” from the project?", name=slot),
+            "/projects/" ~ project.id ~ "/members/" ~ member.id ~ "/remove", _("Remove member"), csrf_token, name=member.name, here=here,
+            text=_("Its people no longer get a role in the project through it.") if member.kind == "group"
+            else _("They no longer see the project, unless one of their groups is a member.")) }}
 {%- endfor %}
 {%- endif %}

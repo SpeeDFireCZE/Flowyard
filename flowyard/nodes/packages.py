@@ -18,11 +18,8 @@ class PackageInput(NodeType):
     description = N_("Where a package's items come in: what Run package was given.")
     group = "logic"
     inputs = ()
+    settings_tab = False  # it does nothing that could fail
     params: list[dict[str, Any]] = []
-
-    @staticmethod
-    def run_batch(ctx: StepContext) -> Any:
-        return {"main": list(ctx.items)}
 
 
 class PackageOutput(NodeType):
@@ -35,9 +32,8 @@ class PackageOutput(NodeType):
 
     @staticmethod
     def run_batch(ctx: StepContext) -> Any:
-        given = getattr(ctx.run, "package_out", None)
-        if given is not None:
-            given.extend(ctx.items)
+        if ctx.run.package_out is not None:
+            ctx.run.package_out.extend(ctx.items)
         return {}
 
 

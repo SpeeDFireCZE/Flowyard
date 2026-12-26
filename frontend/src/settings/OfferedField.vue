@@ -33,10 +33,10 @@ const found = computed(() => {
   const query = props.several && !narrowed.value ? `${typed.value},` : typed.value;
   return offeredItems(props.param, query, narrowed.value || props.several, props.several);
 });
-// The field's side of the list, the same on a number's field and a text's
 // The list is shown only with something in it: nothing announced as open, Escape left to the window (review of
 // plans 64-67: an empty list held the first Escape)
 const shownList = computed(() => open.value && found.value.items.length > 0);
+// The field's side of the list, the same on a number's field and a text's
 const combobox = computed(() => ({
   role: "combobox",
   "aria-autocomplete": "list",
@@ -113,7 +113,6 @@ function onKey(event) {
       show(false);
       return;
     }
-    if (!count) return;
     const step = event.key === "ArrowDown" ? 1 : -1;
     if (active.value >= 0) active.value = (active.value + step + count) % count;
     else active.value = step > 0 ? 0 : count - 1;  // none moved to yet: the first, or the last going up

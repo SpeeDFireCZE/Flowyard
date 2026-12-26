@@ -1,27 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// The maker's calls of the drafts' API (plan 60; web/api/custom_step_drafts.py), with the page's session; writes send
-// X-Flowyard, as every API write must. A call answers {status, body}.
-const BASE = "/api/v1/custom-steps/drafts";
+// The maker's calls of the drafts' API (plan 60; web/api/custom_step_drafts.py), each answered {status, body}
+// (../api.js: status 0 when no answer came).
+import { send } from "../api.js";
 
-async function call(method, url, body, keepalive = false) {
-  const answer = await fetch(url, {
-    method, credentials: "same-origin", keepalive,
-    headers: { Accept: "application/json", ...(method === "GET" ? {} : { "Content-Type": "application/json", "X-Flowyard": "1" }) },
-    body: method === "GET" || method === "DELETE" ? undefined : JSON.stringify(body ?? {}),
-  });
-  const found = await answer.json().catch(() => null);
-  return { status: answer.status, body: found };
-}
+const BASE = "/api/v1/custom-steps/drafts";
+const MOST_TRY_SECONDS = 330;  // a script, or a call to a service that takes its time
 
 export const makerApi = {
-  read: (id) => call("GET", `${BASE}/${id}`),
+  read: (id) => send("GET", `${BASE}/${id}`),
   // keepalive: the page is being left (what was typed last still goes)
-  save: (id, data, revision, keepalive = false) => call("PUT", `${BASE}/${id}`, { data, revision }, keepalive),
-  preview: (id) => call("POST", `${BASE}/${id}/preview`),
-  credentials: (id) => call("GET", `${BASE}/${id}/credentials`),
-  tryIt: (id, body) => call("POST", `${BASE}/${id}/try`, body),
-  install: (id) => call("POST", `${BASE}/${id}/install`),
-  remove: (id) => call("DELETE", `${BASE}/${id}`),
-  nodeTypes: () => call("GET", "/api/v1/node-types"),
+  save: (id, data, revision, keepalive = false) => send("PUT", `${BASE}/${id}`, { data, revision }, { keepalive }),
+  preview: (id) => send("POST", `${BASE}/${id}/preview`, {}),
+  credentials: (id) => send("GET", `${BASE}/${id}/credentials`),
+  tryIt: (id, body) => send("POST", `${BASE}/${id}/try`, body, { seconds: MOST_TRY_SECONDS }),
+  install: (id) => send("POST", `${BASE}/${id}/install`, {}),
+  nodeTypes: () => send("GET", "/api/v1/node-types"),
   exportHref: (id) => `${BASE}/${id}/export`,
 };

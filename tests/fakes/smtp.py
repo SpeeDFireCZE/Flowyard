@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""A small SMTP server for the tests (plan 22): it takes AUTH PLAIN, STARTTLS or TLS from the start (with a
-context of tests/fakes/tls.py), refuses recipients at refused.example.com, and keeps what it was sent."""
+"""A small SMTP server for the tests (plan 22): it takes AUTH PLAIN (or LOGIN: OFFERED), STARTTLS or TLS from the start
+(with a context of tests/fakes/tls.py), refuses recipients at refused.example.com, and keeps what it was sent."""
 from __future__ import annotations
 
 import base64
@@ -8,6 +8,7 @@ import socketserver
 import threading
 
 RECEIVED: list[dict] = []
+OFFERED = "PLAIN"  # the ways of signing in it names
 
 
 class _Handler(socketserver.StreamRequestHandler):
@@ -35,7 +36,7 @@ class _Handler(socketserver.StreamRequestHandler):
                 self.say("250-fake")
                 if self.tls is not None and not self.from_start:
                     self.say("250-STARTTLS")
-                self.say("250 AUTH PLAIN")
+                self.say(f"250 AUTH {OFFERED}")
             elif verb == "STARTTLS":
                 self.say("220 go ahead")
                 self.wfile.flush()
@@ -43,7 +44,12 @@ class _Handler(socketserver.StreamRequestHandler):
                 self.rfile, self.wfile = self.request.makefile("rb"), self.request.makefile("wb", buffering=0)
                 mail["tls"] = True
             elif verb == "AUTH":
-                mail["auth"] = base64.b64decode(line.split(" ")[2]).split(b"\0")[1:]
+                given = base64.b64decode(line.split(" ")[2])
+                if line.split(" ")[1].upper() == "LOGIN":
+                    self.say("334 UGFzc3dvcmQ6")
+                    mail["auth"] = [given, base64.b64decode(self.rfile.readline().strip())]
+                else:
+                    mail["auth"] = given.split(b"\0")[1:]
                 self.say("235 ok")
             elif verb == "MAIL":
                 mail["from"] = line.split(":", 1)[1].strip(" <>")

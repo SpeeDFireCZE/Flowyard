@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Repository-wide checks: version, test database backend, license headers, Python syntax.
 
-Every file of the repository (tracked or new, without the ignored ones, the prototype in spike/ and
-the documents in docs/) starts with the SPDX license line in the comment syntax of its type. A new
+Every file of the repository (tracked or new, without the ignored ones and the documents in
+docs/) starts with the SPDX license line in the comment syntax of its type. A new
 type of file fails test_every_file_type_is_decided until it gets a header in HEADERS or a place in
 EXEMPT.
 """
@@ -16,7 +16,7 @@ pytestmark = pytest.mark.guard
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LICENSE = "SPDX-License-Identifier: AGPL-3.0-or-later"
-SKIPPED_FOLDERS = ("spike", "docs")
+SKIPPED_FOLDERS = ("docs",)
 # File suffix -> the header line; shell scripts have it on the second line, under the shebang.
 HEADERS = {
     ".py": f"# {LICENSE}",
@@ -40,7 +40,7 @@ EXEMPT_WITHOUT_SUFFIX = {"LICENSE", "NOTICE", ".gitignore", ".dockerignore",
 
 
 def repository_files() -> list[PurePosixPath]:
-    """Tracked and new files that git does not ignore, without spike/ and docs/."""
+    """Tracked and new files that git does not ignore, without docs/."""
     listed = subprocess.run(["git", "ls-files", "-co", "--exclude-standard"], cwd=REPO_ROOT,
                             capture_output=True, text=True, check=True).stdout.splitlines()
     files = sorted({PurePosixPath(line) for line in listed})
@@ -83,7 +83,7 @@ def test_backend_matches_option(database_url, request):
 def test_the_file_list_sees_the_repository():
     files = {str(path) for path in repository_files()}
     assert {"run.py", "tests/test_repo.py", "flowyard/templates/base.html", "run_tests.sh"} <= files
-    assert not any(name.startswith(("spike/", "docs/", ".venv/")) for name in files)
+    assert not any(name.startswith(("docs/", ".venv/")) for name in files)
 
 
 def test_every_file_has_spdx_header():

@@ -6,7 +6,7 @@
     opens its dialog. Each dialog is also an address (#group-<id>-<action>), so it works without
     JavaScript. -#}
 {%- from "_macros.html" import check_cards, dialog, dialog_button, field, select_field, textarea_field %}
-{%- from "_list_parts.html" import cancel %}
+{%- from "_list_parts.html" import cancel, question %}
 {%- macro group_fields(values, suffix) -%}
 {{- field("name", _("Name#of a group"), value=values.name, problems=problems, key="name" ~ suffix, required=true,
           maxlength=max_group_name, autocomplete="off") }}
@@ -41,7 +41,7 @@
         {%- endif %}
       </p>
       <div class="group-actions">
-        <a class="btn small" href="{{ card.members_address }}">{{ _("Members…") }}</a>
+        <a class="btn small" href="/settings?section=groups&amp;group={{ group.id }}#group-{{ group.id }}-members">{{ _("Members…") }}</a>
         {{ dialog_button("group-" ~ group.id ~ "-edit", _("Edit…"), "btn small") }}
         {{ dialog_button("group-" ~ group.id ~ "-delete", _("Delete…"), "btn small") }}
       </div>
@@ -72,8 +72,8 @@
       <form method="post" action="/settings/groups/{{ group.id }}/members/{{ member.id }}/admin">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="on" value="{{ '0' if member.group_admin else '1' }}">
-        <button type="submit" class="btn small" data-group-admin="{{ member.id }}" aria-pressed="{{ 'true' if member.group_admin else 'false' }}">
-          {{- _("Group admin") if member.group_admin else _("Make group admin") }}</button>
+        <button type="submit" class="btn small" data-group-admin="{{ member.id }}" aria-pressed="{{ 'true' if member.group_admin else 'false' }}" aria-label="{{ _('Group admin: {name}', name=member.name) }}">
+          {{- _("Group admin") }}</button>
       </form>
       <form method="post" action="/settings/groups/{{ group.id }}/members/{{ member.id }}/remove">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -106,13 +106,9 @@
     <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn primary">{{ _("Save group") }}</button></div>
   </form>
 {% endcall %}
-{% call dialog(key ~ "-delete", _("Delete the group “{name}”?", name=slot), name=group.name,
-               text=_("Its members lose what the group gave them in projects; the people stay. This cannot be undone.")) %}
-  <form method="post" action="/settings/groups/{{ group.id }}/delete" class="dialog-form">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn danger">{{ _("Delete group") }}</button></div>
-  </form>
-{% endcall %}
+{{ question(key ~ "-delete", _("Delete the group “{name}”?", name=slot), "/settings/groups/" ~ group.id ~ "/delete",
+            _("Delete group"), csrf_token, name=group.name,
+            text=_("Its members lose what the group gave them in projects; the people stay. This cannot be undone.")) }}
 {%- endfor %}
 
 {% call dialog("new-group", _("New group"), open=open_form == "new-group", closedby="closerequest",

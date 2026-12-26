@@ -4,9 +4,12 @@ them, editors and owners change any, the person who made one changes their own; 
 value and for UAT the same or its own; each change audited."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from flowyard import variables
+from flowyard.models import Workflow
 from flowyard.projects import Invalid, NotFound
 from flowyard.roles import Forbidden
 from tests._world import add_user, build, events_after, last_event, set_role
@@ -58,8 +61,8 @@ def test_who_may_change_a_variable(world):
     with database.session() as db, pytest.raises(Forbidden):
         variables.delete(db, db.merge(people["rita"]), made)
     with database.session() as db:
-        assert variables.may_change(db, db.merge(people["otto"]), variables.get(db, made))
-        assert not variables.may_change(db, db.merge(people["rita"]), variables.get(db, made))
+        assert [one.may_change for one in variables.list(db, db.merge(people["otto"]), ids["finance"])] == [True]
+        assert [one.may_change for one in variables.list(db, db.merge(people["rita"]), ids["finance"])] == [False]
         variables.delete(db, db.merge(people["otto"]), made)
 
 
@@ -123,8 +126,6 @@ def test_a_variable_a_uat_step_made_saves_without_a_production_value(world):
     """Review of plans 34-36, I6: its production value is none, and the form would not save without one."""
     database, people, ids = world
     with database.session() as db:
-        from flowyard.models import Workflow
-
         variables.write(db, db.get(Workflow, ids["Invoices"]), "seen", "3", "number", "uat", author_id=None)
     with database.session() as db:
         (made,) = [one for one in variables.list(db, db.merge(people["mia"]), ids["finance"]) if one.name == "seen"]
@@ -132,6 +133,50 @@ def test_a_variable_a_uat_step_made_saves_without_a_production_value(world):
     with database.session() as db:
         saved = variables.get(db, made.id)
         assert (saved.production, saved.uat, saved.comment) == (None, 3, "Mine")
+
+
+@pytest.mark.parametrize(("type_", "typed", "value"), [
+    ("json", '"123"', "123"), ("json", '"true"', "true"), ("json", '"abc"', "abc"), ("json", '""', ""), ("json", "null", None),
+    ("json", '{"a": [1, true]}', {"a": [1, True]}), ("text", "a\nb", "a\nb"), ("number", "2.5", 2.5), ("boolean", "yes", True)])
+def test_a_mended_comment_leaves_the_value_as_it_is(world, type_, typed, value):
+    """A JSON text went through JSON's reader again: "123" became a number, and "abc" could not be saved."""
+    database, people, ids = world
+    made = _make(database, people["otto"], ids["finance"], type_=type_, production=typed)
+    with database.session() as db:
+        row, otto = variables.get(db, made), db.merge(people["otto"])
+        form = {field: variables.as_text(row.type, getattr(row, field)) for field in ("production", "uat")}
+        sent = {field: text.replace("\n", "\r\n") for field, text in form.items()}  # as a browser sends it
+        assert variables.update(db, otto, made, **sent, type=type_, comment="What it is for", shown=form)
+    with database.session() as db:
+        row = variables.get(db, made)
+        assert (row.production, type(row.production), row.comment) == (value, type(value), "What it is for")
+
+
+@pytest.mark.parametrize(("type_", "before", "after", "stored"), [
+    ("json", '{"on": 1}', '{"on": true}', {"on": True}), ("json", "0", "false", False), ("json", "[1]", "[1.0]", [1.0])])
+def test_one_changed_to_true_is_a_change(world, type_, before, after, stored):
+    """To Python 1 is True: "Nothing changed." on the page, and a step's write was lost without a word."""
+    database, people, ids = world
+    made = _make(database, people["otto"], ids["finance"], type_=type_, production=before)
+    with database.session() as db:
+        assert variables.update(db, db.merge(people["otto"]), made, production=after)
+    with database.session() as db:
+        assert repr(variables.get(db, made).production) == repr(stored)
+        variables.write(db, db.get(Workflow, ids["Invoices"]), "limit", before, type_, "production", author_id=None)
+    with database.session() as db:
+        assert repr(variables.get(db, made).production) == repr(json.loads(before))
+
+
+def test_a_uat_value_of_its_own_left_empty(world):
+    """The empty text is a value; of any other type nothing typed is none."""
+    database, people, ids = world
+    for type_, typed, value in (("text", "x", ""), ("number", "5", None)):
+        made = _make(database, people["otto"], ids["finance"], name=type_, type_=type_, production=typed)
+        with database.session() as db:
+            variables.update(db, db.merge(people["otto"]), made, production=typed, uat="", uat_same=False,
+                             shown={"production": typed, "uat": ""})
+        with database.session() as db:
+            assert variables.value_of(variables.get(db, made), "uat") == value
 
 
 def test_a_big_whole_number_keeps_its_digits():

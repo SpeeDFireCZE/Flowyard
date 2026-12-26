@@ -19,24 +19,24 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import datetime, tzinfo
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse, Response
 from sqlalchemy.orm import Session
 
-from .. import accounts, authors, i18n, projects, roles, workflows
+from .. import accounts, authors, i18n, instance_settings, projects, roles, workflows
 from ..i18n_keys import N_
 from ..models import Project, User, Workflow, utcnow
 from ..text_keys import fold
-from .base import SESSION_REQUIRED, KeyRefused, cookie_secure, get_db, render, through_key
+from ..whole_numbers import whole
+from .base import SESSION_REQUIRED, DB, KeyRefused, cookie_secure, render, through_key
 from .forms import Problem
 
 router = APIRouter()
 
-SORTS = ("updated", "name", "created")
 SORT_NAMES = {"updated": N_("Last updated"), "name": N_("By name"), "created": N_("Newest")}
 LIST_TEMPLATE = "_workflow_list.html"
 # The pages of the list (plan 50; the owner, 5. 12.): a size chosen at the bottom, in the address (per) and
@@ -66,9 +66,7 @@ MAX_DIGITS = 10
 def number(value: str | None) -> int | None:
     """A whole number written with digits only ("12"), at most MAX_DIGITS of them; None for anything
     else ("", "-3", "x", thousands of digits)."""
-    if not value or len(value) > MAX_DIGITS or not (value.isascii() and value.isdigit()):
-        return None
-    return int(value)
+    return whole(value, 0, 10**MAX_DIGITS - 1)
 
 
 def list_size(params: Mapping[str, str], remembered: str | None = None) -> int:
@@ -89,7 +87,7 @@ def filters_from(params: Mapping[str, str], *, project_id: int | None = None, ma
     sort = params.get("sort") or "updated"
     return workflows.Filters(q=params.get("q", ""), tag=params.get("tag", ""),
                              project_id=project_id if project_id is not None else number(params.get("project")),
-                             sort=sort if sort in SORTS else "updated", page=number(params.get("page")) or 1,
+                             sort=sort if sort in SORT_NAMES else "updated", page=number(params.get("page")) or 1,
                              mine=may_choose_mine and params.get("mine") == "1",
                              size=list_size(params, remembered))
 
@@ -116,42 +114,55 @@ def list_address(path: str, filters: workflows.Filters, *, page: int = 1, with_p
     return path + (f"?{urlencode(pairs)}" if pairs else "")
 
 
-def with_saved(target: str, code: str) -> str:
-    """`target` (a path on this site) with ?saved=<code>, the toast of the page it answers."""
+def with_choice(target: str, name: str, value: str, dialog: str = "") -> str:
+    """`target` (a path on this site) with ?<name>=<value>#<dialog>: the dialog open with what that names, such as
+    Members with its choice of New member."""
     parts = urlsplit(target)
-    query = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True) if key != "saved"]
-    return urlunsplit(("", "", parts.path, urlencode([*query, ("saved", code)]), ""))
+    query = [(key, one) for key, one in parse_qsl(parts.query, keep_blank_values=True) if key != name]
+    return urlunsplit(("", "", parts.path, urlencode([*query, (name, value)]), dialog))
+
+
+def with_saved(target: str, code: str) -> str:
+    """`target` with ?saved=<code>, the toast of the page it answers."""
+    return with_choice(target, "saved", code)
 
 
 # --- what a row says ------------------------------------------------------------------------------
 
-def relative_time(moment: datetime, now: datetime | None = None) -> str:
-    """When something happened, as the lists say it: "just now", "5 min ago", "3 h ago",
-    "yesterday", "4 days ago", then the date (in UTC: there is no time zone of the user yet)."""
-    seconds = ((now or utcnow()) - moment).total_seconds()
+def relative_time(moment: datetime, zone: tzinfo, now: datetime | None = None) -> str:
+    """When something happened, as the lists say it: "just now", "5 min ago", "3 h ago", then by the days of the
+    instance's time zone "yesterday", "4 days ago", and the date."""
+    now = now or utcnow()
+    seconds = (now - moment).total_seconds()
     if seconds < 60:
         return i18n.translate(JUST_NOW)
     if seconds < 3600:
         return i18n.translate_with(MINUTES_AGO, None, count=int(seconds // 60))
     if seconds < 86400:
         return i18n.translate_with(HOURS_AGO, None, count=int(seconds // 3600))
-    days = int(seconds // 86400)
-    if days == 1:
+    day = moment.astimezone(zone).date()
+    days = (now.astimezone(zone).date() - day).days
+    if days <= 1:  # (a day of 25 hours has more than one a day ago)
         return i18n.translate(YESTERDAY)
     if days < 30:
         return i18n.translate_plural("{count} days ago", days)
-    date = i18n.translate_with(DATE, None, year=moment.year, month=moment.month, day=moment.day)
+    date = i18n.translate_with(DATE, None, year=day.year, month=day.month, day=day.day)
     return i18n.translate_with(ON_DATE, None, date=date)
 
 
-def changed_text(moment: datetime, who: User | None) -> str:
+def exact_time(moment: datetime | None, zone: tzinfo) -> str:
+    """The date and the time in the instance's time zone ("2026-12-25 13:05"); "" for none."""
+    return f"{moment.astimezone(zone):%Y-%m-%d %H:%M}" if moment else ""
+
+
+def changed_text(moment: datetime, who: User | None, zone: tzinfo) -> str:
     """"Updated 2 h ago, Olivia"; without the name when the account is gone."""
-    when = relative_time(moment)
+    when = relative_time(moment, zone)
     return i18n.translate_with(UPDATED_BY, None, when=when, name=who.name) if who else \
         i18n.translate_with(UPDATED, None, when=when)
 
 
-def row(workflow: Workflow, viewer: User, *, may_copy: bool, may_manage: bool,
+def row(workflow: Workflow, viewer: User, zone: tzinfo, *, may_copy: bool, may_manage: bool,
         project_visible: bool = True, save_again: bool = False) -> dict[str, Any]:
     """One workflow as its row shows it; its menu opens it, duplicates it when the viewer is an
     editor of its project (may_copy) and moves and deletes it when they own it (may_manage; design
@@ -161,7 +172,7 @@ def row(workflow: Workflow, viewer: User, *, may_copy: bool, may_manage: bool,
             "may_manage": may_manage, "project_visible": project_visible,
             "project_id": workflow.project_id, "project": projects.label(workflow.project, viewer),
             "color": workflow.project.color, "tags": [tag.name for tag in workflow.tags],
-            "updated": changed_text(workflow.updated_at, workflow.updated_by_user),
+            "updated": changed_text(workflow.updated_at, workflow.updated_by_user, zone),
             "uat": workflow.uat_version.number if workflow.uat_version else None,
             "production": workflow.production_version.number if workflow.production_version else None,
             "uat_on": workflow.uat_active, "production_on": workflow.production_active,
@@ -207,9 +218,9 @@ def list_context(db: Session, viewer: User, filters: workflows.Filters, *, path:
                     or (keeps_project and filters.project_id is not None))
     clear = workflows.Filters(sort=filters.sort, project_id=filters.project_id if in_project else None,
                               size=filters.size)  # clearing the filters keeps the size of the pages
-    asking = authors.needing(db, found.items)
+    asking, zone = authors.needing(db, found.items), instance_settings.time_zone(db)
     return {
-        "rows": [row(workflow, viewer, may_copy=roles.at_least(held[workflow.project_id], "editor"),
+        "rows": [row(workflow, viewer, zone, may_copy=roles.at_least(held[workflow.project_id], "editor"),
                      may_manage=roles.at_least(on_workflow[workflow.id], "owner"),
                      project_visible=held[workflow.project_id] is not None,
                      save_again=workflow.id in asking) for workflow in found.items],
@@ -225,11 +236,6 @@ def list_context(db: Session, viewer: User, filters: workflows.Filters, *, path:
         "size": {"sizes": LIST_SIZES, "chosen": filters.size}
         if found.total > LIST_SIZES[0] else None,
     }
-
-
-def own_personal(choices: list[Project], viewer: User) -> Project | None:
-    return next((project for project in choices if project.kind == "personal" and project.owner_user_id == viewer.id),
-                None)
 
 
 def editable(db: Session, viewer: User, found: list[Project]) -> list[Project]:
@@ -263,7 +269,8 @@ def new_workflow_form(viewer: User, choices: list[Project], *, preselected: Proj
     and, after a refusal, what was typed. An account without its personal project yet (created
     before projects existed, by hand) chooses it as "" (workflows.create then creates it)."""
     typed = typed or {}
-    personal = own_personal(choices, viewer)
+    personal = next((project for project in choices
+                     if project.kind == "personal" and project.owner_user_id == viewer.id), None)
     options = project_options(choices, viewer)
     if personal is None:
         options.insert(0, ("", i18n.translate(projects.PERSONAL)))
@@ -301,7 +308,7 @@ def list_fragment(request: Request, listing: dict[str, Any]) -> Response:
 
 
 @router.get("/")
-def overview(request: Request, fragment: str = "", db: Session = Depends(get_db)) -> Response:
+def overview(request: Request, fragment: str = "", db: Session = DB) -> Response:
     if through_key(request):  # a key is no session: 403, as on every other page
         raise KeyRefused(SESSION_REQUIRED)
     viewer = request.state.viewer

@@ -10,7 +10,7 @@
 {%- from "_macros.html" import badge, check_cards, dialog, dialog_button, field, radio_cards %}
 {%- from "_list_parts.html" import cancel %}
 {%- from "_api_keys.html" import key_rights, new_key_card, revoke_dialog %}
-{%- set role = _(role_names[user.instance_role]) if user.instance_role in role_names else user.instance_role %}
+{%- set role = _(role_names[user.instance_role]) %}
 <div class="page-head">
   <div class="page-identity">
     <span class="avatar avatar-large" aria-hidden="true">{{ user.name|initials }}</span>
@@ -85,7 +85,7 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     {{- radio_cards("backdrop", _("Background"), [
           ("default", _("As the page has it"), _("Lively on the sign-in and the overview, calm where you work.")),
-          ("lively", _("Lively"), _("Coloured lights behind every page.")),
+          ("lively", _("Lively"), _("Colored lights behind every page.")),
           ("calm", _("Calm"), _("Faint lights behind every page.")),
         ], user_backdrop, problems=problems, label_hidden=true) }}
     <div class="form-actions"><button type="submit" class="btn primary">{{ _("Save background") }}</button></div>
@@ -103,22 +103,49 @@
               hint=_("At least {min} characters.", min=min_password_length)) }}
     {%- if own_keys %}
     {{- check_cards("end_keys", _("API keys"), [("1", _("Also delete my API keys"), _("Whoever knew the old password may have made one. Scripts that use a key of yours need a new one."))],
-                    ["1"], key="end-keys", label_hidden=true) }}
+                    [] if form.keep_keys else ["1"], key="end-keys", label_hidden=true) }}
     {%- endif %}
     <div class="form-actions"><button type="submit" class="btn primary">{{ _("Change password") }}</button></div>
   </form>
 </section>
 {%- endif %}
-<section class="card form-card" id="sign-ins">
-  <div class="card-head"><h2>{{ _("Sign-ins") }}</h2></div>
-  {%- if other_sessions %}
-  <p class="card-text">{{ _n("Your account has {count} other sign-in.", other_sessions) }} {{ _("A phone, another browser, somebody else's computer: sign out there if you no longer use it.") }}</p>
+{%- macro moment(when) -%}{% if when %}<span title="{{ when.exact }}">{{ when.text }}</span>{% else %}—{% endif %}{%- endmacro %}
+<section class="card form-card table-card" id="sign-ins">
+  {%- set others = sign_ins|rejectattr("here")|list %}
+  <div class="card-head"><h2>{{ _("Where you are signed in") }}</h2></div>
+  {%- if others %}
+  <p class="card-text">{{ _("A phone, another browser, somebody else's computer: sign out there if you no longer use it.") }}</p>
+  {%- endif %}
+  <table class="table table-stack">
+    <thead>
+      <tr><th scope="col">{{ _("Browser") }}</th><th scope="col">{{ _("IP address") }}</th><th scope="col">{{ _("Signed in#since when") }}</th><th scope="col">{{ _("Last active") }}</th><th scope="col"><span class="sr-only">{{ _("Actions") }}</span></th></tr>
+    </thead>
+    <tbody>
+      {%- for one in sign_ins %}
+      <tr class="sign-in-row">
+        <td class="cell-main"><span class="cell-strong">{{ one.browser }}</span></td>
+        <td data-label="{{ _('IP address') }}">{{ one.address }}</td>
+        <td data-label="{{ _('Signed in#since when') }}" class="nowrap">{{ moment(one.began) }}</td>
+        <td data-label="{{ _('Last active') }}" class="nowrap">{{ moment(one.seen) }}</td>
+        <td class="cell-actions">
+          {%- if one.here %}{{ badge(_("This browser"), "ok") }}{% else %}
+          <form method="post" action="/account/sessions/{{ one.id }}/end">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="btn small" aria-label="{{ _('Sign out {browser}, {address}', browser=one.browser, address=one.address) }}">{{ _("Sign out#there") }}</button>
+          </form>
+          {%- endif %}</td>
+      </tr>
+      {%- endfor %}
+    </tbody>
+  </table>
+  {%- if unlisted_sign_ins %}
+  <p class="card-text muted">{{ _n("{count} more sign-in is not listed.", unlisted_sign_ins) }}</p>
+  {%- endif %}
+  {%- if others %}
   <form method="post" action="/account/sessions/end-others" class="form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <div class="form-actions"><button type="submit" class="btn">{{ _("Sign out everywhere else") }}</button></div>
   </form>
-  {%- else %}
-  <p class="card-text">{{ _("Your account is signed in only in this browser.") }}</p>
   {%- endif %}
 </section>
 {%- if keys_card %}
@@ -164,18 +191,15 @@
   <p class="card-text muted">{{ _("You have no API key yet.") }}</p>
   {%- endif %}
 </section>
-{%- set modes, areas = [], [] %}
-{%- for value, title, description in own_mode_choices %}{% set _ignored = modes.append((value, _(title), _(description))) %}{% endfor %}
-{%- for value, title, description in scope_choices %}{% set _ignored = areas.append((value, _(title), _(description))) %}{% endfor %}
 {%- for entry in own_keys %}
 {{ revoke_dialog("own-key-" ~ entry.row.id ~ "-revoke", entry.row.name, "/account/api-keys/" ~ entry.row.id ~ "/revoke", csrf_token) }}
 {%- if may_own_keys and entry.row.id == rights_of %}
 {%- set editing = open_form == "own-key-" ~ entry.row.id ~ "-rights" %}
 {% call dialog("own-key-" ~ entry.row.id ~ "-rights", _("Rights of “{name}”", name=slot), name=entry.row.name, size="wide",
-               open=true, closedby="closerequest", return_to="own-key-" ~ entry.row.id) %}
+               open=editing, closedby="closerequest", return_to="own-key-" ~ entry.row.id) %}
   <form method="post" action="/account/api-keys/{{ entry.row.id }}/rights" class="dialog-form key-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    {{- key_rights(modes, areas, form if editing else entry, "-" ~ entry.row.id, selectable, problems) }}
+    {{- key_rights(own_mode_choices, scope_choices, form if editing else entry, "-" ~ entry.row.id, selectable, problems) }}
     <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn primary">{{ _("Save rights") }}</button></div>
   </form>
 {% endcall %}
@@ -189,7 +213,9 @@
     {{- field("key_name", _("Name#of an API key"), value=form.key_name, problems=problems, required=true,
               maxlength=max_key_name, autocomplete="off", placeholder=_("For example: Backup script"),
               hint=_("What it is for, so that you know it later.")) }}
-    {{- key_rights(modes, areas, form if open_form == "new-key" else {}, "", selectable, problems) }}
+    {{- key_rights(own_mode_choices, scope_choices, form if open_form == "new-key" else {}, "", selectable, problems) }}
+    {#- whose password it is: without it the browser put the e-mail into the filter above, which then hid every project #}
+    <div class="sr-only" aria-hidden="true"><input type="text" value="{{ user.email }}" autocomplete="username" readonly tabindex="-1"></div>
     {{- field("key_password", _("Your current password"), type="password", problems=problems, required=true,
               autocomplete="current-password",
               hint=_("A key reads what you may: making one asks for your password.")) }}

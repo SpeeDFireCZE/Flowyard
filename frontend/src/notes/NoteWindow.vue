@@ -12,6 +12,7 @@ const props = defineProps({
   note: { type: Object, default: null },  // the note edited; none: a new one
   step: { type: String, default: "" },  // the step the menu was opened on
   at: { type: Array, default: () => [0, 0] },  // a new free note's place
+  refused: { type: String, default: "" },  // why the workflow took no more notes
 });
 const emit = defineEmits(["save", "cancel", "remove"]);
 const box = ref(null);
@@ -44,7 +45,7 @@ function save() {
 </script>
 
 <template>
-  <dialog ref="box" class="dialog dialog-narrow note-window" closedby="closerequest" aria-labelledby="note-window-title"
+  <dialog ref="box" class="dialog dialog-narrow" closedby="closerequest" aria-labelledby="note-window-title"
           data-note-window @cancel.prevent="emit('cancel')">
     <form class="dialog-form" @submit.prevent="save">
       <div class="dialog-head">
@@ -82,6 +83,7 @@ function save() {
             <input v-model="form.side" type="radio" :value="side" :data-note-side="side"> {{ t(SIDE_NAMES[side]) }}</label>
         </fieldset>
       </template>
+      <p v-if="refused" class="field-error" role="alert" data-note-refused>{{ refused }}</p>
       <div class="dialog-foot">
         <button v-if="note" type="button" class="btn danger" data-note-remove @click="emit('remove')">{{ t("Remove the note") }}</button>
         <button type="button" class="btn" @click="emit('cancel')">{{ t("Cancel") }}</button>

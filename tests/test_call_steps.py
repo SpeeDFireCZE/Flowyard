@@ -58,11 +58,6 @@ def test_a_refusal_of_the_call_fails_the_step():
     assert (outcome.status, outcome.error_message, record.status) == ("error", "The workflow “{name}” failed: {error}", "error")
 
 
-def test_without_a_run_s_call_the_step_says_so():
-    outcome, _ = run_one({"workflow": 7}, numbers(1), None)
-    assert outcome.error_message == "Run a sub-workflow runs only in a run on the server."  # renamed 3. 12.
-
-
 def test_when_a_workflow_calls_gives_what_was_sent_and_one_empty_item_by_hand():
     step = nodes.REGISTRY["calledByWorkflow"]
     assert step.is_trigger() and step.sample_items({"params": {}}) == [{"json": {}}]

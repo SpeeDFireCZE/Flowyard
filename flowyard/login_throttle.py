@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Limits on sign-in attempts (in memory, per process; taken over from the spike)."""
+"""Limits on sign-in attempts (in memory, per process; from Flowyard's prototype)."""
 from __future__ import annotations
 
 import ipaddress
@@ -91,26 +91,40 @@ class _Failures:
 
 
 class ClientLimit:
-    """How often one client does something that is no failure (opens a sign-in, asks for a door) in a window: an
-    IPv4 address, or an IPv6 /64 `limit` times, its /56 twice and its /48 four times that (a client takes a new
-    /64 of its network at no cost; review of the audit, 3)."""
+    """How often one client does something (opens a sign-in, asks for a door, types a wrong password of a form) in a
+    window: an IPv4 address, or an IPv6 /64 `limit` times, its /56 twice and its /48 four times that (a client takes a
+    new /64 of its network at no cost; review of the audit, 3). Each `what` is counted by itself."""
 
     def __init__(self, limit: int, window_seconds: float) -> None:
         self._levels = tuple(RateLimiter(limit=limit * times, window_seconds=window_seconds) for times in (1, 2, 4))
+        self._lock = threading.Lock()  # so that allow() checks and counts at once
 
-    def allow(self, ip: str) -> bool:
-        """Count one more of the client; False (not counted) when it or one of its networks is past its limit."""
+    def _counters(self, ip: str, what: str) -> list[tuple[RateLimiter, str]]:
         client, network, allocation = _keys(ip)
-        counted = [(self._levels[0], client)]
-        if network != client:
-            counted.append((self._levels[1], network))
-        if allocation is not None:
-            counted.append((self._levels[2], allocation))
-        if any(level.blocked(key) for level, key in counted):
-            return False
-        for level, key in counted:
+        found = [(self._levels[0], client), (self._levels[1], network if network != client else None),
+                 (self._levels[2], allocation)]
+        return [(level, f"{what}\n{key}") for level, key in found if key is not None]
+
+    def blocked(self, ip: str, what: str = "") -> bool:
+        """Whether the client or one of its networks is past its limit."""
+        return any(level.blocked(key) for level, key in self._counters(ip, what))
+
+    def count(self, ip: str, what: str = "") -> None:
+        for level, key in self._counters(ip, what):
             level.hit(key)
-        return True
+
+    def allow(self, ip: str, what: str = "") -> bool:
+        """Count one more of the client; False (not counted) when it is past its limit."""
+        with self._lock:
+            if self.blocked(ip, what):
+                return False
+            self.count(ip, what)
+            return True
+
+    def take_back(self, ip: str, what: str = "") -> None:
+        """The one counted last was right: it counts no more."""
+        for level, key in self._counters(ip, what):
+            level.unhit(key)
 
 
 class RateLimiter:
@@ -196,9 +210,6 @@ class RateLimiter:
         with self._lock:
             self._hits.pop(key, None)
 
-    def __len__(self) -> int:
-        return len(self._hits)
-
 
 class LoginThrottle:
     """Limits on failed sign-ins (15-minute windows).
@@ -235,48 +246,53 @@ class LoginThrottle:
     def _pair(client: str, email: str) -> str:
         return f"{client}\n{email}"
 
-    def _allows(self, client: str, network: str, allocation: str | None, email: str) -> bool:
-        if self.by_ip.blocked(client) or self.by_ip_email.blocked(self._pair(client, email)):
-            return False
-        if allocation is not None and self.by_ipv6_allocation.blocked(allocation):
-            return False
-        return not (self.by_email.blocked(email) and self.by_email.has_hits(email, network))
+    def _counters(self, ip: str, email: str, client_too: bool) -> list[tuple[RateLimiter, str, str | None]]:
+        """What an attempt counts for: each limiter with its key and the tag of the failure there."""
+        client, network, allocation = _keys(ip)
+        found = [(self.by_ip_email, self._pair(client, email), None), (self.by_email, email, network)]
+        if client_too:
+            found.append((self.by_ip, client, None))
+            if allocation is not None:
+                found.append((self.by_ipv6_allocation, allocation, None))
+        return found
 
-    def _count(self, client: str, network: str, allocation: str | None, email: str) -> None:
-        self.by_ip.hit(client)
-        self.by_ip_email.hit(self._pair(client, email))
-        self.by_email.hit(email, tag=network)
-        if allocation is not None:
-            self.by_ipv6_allocation.hit(allocation)
+    def _allows(self, ip: str, email: str, client_too: bool) -> bool:
+        return not any(limiter.blocked(key) and (tag is None or limiter.has_hits(key, tag))
+                       for limiter, key, tag in self._counters(ip, email, client_too))
 
-    def allowed(self, ip: str, email: str) -> bool:
-        with self._lock:
-            return self._allows(*_keys(ip), email)
+    def _count(self, ip: str, email: str, client_too: bool) -> None:
+        for limiter, key, tag in self._counters(ip, email, client_too):
+            limiter.hit(key, tag)
 
-    def begin(self, ip: str, email: str) -> bool:
+    def begin(self, ip: str, email: str, *, client_too: bool = True) -> bool:
         """Start a sign-in attempt: if the limits allow it, count it as failed right away and
-        return True; otherwise count nothing and return False. Call succeeded() when it was right."""
-        keys = _keys(ip)
+        return True; otherwise count nothing and return False. Call succeeded() when it was right,
+        take_back() when nobody could tell. Without `client_too` it is the same attempt under the
+        account's other name (its entry in the directory): counted for that name, not once more for
+        the client - twice as much told a stranger who is in the directory, and left an office ten
+        tries, not twenty (audit of 24. 12. 2026)."""
         with self._lock:
-            if not self._allows(*keys, email):
+            if not self._allows(ip, email, client_too):
                 return False
-            self._count(*keys, email)
+            self._count(ip, email, client_too)
             return True
 
-    def failed(self, ip: str, email: str) -> None:
-        """Count a failure without a check (begin() counts every attempt it lets through)."""
-        with self._lock:
-            self._count(*_keys(ip), email)
+    def _take_back(self, ip: str, email: str, client_too: bool) -> None:
+        for limiter, key, tag in self._counters(ip, email, client_too):
+            limiter.unhit(key, tag)
 
-    def succeeded(self, ip: str, email: str) -> None:
+    def take_back(self, ip: str, email: str, *, client_too: bool = True) -> None:
+        """Nobody could check the attempt counted by begin() (the directory did not answer): as if it had not been. Ten
+        people trying twice through an outage locked their office out, the local admin too (audit of 24. 12. 2026)."""
+        with self._lock:
+            self._take_back(ip, email, client_too)
+
+    def succeeded(self, ip: str, email: str, *, client_too: bool = True) -> None:
         """The attempt counted by begin() was right: take it back. And it was the real user:
         their failures for this account stop counting against their client and their network
         (they still count for the account)."""
-        client, network, allocation = _keys(ip)
+        client, network, _allocation = _keys(ip)
         with self._lock:
-            self.by_ip.unhit(client)
-            self.by_email.unhit(email, network)  # before untag(), which drops the network's tag
-            if allocation is not None:
-                self.by_ipv6_allocation.unhit(allocation)
+            self._take_back(ip, email, client_too)
             self.by_ip_email.reset(self._pair(client, email))
             self.by_email.untag(email, network)

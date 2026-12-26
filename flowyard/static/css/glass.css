@@ -77,7 +77,7 @@ html[data-backdrop="calm"] body { background-image: var(--aurora-calm); }
     backdrop-filter: var(--glass-blur);
     -webkit-backdrop-filter: var(--glass-blur);
   }
-  /* the editor: the canvas lets the aurora through; its bars, its panel of steps and a step's window are glass */
+  /* the editor: the canvas lets the aurora through; its bars and its panel of steps are glass */
   .editor-page .editor-body, .editor-page .run-canvas { background-color: transparent; }
   .editor-page .vue-flow { --xy-background-color: transparent; } /* Vue Flow's own canvas colour */
   /* each a layer of its own now: the bar's Save menu over the strip of the status, the canvas, the corner's buttons

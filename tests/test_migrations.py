@@ -3,8 +3,10 @@
 concurrent and failed upgrades."""
 import errno
 import fcntl
+import functools
 import logging
 import os
+import json
 import re
 import select
 import shutil
@@ -816,8 +818,7 @@ def test_0008_goes_back_with_things_in_the_trash(database_url):
     database = Database(database_url)
     try:
         with database.session() as db:
-            owner = accounts.create_first_admin(db, email="o@example.com", name="Olivia", password="pass-word-1",
-                                                language=None)
+            owner = accounts.create_first_admin(db, email="o@example.com", name="Olivia", password="pass-word-1")
             team = projects.create_team(db, owner, name="Gone", color="#7db2ff", description="")
             kept = workflows.create(db, owner, name="Kept", project_id=team.id)
             binned = workflows.create(db, owner, name="Binned", project_id=team.id)
@@ -903,12 +904,15 @@ def test_0015_moves_the_workflow_on_error_into_the_start_steps_and_back(database
     monkeypatch.setattr(form_logins, "tidy", lambda *args, **kwargs: None)
     from flowyard.runs import pins  # nor the editor's pins (0045)
     monkeypatch.setattr(pins, "drop_all", lambda *args, **kwargs: None)
-    monkeypatch.setattr(workflow_versions, "_end_draft", lambda *args, **kwargs: None)  # nor the drafts (0048)
+    monkeypatch.setattr(workflow_versions.workflow_drafts, "end", lambda *args, **kwargs: None)  # nor the drafts (0048)
     database = Database(database_url)
     try:
         with database.session() as db:
-            owner = accounts.create_first_admin(db, email="o@example.com", name="Olivia", password="pass-word-1",
-                                                language=None)
+            db.execute(text("ALTER TABLE users ADD COLUMN directory_number VARCHAR(64)"))  # nor today's accounts (0056)
+            for name in ("uat", "production"):  # nor what a person turned off (0058)
+                db.execute(text(f"ALTER TABLE workflows ADD COLUMN {name}_stopped BOOLEAN DEFAULT false NOT NULL"))
+            db.commit()
+            owner = accounts.create_first_admin(db, email="o@example.com", name="Olivia", password="pass-word-1")
             team = projects.create_team(db, owner, name="Team", color="#7db2ff", description="")
             handler = workflows.create(db, owner, name="Handler", project_id=team.id).id
             flow = workflows.create(db, owner, name="Flow", project_id=team.id).id
@@ -916,6 +920,10 @@ def test_0015_moves_the_workflow_on_error_into_the_start_steps_and_back(database
             workflow_versions.save(db, owner, flow, target="production", base_version=1, definition=production)
             workflow_versions.save(db, owner, flow, target="uat", base_version=2, definition=uat)
             owner_id = owner.id
+            db.flush()
+            db.execute(text("ALTER TABLE users DROP COLUMN directory_number"))
+            for name in ("uat", "production"):
+                db.execute(text(f"ALTER TABLE workflows DROP COLUMN {name}_stopped"))
             db.commit()
     finally:
         database.dispose()
@@ -1124,6 +1132,313 @@ def test_0026_adds_the_debug_columns_and_keeps_autoincrement(database_url):
         engine.dispose()
     _migrate(database_url, command.upgrade, "head")
     assert _schema_diff(database_url) == []
+
+
+def _run(database_url, *statements):
+    """The statements in one transaction; the first value the last of them gives."""
+    engine = sqlalchemy.create_engine(database_url)
+    try:
+        with engine.begin() as conn:
+            return [conn.execute(text(one)) for one in statements][-1].scalar()
+    finally:
+        engine.dispose()
+
+
+def test_0056_gives_no_number_twice_and_goes_back(database_url):
+    """The audit of 24. 12.: on SQLite the next account, group or workflow got the number of a deleted one, and a draft or
+    a waiting run that named the old one called the new one."""
+    now, run = "2026-12-24 00:00:00", functools.partial(_run, database_url)
+    add = ("INSERT INTO users (email, name, instance_role, disabled, auth_source, created_at) VALUES "
+           f"('%s@example.com', 'A', 'member', {'0' if database_url.startswith('sqlite') else 'false'}, 'local', '{now}')")
+    _migrate(database_url, command.upgrade, "0055")
+    first = run(add % "a", "SELECT max(id) FROM users")
+    if database_url.startswith("sqlite"):  # number 7 went before the update: the audit log knows it
+        first = 7
+        run(f"INSERT INTO audit_events (at, action, target_type, target_id, details) VALUES ('{now}', 'user.deleted', "
+            "'user', '7', '{}')", "SELECT 1")
+    _migrate(database_url, command.upgrade, "0056")
+    assert run("SELECT name FROM users") == "A"
+    assert run("DELETE FROM users", add % "b", "SELECT id FROM users") == first + 1
+    _migrate(database_url, command.downgrade, "0055")
+    assert run("SELECT count(created_at) FROM run_files") == 0
+    _migrate(database_url, command.upgrade, "head")
+
+
+@pytest.mark.parametrize("development", [False, True])
+def test_0057_gives_no_number_of_a_log_twice_and_goes_back(database_url, development):
+    """Plans 85 and 86: what of a log was sent on is known by its number; with every older request gone the next one began
+    at 1 again. The sessions there are go on, with what 1.2.2 knew of them; a `development` version of 0056 took that away."""
+    now, no = "2026-12-24 00:00:00", "0" if database_url.startswith("sqlite") else "false"
+    run = functools.partial(_run, database_url)
+    asked = ("INSERT INTO api_requests (at, key_name, method, path, status, duration_ms) VALUES "
+             f"('{now}', 'k', 'GET', '/api/v1/me', 200, 1)")
+    happened = f"INSERT INTO audit_events (at, action, details) VALUES ('{now}', 'user.login', '{{}}')"
+    _migrate(database_url, command.upgrade, "0056")
+    run("INSERT INTO users (email, name, instance_role, disabled, auth_source, created_at) "
+        f"VALUES ('a@example.com', 'A', 'member', {no}, 'local', '{now}')", asked, asked, happened, "SELECT 1")
+    seen = ("created_at", "last_seen_at", "ip", "user_agent")
+    if development:
+        run(*(f"ALTER TABLE user_sessions DROP COLUMN {name}" for name in seen), "SELECT 1")
+        run(f"INSERT INTO user_sessions (id, token_hash, user_id, expires_at) SELECT 's', 't', id, '{now}' FROM users", "SELECT 1")
+    else:
+        run(f"INSERT INTO user_sessions (id, token_hash, user_id, expires_at, {', '.join(seen)}) SELECT 's', 't', id, '{now}', "
+            f"'{now}', '{now}', '192.0.2.1', '{'x' * 400}' FROM users", "SELECT 1")
+    _migrate(database_url, command.upgrade, "0057")
+    assert run("DELETE FROM api_requests", asked, "SELECT id FROM api_requests") == 3
+    assert run("DELETE FROM audit_events", happened, "SELECT id FROM audit_events") == 2
+    kept = "created_at IS NULL AND agent IS NULL" if development else f"seen_at = created_at AND ip = '192.0.2.1' AND agent = '{'x' * 300}'"
+    assert run(f"SELECT count(*) FROM user_sessions WHERE {kept}") == 1
+    _migrate(database_url, command.downgrade, "0056")
+    assert run("SELECT count(last_seen_at) FROM user_sessions") == 1 and run("SELECT count(*) FROM api_requests") == 1
+    _migrate(database_url, command.upgrade, "head")
+    assert _schema_diff(database_url) == []
+
+
+def _by_time(**chosen):
+    """The schedule of a task, as Settings kept it."""
+    return json.dumps({"on": True, "at": "02:00", "every": "week", "keep": 7, "folder": "", "files": False, "days": 2, "weekday": 0,
+                       "hours": 1, **chosen})
+
+
+@pytest.mark.parametrize(("before", "after", "back"), [
+    ({}, {}, {"api.log_retention_days": "30"}),
+    ({"log.max_mb": "20", "log.backups": "7"}, {"log.rotation": {"unit": "mb", "at": 20, "backups": 7}},
+     {"log.max_mb": "20", "log.backups": "7", "api.log_retention_days": "30"}),
+    ({"log.backups": "0"}, {"log.rotation": {"backups": 0}}, {"log.backups": "0", "api.log_retention_days": "30"}),
+    ({"log.max_mb": "odd", "log.backups": ""}, {}, {"api.log_retention_days": "30"}),
+    # the application log's new file at a time of day: after so many days
+    ({"tasks.log_rotation.schedule": _by_time(), "log.max_mb": "20", "log.backups": "3"},
+     {"log.rotation": {"unit": "days", "at": 7, "backups": 3}}, {"log.backups": "3", "api.log_retention_days": "30"}),
+    ({"tasks.log_rotation.schedule": _by_time(every="days", days=5)}, {"log.rotation": {"unit": "days", "at": 5}}, {"api.log_retention_days": "30"}),
+    ({"tasks.log_rotation.schedule": _by_time(every="day")}, {"log.rotation": {"unit": "days", "at": 1}}, {"api.log_retention_days": "30"}),
+    ({"tasks.log_rotation.schedule": _by_time(every="hours")}, {"log.rotation": {"unit": "days", "at": 1}}, {"api.log_retention_days": "30"}),
+    ({"tasks.log_rotation.schedule": _by_time(on=False), "log.max_mb": "20", "tasks.api_log.schedule": "no JSON"},
+     {"log.rotation": {"unit": "mb", "at": 20}}, {"log.max_mb": "20", "api.log_retention_days": "30"}),
+    # a request with an API key stays about as long as it did: half of the days in the log, half in an older one
+    ({"api.log_retention_days": "90"}, {"log.rotation.api": {"at": 45, "unit": "days", "backups": 1}}, {"api.log_retention_days": "90"}),
+    ({"api.log_retention_days": "7"}, {"log.rotation.api": {"at": 3, "unit": "days", "backups": 1}}, {"api.log_retention_days": "6"}),
+    ({"api.log_retention_days": "1"}, {"log.rotation.api": {"at": 1, "unit": "days", "backups": 0}}, {"api.log_retention_days": "1"}),
+    ({"api.log_retention_days": "0"}, {"log.rotation.api": {"at": 1, "unit": "days", "backups": 0}}, {"api.log_retention_days": "1"}),
+    # a log is put aside after a year at most: more of them
+    ({"api.log_retention_days": "730"}, {"log.rotation.api": {"at": 365, "unit": "days", "backups": 1}}, {"api.log_retention_days": "730"}),
+    ({"api.log_retention_days": "1000"}, {"log.rotation.api": {"at": 365, "unit": "days", "backups": 2}}, {"api.log_retention_days": "1095"}),
+    ({"api.log_retention_days": "3650"}, {"log.rotation.api": {"at": 365, "unit": "days", "backups": 9}}, {"api.log_retention_days": "3650"}),
+    ({"api.log_retention_days": "30", "tasks.api_log.schedule": _by_time(every="hours")},
+     {"log.rotation.api": {"at": 15, "unit": "days", "backups": 1}}, {"api.log_retention_days": "30"}),
+    ({"api.log_retention_days": "30", "tasks.api_log.schedule": _by_time(on=False)}, {"log.rotation.api": {"at": None}},
+     {"api.log_retention_days": "3650"}),
+])
+def test_0058_takes_over_how_the_logs_were_kept(database_url, before, after, back):
+    """Plan 88: of two tasks one is left, and it is another one than it was: neither its schedule nor its last run stays."""
+    now, engine = datetime(2026, 12, 26, tzinfo=UTC), sqlalchemy.create_engine(database_url)
+    names = ("backup", "api_log", "log_rotation")
+    _migrate(database_url, command.upgrade, "0057")
+    stored = "SELECT key, value FROM settings WHERE key != 'default_language' ORDER BY key"
+    try:
+        with engine.begin() as conn:
+            for key, value in {**before, "tasks.trash.schedule": "kept"}.items():
+                conn.execute(text("INSERT INTO settings (key, value, is_secret, updated_at) VALUES (:key, :value, :no, :now)"),
+                             {"key": key, "value": value, "no": False, "now": now})
+            for name in names:
+                conn.execute(text("INSERT INTO maintenance_tasks (name, created_at, outcome) VALUES (:name, :now, 'ok')"), {"name": name, "now": now})
+                conn.execute(text("INSERT INTO notification_states (key, failing, changed_at) VALUES (:key, :no, :now)"),
+                             {"key": f"task:{name}", "no": False, "now": now})
+        _migrate(database_url, command.upgrade, "0058")
+        with engine.connect() as conn:
+            found = dict(conn.execute(text(stored)).all())
+            assert found.pop("tasks.trash.schedule") == "kept" and {key: json.loads(value) for key, value in found.items()} == after
+            assert conn.execute(text("SELECT name FROM maintenance_tasks")).scalars().all() == ["backup"]
+            assert conn.execute(text("SELECT key FROM notification_states")).scalars().all() == ["task:backup"]
+        _migrate(database_url, command.downgrade, "0057")
+        with engine.connect() as conn:
+            assert dict(conn.execute(text(stored)).all()) == {**back, "tasks.trash.schedule": "kept"}
+        _migrate(database_url, command.upgrade, "head")
+    finally:
+        engine.dispose()
+
+
+def test_0058_leaves_an_older_flowyard_only_what_it_knows(database_url):
+    """Its task Rotate the log would start a new file as often as the task of today looks: every hour."""
+    chosen = {"log.rotation": {"at": 30, "unit": "days", "backups": 80}, "log.rotation.api": {"at": 10, "unit": "mb", "backups": 5},
+              "log.rotation.audit": {"at": 5, "unit": "days", "backups": 5}, "tasks.log_rotation.schedule": json.loads(_by_time(every="hours"))}
+    kept = [*chosen, *(f"log.rotation.{log}.{what}" for log in ("api", "audit") for what in ("pending", "last"))]
+    _migrate(database_url, command.upgrade, "0058")
+    engine = sqlalchemy.create_engine(database_url)
+    try:
+        with engine.begin() as conn:
+            for key in kept:
+                conn.execute(text("INSERT INTO settings (key, value, is_secret, updated_at) VALUES (:key, :value, :no, :now)"),
+                             {"key": key, "value": json.dumps(chosen.get(key)), "no": False, "now": datetime(2026, 12, 26, tzinfo=UTC)})
+        _migrate(database_url, command.downgrade, "0057")
+        with engine.connect() as conn:
+            left = dict(conn.execute(text("SELECT key, value FROM settings WHERE key != 'default_language'")).all())
+        assert left == {"log.backups": "50", "api.log_retention_days": "3650"}
+    finally:
+        engine.dispose()
+
+
+def test_0058_knows_what_a_person_turned_off(database_url):
+    """What a person's last switch turned off, a save leaves off: it asked the audit log, which rotates now."""
+    from flowyard import audit
+    from flowyard.db import Database
+    from tests._world import build
+
+    _migrate(database_url, command.upgrade, "head")
+    database = Database(database_url)
+    _people, ids = build(database)
+    with database.session() as db:
+        for name, switched in (("Invoices", {"uat": True}), ("Invoices", {"uat": False}), ("Invoices", {"production": True}),
+                               ("Plan", {"production": False}), ("Plan", {"production": True}), ("Notes", {"uat": False, "production": False}),
+                               ("a deleted one", {"uat": False}), ("List", {"name": "nothing of it"})):
+            audit.record(db, "workflow.environment_switched", target_type="workflow", target_id=ids.get(name, 999_999), details=switched)
+        audit.record(db, "workflow.renamed", target_type="workflow", target_id=ids["List"], details={"uat": False})
+    database.dispose()
+    _migrate(database_url, command.downgrade, "0057")
+    _migrate(database_url, command.upgrade, "0058")
+    engine = sqlalchemy.create_engine(database_url)
+    try:
+        with engine.connect() as conn:
+            rows = conn.execute(text("SELECT name, uat_stopped, production_stopped FROM workflows")).all()
+        assert {name: (bool(uat), bool(production)) for name, uat, production in rows} == \
+            {"Invoices": (True, False), "Plan": (False, False), "Notes": (True, True), "List": (False, False)}
+    finally:
+        engine.dispose()
+    assert _schema_diff(database_url) == []
+
+
+def test_0056_keeps_what_keys_read_and_writes_the_directory_s_names_in_one_form(database_url):
+    """The audit of 24. 12.: the runs are an area of their own; "\\2c" and "\\," were two names for one entry."""
+    now, no = "2026-12-24 00:00:00", "0" if database_url.startswith("sqlite") else "false"
+    engine = sqlalchemy.create_engine(database_url)
+    _migrate(database_url, command.upgrade, "0055")
+    with engine.begin() as conn:
+        for number, name in enumerate(("cn=smith\\2c john,dc=x", "cn=smith\\, jane,dc=x", "uid=b+cn=a,dc=x"), 1):
+            conn.execute(text("INSERT INTO users (email, name, instance_role, disabled, auth_source, external_id, created_at) "
+                              f"VALUES ('{number}@example.com', 'A', 'member', {no}, 'ldap', :name, '{now}')"), {"name": name})
+        for key, value in (("ldap.mappings", '[{"group": "cn=sales\\\\2c emea,dc=x", "role": "admin"}]'),
+                           ("ldap.required_group", "cn=a\\2cb,dc=x")):
+            conn.execute(text(f"INSERT INTO settings (key, value, is_secret, updated_at) VALUES (:key, :value, {no}, '{now}')"), {"key": key, "value": value})
+        for name, scopes in (("flows", '["workflows:read", "users:read"]'), ("all", '["*"]'), ("people", '["users:read"]')):
+            conn.execute(text("INSERT INTO api_keys (kind, name, token_hash, preview, scopes, limited, created_at) VALUES "
+                              f"('service', :name, :name, 'x', :scopes, {no}, '{now}')"), {"name": name, "scopes": scopes})
+
+    def read(query):
+        with engine.connect() as conn:
+            return conn.execute(text(query)).scalars().all()
+
+    def scopes():
+        return [json.loads(one) if isinstance(one, str) else one for one in read("SELECT scopes FROM api_keys ORDER BY id")]
+
+    _migrate(database_url, command.upgrade, "0056")
+    assert read("SELECT external_id FROM users ORDER BY id") == [
+        "cn=smith\\, john,dc=x", "cn=smith\\, jane,dc=x", "cn=a+uid=b,dc=x"]
+    assert read("SELECT value FROM settings WHERE key = 'ldap.required_group'") == ["cn=a\\,b,dc=x"]
+    assert json.loads(read("SELECT value FROM settings WHERE key = 'ldap.mappings'")[0]) == [
+        {"group": "cn=sales\\, emea,dc=x", "role": "admin"}]
+    assert scopes() == [["workflows:read", "executions:read", "users:read"], ["*"], ["users:read"]]
+    _migrate(database_url, command.downgrade, "0055")
+    assert scopes() == [["workflows:read", "users:read"], ["*"], ["users:read"]]
+    engine.dispose()
+
+
+def test_0056_writes_addresses_as_they_are_typed_now(database_url):
+    """1.2.2 kept an address with the mark nobody sees that came with it from a mail; what is typed loses it now, and its
+    person got in no more, nor did a reset find them."""
+    now, no = "2026-12-24 00:00:00", "0" if database_url.startswith("sqlite") else "false"
+    engine = sqlalchemy.create_engine(database_url)
+    _migrate(database_url, command.upgrade, "0055")
+    with engine.begin() as conn:
+        for email in ("jan@example.com\u200b", "\u2060eva@example.com", "ada@example.com\u200b", "ada@example.com", "bob@example.com"):
+            conn.execute(text("INSERT INTO users (email, name, instance_role, disabled, auth_source, created_at) "
+                              f"VALUES (:email, 'A', 'member', {no}, 'local', '{now}')"), {"email": email})
+    _migrate(database_url, command.upgrade, "0056")
+    with engine.connect() as conn:  # one another account has already stays
+        assert conn.execute(text("SELECT email FROM users ORDER BY id")).scalars().all() == [
+            "jan@example.com", "eva@example.com", "ada@example.com\u200b", "ada@example.com", "bob@example.com"]
+    engine.dispose()
+
+
+def test_0056_keeps_what_the_steps_saved_before_did(database_url):
+    """Review of the audit's changes: a webhook saved with the first switch for a token took every call after the update; a
+    GET sent the body left in its field, Now wrote in the pattern left there."""
+    from flowyard.db import Database
+    from flowyard.models import Execution, WorkflowVersion
+    from flowyard.webhook_auth import method_of
+    from tests._world import build
+
+    hooks = {"asked": ({"path": "a", "require_token": True}, "token"), "open": ({"path": "b", "require_token": False}, "none"),
+             "newer": ({"path": "c", "require_token": True, "auth": "basic"}, "basic")}
+    kept = {"get": {"method": "GET", "url": "http://a.example", "body": {"a": 1}}, "none": {"url": "http://a.example", "body": {"a": 1}},
+            "post": {"method": "POST", "url": "http://a.example", "body": {"a": 1}}, "any": {"method": "{{ json.m }}", "body": {"a": 1}}}
+    dates = {"now": {"operation": "now", "pattern": "%d"}, "add": {"operation": "add", "pattern": "%d"},
+             "format": {"operation": "format", "pattern": "%d"}, "parse": {"operation": "parse", "pattern": "%d"}}
+    flow = {"nodes": [*({"id": name, "type": "webhookTrigger", "params": params} for name, (params, _way) in hooks.items()),
+                      *({"id": name, "type": "httpRequest", "params": params} for name, params in kept.items()),
+                      *({"id": name, "type": "dateTime", "params": params} for name, params in dates.items()),
+                      {"id": "odd", "type": "httpRequest", "params": None}], "edges": []}
+    akamai = {name: {"action": "call", "method": name, "path": "/x", "body": {"a": 1}} for name in ("GET", "DELETE", "PUT")}
+    flow["nodes"] += [{"id": f"akamai {name}", "type": "akamai", "params": params} for name, params in akamai.items()]
+    _migrate(database_url, command.upgrade, "head")
+    database = Database(database_url)
+    _people, ids = build(database)
+    with database.session() as db:
+        for number, definition in enumerate((flow, {"nodes": "odd"}), 7):
+            db.add(WorkflowVersion(workflow_id=ids["Invoices"], number=number, definition=definition))
+        for status in ("waiting", "success"):
+            db.add(Execution(workflow_id=ids["Invoices"], environment="uat", trigger_type="manualTrigger", start_node_id="m", status=status,
+                             definition=flow, start_items=[]))
+    database.dispose()
+
+    def read(query):
+        engine = sqlalchemy.create_engine(database_url)
+        with engine.connect() as conn:
+            found = [json.loads(one) if isinstance(one, str) else one for one in conn.execute(text(query)).scalars()]
+        engine.dispose()
+        return found
+
+    _migrate(database_url, command.downgrade, "0055")
+    _migrate(database_url, command.upgrade, "0056")
+    after, odd = read("SELECT definition FROM workflow_versions WHERE number >= 7 ORDER BY number")
+    params = {one["id"]: one["params"] for one in after["nodes"]}
+    assert {name: method_of(params[name]) for name in hooks} == {name: way for name, (_params, way) in hooks.items()}
+    assert not any("require_token" in params[name] for name in hooks) and odd == {"nodes": "odd"} and params["odd"] is None
+    assert [name for name in kept if params[name].get("body")] == ["post", "any"]
+    assert [name for name in dates if params[name].get("pattern")] == ["format", "parse"]
+    assert [name for name in akamai if params[f"akamai {name}"].get("body")] == ["PUT"]
+    assert read("SELECT definition FROM executions ORDER BY id") == [after, flow]  # one that waits goes on as it began
+
+
+def test_0056_leaves_the_names_of_those_who_answered_a_request(database_url):
+    """The page of a request, and the run's record, showed the e-mail of who answered to whoever else may answer."""
+    from datetime import timedelta
+
+    from flowyard.db import Database
+    from flowyard.models import Workflow, utcnow
+    from flowyard.runs import approvals, records
+    from tests._engine import definition, edge, node
+    from tests._world import build
+
+    flow = definition([node("m", "manualTrigger", "Start"), node("a", "approval", "Approve", {"title": "Pay?"}, 200)], [edge("m", "a")])
+    said = ["Ann (ann@example.com)", "Bo (the boss) (bo@example.com)", "Cy (away)", "link", None]
+    _migrate(database_url, command.upgrade, "head")
+    database = Database(database_url)
+    people, ids = build(database)
+    with database.session() as db:
+        for by in said:
+            run = records.create(db, workflow=db.get(Workflow, ids["Invoices"]), environment="uat", trigger_type="manualTrigger",
+                                 start_node_id="m", definition=flow, version_number=1, triggered_by=people["mia"].id)
+            approvals.open(db, run.id, "a", mode="link", approvers=[], comment_on=False, valid_for=timedelta(hours=1),
+                           remind_after=None, now=utcnow(), title="Pay?", text="")
+            db.execute(text("UPDATE approvals SET answered_by = :by WHERE execution_id = :run"), {"by": by, "run": run.id})
+        db.commit()
+    database.dispose()
+    _migrate(database_url, command.downgrade, "0055")
+    _migrate(database_url, command.upgrade, "0056")
+    engine = sqlalchemy.create_engine(database_url)
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT answered_by FROM approvals ORDER BY id")).scalars().all() == [
+            "Ann", "Bo (the boss)", "Cy (away)", "link", None]
+    engine.dispose()
 
 
 def test_a_database_at_the_head_is_left_without_reading_the_migrations_again(database_url, monkeypatch):

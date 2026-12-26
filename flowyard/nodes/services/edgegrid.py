@@ -8,7 +8,11 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import io
+import json
+import uuid
 from datetime import UTC, datetime
+from typing import Any
 from urllib.parse import urlsplit
 
 MAX_BODY = 131072
@@ -36,3 +40,20 @@ def authorization(*, method: str, url: str, body: bytes, client_token: str, clie
                       parts.path + (f"?{parts.query}" if parts.query else ""), "", content, unsigned])
     key = _hmac(client_secret.encode(), timestamp).encode()
     return unsigned + f"signature={_hmac(key, data)}"
+
+
+def signed(values: Any, method: str, url: str, body: bytes, now: datetime) -> tuple[str, str]:
+    """The header that signs a request with an Akamai credential; `url` as it is sent (net.client.as_sent)."""
+    return "Authorization", authorization(
+        method=method, url=url, body=body, client_token=str(values.get("client_token") or ""),
+        client_secret=str(values.get("client_secret") or ""), access_token=str(values.get("access_token") or ""),
+        timestamp=timestamp(now), nonce=str(uuid.uuid4()))
+
+
+def signed_call(values: Any, method: str, url: str, body: Any,
+                now: datetime) -> tuple[list[tuple[str, str]], io.BytesIO | None]:
+    """The headers and the content of a call with the JSON `body` (None: a call without one), signed as signed() does."""
+    if body is None:
+        return [signed(values, method, url, b"", now)], None
+    content = json.dumps(body).encode()
+    return [signed(values, method, url, content, now), ("Content-Type", "application/json")], io.BytesIO(content)

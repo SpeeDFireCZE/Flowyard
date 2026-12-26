@@ -2,7 +2,7 @@
 // The maker's stages (plan 61; the owner, 7. 12.: nobody knows yet what is where): the order one thinks about a step
 // in, what each stage says first, which stage a problem of the draft belongs to, and the step's window as the
 // workflow's author will see it (drawn from the draft as it is, valid or not).
-import { NAME } from "./draft.js";
+import { BLOCK_PROTOCOL, NAME } from "./draft.js";
 
 // An expression as the texts show it (built here: a {{ }} in a text would be taken for its placeholders)
 export const expression = (inside) => `${"{{"} ${inside} ${"}}"}`;
@@ -39,7 +39,7 @@ export function stageOf(part) {
 
 export function problemsBy(problems) {
   const counts = Object.fromEntries(STAGES.map((one) => [one.key, 0]));
-  for (const problem of problems || []) counts[stageOf(problem.part)] += 1;
+  for (const problem of problems) counts[stageOf(problem.part)] += 1;
   return counts;
 }
 
@@ -47,13 +47,10 @@ export function problemsBy(problems) {
 // than one), the fields that operation shows, the sign-in (required when a block signs in). Fields without a name or
 // a kind yet are left out.
 export function previewOf(data, operation) {
-  const operations = (data.operations || []).filter((one) => one && one.name);
+  const operations = data.operations.filter((one) => one.name);
   const chosen = operations.find((one) => one.name === operation) || operations[0];
-  const showing = new Set(chosen?.fields || []);
-  const fields = (data.fields || []).filter((field) => field && NAME.test(field.name || "") && field.kind
-    && showing.has(field.name));
-  const signs = operations.some((one) => (one.blocks || []).some((block) => block?.sign_in === true
-    || ["smb", "ftp", "ssh", "sql", "email"].includes(block?.use)));
+  const fields = data.fields.filter((field) => NAME.test(field.name) && field.kind && chosen?.fields.includes(field.name));
+  const signs = operations.some((one) => one.blocks.some((block) => block.sign_in === true || block.use in BLOCK_PROTOCOL));
   return {
     name: data.name || "", description: data.description || "",
     operations: operations.length > 1 ? operations.map((one) => ({ name: one.name, label: one.label || one.name })) : [],

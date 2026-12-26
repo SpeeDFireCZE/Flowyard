@@ -8,19 +8,14 @@ import pytest
 from sqlalchemy import select
 
 from flowyard import api_keys, instance_settings, password_links, users_admin
-from flowyard.models import ApiKey, PasswordLink, User
-from tests._world import sign_in
+from flowyard.models import PasswordLink, User
+from tests._world import own_keys, sign_in
 from tests.test_settings_users import PASSWORD, build_settings_world, post
 
 
 @pytest.fixture
 def world(client):
     return build_settings_world(client.app.state.database)
-
-
-def own_keys(database, user_id):
-    with database.session() as db:
-        return list(db.scalars(select(ApiKey.name).where(ApiKey.user_id == user_id)))
 
 
 def _a_key(database, user):
@@ -98,12 +93,12 @@ def test_the_name_step_is_counted(client, world, monkeypatch):
 
 # --- M2: forwarded addresses from a proxy that is not trusted are said once ----------------------------------------
 
-def test_an_untrusted_proxy_is_said_once(client, caplog):
+def test_an_untrusted_proxy_is_said_once(client, caplog, monkeypatch):
     from flowyard import web
 
     from starlette.testclient import TestClient
 
-    web.forget_proxy_warning()
+    monkeypatch.setattr(web, "_proxy_warned", False)
     behind = TestClient(client.app, client=("10.0.0.5", 40000))
     with caplog.at_level(logging.WARNING):
         client.get("/healthz", headers={"X-Forwarded-For": "203.0.113.9"})  # not an address: nothing said
@@ -118,12 +113,13 @@ def test_an_untrusted_proxy_is_said_once(client, caplog):
 def test_a_second_asking_keeps_the_first_link(client, world):
     people, _ids = world
     database = client.app.state.database
-    password_links.forget_limits()
+    askings, box = password_links.Askings(), client.app.state.secret_box
     with database.session() as db:
         email = db.get(User, people["mia"].id).email
-        first = password_links.forgot(db, email, public_origin="https://flow.example", ip="198.51.100.7")
+    password_links.forgot(database, askings, email, public_origin="https://flow.example", ip="198.51.100.7", box=box)
+    with database.session() as db:
         kept = db.scalar(select(PasswordLink.token_hash).where(PasswordLink.user_id == people["mia"].id))
-        second = password_links.forgot(db, email, public_origin="https://flow.example", ip="198.51.100.8")
-        assert first is not None and second is not None
+    password_links.forgot(database, askings, email, public_origin="https://flow.example", ip="198.51.100.8", box=box)
+    with database.session() as db:
         alive = set(db.scalars(select(PasswordLink.token_hash).where(PasswordLink.user_id == people["mia"].id)))
         assert kept in alive and len(alive) == 2  # asking again cancels nothing

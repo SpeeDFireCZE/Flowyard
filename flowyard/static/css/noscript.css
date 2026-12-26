@@ -18,8 +18,8 @@ html:not([data-js]) .toast-success, html:not([data-js]) .toast-info { animation:
    the address names (#new, #edit, #move, #delete), or the one a refused form draws open, stands
    in the page as a card under the heading; its cross (a form of method dialog) closes only what
    showModal() opened, so Cancel, a link to #content, closes the card. The menu of a row gives way
-   to its link to the workflow's page, or to its actions as small links and buttons (row_menu;
-   row_menu_light's, which app.js would make the menu, show here), which on a narrow screen stand
+   to its link to the workflow's page, or to its actions as small links and buttons (those of
+   row_menu_light, which app.js would make the menu, show here), which on a narrow screen stand
    under the row rather than in its corner, and the filters get their button. Copy needs
    JavaScript: the key's field stays, to be selected by hand. */
 noscript { display: contents; }

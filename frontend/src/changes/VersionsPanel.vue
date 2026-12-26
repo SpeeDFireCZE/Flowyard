@@ -5,27 +5,26 @@
      runs in production and in UAT is told first, each in a colour of its own, and its rows carry it; a version shows
      the name and notes given at its save. -->
 <script setup>
-import { computed, ref, watch } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { t } from "../texts.js";
 import { api } from "../api.js";
 import { when } from "../when.js";
 
 const props = defineProps({
-  workflow: { type: [Number, String], required: true },
+  workflow: { type: String, required: true },
   mayEdit: { type: Boolean, default: false },
 });
 const emit = defineEmits(["compare", "restore", "compare-deployed", "close"]);
 const versions = ref(null);
 const problem = ref("");
 
-async function load() {
+onMounted(async () => {
   try {
     versions.value = (await api.versions(props.workflow)).versions;
-  } catch (error) {
-    problem.value = error.message || t("The versions could not be read.");
+  } catch {
+    problem.value = t("The versions could not be read.");
   }
-}
-watch(() => props.workflow, load, { immediate: true });
+});
 
 // UAT and production hold two different versions (one version in both is a single row)
 const deployedDiffer = computed(() => (versions.value || []).filter((one) => one.uat || one.production).length === 2);
@@ -36,7 +35,7 @@ const nameOf = (one) => one.title || t("Version {number}", { number: one.number 
 </script>
 
 <template>
-  <aside class="store changes versions" tabindex="-1" :aria-label="t('Versions')" data-versions @keydown.esc="emit('close')">
+  <aside class="store changes" tabindex="-1" :aria-label="t('Versions')" data-versions @keydown.esc="emit('close')">
     <div class="store-head">
       <h2>{{ t("Versions") }}</h2>
       <button type="button" class="btn icon ghost" :aria-label="t('Close')" @click="emit('close')">×</button>

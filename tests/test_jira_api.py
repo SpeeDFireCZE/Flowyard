@@ -4,14 +4,18 @@ against the fake Jira of tests/fake_jira.py of both kinds: the paths, the authen
 a search, Jira's errors in words, and no token in an error."""
 from __future__ import annotations
 
+import io
 import json
+from urllib.parse import urlsplit
 
+import httpx
 import pytest
 
 from flowyard.credentials.runtime import Values
 from flowyard.engine import StepFailed
-from flowyard.nodes.services import jira_api
+from flowyard.nodes.services import jira_adf, jira_api
 from tests.fake_jira import API_TOKEN, KINDS, PAT, installed
+from tests.fakes.http import transport
 
 
 @pytest.fixture(params=list(KINDS))
@@ -25,7 +29,7 @@ def jira(request, monkeypatch):
         saved.append((name, stream.read(), media_type))
         return {"name": name}
 
-    api = jira_api.JiraApi(Values(dict(values), [host], kind, "Jira"), timeout=10, allowed=[host], save_file=save)
+    api = jira_api.JiraApi(Values(dict(values), [host], kind, "Jira"), seconds=lambda: 10, allowed=[host], save_file=save)
     return api, fake, saved
 
 
@@ -82,7 +86,7 @@ def test_comments_added_read_changed_and_deleted(jira):
 def test_an_attachment_added_listed_downloaded_and_removed(jira):
     api, fake, saved = jira
     fake.add_issue("ACME-1", "One")
-    [added] = api.add_attachment("ACME-1", "notes.txt", b"hello jira")
+    [added] = api.add_attachment("ACME-1", "notes.txt", io.BytesIO(b"hello jira"), "text/plain")
     assert [one["filename"] for one in api.attachments("ACME-1")] == ["notes.txt"]
     meta, _file = api.download(added["id"])
     assert meta["filename"] == "notes.txt" and saved[-1][:2] == ("notes.txt", b"hello jira")
@@ -131,53 +135,85 @@ def test_jira_s_own_words_and_never_a_token(jira):
 
 
 def test_text_and_atlassian_document_format():
-    doc = jira_api.adf_from_text("a\nb\n\nc")
+    doc = jira_adf.adf_from_text("a\nb\n\nc")
     assert doc == {"type": "doc", "version": 1, "content": [
         {"type": "paragraph", "content": [{"type": "text", "text": "a"}, {"type": "hardBreak"},
                                           {"type": "text", "text": "b"}]},
         {"type": "paragraph", "content": [{"type": "text", "text": "c"}]}]}
-    assert jira_api.text_from_adf(doc) == "a\nb\n\nc"
-    assert jira_api.adf_from_text("") == {"type": "doc", "version": 1, "content": []}
-    assert jira_api.text_from_adf({"type": "doc", "content": [{"type": "paragraph", "content": [
+    assert jira_adf.text_from_adf(doc) == "a\nb\n\nc"
+    assert jira_adf.adf_from_text("") == {"type": "doc", "version": 1, "content": []}
+    assert jira_adf.text_from_adf({"type": "doc", "content": [{"type": "paragraph", "content": [
         {"type": "mention", "attrs": {"text": "@Nora"}}, {"type": "text", "text": " look"}]}]}) == "@Nora look"
-    assert jira_api.text_from_adf("plain already") == "plain already" and jira_api.text_from_adf(None) == ""
+    assert jira_adf.text_from_adf("plain already") == "plain already" and jira_adf.text_from_adf(None) == ""
 
 
-def test_data_center_s_content_address_must_be_its_own_and_https(monkeypatch):
-    """Review of plans 70-71 (code-simplifier's note): only the host was compared; an http address on the same host
-    would have carried the token in clear."""
-    from flowyard.engine import StepFailed as Failed
-    from tests.fake_jira import installed
+def _node(kind, *children, **attrs):
+    return {"type": kind, "content": [{"type": "text", "text": one} if isinstance(one, str) else one for one in children],
+            "attrs": attrs}
 
-    fake = installed(monkeypatch, "jira_dc")
-    values, host = KINDS["jira_dc"]
-    api = jira_api.JiraApi(Values(dict(values), [host], "jira_dc", "Jira"), timeout=10, allowed=[host],
-                           save_file=lambda stream, name, kind: {"name": name})
+
+@pytest.mark.parametrize(("node", "said"), [
+    (_node("taskList", _node("taskItem", "back it up", state="TODO"), _node("taskItem", "tell Ada", state="DONE")),
+     "[ ] back it up\n\n[x] tell Ada"),
+    (_node("decisionList", _node("decisionItem", "We ship on Monday")), "We ship on Monday"),
+    (_node("paragraph", "Due ", {"type": "date", "attrs": {"timestamp": "1798761600000"}}, "."), "Due 2027-01-01."),
+    (_node("paragraph", "See ", {"type": "inlineCard", "attrs": {"url": "https://a.example/1"}}), "See https://a.example/1"),
+    ({"type": "blockCard", "attrs": {"url": "https://a.example/2"}}, "https://a.example/2"),
+    (_node("mediaSingle", {"type": "media", "attrs": {"id": "1"}}, _node("caption", "The door")), "The door"),
+    (_node("table", _node("tableRow", _node("tableHeader", _node("paragraph", "Name")), _node("tableHeader", _node("paragraph", "Age"))),
+           _node("tableRow", _node("tableCell", _node("paragraph", "Ada")), _node("tableCell", _node("paragraph", "36")))),
+     "Name\tAge\n\nAda\t36"),
+    (_node("listItem", _node("paragraph", "one"), _node("bulletList", _node("listItem", _node("paragraph", "in")))), "one\n\nin"),
+    (_node("expand", _node("paragraph", "hidden"), title="More"), "hidden"),
+    (_node("paragraph", {"type": "date", "attrs": {"timestamp": "soon"}}, {"type": "somethingNew"}, "x"), "x")])
+def test_nothing_somebody_wrote_is_left_out_of_the_text(node, said):
+    """Audit of 24. 12. 2026: action items, decisions, dates and captions were, and a table's cells stood glued together."""
+    assert jira_adf.text_from_adf({"type": "doc", "version": 1, "content": [node]}) == said
+
+
+def test_a_document_nested_without_end_is_read_as_far_as_people_write():
+    deep = _node("paragraph", "bottom")
+    for _level in range(5000):
+        deep = {"type": "blockquote", "content": [deep]}
+    assert jira_adf.text_from_adf({"type": "doc", "content": [deep, _node("paragraph", "after")]}) == "after"
+
+
+def test_data_center_s_content_is_asked_at_the_credential_s_address_whatever_jira_calls_itself(monkeypatch):
+    """Review of plans 70-71 (code-simplifier's note): an http address on the same host would have carried the token in
+    clear. Audit of 24. 12. 2026: a Jira reached by another address than the one it knows itself by gave no file at all."""
+    kind = "jira_dc"
+    fake = installed(monkeypatch, kind)
+    values, host = KINDS[kind]
+    api = jira_api.JiraApi(Values(dict(values), [host], kind, "Jira"), seconds=lambda: 10, allowed=[host],
+                           save_file=lambda stream, name, _type: {"name": name, "data": stream.read()})
     fake.add_issue("ACME-1", "One")
-    [added] = api.add_attachment("ACME-1", "a.txt", b"x")
-    for elsewhere in ("http://jira.example.com/jira/secure/attachment/1/a.txt",
-                      "https://jira.example.com:8443/jira/secure/attachment/1/a.txt"):
-        fake.attachments[added["id"]]["content"] = elsewhere
-        with pytest.raises(Failed) as refused:
-            api.download(added["id"])
-        assert refused.value.message == jira_api.NO_FILE
-    assert not any(request.startswith("GET /jira/secure/") for request in fake.requests)
+    [added] = api.add_attachment("ACME-1", "a.txt", io.BytesIO(b"x"), "text/plain")
+    path = urlsplit(fake.attachments[added["id"]]["content"]).path
+    asked = []
+    original = fake.handle
+    monkeypatch.setattr(jira_api, "TRANSPORT", transport(lambda request: asked.append(str(request.url)) or original(request)))
+    for elsewhere in ("http://jira.example.com", "https://jira.example.com:8443", "http://jira-internal:8080"):
+        fake.attachments[added["id"]]["content"] = elsewhere + path
+        assert api.download(added["id"])[1] == {"name": "a.txt", "data": b"x"}
+    assert {url.split("/jira/")[0] for url in asked} == {f"https://{host}"}  # never elsewhere, never in clear
+    fake.attachments[added["id"]]["content"] = None
+    with pytest.raises(StepFailed) as refused:
+        api.download(added["id"])
+    assert refused.value.message == jira_api.NO_FILE
 
 
 def test_a_status_without_a_name_reads_as_none_offered(jira, monkeypatch):
     """Review of plans 70-71: a transition whose names are null was offered as "None"."""
-    import httpx
-
     api, fake, _saved = jira
     fake.add_issue("ACME-1", "One")
     original = fake.handle
 
     def nameless(request):
         if request.url.path.endswith("/transitions") and request.method == "GET":
-            return httpx.Response(200, json={"transitions": [{"id": "1", "name": None, "to": {"name": None}}]})
+            return httpx.Response(200, json={"transitions": [{"id": "1", "name": None, "to": {"name": None}}, {"id": "2", "to": "x"}, None]})
         return original(request)
 
-    monkeypatch.setattr(jira_api, "TRANSPORT", httpx.MockTransport(nameless))
+    monkeypatch.setattr(jira_api, "TRANSPORT", transport(nameless))
     with pytest.raises(StepFailed) as refused:
         api.change_status("ACME-1", "None")
     assert "None" not in refused.value.values["offered"]
@@ -213,7 +249,116 @@ def test_a_downloaded_attachment_keeps_its_name_when_the_content_comes_without_i
     """Cloud's content comes from its media host after a redirect, maybe with no name: the attachment's own is kept."""
     api, fake, saved = jira
     fake.add_issue("ACME-1", "One")
-    [added] = api.add_attachment("ACME-1", "notes.txt", b"hello jira")
+    [added] = api.add_attachment("ACME-1", "notes.txt", io.BytesIO(b"hello jira"), "text/plain")
     fake.nameless_content = True
     api.download(added["id"])
     assert saved[-1][:2] == ("notes.txt", b"hello jira")
+
+
+# --- what Jira, a proxy or an item may give (audit of 24. 12. 2026) ---------------------------------------------------
+
+@pytest.mark.parametrize("value", ["..", ".", " .. ", "", None])
+def test_an_id_that_leads_a_step_up_is_none(jira, value):
+    """A comment called ".." was the whole issue: *Delete a comment* deleted it."""
+    api, fake, _saved = jira
+    fake.add_issue("ACME-1", "One")
+    for call in (lambda: api.delete_comment("ACME-1", value), lambda: api.remove_attachment(value),
+                 lambda: api.add_comment(value, "x"), lambda: api.remove_webhook(value)):
+        with pytest.raises(StepFailed) as refused:
+            call()
+        assert refused.value.message == jira_api.NO_ID
+    assert fake.requests == [] and "ACME-1" in fake.issues
+
+
+def test_a_document_of_another_issue_goes_on_as_jira_takes_it(jira):
+    """`{{ json.fields.description }}` of an issue of Cloud is a document; it was sent as Python's text of it."""
+    api, fake, _saved = jira
+    document = {"type": "doc", "version": 1, "content": [_node("paragraph", "Copied")]}
+    made = api.create_issue({"project": {"key": "ACME"}, "issuetype": {"name": "Task"}, "summary": "S", "description": document})
+    assert fake.bodies[-1]["fields"]["description"] == (document if fake.cloud else "Copied")
+    api.add_comment(made["key"], document)
+    assert fake.bodies[-1]["body"] == (document if fake.cloud else "Copied")
+
+
+def _answering(monkeypatch, handle):
+    monkeypatch.setattr(jira_api, "TRANSPORT", transport(handle))
+
+
+def test_a_page_for_ever_the_same_ends_the_list(jira, monkeypatch):
+    api, _fake, _saved = jira
+    issues = [{"id": str(number), "key": f"A-{number}", "fields": {}} for number in range(100)]
+    asked = []
+
+    def same(request):
+        asked.append(request.url.path)
+        return httpx.Response(200, json={"issues": issues, "comments": issues, "nextPageToken": "again", "total": 10**6})
+
+    _answering(monkeypatch, same)
+    assert len(api.search("project = A", None, None)) == 100 and len(asked) <= 2
+    assert len(api.comments("A-1")) == 100
+
+
+def test_an_issue_that_moves_to_the_next_page_meanwhile_comes_once(monkeypatch):
+    """Data Center counts from the start of the list: a new issue moved one over, and it came twice."""
+    installed(monkeypatch, "jira_dc")
+    values, host = KINDS["jira_dc"]
+    api = jira_api.JiraApi(Values(dict(values), [host], "jira_dc", "Jira"), seconds=lambda: 10, allowed=[host])
+    pages = {0: ["A-3", "A-2"], 2: ["A-2", "A-1"], 4: []}
+    _answering(monkeypatch, lambda request: httpx.Response(200, json={
+        "issues": [{"key": key} for key in pages[json.loads(request.content)["startAt"]]], "total": 4}))
+    assert [one["key"] for one in api.search("x", None, None)] == ["A-3", "A-2", "A-1"]
+
+
+def test_a_long_list_looks_at_the_run_and_holds_no_more_than_a_step_may_give(jira, monkeypatch):
+    from flowyard.engine import walk
+
+    api, _fake, _saved = jira
+    page = [0]
+
+    def more(_request):
+        page[0] += 1
+        issues = [{"key": f"A-{page[0]}-{number}", "fields": {"x": "y" * 1000}} for number in range(100)]
+        return httpx.Response(200, json={"issues": issues, "nextPageToken": str(page[0]), "total": 10**6})
+
+    _answering(monkeypatch, more)
+    monkeypatch.setattr(walk, "MAX_BYTES", 2**20)
+    with pytest.raises(StepFailed) as large:
+        api.search("x", None, None)
+    assert large.value.message == walk.TOO_MUCH_DATA and page[0] < 20
+    looks = []
+
+    def look():
+        looks.append(1)
+        if len(looks) > 3:
+            raise StepFailed("The run ended.")
+
+    api.look = look
+    with pytest.raises(StepFailed) as ended:
+        api.search("x", None, None)
+    assert ended.value.message == "The run ended."
+
+
+@pytest.mark.parametrize(("status", "body", "said"), [
+    (401, {"errors": [{"title": "Unauthorized", "detail": "x"}]}, "Unauthorized"),
+    (400, {"errorMessages": ["No such project"], "errors": {"summary": "is required"}}, "No such project; summary: is required"),
+    (403, {"message": "Client must be authenticated", "status-code": 403}, "Client must be authenticated"),
+    (400, {"errors": None, "errorMessages": None}, '{"errors": null, "errorMessages": null}')])
+def test_a_refusal_is_said_however_it_is_written(jira, monkeypatch, status, body, said):
+    api, _fake, _saved = jira
+    _answering(monkeypatch, lambda _request: httpx.Response(status, json=body))
+    with pytest.raises(StepFailed) as refused:
+        api.get_issue("ACME-1", None)
+    assert refused.value.values == {"status": status, "detail": said}
+
+
+def test_a_page_in_place_of_an_answer_says_what_came(jira, monkeypatch):
+    api, _fake, _saved = jira
+    _answering(monkeypatch, lambda _request: httpx.Response(502, text="<h1>Bad\nGateway</h1>"))
+    with pytest.raises(StepFailed) as refused:
+        api.get_issue("ACME-1", None)
+    assert refused.value.values == {"status": 502, "detail": "<h1>Bad Gateway</h1>"}
+    for odd in (None, [], "x"):
+        _answering(monkeypatch, lambda _request, odd=odd: httpx.Response(200, json=odd))
+        with pytest.raises(StepFailed) as refused:
+            api.get_issue("ACME-1", None)
+        assert refused.value.message == jira_api.ODD

@@ -23,7 +23,7 @@ from sqlalchemy import select
 from flowyard import api_keys, instance_settings
 from flowyard.models import ApiKey, AuditEvent, Group, GroupMember, User
 from flowyard.web import secrets as held
-from tests._world import last_event, sign_in
+from tests._world import last_event, own_keys, sign_in
 from tests.test_forms import Page
 from tests.test_settings_users import (PASSWORD, actions_after, assert_dialogs_sound, build_settings_world, open_dialogs,
                                        page_of, post, redirected, text_of)
@@ -39,11 +39,6 @@ def world(client):
 def account(client, person) -> Page:
     sign_in(client, person)
     return page_of(client, "/account")
-
-
-def own_keys(database, user_id: int) -> list[str]:
-    with database.session() as db:
-        return list(db.scalars(select(ApiKey.name).where(ApiKey.user_id == user_id).order_by(ApiKey.id)))
 
 
 def create(client, name: str):

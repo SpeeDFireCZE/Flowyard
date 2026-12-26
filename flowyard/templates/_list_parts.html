@@ -1,21 +1,22 @@
 {# SPDX-License-Identifier: AGPL-3.0-or-later #}
-{#- What the overview, the project pages and a workflow's page share (look C "Calm"):
+{#- What the overview, the project pages and a workflow's page share:
       - env_pills: the versions in UAT and production, or "Production: not deployed";
       - filter_bar: the search, the project (only the overview), the tag and the order as a GET
         form with the button "Filter", which works without JavaScript; with it overview.js
         redraws the list in place (data-filters) and says the count in the live region after it;
         tag_options: the options of its tag select;
-      - new_workflow, move_workflow, delete_workflow: the dialogs of a workflow;
+      - new_workflow, move_workflow, delete_workflow: the dialogs of a workflow; question: of anything
+        that is deleted for good;
       - row_dialogs: Move and Delete for the rows of a list, and the toast of a list that could
         not be loaded;
+      - member_who, member_change: a row of who has a role in a project or a workflow;
       - project_fields: the fields of a team project (name, colour, description).
     The dialogs (_macros.html dialog) open from their buttons with JavaScript; without it the
     address (#new, #move, #delete, #edit) shows them as cards, or the page draws them open after
-    a refused save (is-open).
-    Use: {% from "_list_parts.html" import env_pills, filter_bar, tag_options, new_workflow,
-    move_workflow, delete_workflow, row_dialogs, project_fields %} -#}
+    a refused save (is-open). -#}
 {%- from "_icons.html" import icon -%}
-{%- from "_macros.html" import field, select_field, textarea_field, color_field, dialog, toast -%}
+{%- from "_macros.html" import badge, field, select_field, textarea_field, color_field, described, dialog, dialog_button,
+    said_at, toast -%}
 
 {%- macro env_pills(uat, production, uat_on=false, production_on=false) -%}
 {#- A deployed environment that is switched off says so: a hollow dot and "· off" (design of roles
@@ -89,6 +90,28 @@
 <a class="btn" href="#content" data-dialog-close>{{ label or _("Cancel") }}</a>
 {%- endmacro %}
 
+{#- The question before what cannot be undone, or ends what others use: its dialog with the one button that does it,
+    `button`, at `action` (None: the row's button that opens it says where); called with a body, that stands above the
+    button. `name`: the title has a slot for it (dialog in _macros.html); `here`: where the answer goes back to; `off`: it
+    turns something off (enabled=0). -#}
+{%- macro question(id, title, action, button, csrf_token, name=None, text=None, here=None, return_to=None, open=false,
+                   off=false) -%}
+{%- set body = caller() if caller else "" %}
+{% call dialog(id, title, name=name, text=text, return_to=return_to, open=open, reveal=action is not none) %}
+  {{- body }}
+  <form method="post" class="dialog-form"{% if action %} action="{{ action }}"{% else %} data-dialog-form{% endif %}>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {%- if off %}
+    <input type="hidden" name="enabled" value="0">
+    {%- endif %}
+    {%- if here is not none %}
+    <input type="hidden" name="next" value="{{ here }}" data-list-next>
+    {%- endif %}
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn danger">{{ button }}</button></div>
+  </form>
+{% endcall %}
+{%- endmacro %}
+
 {#- `new`: web/overview.py new_workflow_form(); `here`: where the answer goes back to (overview.js
     keeps it the list's address while one filters, data-list-next). -#}
 {%- macro new_workflow(new, here, problems, open_form, csrf_token) -%}
@@ -115,15 +138,13 @@
     <div class="field">
       <label for="field-import-file">{{ _("File") }}</label>
       <input type="file" id="field-import-file" name="file" accept=".json,application/json" required data-import-file
-             aria-describedby="field-import-file-hint">
+             {{- described("field-import-file", problems, "import-file") }}>
+      {{- said_at("field-import-file", problems, "import-file") }}
       <p class="hint" id="field-import-file-hint">{{ _("A .flowyard-workflow.json exported by Flowyard, or a workflow exported from n8n. It comes without credentials: the editor marks what to fill.") }}</p>
     </div>
-    <div class="field">
-      <label for="field-import-name">{{ _("Name of the workflow") }}</label>
-      <input id="field-import-name" name="name" maxlength="200" autocomplete="off" data-import-name
-             aria-describedby="field-import-name-hint">
-      <p class="hint" id="field-import-name-hint">{{ _("The file's name comes here once it is chosen; change it as you like.") }}</p>
-    </div>
+    {{- field("name", _("Name of the workflow"), value=new.name, problems=problems, key="import-name", maxlength=200,
+              autocomplete="off", data_import_name=true,
+              hint=_("The file's name comes here once it is chosen; change it as you like.")) }}
     {{- select_field("project_id", _("Project"), new.options, new.selected, problems=problems, key="import-project") }}
     <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn primary">{{ _("Import") }}</button></div>
   </form>
@@ -158,16 +179,8 @@
 
 {#- Delete workflow: the name in the question and what it means; as move_workflow for a row. -#}
 {%- macro delete_workflow(id, action, name, csrf_token, here=None) -%}
-{%- call dialog(id, _("Delete the workflow “{name}”?", name=slot), name=name, reveal=action is not none,
-                text=_("It goes to the trash, switched off. An admin of the instance can restore it from there for a while.")) %}
-  <form method="post"{% if action %} action="{{ action }}"{% endif %} class="dialog-form" data-dialog-form>
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    {%- if here is not none %}
-    <input type="hidden" name="next" value="{{ here }}" data-list-next>
-    {%- endif %}
-    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn danger">{{ _("Delete workflow") }}</button></div>
-  </form>
-{%- endcall %}
+{{ question(id, _("Delete the workflow “{name}”?", name=slot), action, _("Delete workflow"), csrf_token, name=name, here=here,
+            text=_("It goes to the trash, switched off. An admin of the instance can restore it from there for a while.")) }}
 {%- endmacro %}
 
 {#- What the rows of a list open (their menu's Move to project… and Delete…; actions=false: none,
@@ -179,6 +192,32 @@
 {{ delete_workflow("delete-workflow", none, "", csrf_token, here=here) }}
 {%- endif %}
 <template id="list-error">{{ toast(_("The list could not be loaded. Check the connection and try again."), "error") }}</template>
+{%- endmacro %}
+
+{#- A person or a group in the list of those with a role (web/members.py). -#}
+{%- macro member_who(member) -%}
+<span class="member-who">
+  <span class="member-icon" aria-hidden="true">{{ icon("users" if member.kind == "group" else "user", 18) }}</span>
+  <span class="member-text"><span class="member-name">{{ member.name }}</span><span class="member-kind">{{ member.kind_name }}</span></span>
+  {%- if member.disabled %}{{ badge(_("Disabled"), "warn") }}{% endif %}
+</span>
+{%- endmacro %}
+
+{#- Another role for them, saved at `action` (`here`: the list the answer goes back to), and Remove…, which opens the
+    dialog `remove`. -#}
+{%- macro member_change(member, action, remove, roles, problems, csrf_token, here=None) -%}
+<span class="member-actions">
+  <form method="post" action="{{ action }}" class="member-role">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {%- if here is not none %}
+    <input type="hidden" name="next" value="{{ here }}" data-list-next>
+    {%- endif %}
+    {{- select_field("role", _("Role of {name}", name=member.name), roles, member.role, problems=problems,
+                     key="role-" ~ member.id, label_hidden=true) }}
+    <button type="submit" class="btn small" aria-label="{{ _('Change role for {name}', name=member.name) }}">{{ _("Change role") }}</button>
+  </form>
+  {{ dialog_button(remove, _("Remove…"), "btn small", aria_label=_("Remove {name}…", name=member.name)) }}
+</span>
 {%- endmacro %}
 
 {#- `form`: web/projects.py project_form(). -#}

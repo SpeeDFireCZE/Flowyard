@@ -2,8 +2,8 @@
 {#- Settings → Trash (web/settings/trash.py; design of the trash, T4-T7): what was deleted, what
     goes for good first at the top; Restore, and Delete for good after a question; how many days
     it stays. -#}
-{%- from "_macros.html" import dialog, dialog_button, field %}
-{%- from "_list_parts.html" import cancel %}
+{%- from "_macros.html" import dialog_button, field %}
+{%- from "_list_parts.html" import question %}
 <section class="card table-card" id="trash">
   <div class="card-head">
     <div class="card-title"><h2>{{ _("Trash") }}</h2><span class="card-note">{{ _n("Kept for {count} day", trash.days) }}</span></div>
@@ -43,14 +43,10 @@
 </section>
 {%- for entry in trash["items"] %}
 {%- set item = entry.item %}
-{% call dialog("purge-" ~ item.kind ~ "-" ~ item.id, _("Delete “{name}” for good?", name=slot), name=item.name,
-               text=(_n("Its {count} workflow in the trash goes with it. Nothing can be restored after this.", item.workflows_inside)
-                     if item.workflows_inside else _("It cannot be restored after this."))) %}
-  <form method="post" action="/settings/trash/{{ item.kind }}/{{ item.id }}/purge" class="dialog-form">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn danger">{{ _("Delete for good") }}</button></div>
-  </form>
-{% endcall %}
+{{ question("purge-" ~ item.kind ~ "-" ~ item.id, _("Delete “{name}” for good?", name=slot),
+            "/settings/trash/" ~ item.kind ~ "/" ~ item.id ~ "/purge", _("Delete for good"), csrf_token, name=item.name,
+            text=(_n("Its {count} workflow in the trash goes with it. Nothing can be restored after this.", item.workflows_inside)
+                  if item.workflows_inside else _("It cannot be restored after this."))) }}
 {%- endfor %}
 
 <section class="card" id="trash-days">

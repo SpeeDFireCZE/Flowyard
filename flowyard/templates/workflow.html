@@ -1,25 +1,17 @@
 {# SPDX-License-Identifier: AGPL-3.0-or-later #}
 {#- The page of one workflow (web/workflows.py): its name, its project and the versions in UAT
     and production; the card Details (name, description, tags as text separated by commas, with
-    its own save), the card Versions, and an empty canvas until the editor comes (stage 3). Its
+    its own save), the card Versions, the runs, and a small view of the steps with the way into the editor. Its
     actions: duplicate (a form; the answer is the copy's page), move to another project and
     delete, each a dialog (#move, #delete: without JavaScript a card under the heading). The
     actions and the form of the details are an editor's (may_edit, R4): a viewer and a runner of
     the project read the details instead. -#}
 {%- extends "base.html" %}
 {%- from "_icons.html" import icon %}
-{%- from "_macros.html" import badge, field, textarea_field, dialog_button, select_field, dialog, toast, radio_cards %}
-{%- from "_list_parts.html" import cancel %}
-{%- from "_list_parts.html" import env_pills, move_workflow, delete_workflow %}
+{%- from "_macros.html" import badge, built_app, field, textarea_field, dialog_button, dialog, toast, radio_cards %}
+{%- from "_list_parts.html" import cancel, delete_workflow, env_pills, move_workflow %}
 {% block title %}{{ workflow.name }}{% endblock %}
-{% block scripts %}
-{%- if editor_built %}
-{%- for sheet in editor_built.css %}
-<link rel="stylesheet" href="/static/editor/{{ sheet }}">
-{%- endfor %}
-<script type="module" src="/static/editor/{{ editor_built.js }}"></script>
-{%- endif %}
-{% endblock %}
+{% block scripts %}{{ built_app(editor_built) }}{% endblock %}
 {% block content %}
 <div class="page-head">
   <div class="page-identity">
@@ -109,24 +101,27 @@
 {%- if runs.may_run %}
 {#- Run answers here (plan 28b; the owner, 30. 11.): app.js starts the run through the API and follows it in this
     window; without JavaScript the form opens the run's page as before. The words wait in data- attributes. #}
-{%- call dialog("run-result", _("Run"), closedby="closerequest") %}
+{%- call dialog("run-result", _("Run"), reveal=false, closedby="closerequest") %}
 <div class="run-result" data-text-running="{{ _('Running…') }}" data-text-queued="{{ _('Waiting for a worker…') }}"
      data-text-success="{{ _('The run succeeded ({duration}).', duration='{duration}') }}"
      data-text-error="{{ _('The run failed at {step}: {message}', step='{step}', message='{message}') }}"
-     data-text-failed="{{ _('The run failed: {message}', message='{message}') }}" data-text-canceled="{{ _('The run was cancelled.') }}"
+     data-text-failed="{{ _('The run failed: {message}', message='{message}') }}" data-text-canceled="{{ _('The run was canceled.') }}"
      data-text-refused="{{ _('The run could not start: {message}', message='{message}') }}"
      data-text-refused-plain="{{ _('The run could not start.') }}" data-text-failed-plain="{{ _('The run failed.') }}"
+     data-text-waiting="{{ _('Waits for an answer at the step {name}.', name='{name}') }}"
+     data-text-no-answer="{{ _('No answer came: look at Runs before you start it again.') }}"
      data-text-lost="{{ _('The run can no longer be followed here: open it to see how it went.') }}">
-  <p class="run-result-text" data-run-result-text role="status"></p>
+  <p data-run-result-text role="status"></p>
   <div class="dialog-foot">{{ cancel(_("Close")) }}<a class="btn" data-run-result-link hidden>{{ _("Open the run") }}</a></div>
 </div>
 {%- endcall %}
 <template data-run-toast="success">{{ toast("", "success") }}</template>
+<template data-run-toast="info">{{ toast("", "info") }}</template>
 <template data-run-toast="error">{{ toast("", "error") }}</template>
 {%- endif %}
 {#- Runs: the editor's tab Runs framed here (plan 28c; the owner, 3. 12.): the list, the run's flow, its steps' data.
     app.js gives the frame its address each time the window opens, so the page never loads it before. #}
-{%- call dialog("runs-window", _("Runs"), size="wide") %}
+{%- call dialog("runs-window", _("Runs"), size="wide", reveal=false) %}
 <iframe class="runs-frame" title="{{ _('Runs') }}" data-src="/workflows/{{ workflow.id }}/editor?runs=1&amp;embed=1"></iframe>
 <div class="dialog-foot">{{ cancel(_("Close")) }}<a class="btn" href="/workflows/{{ workflow.id }}/editor?runs=1">{{ _("Open in the editor") }}</a></div>
 {%- endcall %}
@@ -177,7 +172,7 @@
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <label class="check-line"><input type="checkbox" name="uat"{% if workflow.uat_active %} checked{% endif %}> <span>{{ _("UAT on") }}</span></label>
       <label class="check-line"><input type="checkbox" name="production"{% if workflow.production_active %} checked{% endif %}{% if not production %} disabled{% endif %}> <span>{{ _("Production on") }}</span></label>
-      <p class="hint">{{ _("A webhook answers and a schedule runs only in an environment that is on; Run works either way.") }}</p>
+      <p class="hint">{{ _("A webhook answers and a schedule runs only in an environment that is on; Run in UAT works either way.") }}</p>
       <div class="form-actions"><button type="submit" class="btn">{{ _("Save switches") }}</button></div>
     </form>
     {%- from "_secret_key.html" import secret_key %}

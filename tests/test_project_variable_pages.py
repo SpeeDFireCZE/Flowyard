@@ -3,6 +3,8 @@
 Delete only where the person may, a refused form back in the open dialog."""
 from __future__ import annotations
 
+import html
+import json
 import re
 
 import pytest
@@ -43,6 +45,23 @@ def test_the_dialog_lists_variables_with_their_origin(world):
     sign_in(client, people["otto"])  # multi-line values keep their lines (review of plans 34-36, I6)
     page = client.get(f"/projects/{ids['finance']}").text
     assert re.search(r'<textarea id="field-variable_production-new" name="variable_production"', page)
+
+
+def test_who_may_not_change_a_long_value_reads_it_whole_too(world):
+    """The list cut it at 300 characters, and the whole one stood only in the form of those who may change it."""
+    client, people, ids, _made = world
+    long = json.dumps({f"rate-{number}": number for number in range(60)})
+    with client.app.state.database.session() as db:
+        made = variables.create(db, db.merge(people["otto"]), ids["finance"], name="rates", type="json", production=long, uat=None,
+                                uat_same=True, comment="").id
+    sign_in(client, people["rita"])
+    page = client.get(f"/projects/{ids['finance']}").text
+    assert "rate-59" not in page and page.count('aria-label="Open rates"') == 1 and 'aria-label="Open limit"' not in page
+    address = re.search(r'href="([^"]+)"[^>]*aria-label="Open rates"', page).group(1)
+    opened = client.get(html.unescape(address).partition("#")[0]).text
+    assert "rate-59" in opened and f"variable={made}" in address and 'aria-label="Open rates"' not in opened
+    sign_in(client, people["otto"])  # who may change it has the form
+    assert 'aria-label="Open rates"' not in client.get(f"/projects/{ids['finance']}").text
 
 
 def test_an_editor_makes_and_changes_one(world):

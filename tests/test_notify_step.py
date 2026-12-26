@@ -7,8 +7,6 @@ says."""
 from __future__ import annotations
 
 import json
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -17,35 +15,25 @@ from flowyard.engine import walk
 from flowyard.nodes.services import chat
 from tests._engine import context, definition, edge, node
 from tests.fakes import smtp
+from tests.fakes.http import Handler, serving
 
 TOKEN = "123456:ABC-secret_token_0123456789abcdefgh"
 NTFY_TOKEN = "tk_secret_ntfy_token_1234567890"
 SEEN: list[dict] = []
 
 
-class _Service(BaseHTTPRequestHandler):
+class _Service(Handler):
     def do_POST(self):  # noqa: N802
-        raw = self.rfile.read(int(self.headers["Content-Length"]))
-        SEEN.append({"path": self.path, "body": raw.decode(), "headers": {k.lower(): v for k, v in self.headers.items()}})
+        raw = self.content()
+        SEEN.append({"path": self.path, "body": raw.decode(), "headers": self.lowered()})
         status = 500 if "broken" in self.path else 200
-        data = json.dumps({"ok": status == 200, "result": {"message_id": 7}, "id": "9", "description": "down"}).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-
-    def log_message(self, *_args):
-        return
+        self.answer(status, {"ok": status == 200, "result": {"message_id": 7}, "id": "9", "description": "down"})
 
 
 @pytest.fixture(scope="module")
 def server():
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Service)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{httpd.server_address[1]}"
-    httpd.shutdown()
-    httpd.server_close()
+    with serving(_Service) as address:
+        yield f"http://{address}"
 
 
 def run(params, credentials, values, *, items=({"json": {"name": "Ada"}}, {"json": {"name": "Bob"}})):
@@ -97,8 +85,8 @@ def test_email_through_its_smtp_credential(server):
 def test_email_without_its_smtp_credential_fails_and_never_takes_the_instance_s(server):
     """The owner, 3. 12.: the mail server of Settings → Email is the instance's own (invitations, passwords)."""
     outcome, record = run({"channels": "email", "title": "T", "text": "Body", "email_to": "ops@example.com"}, {}, {})
-    assert outcome.status == "error" and "E-mail" in json.dumps(record.error)
-    assert "Choose an e-mail account." in json.dumps(record.error)
+    assert outcome.status == "error" and "Email" in json.dumps(record.error)
+    assert "Choose an email account." in json.dumps(record.error)
 
 
 def test_a_channel_that_fails_leaves_the_others_and_never_says_a_secret(server, monkeypatch):

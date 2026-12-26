@@ -5,6 +5,8 @@ steps that ran before it, as the run recorded them; for one who reads the workfl
 run of that workflow."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from flowyard.models import Workflow, utcnow
@@ -35,9 +37,9 @@ def world(client):
     return client, people, ids, run_id
 
 
-def preview(client, workflow_id, expression, run_id, node_id="s"):
+def preview(client, workflow_id, value, run_id, node_id="s", **more):
     return client.post(f"/api/v1/workflows/{workflow_id}/expression-preview",
-                       json={"expression": expression, "run": run_id, "node": node_id}, headers=API)
+                       json={"value": value, "run": run_id, "node": node_id, **more}, headers=API)
 
 
 def test_the_result_for_the_first_item_with_the_earlier_steps(world):
@@ -50,6 +52,26 @@ def test_the_result_for_the_first_item_with_the_earlier_steps(world):
     assert preview(client, ids["Invoices"], "{{ json }}", run_id).json()["result"] == '{"a": 2, "note": "Order-12"}'
 
 
+@pytest.mark.database
+def test_no_connection_is_held_while_an_expression_is_worked_out(world, monkeypatch):
+    """The account read again, for whose turn it is, took one until the answer: a dozen slow previews held all there were
+    (review of the audit's changes)."""
+    from flowyard.runs import preview as previews
+
+    client, people, ids, run_id = world
+    if client.app.state.database.backend != "postgresql":
+        pytest.skip("PostgreSQL's pool")
+    lent, real = [], previews.default_engine.evaluate
+
+    def evaluate(*given, **more):
+        lent.append(client.app.state.database.engine.pool.checkedout())
+        return real(*given, **more)
+
+    monkeypatch.setattr(previews.default_engine, "evaluate", evaluate)
+    sign_in(client, people["mia"])
+    assert preview(client, ids["Invoices"], "{{ json }}", run_id).json()["error"] is None and lent == [0]
+
+
 def test_an_error_a_step_that_did_not_run_and_a_long_answer(world):
     client, people, ids, run_id = world
     sign_in(client, people["mia"])
@@ -59,7 +81,9 @@ def test_an_error_a_step_that_did_not_run_and_a_long_answer(world):
         {"ran": False, "result": None, "error": None}
     long = preview(client, ids["Invoices"], "{{ 'x' * 3000 }}", run_id).json()["result"]
     assert len(long) == 2001 and long.endswith("…")
-    assert preview(client, ids["Invoices"], "{{ " + "1 + " * 1000 + "1 }}", run_id).status_code == 422
+    refused = preview(client, ids["Invoices"], "x" * 10_001, run_id)
+    assert refused.status_code == 422 and "at most 10000 characters" in refused.json()["problems"][0]["message"]
+    assert preview(client, ids["Invoices"], "{{ json.a }}" + "x" * 9_988, run_id).status_code == 200
 
 
 def test_only_who_edits_the_workflow_and_only_its_runs(world):
@@ -76,3 +100,48 @@ def test_only_who_edits_the_workflow_and_only_its_runs(world):
     assert preview(client, ids["Notes"], "{{ json.a }}", run_id).status_code == 404  # a run of another workflow
     assert preview(client, ids["Invoices"], "{{ json.a }}", 2**70).status_code == 404
     assert preview(client, ids["Invoices"], "{{ „čeština“ }}" * 100, run_id).status_code == 200  # no address to outgrow
+
+
+# --- the workflow in the editor, not the one of the last run (audit of 24. 12. 2026, area A13) ---------------------------
+
+def test_a_body_s_texts_are_worked_out_one_by_one_as_a_run_does(world):
+    """A JSON body went as one text, where the quotes of steps["Start"] were no expression: a right body was red."""
+    client, people, ids, run_id = world
+    sign_in(client, people["mia"])
+    body = {"to": '{{ steps["Start"][0].mail }}', "count": "{{ json.a }}", "tags": ["{{ json['note'] }}", 7], "plain": "x"}
+    shown = preview(client, ids["Invoices"], body, run_id).json()
+    assert shown["error"] is None and json.loads(shown["result"]) == {
+        "to": "mia@example.com", "count": 2, "tags": ["Order-12", 7], "plain": "x"}
+
+
+def test_the_editor_s_workflow_is_the_one_told_of(world):
+    """A step added since the run said it had not run, one renamed since gave nothing under its new name, and a pin was
+    passed over - while the Input panel beside the field showed all three."""
+    client, people, ids, run_id = world
+    sign_in(client, people["mia"])
+    flow = ids["Invoices"]
+    now = {"into": [["m", "main"]], "names": {"m": "Order", "s": "Set", "new": "New"}}
+    assert preview(client, flow, "{{ json.id }}", run_id, "new").json()["ran"] is False  # as the run ran: no such step
+    assert preview(client, flow, "{{ json.id }}", run_id, "new", now=now).json()["result"] == "7"
+    assert preview(client, flow, '{{ steps["Order"][0].id }}', run_id, "new", now=now).json()["result"] == "7"
+    assert preview(client, flow, '{{ steps["Order"][0].id }}', run_id, now=now).json()["result"] == "7"  # one that ran
+    assert preview(client, flow, '{{ steps["Start"][0].id }}', run_id, now=now).json()["result"] == "null"  # nobody's name
+    pin = {"outputs": {"main": [{"json": {"id": 4711}}]}}
+    assert client.put(f"/api/v1/workflows/{flow}/pins/m", json=pin, headers=API).status_code == 200
+    asked = '{{ json.id }} {{ steps["Order"][0].id }}'
+    assert preview(client, flow, asked, run_id, "new", now=now).json()["result"] == "4711 4711"
+    assert preview(client, flow, asked, None, "new", now=now).json()["result"] == "4711 4711"  # nothing ran yet
+    assert preview(client, flow, "{{ json.id }}", run_id, "new").json()["ran"] is False  # a run's own window: no pins
+    unconnected = {"into": [], "names": now["names"]}
+    assert preview(client, flow, asked, run_id, "new", now=unconnected).json()["ran"] is False
+
+
+def test_the_inputs_of_a_step_come_in_the_order_the_editor_joins_them(world):
+    client, people, ids, run_id = world
+    sign_in(client, people["mia"])
+    names = {"m": "Order", "n": "Other", "new": "New"}
+    pin = {"outputs": {"main": [{"json": {"id": 1}}], "error": [{"json": {"id": 2}}]}}
+    assert client.put(f"/api/v1/workflows/{ids['Invoices']}/pins/n", json=pin, headers=API).status_code == 200
+    now = {"into": [["n", "error"], ["m", "main"], ["n", "main"], ["gone", "main"]], "names": names}
+    shown = preview(client, ids["Invoices"], "{{ items | map(attribute='id') | list }}", run_id, "new", now=now).json()
+    assert shown["result"] == "[2, 7, 1]"

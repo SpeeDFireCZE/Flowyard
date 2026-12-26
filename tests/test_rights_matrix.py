@@ -30,8 +30,7 @@ One database is prepared per run (module-scoped). Reads use the world's projects
 each write works on fresh copies (a copy of the team project with the same members, a new
 workflow in the personal project), and everything it made is deleted after it, so the rows do not
 depend on their order."""
-# Adapted from the prototype (spike/tests/test_permission_matrix.py, same author): principals x
-# actions, the expected answers by role. The content marks and the check of the check are adapted
+# Adapted from Flowyard's prototype (same author): principals x actions, the expected answers by role. The content marks and the check of the check are adapted
 # from Jellyscope (tests/test_rights_matrix.py, same author).
 from __future__ import annotations
 
@@ -187,8 +186,8 @@ TABLE = {
         "200   200   200   200   200   200   key   key   200   200   200   200   200   200   200   200   200   200   key   200   key   key   200   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key",
         "hide   hide   404   404   404   404   key   key   404   404   404   404   404   404   404   404   404   404   key   404   key   key   hide   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key"),
     "service_workflows": (
-        "200   scope   200   scope   200   200   key   key   200   200   200   200   200   200   200   200   200   200   key   scope   key   key   scope   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key",
-        "hide   scope   404   scope   404   404   key   key   404   404   404   404   404   404   404   404   404   404   key   scope   key   key   scope   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key"),
+        "200   scope   200   scope   200   200   key   key   200   200   200   scope   scope   scope   scope   200   200   200   key   scope   key   key   scope   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key",
+        "hide   scope   404   scope   404   404   key   key   404   404   404   scope   scope   scope   scope   404   404   404   key   scope   key   key   scope   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key"),
     "service_ops": (
         "hide   hide   404   404   404   404   key   key   404   404   404   404   404   404   404   404   404   404   key   404   key   key   hide   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key",
         "hide   hide   404   404   404   404   key   key   404   404   404   404   404   404   404   404   404   404   key   404   key   key   hide   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key   key"),
@@ -230,6 +229,7 @@ INSTANCE_TABLE = {
 }
 # The scope the API asks a key for, by action.
 SCOPES = {"projects": "projects:read", "project": "projects:read", "credential": "credentials:read",
+          **dict.fromkeys(("runs", "run", "run_step", "run_file"), "executions:read"),
           "credentials": "credentials:read", "users": "users:read", "groups": "users:read",
           "group": "users:read"}
 
@@ -417,7 +417,7 @@ def _sign_in(world: World) -> None:
     with world.database.session() as db:
         for person in SESSIONS:
             world.sessions[person] = web_sessions.create_session(
-                db, db.get(User, world.users[person]), max_age=timedelta(hours=2), ip=None, user_agent=None)
+                db, db.get(User, world.users[person]), max_age=timedelta(hours=2))
         owner = db.get(User, world.users["instance_owner"])
         for name, who in PRINCIPALS.items():
             chosen = [{TEAM: world.team, PERSONAL: world.personal, "ops": world.ops}[who.limit]] if who.limit else []
@@ -624,7 +624,7 @@ REQUESTS = {
     "test_webhook": {"api": lambda s: _get(f"/api/v1/workflows/{s.workflow}/test-webhook")},
     # what an expression gives in a run of the workflow (the editor's preview; plan 18): an editor's, as Save
     "preview": {"api": lambda s: _api("POST", f"/api/v1/workflows/{s.workflow}/expression-preview",
-                                      {"expression": "{{ json }}", "run": s.run, "node": "t"})},
+                                      {"value": "{{ json }}", "run": s.run, "node": "t"})},
     "run_file": {"page": lambda s: _get(f"/workflows/{s.workflow}/runs/{s.run}/files/{s.run_file}"),
                  "api": lambda s: _get(f"/api/v1/runs/{s.run}/files/{s.run_file}")},
     # The page's Run starts the UAT version (write_scene gives the workflow one with a trigger).

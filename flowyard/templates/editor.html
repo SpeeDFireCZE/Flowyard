@@ -7,10 +7,11 @@
     breakdown (`run`) is there for a browser without JavaScript, or when the editor is not built. -#}
 {%- from "_icons.html" import icon %}
 {%- from "_look.html" import look_attributes, look_sheets with context %}
+{%- from "_macros.html" import built_app %}
 {#- After Run or Cancel on the breakdown of a run (?saved=<code>): its message (the app says it in its status). -#}
 {%- macro saved_line() %}{% set saved = saved_message(request) %}{% if saved %}<p class="notice" role="status">{{ _(saved) }}</p>{% endif %}{% endmacro %}
 <!DOCTYPE html>
-<html lang="{{ current_language() }}" data-theme="{{ theme }}"{{ look_attributes(viewer) }}>
+<html lang="{{ current_language() }}" data-theme="{{ theme }}"{{ look_attributes(viewer) }}{% if viewer %} data-person="{{ viewer.id }}"{% endif %}>
 <head>
   <meta charset="utf-8">
   {#- The keyboard of a phone makes the page smaller instead of panning it, so the bar stays in view. #}
@@ -30,12 +31,7 @@
   <link rel="stylesheet" href="{{ asset('/static/css/glass.css') }}">
   {{- look_sheets(viewer) }}
   <noscript><link rel="stylesheet" href="{{ asset('/static/css/noscript.css') }}"></noscript>
-  {%- if built %}
-  {%- for sheet in built.css %}
-  <link rel="stylesheet" href="/static/editor/{{ sheet }}">
-  {%- endfor %}
-  <script type="module" src="/static/editor/{{ built.js }}"></script>
-  {%- endif %}
+  {{- built_app(built) }}
 </head>
 <body class="editor-page">
   <main id="content" class="editor-main">
@@ -47,14 +43,14 @@
          data-may-run="{{ 'true' if may_run else 'false' }}"{% if embed %} data-embed="true"{% endif %}
          data-origin="{{ request.app.state.settings.public_origin or '' }}"></div>
     <noscript>
-      <div class="editor-missing card"><p class="card-text">{{ _("The editor needs JavaScript.") }}</p>
+      <div class="card"><p class="card-text">{{ _("The editor needs JavaScript.") }}</p>
         <p><a class="btn" href="/workflows/{{ workflow.id }}">{{ icon("chevron-left", 16) }}{{ _("Back to the workflow") }}</a></p></div>
     </noscript>
     {%- if run %}
     <noscript class="run-noscript"><div class="run-noscript-body">{{ saved_line() }}{% include "_run_body.html" %}</div></noscript>
     {%- endif %}
     {%- else %}
-    <div class="editor-missing card">
+    <div class="card">
       <h1>{{ workflow.name }}</h1>
       <p class="card-text">{{ _("The editor is not built on this server. Whoever runs it builds it with:") }}</p>
       <pre class="log-view">bash frontend/install.sh

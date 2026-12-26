@@ -17,18 +17,15 @@ author. The engine knows none of this: the queue and the pages ask here."""
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Iterable
+from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import delete, exists, func, or_, select
+from sqlalchemy import String, cast, delete, exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from . import roles
-from .i18n_keys import N_
+from .engine import settings_of
 from .models import Project, User, Workflow, WorkflowVersion, WorkflowVersionStanding
-
-
-SAVE_AGAIN = N_("Save it again")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -63,8 +60,7 @@ def of_kept(db: Session, workflow_id: int, number: int | None, user_id: int | No
     watcher): the version's author as of_number says; with no version (somebody's test listener, a look by hand)
     the account `user_id`, never one turned off."""
     if number is not None:
-        workflow = db.get(Workflow, workflow_id)
-        return of_number(db, workflow, number) if workflow is not None else None
+        return of_number(db, db.get(Workflow, workflow_id), number)
     person = db.get(User, user_id) if user_id is not None else None
     return person if person is not None and not person.disabled else None
 
@@ -99,24 +95,19 @@ def _gone_condition() -> Any:
                exists().where(User.id == WorkflowVersion.saved_by, User.disabled.is_(True)))
 
 
-def needing(db: Session, found: Iterable[Workflow]) -> dict[int, list[str]]:
+def needing(db: Session, found: Sequence[Workflow]) -> dict[int, list[str]]:
     """{workflow id: the environments ("uat", "production") whose version's author is gone}: those workflows ask to
-    be saved again; one query for a list."""
-    held: dict[int, list[tuple[int, str]]] = {}
-    for workflow in found:
-        for environment, version_id in (("uat", workflow.uat_version_id),
-                                        ("production", workflow.production_version_id)):
-            if version_id is not None:
-                held.setdefault(version_id, []).append((workflow.id, environment))
-    if not held:
-        return {}
-    without = set(db.scalars(select(WorkflowVersion.id).where(WorkflowVersion.id.in_(held), _gone_condition())))
-    asking: dict[int, list[str]] = {}
-    for workflow in found:  # in the order uat, production; the versions are the rows the list already read
-        for environment, version in (("uat", workflow.uat_version), ("production", workflow.production_version)):
-            if version is not None and (version.id in without or unchosen_action(version.definition)):
-                asking.setdefault(workflow.id, []).append(environment)
-    return asking
+    be saved again; two queries for a list. The whole content is read only of a version that may have such an action on
+    failure (audit of 24. 12. 2026: of every workflow of the page, one query each)."""
+    at = {workflow.id: {"uat": workflow.uat_version_id, "production": workflow.production_version_id} for workflow in found}
+    held = WorkflowVersion.id.in_({one for places in at.values() for one in places.values() if one is not None})
+    without = set(db.scalars(select(WorkflowVersion.id).where(held, _gone_condition())))
+    without.update(version_id for version_id, definition in db.execute(
+        select(WorkflowVersion.id, WorkflowVersion.definition).where(
+            held, cast(WorkflowVersion.definition, String).like('%"on_failure"%"workflow"%'))) if unchosen_action(definition))
+    asking = {workflow_id: [place for place, version_id in places.items() if version_id in without]
+              for workflow_id, places in at.items()}
+    return {workflow_id: places for workflow_id, places in asking.items() if places}
 
 
 def needing_of(db: Session, workflow: Workflow) -> list[str]:
@@ -133,20 +124,18 @@ def running_of(db: Session, user_id: int) -> int:
         WorkflowVersion.saved_by == user_id, Workflow.deleted_at.is_(None))) or 0
 
 
-def unchosen_action(definition: Any) -> bool:
+def unchosen_action(definition: dict[str, Any]) -> bool:
     """Whether an action on failure that runs a workflow has nobody who chose it (the account deleted since:
     failure_actions.forget): it starts nothing until somebody chooses it again."""
-    for step in (definition or {}).get("nodes", []) if isinstance(definition, dict) else []:
-        action = step.get("settings", {}).get("on_failure") if isinstance(step.get("settings"), dict) else None
+    for step in definition.get("nodes", []):
+        action = settings_of(step).get("on_failure")
         if isinstance(action, dict) and action.get("run") == "workflow" and not isinstance(action.get("set_by"), int):
             return True
     return False
 
 
-def gone(db: Session, version: WorkflowVersion | None) -> bool:
+def gone(db: Session, version: WorkflowVersion) -> bool:
     """Whether the version's author is turned off or deleted, or an action on failure of it has nobody who chose it:
     its workflow asks to be saved again, and the save makes the saver both."""
-    if version is None:
-        return False
     saver: Any = db.get(User, version.saved_by) if version.saved_by is not None else None
     return saver is None or bool(saver.disabled) or unchosen_action(version.definition)

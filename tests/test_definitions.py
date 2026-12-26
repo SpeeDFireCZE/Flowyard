@@ -73,7 +73,8 @@ def test_a_required_value_names_its_field():
 
 
 def test_something_that_is_no_definition_is_refused():
-    for wrong in (None, [], {"nodes": "x"}, {"nodes": [], "edges": [1]}, {"nodes": [{"id": 3}], "edges": []}):
+    for wrong in (None, [], {"nodes": "x"}, {"nodes": [], "edges": [1]}, {"nodes": [{"id": 3}], "edges": []},
+                  one({**node("b", "smb", "NAS"), "credentials": "x"}), one({**node("b", "smb", "NAS"), "credentials": [1]})):
         errors, _ = definitions.check(wrong, full=False)
         assert [problem.message for problem in errors] == [definitions.NOT_A_DEFINITION], wrong
 
@@ -132,6 +133,13 @@ def test_json_too_deep_is_refused():
     assert refused(one(step)) == [("body", definitions.BAD_VALUE)]
     step["params"]["body"] = nested(300)
     assert refused(one(step)) == [(None, definitions.NOT_A_DEFINITION)]
+
+
+@pytest.mark.parametrize("version", [1, None])
+def test_a_definition_nested_past_every_reading_is_refused_too(version):
+    """A step of an older version was converted first: a RecursionError, a page 500."""
+    step = node("s", "summarize", "Sum", {"group_by": nested(5000)})
+    assert refused(one({**step, "type_version": version} if version else step)) == [(None, definitions.NOT_A_DEFINITION)]
 
 
 def test_a_webhook_path_is_text_of_allowed_characters():

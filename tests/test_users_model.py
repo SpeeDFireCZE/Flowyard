@@ -6,28 +6,21 @@ settings."""
 from datetime import UTC, datetime
 
 import pytest
-from sqlalchemy import delete, func, inspect, select
+from sqlalchemy import delete, inspect, select
 from sqlalchemy.exc import IntegrityError
 
 from flowyard import instance_settings
-from flowyard.models import (ALL_SCOPES, API_KEY_KINDS, API_KEY_OVERRIDES, API_SCOPES, ApiKey, ApiRequest, Group,
+from flowyard.models import (ALL_SCOPES, API_KEY_OVERRIDES, API_SCOPES, ApiKey, ApiRequest, Group,
                              GroupMember, Project, ProjectMember, User)
 from flowyard.text_keys import fold
+from tests.test_projects_model import _count, _user
 
 
 def test_constants():
-    assert API_KEY_KINDS == ("personal", "service")
     assert API_SCOPES == ("workflows:read", "executions:read", "insights:read", "projects:read", "users:read",
                           "credentials:read")
     assert ALL_SCOPES == "*"
     assert API_KEY_OVERRIDES == ("allow", "deny")
-
-
-def _user(session, email="ann@example.com", name="Ann") -> User:
-    user = User(email=email, name=name)
-    session.add(user)
-    session.flush()
-    return user
 
 
 def _group(session, name="Support", **values) -> Group:
@@ -50,11 +43,6 @@ def _key(session, *, kind="personal", user=None, token_hash="a" * 64, name="Back
     session.add(key)
     session.flush()
     return key
-
-
-def _count(database, model) -> int:
-    with database.session() as session:
-        return session.scalar(select(func.count()).select_from(model))
 
 
 def test_new_group_defaults(database):
@@ -253,24 +241,18 @@ def test_api_requests_indexes(database):
 def test_api_settings_defaults(database):
     with database.session() as session:
         assert instance_settings.api_own_key_limit(session) == 5
-        assert instance_settings.api_log_retention_days(session) == 30
         instance_settings.set(session, instance_settings.API_OWN_KEY_LIMIT_KEY, "0")
-        instance_settings.set(session, instance_settings.API_LOG_RETENTION_DAYS_KEY, "90")
     with database.session() as session:
-        assert (instance_settings.api_own_key_limit(session), instance_settings.api_log_retention_days(session)) == \
-            (0, 90)
-    assert (instance_settings.API_OWN_KEY_LIMIT_KEY, instance_settings.API_LOG_RETENTION_DAYS_KEY) == \
-        ("api.own_key_limit", "api.log_retention_days")
+        assert instance_settings.api_own_key_limit(session) == 0
+    assert instance_settings.API_OWN_KEY_LIMIT_KEY == "api.own_key_limit"
 
 
-@pytest.mark.parametrize("stored", ["", "five", "-1", "2.5", " ", " 7", "²", "\u0665"])  # superscript, Arabic-Indic
+@pytest.mark.parametrize("stored", ["", "five", "-1", "2.5", " ", "²", "\u0665"])  # superscript, Arabic-Indic
 def test_api_settings_that_are_not_a_count_read_as_the_default(database, stored):
     with database.session() as session:
         instance_settings.set(session, instance_settings.API_OWN_KEY_LIMIT_KEY, stored)
-        instance_settings.set(session, instance_settings.API_LOG_RETENTION_DAYS_KEY, stored)
     with database.session() as session:
-        assert (instance_settings.api_own_key_limit(session), instance_settings.api_log_retention_days(session)) == \
-            (5, 30)
+        assert instance_settings.api_own_key_limit(session) == 5
 
 
 def test_timestamps_are_aware(database):

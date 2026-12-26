@@ -26,11 +26,8 @@ def fit(param: dict[str, Any], value: Any, max_rows: int, max_text: int) -> bool
             return False
         if not all(_cell_fits(column, row[name], max_text) for name, column in columns.items()):
             return False
-    if with_ids:  # each its own; every id a text by now (a list would not hash)
-        ids = [row["id"] for row in value]
-        if len(set(ids)) != len(ids):
-            return False
-    return True
+    ids = [row["id"] for row in value] if with_ids else []
+    return len(set(ids)) == len(ids)  # each its own; every id a text by now (a list would not hash)
 
 
 def _cell_fits(column: dict[str, Any], cell: Any, max_text: int) -> bool:

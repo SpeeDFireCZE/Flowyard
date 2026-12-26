@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Signing in through an LDAP directory (flowyard.auth.ldap; design of sign-in through LDAP and
-OpenID Connect, S1, S5, S8, S17, Review Focus 4; plan 05, Task 3). Scenarios adapted from the
-prototype's spike/tests/test_ldap.py (Flowyard's own):
+OpenID Connect, S1, S5, S8, S17, Review Focus 4; plan 05, Task 3). Scenarios adapted from
+Flowyard's prototype (same author):
 - the user filter is filled with the escaped name, exactly one entry may match, an empty password is
   refused before the directory is asked;
 - the person binds as their own entry; the groups are the normalized DNs of the group search, and
@@ -31,7 +31,7 @@ from flowyard.roles import Forbidden
 from flowyard.secret_box import SecretBox
 from tests.test_users_admin import _user
 
-BOX = SecretBox([Fernet.generate_key().decode()])
+BOX = SecretBox(Fernet.generate_key().decode())
 SYSTEM = users_admin.SYSTEM
 BASE = "dc=example,dc=org"
 SERVICE = f"cn=flowyard,ou=services,{BASE}"
@@ -76,13 +76,14 @@ def world(database):
     with database.session() as db:
         people = {key: _user(db, key, name, role) for key, name, role in (("owner", "Olivia", "admin"),
                                                                           ("mia", "Mia", "member"))}
-        ops = groups.create(db, people["owner"], name="Ops", description="", may_have_api_keys=False)
+        ops = groups.create(db, people["owner"], name="Ops", description="", may_have_api_keys=False).id
+    with database.session() as db:
         settings.save_ldap(db, SYSTEM, {"enabled": True, "server_url": "ldap://directory.example.org",
                                          "security": "starttls", "bind_dn": SERVICE, "bind_password": SERVICE_PASSWORD,
                                          "base_dn": BASE, "group_base_dn": f"ou=groups,{BASE}",
-                                         "mappings": [{"group": OPS, "group_id": ops.id}]},
+                                         "mappings": [{"group": OPS, "group_id": ops}]},
                            box=BOX, ip=None, demo=False)
-        return {**people, "ops": ops.id}
+    return {**people, "ops": ops}
 
 
 def mocked(db, mock: MockDirectory, **changes) -> ldap.Ldap3Directory:
@@ -126,6 +127,15 @@ def test_a_wrong_or_empty_password_fails_and_an_empty_one_asks_nobody(database, 
 @pytest.mark.parametrize("typed", ["*", "lena)(uid=*", "lena*", "(uid=lena)", "*)(|(uid=*"])
 def test_the_typed_name_is_escaped_in_the_filter(database, world, directory, typed):
     assert sign_in(database, directory, typed, LENA_PASSWORD) == "Refused"
+
+
+def test_an_address_is_found_whatever_name_the_filter_takes(database, world, directory):
+    """The nightly check asks for it before it deletes an account: by a filter for the uid alone nobody had it."""
+    asked = ["lena@example.org", "Omar@Example.org", "nobody@example.org", "*"]
+    with database.session() as db:
+        for changes in ({}, {"user_filter": "(uid={username})"}):
+            assert mocked(db, directory, **changes).with_address(asked) == {"lena@example.org", "Omar@Example.org"}
+        assert mocked(db, directory, user_filter="(&(uid={username})(sn=Org))").with_address(asked) == {"Omar@Example.org"}
 
 
 def test_exactly_one_entry_may_match(database, world, directory):
@@ -191,7 +201,7 @@ def test_leaving_a_group_in_the_directory_leaves_it_here_at_the_next_sign_in(dat
         assert db.scalar(select(GroupMember).where(GroupMember.user_id == account)) is None
 
 
-def test_starttls_comes_before_the_bind_and_certificates_are_checked(database, world):
+def test_starttls_comes_before_the_bind_and_certificates_are_checked(database, world, monkeypatch):
     with database.session() as db:
         config = settings.load_ldap(db)
     found = ldap.Ldap3Directory(config, SERVICE_PASSWORD)
@@ -217,7 +227,7 @@ def test_starttls_comes_before_the_bind_and_certificates_are_checked(database, w
         def unbind(self):
             order.append("unbind")
 
-    found._connection = lambda user, password: Recording()  # noqa: SLF001 - the order is the point
+    monkeypatch.setattr(ldap, "Connection", lambda *_given, **_more: Recording())  # the order is the point
     connection, bound = found._open(SERVICE, SERVICE_PASSWORD)  # noqa: SLF001
     connection.unbind()
     assert bound
@@ -250,7 +260,7 @@ def test_directory_for_takes_the_demo_file_when_it_is_set(database, world, tmp_p
 def test_the_connection_test_finds_a_person_without_their_password(database, world, directory):
     with database.session() as db:
         report = ldap.test_connection(db, db.get(User, world["owner"].id), "lena", directory=mocked(db, directory))
-        assert (report.found, report.dn, report.email, report.name) == (True, LENA.lower(), "lena@example.org", "Lena Ldap")
+        assert (report.found, report.dn, report.email, report.name) == (True, LENA, "lena@example.org", "Lena Ldap")
         assert sorted(report.groups) == [OPS, SUPPORT] and report.problem is None
         missing = ldap.test_connection(db, db.get(User, world["owner"].id), "nobody", directory=mocked(db, directory))
         assert (missing.found, missing.problem) == (False, ldap.NOBODY_FOUND)

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The maker of custom steps (plan 60): the pure changes of a draft's file (custom_steps/format.py says its shape).
 // The maker changes its copy of the file with these, then saves it whole.
+import { LongNumber, parseExact } from "../exact.js";
 
 // A field's or a script's name: small letters, digits and _, starting with a letter (custom_steps/format.py).
 export const NAME = /^[a-z][a-z0-9_]{0,39}$/;
@@ -31,19 +32,24 @@ export function addField(data, kind) {
   return field;
 }
 
-export function removeField(data, name) {
-  data.fields = data.fields.filter((field) => field.name !== name);
+// The field at `index` removed, and from the operations that show it (another one of its name, as a pasted file may have,
+// stays in them).
+export function removeField(data, index) {
+  const [{ name }] = data.fields.splice(index, 1);
+  if (data.fields.some((field) => field.name === name)) return;
   for (const operation of data.operations) operation.fields = operation.fields.filter((one) => one !== name);
 }
 
-// A field renamed in every operation that shows it, unless the name is taken (false).
-export function renameField(data, from, to) {
+// The field at `index` renamed, and in every operation that shows it, unless the name is taken (false).
+export function renameField(data, index, to) {
+  const from = data.fields[index].name;
   if (from === to) return true;
   if (data.fields.some((field) => field.name === to)) return false;
-  const field = data.fields.find((one) => one.name === from);
-  if (!field) return false;
-  field.name = to;
-  for (const operation of data.operations) operation.fields = operation.fields.map((one) => (one === from ? to : one));
+  data.fields[index].name = to;
+  const both = data.fields.some((field) => field.name === from); // it had another one's name: an operation shows both
+  for (const operation of data.operations) {
+    operation.fields = operation.fields.flatMap((one) => (one !== from ? [one] : both ? [from, to] : [to]));
+  }
   return true;
 }
 
@@ -56,8 +62,8 @@ export function moveItem(list, index, by) {
 }
 
 export function addScript(data) {
-  const name = nextFree(Object.keys(data.scripts || {}), "script");
-  data.scripts = { ...(data.scripts || {}), [name]: "return answer;" };
+  const name = nextFree(Object.keys(data.scripts), "script");
+  data.scripts = { ...data.scripts, [name]: "return answer;" };
   return name;
 }
 
@@ -87,25 +93,21 @@ const NEW_BLOCKS = {
 
 // A block of `use` at the end of `operation`; a script block gets a new script.
 export function addBlock(data, operation, use) {
-  const block = use === "script" ? { use, name: addScript(data) } : (NEW_BLOCKS[use] || NEW_BLOCKS.items)();
+  const block = use === "script" ? { use, name: addScript(data) } : NEW_BLOCKS[use]();
   operation.blocks.push(block);
   return block;
 }
 
-// The protocol of each block that connects (custom_steps/format.py BLOCK_PROTOCOL)
-export const BLOCK_PROTOCOL = { http: "http", smb: "smb", ftp: "ftp", ssh: "ssh", sql: "sql", email: "smtp" };
+// The protocol of each block that connects by another than HTTP, always with the step's credential
+// (custom_steps/format.py BLOCK_PROTOCOL)
+export const BLOCK_PROTOCOL = { smb: "smb", ftp: "ftp", ssh: "ssh", sql: "sql", email: "smtp" };
+
+export const blocksOf = (data) => data.operations.flatMap((operation) => operation.blocks);
 
 // The protocols the step's blocks use, http first, then those it lists hosts for already.
 export function protocolsOf(data) {
-  const found = ["http"];
-  for (const operation of data.operations || []) {
-    for (const block of operation?.blocks || []) {
-      const protocol = BLOCK_PROTOCOL[block?.use];
-      if (protocol && !found.includes(protocol)) found.push(protocol);
-    }
-  }
-  for (const protocol of Object.keys(data.allowed || {})) if (!found.includes(protocol)) found.push(protocol);
-  return found;
+  return [...new Set(["http", ...blocksOf(data).map((block) => BLOCK_PROTOCOL[block.use]).filter(Boolean),
+    ...Object.keys(data.allowed)])];
 }
 
 export function addOperation(data) {
@@ -125,37 +127,72 @@ export function hostsOf(text) {
   return found;
 }
 
-// A block's key for the list that shows it (review of plan 60, I2): it goes with the block when the block moves.
+// A block's or a field's key for the list that shows it (review of plan 60, I2): it goes with the item when that moves.
 const KEYS = new WeakMap();
 let lastKey = 0;
-export function blockKey(block) {
-  if (!KEYS.has(block)) {
+export function itemKey(item) {
+  if (!KEYS.has(item)) {
     lastKey += 1;
-    KEYS.set(block, lastKey);
+    KEYS.set(item, lastKey);
   }
-  return KEYS.get(block);
+  return KEYS.get(item);
 }
 
-const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value) && !(value instanceof LongNumber);
+const listed = (value) => (Array.isArray(value) ? value : [value]).flatMap((one) => (isObject(one) || one == null ? []
+  : String(one).split(/[\n,]/))).map((one) => one.trim()).filter(Boolean);
+
+// Pairs written as an object, the way most write headers.
+const pairsOf = (value) => (isObject(value) ? Object.entries(value).map(([name, one]) => ({ name, value: one }))
+  : (Array.isArray(value) ? value : []).filter(isObject))
+  .map((one) => ({ name: String(one.name ?? ""), value: typeof one.value === "string" ? one.value : JSON.stringify(one.value ?? "") }));
+
+// The object or the list a text stands for (a JSON default as it was typed), else the value as it is.
+function meant(value) {
+  return typeof value === "string" && /^\s*[[{]/.test(value) ? meantBy(value) : value;
+}
+
+// What a text typed for a value stands for: the value of its JSON, else the text as it is; undefined for an empty one.
+export function meantBy(text) {
+  if (!text.trim()) return undefined;
+  try {
+    return parseExact(text);
+  } catch {
+    return text;
+  }
+}
 
 // A draft made ready for the maker (plan 61: a file an AI wrote may leave out what is optional, or hold it in another
-// shape): fields and the operations' fields and blocks lists, scripts an object, one operation at least. What has
-// the right shape stays as it is; what the maker cannot edit (a field, an operation or a block that is no object)
-// goes.
+// shape): fields and the operations' fields and blocks lists, scripts an object, one operation at least; choices and
+// hosts written as a text or a list, pairs as an object, a JSON default as its text in the shape the file has. What has
+// the right shape stays as it is; what the maker cannot edit (a field, an operation or a block that is no object, a
+// script that is no text) goes, and its part is said in `left`.
 export function shaped(data, left = []) {
   const found = isObject(data) ? data : {};
-  // the objects of a list kept; the name of the list said in `left` when one was not
-  const objects = (list, what) => {
-    const kept = (Array.isArray(list) ? list : []).filter(isObject);
-    if (Array.isArray(list) && kept.length < list.length) left.push(what);
-    return kept;
+  const kept = (list, fine, part) => {
+    const all = Array.isArray(list) ? list : [];
+    const right = all.filter(fine);
+    if (right.length < all.length) left.push(part);
+    return right;
   };
-  found.fields = objects(found.fields, "fields");
-  if (!isObject(found.scripts)) found.scripts = {};
-  const operations = objects(found.operations, "operations");
+  found.fields = kept(found.fields, isObject, "fields");
+  for (const field of found.fields) {
+    if (field.kind === "choice" || "choices" in field) field.choices = listed(field.choices);
+    if (field.kind === "json" && "default" in field) field.default = meant(field.default);
+  }
+  const scripts = isObject(found.scripts) ? Object.entries(found.scripts) : [];
+  found.scripts = Object.fromEntries(kept(scripts, ([, code]) => typeof code === "string", "scripts"));
+  if (typeof found.credential === "string") found.credential = { kind: found.credential };
+  const allowed = isObject(found.allowed) ? found.allowed : { http: found.allowed };
+  found.allowed = Object.fromEntries(Object.entries("http" in allowed ? allowed : { http: [], ...allowed })
+    .map(([protocol, hosts]) => [protocol, hostsOf(listed(hosts).join("\n"))]));
+  const operations = kept(found.operations, isObject, "operations");
   for (const operation of operations) {
-    if (!Array.isArray(operation.fields)) operation.fields = [];
-    operation.blocks = objects(operation.blocks, "blocks");
+    operation.fields = listed(operation.fields);
+    operation.blocks = kept(operation.blocks, isObject, "blocks");
+    for (const block of operation.blocks) {
+      for (const key of ["query", "headers"]) if (key in block) block[key] = pairsOf(block[key]);
+    }
   }
   found.operations = operations.length ? operations : [{ name: "run", label: "Run", fields: [], blocks: [] }];
   return found;

@@ -10,9 +10,10 @@ from sqlalchemy.orm import Session
 
 from .. import audit, instance_settings, projects, roles
 from ..i18n_keys import N_
-from ..models import User
+from ..models import CREDENTIAL_ENVIRONMENTS, User
 from ..projects import FieldProblem, Invalid
 from ..secret_box import SecretBox
+from ..secrets import placing
 
 MOVE_REFERENCED = N_("It takes a secret its vault already had: choose it again in another place, in its form.")
 
@@ -34,7 +35,7 @@ def target(db: Session, actor: User, credential_id: Any, store_id: Any, by_admin
     goes: service.KEEP when the choice is the admin's and the person asked for another."""
     from . import service
 
-    credential = service.get_visible(db, actor, credential_id) if by_admin else service._managed(db, actor, credential_id)
+    credential = service.get_visible(db, actor, credential_id) if by_admin else service.managed(db, actor, credential_id)
     if store_id is not service.KEEP and not by_admin and not chooses(db, actor):
         store_id = service.KEEP  # the choice is the admin's: it stays where it is, even if it asks for the default
         # (security review of 7. 12.: an edit asking for the default undid an admin's move)
@@ -53,11 +54,13 @@ def move(db: Session, actor: User, box: SecretBox, credential_id: Any, store_id:
     credential = service.get_visible(db, actor, credential_id)
     if credential.store_id == store_id:
         return credential  # where it is already: nothing to refuse either (review of 7. 12.)
-    if any(not ref.get("own") for environment in ("production", "uat")
-           for ref in ((credential.refs or {}).get(environment) or {}).values() if isinstance(ref, dict)):
+    if any(placing.foreign(credential.refs, environment) for environment in CREDENTIAL_ENVIRONMENTS):
         raise Invalid([FieldProblem("store", MOVE_REFERENCED)])
     before = service.store_name(db, credential)
-    moved = service.update(db, actor, box, credential.id, store_id=store_id, ip=ip, by_admin=True)
+    try:
+        moved = service.update(db, actor, box, credential.id, store_id=store_id, ip=ip, by_admin=True)
+    except Invalid as refused:  # a move has no fields for the values: what its vault says, not what each lacks
+        raise Invalid([one for one in refused.problems if one.field == "store"] or refused.problems) from None
     audit.record(db, "credential.moved", actor=actor, target_type="credential", target_id=moved.id,
                  details={"from": before or "Flowyard", "to": service.store_name(db, moved) or "Flowyard"}, ip=ip)
     return moved

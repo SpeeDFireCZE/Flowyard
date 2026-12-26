@@ -18,11 +18,9 @@ from __future__ import annotations
 import dataclasses
 import secrets
 from typing import Any
-from urllib.parse import quote, quote_plus, urlencode
+from urllib.parse import urlencode
 
 import httpx
-from joserfc.errors import JoseError
-from joserfc.jwk import KeySet
 
 from ..i18n_keys import N_
 from ..models import OidcProvider
@@ -60,15 +58,6 @@ def passed(checks: list[Check]) -> bool:
     return all(done.get(key) is True for key in SAVING)
 
 
-def _hidden(text: str, secret: str | None, limit: int) -> str:
-    """`text` cut to `limit` characters, the client secret in it shown as "••••", as it is and in the forms it travels
-    in (a form's body, Basic auth's parts: review of plan 68, M3); hidden before the cut, which would otherwise leave a
-    piece of it."""
-    for form in (secret, quote_plus(secret), quote(secret, safe="")) if secret else ():
-        text = text.replace(form, "••••")
-    return text[:limit]
-
-
 def _check_issuer(provider: OidcProvider, found: dict[str, Any]) -> Check:
     named = found.get("issuer")
     if named == provider.issuer:
@@ -76,11 +65,11 @@ def _check_issuer(provider: OidcProvider, found: dict[str, Any]) -> Check:
     return Check("issuer", False, ISSUER_OTHER, {"found": str(named)[:300]})
 
 
-def _check_keys(provider: OidcProvider, found: dict[str, Any], secret: str | None) -> Check:
+def _check_keys(provider: OidcProvider, found: dict[str, Any]) -> Check:
     try:
-        KeySet.import_key_set(oidc._get(found["jwks_uri"], "JWKS", provider=provider))  # type: ignore[arg-type]
-    except (oidc.Unavailable, JoseError, ValueError, TypeError, KeyError) as error:
-        return Check("keys", False, KEYS_FAILED, {"reason": _hidden(str(error), secret, 300)})
+        oidc.key_set(oidc._get(found["jwks_uri"], "JWKS", provider=provider))
+    except (oidc.Unavailable, oidc.Invalid) as error:
+        return Check("keys", False, KEYS_FAILED, {"reason": str(error)[:300]})
     return Check("keys", True, KEYS_OK)
 
 
@@ -96,18 +85,18 @@ def _error_code(answer: httpx.Response) -> Any:
 
 def _check_client(provider: OidcProvider, found: dict[str, Any], secret: str | None) -> Check:
     body = {"grant_type": "client_credentials", "client_id": provider.client_id}
-    auth = oidc.client_authentication(provider, found, secret, body)
-    routed, added = oidc._route(provider, found["token_endpoint"])
     try:
-        with oidc._client() as client:
-            answer = client.post(routed, data=body, auth=auth, headers={**added, "Accept": "application/json"})
-    except httpx.HTTPError as error:
-        reason = f"{type(error).__name__}: {_hidden(str(error), secret, 200)}"
-        return Check("client", False, CLIENT_FAILED, {"reason": reason})
+        with oidc._answering("token endpoint"):
+            auth = oidc.client_authentication(provider, found, secret, body)
+            routed, added = oidc._route(provider, found["token_endpoint"])
+            with oidc._client() as client:
+                answer = client.post(routed, data=body, auth=auth, headers={**added, "Accept": "application/json"})
+    except oidc.Unavailable as error:
+        return Check("client", False, CLIENT_FAILED, {"reason": str(error)[:300]})
     if answer.status_code == 401 or _error_code(answer) == "invalid_client":
         return Check("client", False, CLIENT_REFUSED)
     if answer.status_code >= 500:
-        reason = f"{answer.status_code}: {_hidden(answer.text, secret, 200)}"
+        reason = f"{answer.status_code}: {oidc.hidden(answer.text, provider, secret)[:200]}"
         return Check("client", False, CLIENT_FAILED, {"reason": reason})
     return Check("client", True, CLIENT_OK)
 
@@ -123,7 +112,7 @@ def _check_redirect(provider: OidcProvider, found: dict[str, Any], redirect_uri:
     try:
         with oidc._client() as client:
             answer = client.get(routed, headers=added)
-    except httpx.HTTPError as error:
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError) as error:
         return Check("redirect", None, REDIRECT_UNKNOWN, {**values, "status": type(error).__name__})
     if answer.status_code == 400:
         return Check("redirect", False, REDIRECT_REFUSED, values)
@@ -140,12 +129,12 @@ def check_connection(provider: OidcProvider, client_secret: str | None, redirect
         found = oidc._get(discovery, "discovery", provider=provider)
     except oidc.Unavailable as error:
         return [Check("discovery", False, DISCOVERY_FAILED,
-                      {"address": address, "reason": _hidden(str(error), client_secret, 300)})]
+                      {"address": address, "reason": str(error)[:300]})]
     problem = oidc.endpoints_problem(provider, found)
     if problem:
         return [Check("discovery", False, DISCOVERY_INCOMPLETE, {"reason": problem})]
     checks = [Check("discovery", True, DISCOVERY_OK, {"address": address}), _check_issuer(provider, found),
-              _check_keys(provider, found, client_secret), _check_client(provider, found, client_secret)]
+              _check_keys(provider, found), _check_client(provider, found, client_secret)]
     if redirect_uri:
         checks.append(_check_redirect(provider, found, redirect_uri))
     return checks

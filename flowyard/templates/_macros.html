@@ -1,5 +1,5 @@
 {# SPDX-License-Identifier: AGPL-3.0-or-later #}
-{#- The form components of the pages (look C "Calm"). Adapted from Jellyscope (same author): the
+{#- The form components of the pages. Adapted from Jellyscope (same author): the
     field with a hint under it, choices as cards, and sections as tabs that become a select on a
     phone. New here: every problem is shown at its field. A page passes all its problems (a list
     of forms.Problem) to each macro, which picks those of its own field:
@@ -11,9 +11,7 @@
     `key`: where a page has one form per row (a dialog for each user), the fields of each are
     told apart by their key: the id is field-<key> and the problems are those of the field <key>
     (forms.problems_of renames the domain's field to it), while the name the form sends stays.
-    The dialogs (dialog, dialog_button) and the menu of a row (row_menu) are here too.
-    Use: {% from "_macros.html" import field, textarea_field, select_field, radio_cards, check_cards,
-    color_field, tabs, toast, dialog, dialog_button, row_menu, row_menu_light, menu_icon, badge %} -#}
+    The dialogs (dialog, dialog_button) and the menu of a row (row_menu_light) are here too. -#}
 {%- from "_icons.html" import icon -%}
 
 {#- The attributes a caller adds, e.g. required=true, maxlength=200, autocomplete="email". true
@@ -39,14 +37,26 @@
 {%- endif %}
 {%- endmacro -%}
 
+{#- The same for a field a page writes itself (a file, a box of its own look), its hint of its own: `key` is the
+    field its problems are at. -#}
+{%- macro described(id, problems, key) -%}
+{{ _described(id, problems_by_field(problems).get(key, []), true) }}
+{%- endmacro -%}
+{%- macro said_at(id, problems, key) -%}
+{{ _after_field(id, problems_by_field(problems).get(key, []), None) }}
+{%- endmacro -%}
+
 {#- A text field (type text, email, password, url, number...). A password is never written back
-    into the page, whatever `value` holds. -#}
+    into the page, whatever `value` holds; and one that is not the person's own (autocomplete
+    "current-password") says "new-password": browsers pass over "off" and put the person's sign-in
+    there, which a form about something else then saved (audit of 24. 12. 2026). -#}
 {%- macro field(name, label, type="text", value="", hint=None, problems=None, key=None) -%}
 {%- set id = "field-" ~ (key or name) -%}
 {%- set messages = problems_by_field(problems).get(key or name, []) %}
+{%- set more = dict({"autocomplete": "new-password"}, **kwargs) if type == "password" else kwargs %}
 <div class="field">
   <label for="{{ id }}">{{ label }}</label>
-  <input type="{{ type }}" id="{{ id }}" name="{{ name }}"{% if type != "password" and value is defined and value is not none and value != "" %} value="{{ value }}"{% endif %}{{ _described(id, messages, hint) }}{{ _attributes(kwargs) }}>
+  <input type="{{ type }}" id="{{ id }}" name="{{ name }}"{% if type != "password" and value is defined and value is not none and value != "" %} value="{{ value }}"{% endif %}{{ _described(id, messages, hint) }}{{ _attributes(more) }}>
   {{- _after_field(id, messages, hint) }}
 </div>
 {%- endmacro %}
@@ -57,7 +67,7 @@
 {%- set messages = problems_by_field(problems).get(key or name, []) %}
 <div class="field">
   <label for="{{ id }}">{{ label }}</label>
-  <textarea id="{{ id }}" name="{{ name }}"{{ _described(id, messages, hint) }}{{ _attributes(kwargs) }}>{{ value or "" }}</textarea>
+  <textarea id="{{ id }}" name="{{ name }}"{{ _described(id, messages, hint) }}{{ _attributes(kwargs) }}>{{ "\n" if (value or "").startswith("\n") }}{{ value or "" }}</textarea>
   {{- _after_field(id, messages, hint) }}
 </div>
 {%- endmacro %}
@@ -67,14 +77,14 @@
     options) pairs after the options, each an <optgroup> (one without options is left out).
     label_hidden=true keeps the label for screen readers only (a choice in a row its name labels). -#}
 {%- macro select_field(name, label, options, value=None, hint=None, problems=None, field_id=None, key=None, groups=None,
-                       label_hidden=false, option_data=None, option_data_name="project") -%}
+                       label_hidden=false, option_data=None) -%}
 {%- set id = field_id or "field-" ~ (key or name) -%}
 {%- set messages = problems_by_field(problems).get(key or name, []) %}
 <div class="field">
   <label for="{{ id }}"{% if label_hidden %} class="sr-only"{% endif %}>{{ label }}</label>
   <select name="{{ name }}" id="{{ id }}"{{ _described(id, messages, hint) }}{{ _attributes(kwargs) }}>
     {%- for option_value, text in options %}
-    <option value="{{ option_value }}"{% if option_data and option_value in option_data %} data-{{ option_data_name }}="{{ option_data[option_value] }}"{% endif %}{% if option_value == value %} selected{% endif %}>{{ text }}</option>
+    <option value="{{ option_value }}"{% if option_data and option_value in option_data %} data-project="{{ option_data[option_value] }}"{% endif %}{% if option_value == value %} selected{% endif %}>{{ text }}</option>
     {%- endfor %}
     {%- for heading, grouped in groups or [] if grouped %}
     <optgroup label="{{ heading }}">
@@ -88,6 +98,25 @@
 </div>
 {%- endmacro %}
 
+{#- A whole number with what it counts chosen beside it, in one row ("Rotate at", 10, MB). `units` are (value, text) pairs;
+    `unit_label` is what a screen reader calls their list. The number's problems stand under the row. -#}
+{%- macro number_with_unit(name, label, value, unit_name, unit_label, units, unit, hint=None, problems=None, key=None) -%}
+{%- set id = "field-" ~ (key or name) -%}
+{%- set messages = problems_by_field(problems).get(key or name, []) %}
+<div class="field">
+  <label for="{{ id }}">{{ label }}</label>
+  <div class="number-unit">
+    <input type="number" id="{{ id }}" name="{{ name }}" inputmode="numeric"{% if value is not none and value != "" %} value="{{ value }}"{% endif %}{{ _described(id, messages, hint) }}{{ _attributes(kwargs) }}>
+    <select id="{{ id }}-unit" name="{{ unit_name }}" aria-label="{{ unit_label }}">
+      {%- for option_value, text in units %}
+      <option value="{{ option_value }}"{% if option_value == unit %} selected{% endif %}>{{ text }}</option>
+      {%- endfor %}
+    </select>
+  </div>
+  {{- _after_field(id, messages, hint) }}
+</div>
+{%- endmacro %}
+
 {#- A choice as cards: one radio button per card, with a title and (optionally) one sentence.
     `options` are (value, title, description or None) triples, or (value, title) pairs such as
     ui_languages.items(). The group carries the id field-<name> and tabindex="-1", so the
@@ -96,36 +125,26 @@
     names the choice; disabled=true shows the choice without letting it change. -#}
 {%- macro radio_cards(name, label, options, value, hint=None, problems=None, label_hidden=false, key=None,
                       disabled=false) -%}
-{%- set id = "field-" ~ (key or name) -%}
-{%- set messages = problems_by_field(problems).get(key or name, []) %}
-<div class="field">
-  <p class="field-label{% if label_hidden %} sr-only{% endif %}" id="{{ id }}-label">{{ label }}</p>
-  <div class="radio-set" role="radiogroup" id="{{ id }}" tabindex="-1" aria-labelledby="{{ id }}-label"{{ _described(id, messages, hint) }}>
-    {%- for option in options %}
-    {%- set option_value, title, description = option[0], option[1], (option[2] if option|length > 2 else none) %}
-    <label class="radio-card">
-      <input type="radio" name="{{ name }}" value="{{ option_value }}"{% if option_value == value %} checked{% endif %}{% if disabled %} disabled{% endif %}>
-      <span class="radio-card-text"><span class="radio-card-title">{{ title }}</span>{% if description %}<span class="radio-card-description">{{ description }}</span>{% endif %}</span>
-    </label>
-    {%- endfor %}
-  </div>
-  {{- _after_field(id, messages, hint) }}
-</div>
+{{ _cards("radio", name, label, options, [value], hint, problems, label_hidden, key, disabled) }}
 {%- endmacro %}
 
 {#- Several choices as cards, like radio_cards but with a tick box each: `options` are (value,
     title, description or None) triples, `values` the ticked ones; the form sends every ticked
     value under `name`. A single card is a yes-or-no (an absent value: no). -#}
 {%- macro check_cards(name, label, options, values, hint=None, problems=None, label_hidden=false, key=None) -%}
+{{ _cards("checkbox", name, label, options, values, hint, problems, label_hidden, key) }}
+{%- endmacro %}
+
+{%- macro _cards(kind, name, label, options, chosen, hint, problems, label_hidden, key, disabled=false) -%}
 {%- set id = "field-" ~ (key or name) -%}
 {%- set messages = problems_by_field(problems).get(key or name, []) %}
 <div class="field">
   <p class="field-label{% if label_hidden %} sr-only{% endif %}" id="{{ id }}-label">{{ label }}</p>
-  <div class="radio-set check-set" role="group" id="{{ id }}" tabindex="-1" aria-labelledby="{{ id }}-label"{{ _described(id, messages, hint) }}>
+  <div class="radio-set" role="{{ 'radiogroup' if kind == 'radio' else 'group' }}" id="{{ id }}" tabindex="-1" aria-labelledby="{{ id }}-label"{{ _described(id, messages, hint) }}>
     {%- for option in options %}
     {%- set option_value, title, description = option[0], option[1], (option[2] if option|length > 2 else none) %}
     <label class="radio-card">
-      <input type="checkbox" name="{{ name }}" value="{{ option_value }}"{% if option_value in values %} checked{% endif %}>
+      <input type="{{ kind }}" name="{{ name }}" value="{{ option_value }}"{% if option_value in chosen %} checked{% endif %}{% if disabled %} disabled{% endif %}>
       <span class="radio-card-text"><span class="radio-card-title">{{ title }}</span>{% if description %}<span class="radio-card-description">{{ description }}</span>{% endif %}</span>
     </label>
     {%- endfor %}
@@ -152,17 +171,16 @@
 </div>
 {%- endmacro %}
 
-{#- The sections of a page as tabs; each tab is an address, <action>?<param>=<key> (without
+{#- The sections of a page as tabs; each tab is an address, <action>?section=<key> (without
     `action`: this page). `items` are (key, title) pairs. On a phone a select "Section" stands
     in for the tabs, and its "Go" button opens the chosen section, with JavaScript as without
     it: a choice never opens a page by itself (WCAG 3.2.2), so the arrow keys only choose.
     Shown even with one tab, so the page keeps its shape. -#}
-{%- macro tabs(items, current, action="", param="section") -%}
-{%- set select_id = "tabs-" ~ param %}
+{%- macro tabs(items, current, action="") -%}
 <div class="tabs-bar">
   <form class="tabs-select" method="get"{% if action %} action="{{ action }}"{% endif %}>
-    <label for="{{ select_id }}">{{ _("Section") }}</label>
-    <select id="{{ select_id }}" name="{{ param }}">
+    <label for="tabs-section">{{ _("Section") }}</label>
+    <select id="tabs-section" name="section">
       {%- for key, title in items %}
       <option value="{{ key }}"{% if key == current %} selected{% endif %}>{{ title }}</option>
       {%- endfor %}
@@ -171,7 +189,7 @@
   </form>
   <nav class="tabs" aria-label="{{ _('Section') }}">
     {%- for key, title in items %}
-    <a href="{{ action }}?{{ param }}={{ key|urlencode }}"{% if key == current %} aria-current="page"{% endif %}>{{ title }}</a>
+    <a href="{{ action }}?section={{ key|urlencode }}"{% if key == current %} aria-current="page"{% endif %}>{{ title }}</a>
     {%- endfor %}
   </nav>
 </div>
@@ -179,20 +197,19 @@
 
 {#- The result of an action: an icon of the level, the words and a cross. base.html puts it at
     the top of the content, above the heading; app.css floats it at the top of the window.
-    app.js shows the cross and takes a success (or info) away after 6 s; an error stays until
-    it is closed. Screen readers announce a live region when it changes, not when the page
+    app.js shows the cross and takes a success (or info) away after 6 s; a warning and an error
+    stay until they are closed. Screen readers announce a live region when it changes, not when the page
     loads with it, so an empty one (data-toast-announce) follows the toast, and app.js fills it
     with the toast's words. Without JavaScript noscript.css keeps the toast in the page, where
     it covers nothing, and the cross stays hidden, because it could not do anything. -#}
 {%- macro toast(message, level="success") -%}
-{%- set kind = level if level in ("success", "info", "warning", "error") else "info" -%}
 {%- set icons = {"success": "check", "info": "info", "warning": "alert", "error": "alert"} %}
-<div class="toast toast-{{ kind }}" role="{{ 'alert' if kind == 'error' else 'status' }}" data-toast data-level="{{ kind }}">
-  <span class="toast-icon">{{ icon(icons[kind]) }}</span>
+<div class="toast toast-{{ level }}" role="{{ 'alert' if level == 'error' else 'status' }}" data-toast data-level="{{ level }}">
+  <span class="toast-icon">{{ icon(icons[level]) }}</span>
   <p class="toast-text">{{ message }}</p>
   <button type="button" class="toast-close" data-toast-close hidden aria-label="{{ _('Close') }}">{{ icon("close", 16) }}</button>
 </div>
-<div class="sr-only" role="{{ 'alert' if kind == 'error' else 'status' }}" data-toast-announce></div>
+<div class="sr-only" role="{{ 'alert' if level == 'error' else 'status' }}" data-toast-announce></div>
 {%- endmacro %}
 
 {#- A dialog (look spec §7): a native <dialog>, labelled by its heading (an h2), the cross in a
@@ -216,7 +233,7 @@
         back to the row's menu button. -#}
 {%- macro dialog(id, title, size="narrow", text=None, name=None, open=false, reveal=true, closedby="any",
                  return_to=None) -%}
-<dialog class="dialog dialog-{{ 'wide' if size == 'wide' else 'narrow' }}{% if reveal %} reveal{% endif %}{% if open %} is-open{% endif %}" id="{{ id }}" aria-labelledby="{{ id }}-title"{% if text %} aria-describedby="{{ id }}-text"{% endif %} closedby="{{ closedby if closedby in ('any', 'closerequest', 'none') else 'any' }}"{% if return_to %} data-dialog-return="{{ return_to }}"{% endif %}>
+<dialog class="dialog dialog-{{ size }}{% if reveal %} reveal{% endif %}{% if open %} is-open{% endif %}" id="{{ id }}" aria-labelledby="{{ id }}-title"{% if text %} aria-describedby="{{ id }}-text"{% endif %} closedby="{{ closedby }}"{% if return_to %} data-dialog-return="{{ return_to }}"{% endif %}>
   <div class="dialog-head">
     {%- if name is not none %}
     {%- set before, after = around(title) %}
@@ -243,48 +260,12 @@
 <noscript><a class="{{ classes }}" href="#{{ id }}"{{ _attributes({"aria_label": aria_label}) }}>{% if icon_name %}{{ icon(icon_name, 16) }}{% endif %}{{ label }}</a></noscript>
 {%- endmacro %}
 
-{#- The menu of a row (⋯): a button that opens a small menu (role menu; app.js: the arrow keys,
-    Home, End, Escape and Tab), and without JavaScript the same actions as small links and buttons
-    in the row instead. `key` names the menu (menu-<key>); `items` are dicts, each one of:
-      - {"href": address, "label": …}: a link;
-      - {"dialog": id, "label": …}: opens the dialog (without JavaScript a link to #id, which shows
-        it as a card);
-      - {"form": id, "label": …}: submits the form of that id, which the page draws hidden;
-      - {"line": true}: a line between groups of items.
-    "danger": true colours an item that cannot be undone (it opens a dialog, never acts itself). -#}
-{%- macro row_menu(key, label, items) -%}
-<div class="more" data-menu>
-  <button type="button" class="btn icon ghost more-button" data-menu-button aria-haspopup="menu" aria-expanded="false" aria-controls="menu-{{ key }}" aria-label="{{ label }}">{{ icon("more", 18) }}</button>
-  <div class="more-menu" role="menu" id="menu-{{ key }}" aria-label="{{ label }}" hidden>
-    {%- for item in items %}
-    {%- set classes = "menu-item" ~ (" menu-danger" if item.danger else "") %}
-    {%- if item.line %}
-    <div class="menu-line" role="separator"></div>
-    {%- elif item.dialog %}
-    <button type="button" class="{{ classes }}" role="menuitem" tabindex="-1" data-dialog="{{ item.dialog }}" aria-haspopup="dialog">{{ item.label }}</button>
-    {%- elif item.form %}
-    <button type="submit" class="{{ classes }}" role="menuitem" tabindex="-1" form="{{ item.form }}">{{ item.label }}</button>
-    {%- else %}
-    <a class="{{ classes }}" role="menuitem" tabindex="-1" href="{{ item.href }}">{{ item.label }}</a>
-    {%- endif %}
-    {%- endfor %}
-  </div>
-  <noscript><div class="row-actions" role="group" aria-label="{{ label }}">
-    {%- for item in items if not item.line %}
-    {%- if item.dialog %}<a class="btn small" href="#{{ item.dialog }}">{{ item.label }}</a>
-    {%- elif item.form %}<button type="submit" class="btn small" form="{{ item.form }}">{{ item.label }}</button>
-    {%- else %}<a class="btn small" href="{{ item.href }}">{{ item.label }}</a>{% endif %}
-    {%- endfor %}
-  </div></noscript>
-</div>
-{%- endmacro %}
-
-{#- The same menu for a long list (Settings → Users), without a second copy of its actions in each
-    row: the page draws only the actions as small links and buttons (as row_menu does without
-    JavaScript; noscript.css shows them), and app.js builds the button ⋯ and the menu from them
-    (data-menu-from=<key>: menu-<key>, the items in their order, the line where the items had
-    {"line": true}, "danger" as data-danger). Its items are links ({"href": …}) and forms
-    ({"form": id}). The page draws the icon of the button once: menu_icon(). -#}
+{#- The menu of a row (⋯), without a second copy of its actions: the page draws them as small links and buttons
+    (noscript.css shows them), and app.js builds the button and the menu (role menu: the arrow keys, Home, End, Escape and
+    Tab) from them. `key` names the menu (menu-<key>); `items` are dicts, each one of {"href": address, "label": …}, a
+    link; {"form": id, "label": …}, which submits the form of that id, drawn hidden; {"line": true}, a line between groups.
+    "danger": true colours an item that cannot be undone (it opens a dialog, never acts itself). The page draws the icon
+    of the button once: menu_icon(). -#}
 {%- macro row_menu_light(key, label, items) -%}
 <div class="more">
   <div class="row-actions" role="group" aria-label="{{ label }}" data-menu-from="{{ key }}">
@@ -302,9 +283,35 @@
 <template id="menu-icon">{{ icon("more", 18) }}</template>
 {%- endmacro %}
 
+{#- The app built into static/editor/ (`built`: web/editor.py built()), for the head of its page: its style sheets and
+    its script; nothing while it is not built. -#}
+{%- macro built_app(built) -%}
+{%- if built %}
+{%- for sheet in built.css %}
+<link rel="stylesheet" href="/static/editor/{{ sheet }}">
+{%- endfor %}
+<script type="module" src="/static/editor/{{ built.js }}"></script>
+{%- endif %}
+{%- endmacro %}
+
+{#- The pages of a list: `found` has the page shown and how many there are; `previous` and `next`, their addresses. -#}
+{%- macro pager(found, previous, next) -%}
+{%- if found.pages > 1 %}
+<nav class="pager" aria-label="{{ _('Pages') }}">
+  {%- if previous %}
+  <a class="btn" rel="prev" href="{{ previous }}">{{ icon("chevron-left", 16) }}{{ _("Previous") }}</a>
+  {%- endif %}
+  <span class="pager-status">{{ _("Page {page} of {pages}", page=found.page, pages=found.pages) }}</span>
+  {%- if next %}
+  <a class="btn" rel="next" href="{{ next }}">{{ _("Next") }}{{ icon("chevron-right", 16) }}</a>
+  {%- endif %}
+</nav>
+{%- endif %}
+{%- endmacro %}
+
 {#- A badge (look spec §7): a pill with a dot in the colour of `kind` and the words, which always
-    say it (the colour only repeats them): ok, warn, danger, info, or the role of an account
-    (role-owner, role-admin, role-member). -#}
+    say it (the colour only repeats them): ok, warn, danger, info, muted, or a role (role-owner, role-editor,
+    role-runner, role-viewer of a project; role-admin, role-member of an account). -#}
 {%- macro badge(text, kind) -%}
 <span class="badge badge-{{ kind }}"><span class="badge-dot" aria-hidden="true"></span>{{ text }}</span>
 {%- endmacro %}

@@ -160,6 +160,8 @@ def test_for_each_item_starts_its_sandbox_once(monkeypatch):
     """I4: the steps' data went to the engine again for every item."""
     import subprocess
 
+    from flowyard.nodes import apart
+
     started = []
     real = subprocess.Popen
 
@@ -167,7 +169,7 @@ def test_for_each_item_starts_its_sandbox_once(monkeypatch):
         started.append(args)
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(code_step.subprocess, "Popen", counted)
+    monkeypatch.setattr(apart.subprocess, "Popen", counted)
     items = [{"json": {"n": number}} for number in range(20)]
     outcome, record = _run("return {n: item.n * 2};", mode="each", items=items)
     assert outcome.status == "success" and len(record.outputs["main"]) == 20 and len(started) == 1
@@ -199,7 +201,7 @@ def test_other_steps_texts_keep_their_limit():
 
     flow = definition([node("m", "manualTrigger", "Start"),
                        node("q", "postgres", "Query", {"query": "select 1 -- " + "x" * 20_000}, 200)], [edge("m", "q")])
-    assert definitions.BAD_VALUE in [problem.message for problem in definitions.check(flow, full=False)[0]]
+    assert definitions.TOO_LONG in [problem.message for problem in definitions.check(flow, full=False)[0]]
 
 
 def test_a_turned_off_code_step_needs_no_valid_limit():

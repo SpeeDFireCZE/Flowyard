@@ -254,7 +254,7 @@ def test_the_dialog_offers_everything_or_some_read_areas(client, world):
     assert [e.attrs.get("value") for e in scopes] == list(API_SCOPES)
     words = text_of(dialog)
     assert "Everything (read)" in words and "Only selected" in words
-    assert "Available once runs exist." in words and "The numbers of insights of the workflows" in words
+    assert "with the data and files that went through them" in words and "The numbers of insights of the workflows" in words
     assert "Keys only read" in words and "never see personal projects" in words
 
 
@@ -340,15 +340,13 @@ def test_a_member_manages_no_key(client, world):
     last = last_event(database)
     grafana = ids["key-grafana"]
     for path in ("/settings/api/keys", f"/settings/api/keys/{grafana}/disable", f"/settings/api/keys/{grafana}/enable",
-                 f"/settings/api/keys/{grafana}/revoke", f"/settings/api/keys/{grafana}/rights", "/settings/api/limit",
-                 "/settings/log/api/retention"):
-        response = post(client, path, {"key_name": "X", "mode": "all", "own_key_limit": "1",
-                                       "log_retention_days": "1"}, page="/account")
+                 f"/settings/api/keys/{grafana}/revoke", f"/settings/api/keys/{grafana}/rights", "/settings/api/limit"):
+        response = post(client, path, {"key_name": "X", "mode": "all", "own_key_limit": "1"}, page="/account")
         assert response.status_code == 403, path
     assert actions_after(database, last) == []
 
 
-# --- the limit (the API log's retention: tests/test_settings_api_log.py) -------------------------------------------------------------------
+# --- the limit ------------------------------------------------------------------------------------
 
 def settings_events(database) -> list[dict]:
     with database.session() as db:
@@ -390,12 +388,9 @@ def test_the_domain_refuses_a_value_out_of_range(client, world):
     people, _ids = world
     with client.app.state.database.session() as db:
         actor = db.get(User, people["owner"].id)
-        for setter, value in ((instance_settings.set_api_own_key_limit, 101),
-                              (instance_settings.set_api_own_key_limit, -1),
-                              (instance_settings.set_api_log_retention_days, 0),
-                              (instance_settings.set_api_log_retention_days, 3651)):
+        for value in (101, -1):
             with pytest.raises(ValueError):
-                setter(db, value, actor=actor, ip=None)
+                instance_settings.set_api_own_key_limit(db, value, actor=actor, ip=None)
 
 
 # The usage of the keys (Settings → Log → API log): tests/test_settings_api_log.py.

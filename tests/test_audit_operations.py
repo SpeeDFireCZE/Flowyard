@@ -25,7 +25,7 @@ def test_a_path_with_a_control_character_is_refused(client, caplog, path):
 
 
 def test_the_pause_of_a_move_holds_for_such_a_path(client):
-    maintenance.begin(maintenance.MOVING)
+    assert maintenance.try_begin(maintenance.MOVING)
     try:
         assert client.get("/webhook/foo").status_code == 503
         assert client.get("/webhook/foo%0A").status_code in (400, 503)

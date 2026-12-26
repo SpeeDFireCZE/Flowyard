@@ -1,17 +1,27 @@
 {# SPDX-License-Identifier: AGPL-3.0-or-later #}
 {#- The dialog Variables of a project's page (project.html; plan 36, flowyard/variables.py): every member reads the
     variables with their values, comment and origin; who may change one (an editor or owner of the project, or the
-    person who made it) gets its form under Edit, with Delete; an editor and up gets New variable. A refused form
-    comes back open with what was typed and its problems (typed_variable.form: "new" or the variable's id). Each
-    form carries the list's address (next), as the page's other forms. -#}
-{%- from "_macros.html" import dialog, field, select_field, textarea_field %}
-{%- from "_list_parts.html" import cancel %}
-{%- macro shown(kind, value) -%}{% if value is none %}–{% elif kind == "text" %}{{ value }}{% else %}{{ value|tojson }}{% endif %}{%- endmacro %}
-{%- macro typed_text(kind, value) -%}{% if value is none %}{% elif kind == "text" %}{{ value }}{% else %}{{ value|tojson }}{% endif %}{%- endmacro %}
-{%- macro variable_form(action, key, values, mine) -%}
+    person who made it) gets Edit and Delete; an editor and up gets New variable. The form of one variable is drawn, of
+    the one the address names (?variable=<its id>) or whose form was refused: a value may be 64 KB, and the page held
+    each three times. A refused form comes back open with what was typed and its problems (typed_variable.form: "new" or
+    the variable's id). Each form carries the list's address (next), as the page's other forms. -#}
+{%- from "_macros.html" import dialog, dialog_button, field, select_field, textarea_field %}
+{%- from "_list_parts.html" import cancel, question %}
+{%- set longest = 300 %}
+{%- macro shown(kind, value, whole) -%}
+{% if value is none %}–{% elif whole %}{{ variable_text(kind, value) }}{% else %}{{ variable_text(kind, value)|truncate(longest) }}{% endif %}
+{%- endmacro %}
+{%- macro variable_form(action, key, values, mine, one=none) -%}
 <form method="post" action="{{ action }}" class="form variable-form">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <input type="hidden" name="next" value="{{ here }}" data-list-next>
+  {%- if one %}
+  {#- as the form shows them: the runs may write them before it is sent (web/variable_pages.py) #}
+  <input type="hidden" name="shown" value="1">
+  <input type="hidden" name="shown_production" value="{{ variable_text(one.type, one.production) }}">
+  <input type="hidden" name="shown_uat" value="{{ variable_text(one.type, one.uat) }}">
+  <input type="hidden" name="shown_uat_same" value="{{ "1" if one.uat_same else "" }}">
+  {%- endif %}
   {%- set seen = problems if mine else None %}
   {{- field("variable_name", _("Name"), value=values.name, problems=seen, key="variable_name-" ~ key,
             hint=_("Letters, digits and _, as the steps name it.")) }}
@@ -34,29 +44,33 @@
   {%- if variables %}
   <ul class="variable-list">
     {%- for one in variables %}
+    {%- set whole = one.id == variable_of and not one.may_change %}
     <li class="variable-row" data-variable="{{ one.id }}">
       <div class="variable-head"><code>{{ one.name }}</code> <span class="hint">{{ dict(variable_types)[one.type] }}</span></div>
       <dl class="facts">
-        <div><dt>{{ _("Production") }}</dt><dd>{{ shown(one.type, one.production) }}</dd></div>
-        <div><dt>{{ _("UAT") }}</dt><dd>{% if one.uat_same %}{{ _("The same") }}{% else %}{{ shown(one.type, one.uat) }}{% endif %}</dd></div>
+        <div><dt>{{ _("Production") }}</dt><dd>{{ shown(one.type, one.production, whole) }}</dd></div>
+        <div><dt>{{ _("UAT") }}</dt><dd>{% if one.uat_same %}{{ _("The same") }}{% else %}{{ shown(one.type, one.uat, whole) }}{% endif %}</dd></div>
         {%- if one.comment %}<div><dt>{{ _("Comment") }}</dt><dd>{{ one.comment }}</dd></div>{% endif %}
         <div><dt>{{ _("Made by") }}</dt><dd>{{ one.created_by_workflow_name or one.created_by_name or "–" }}</dd></div>
       </dl>
       {%- if one.may_change %}
       {%- set mine = typed.form == one.id|string %}
-      <details class="variable-edit"{% if mine %} open{% endif %}>
-        <summary>{{ _("Edit") }}</summary>
-        {{ variable_form("/projects/" ~ project.id ~ "/variables/" ~ one.id, one.id,
-                         typed if mine else {"name": one.name, "type": one.type,
-                                             "production": typed_text(one.type, one.production),
-                                             "uat_same": one.uat_same, "uat": typed_text(one.type, one.uat),
-                                             "comment": one.comment}, mine) }}
-        <form method="post" action="/projects/{{ project.id }}/variables/{{ one.id }}/delete" class="inline-form">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <input type="hidden" name="next" value="{{ here }}" data-list-next>
-          <button type="submit" class="btn danger small">{{ _("Delete variable") }}</button>
-        </form>
-      </details>
+      {%- if mine or one.id == variable_of %}
+      {{ variable_form("/projects/" ~ project.id ~ "/variables/" ~ one.id, one.id,
+                       typed if mine else {"name": one.name, "type": one.type,
+                                           "production": variable_text(one.type, one.production),
+                                           "uat_same": one.uat_same, "uat": variable_text(one.type, one.uat),
+                                           "comment": one.comment}, mine, one) }}
+      {%- else %}
+      <div class="form-actions">
+        <a class="btn small" href="{{ variable_address(one.id) }}" data-list-link="variable" data-list-value="{{ one.id }}" aria-label="{{ _('Edit {name}', name=one.name) }}">{{ _("Edit") }}</a>
+        {{ dialog_button("variable-" ~ one.id ~ "-delete", _("Delete…"), "btn small", aria_label=_("Delete… {name}", name=one.name)) }}
+      </div>
+      {%- endif %}
+      {%- elif not whole and [variable_text(one.type, one.production)|length, variable_text(one.type, one.uat)|length]|max > longest %}
+      <div class="form-actions">
+        <a class="btn small" href="{{ variable_address(one.id) }}" data-list-link="variable" data-list-value="{{ one.id }}" aria-label="{{ _('Open {name}', name=one.name) }}">{{ _("Open") }}</a>
+      </div>
       {%- endif %}
     </li>
     {%- endfor %}
@@ -75,3 +89,8 @@
   {%- endif %}
   <div class="dialog-foot">{{ cancel(_("Close")) }}</div>
 {% endcall %}
+{%- for one in variables if one.may_change %}
+{{ question("variable-" ~ one.id ~ "-delete", _("Delete the variable “{name}”?", name=slot),
+            "/projects/" ~ project.id ~ "/variables/" ~ one.id ~ "/delete", _("Delete variable"), csrf_token, name=one.name, here=here,
+            text=_("Its value goes with it, and a step that reads it finds nothing. This cannot be undone.")) }}
+{%- endfor %}

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Two troubles of the instance looked at every minute (plan 55; spec 2026-12-06; the owner, 6. 12.), told through
-its notifications as the others are (notifications.events: once on a change, texts an admin may change):
+"""What of the instance is looked at every minute (plan 55; spec 2026-12-06; the owner, 6. 12.), its troubles told
+through its notifications as the others are (notifications.events: once on a change, texts an admin may change):
 
 - `disk`: the data folder, and the backups' folder when the backup schedule puts it elsewhere, running out of space:
   failing below either limit (10 % or 2 GB free), working again only above both plus a margin, so a disk at the edge
@@ -8,6 +8,10 @@ its notifications as the others are (notifications.events: once on a change, tex
   folder on a disk not mounted is the backup task's failure to tell.
 - `database`: a short probe (SELECT 1) timed every minute; failing after a number of slow probes in a row (2 s, 3 by
   default; a probe that cannot reach the database counts as slow), working again after as many quick ones.
+
+- `store`: every ten minutes, a vault Flowyard signs in to with a token of its own: the token renewed before it ends, and
+  one the vault takes no more told at once. A usual token lives for 32 days, and nobody heard of its end until every run
+  that reads a credential there had failed (audit of 24. 12. 2026).
 
 The limits are instance settings (Settings → Notifications, on the two events' cards). Nothing is looked at while the
 database moves (maintenance)."""
@@ -29,6 +33,11 @@ from . import audit, backups, instance_settings, maintenance
 from .i18n_keys import N_
 from .models import NotificationState
 from .notifications import events
+from .projects import FieldProblem, Invalid
+from .secret_box import SecretBox
+from .secrets import connections
+from .secrets.base import StoreFailed
+from .whole_numbers import WHOLE_NUMBER
 
 log = logging.getLogger("flowyard.watch")
 
@@ -37,6 +46,7 @@ DEFAULTS: dict[str, float] = {"disk_percent": 10.0, "disk_gb": 2.0, "db_seconds"
 THRESHOLD_KEYS = {name: f"watch.{name}" for name in DEFAULTS}
 MARGIN = {"disk_percent": 2.0, "disk_gb": 0.5}  # above the limits by this, a failing disk works again
 INTERVAL_SECONDS = 60.0
+VAULTS_SECONDS = 600.0
 KEY_PREFIX = "disk:"
 MAX_KEY = 200  # notification_states.key
 
@@ -51,13 +61,6 @@ FIELDS: dict[str, tuple[tuple[str, str, str, float, float, bool], ...]] = {
 }
 NOT_A_LIMIT = N_("Enter a number from {low} to {high}.")
 FULL_POOL = N_("All {size} connections to the database are in use.")  # plan 56
-NOT_WHOLE = N_("Enter a whole number from {low} to {high}.")
-
-
-class ThresholdsInvalid(Exception):
-    def __init__(self, problems: dict[str, tuple[str, dict[str, Any]]]) -> None:
-        super().__init__(problems)
-        self.problems = problems
 
 
 def shown(value: float) -> str:
@@ -76,18 +79,19 @@ def _parsed(typed: str | None, low: float, high: float, whole: bool) -> float | 
 
 
 def save_thresholds(db: Session, name: str, typed: dict[str, str | None], *, actor: Any, ip: str | None) -> None:
-    """The limits of the event `name` from its card (an empty one: the default); ThresholdsInvalid names each wrong
+    """The limits of the event `name` from its card (an empty one: the default); Invalid names each wrong
     one, and nothing is saved then. A change is in the audit log."""
-    problems, chosen = {}, {}
+    problems, chosen = [], {}
     for field, _label, _hint, low, high, whole in FIELDS.get(name, ()):
         try:
             value = _parsed(typed.get(field), low, high, whole)
         except ValueError:
-            problems[field] = (NOT_WHOLE if whole else NOT_A_LIMIT, {"low": shown(low), "high": shown(high)})
+            problems.append(FieldProblem(field, WHOLE_NUMBER if whole else NOT_A_LIMIT,
+                                         {"low": shown(low), "high": shown(high)}))
             continue
         chosen[field] = DEFAULTS[field] if value is None else value
     if problems:
-        raise ThresholdsInvalid(problems)
+        raise Invalid(problems)
     before = thresholds(db)
     for field, value in chosen.items():
         if value != before[field]:
@@ -134,6 +138,7 @@ class Watch:
         self.database, self.settings, self.usage = database, settings, usage
         self.probe = probe or self._probe
         self.slow = self.quick = 0
+        self.vaults_at = 0.0  # when the vaults' tokens are looked at again
         self.limits = dict(DEFAULTS)  # as read last: the probe runs with them when the database cannot be read
         self.stopped = threading.Event()
         self.thread: threading.Thread | None = None
@@ -163,7 +168,7 @@ class Watch:
                     select(NotificationState).where(NotificationState.key.startswith(KEY_PREFIX)))}
                 for gone in set(failing) - {_key(folder) for folder in folders}:
                     events.forget(db, gone)  # a folder no longer watched starts from nothing if it comes back
-                db.commit()
+                events.look_again(db)
         except Exception as error:  # noqa: BLE001 - told by the probe; the disks wait for the next minute
             log.warning("the watch could not read its limits and folders: %s", error)
             return
@@ -176,6 +181,24 @@ class Watch:
                 log.warning("the free space of %s cannot be read: %s", folder, error)
                 continue
             events.record_apart("disk", key, trouble, values)
+        if time.monotonic() >= self.vaults_at:
+            self.vaults_at = time.monotonic() + VAULTS_SECONDS
+            self._vaults()
+
+    def _vaults(self) -> None:
+        with self.database.session() as db:
+            box = SecretBox(self.settings.encryption_key)
+            asked = [(store.id, store.name, connections.client(box, store)) for store in connections.list_stores(db)]
+        for store_id, name, client in asked:
+            if not client.renews:
+                continue
+            try:
+                client.anew().keep_alive()
+            except StoreFailed as failed:
+                if failed.outage:
+                    events.store_said(store_id, name, failed)
+            else:
+                events.store_said(store_id, name, None)
 
     def _database(self, limits: dict[str, float]) -> None:
         error: Any
@@ -207,7 +230,7 @@ class Watch:
             try:
                 self.round()
             except Exception:  # noqa: BLE001 - the next minute tries again
-                log.warning("the look at the disk and the database failed", exc_info=True)
+                log.warning("the look at the instance failed", exc_info=True)
 
     def start(self) -> None:
         self.thread = threading.Thread(target=self._loop, name="flowyard-watch", daemon=True)

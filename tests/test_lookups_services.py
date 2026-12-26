@@ -5,42 +5,30 @@ with the credential's values, the guard and the service's own words on a refusal
 from __future__ import annotations
 
 import json
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
 from flowyard.credentials import runtime
 from flowyard.credentials.runtime import Values
 from flowyard.engine import StepFailed
-from flowyard.lookups import LOADERS, choices  # noqa: F401 - the registry, filled on the first choices()
+from flowyard.lookups import LOADERS, Cut, choices  # noqa: F401 - the registry, filled on the first choices()
+from tests.fakes.http import Handler, serving
 
 ROUTES: dict[str, tuple[int, object]] = {}
 SEEN: list[tuple[str, dict[str, str]]] = []
 
 
-class _Service(BaseHTTPRequestHandler):
+class _Service(Handler):
     def do_GET(self):  # noqa: N802
-        SEEN.append((self.path, {key.lower(): value for key, value in self.headers.items()}))
+        SEEN.append((self.path, self.lowered()))
         status, body = ROUTES.get(self.path.split("?")[0], (404, {"error": "no such path"}))
-        data = json.dumps(body).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-
-    def log_message(self, *_args):
-        return
+        self.answer(status, body)
 
 
 @pytest.fixture(scope="module")
 def server():
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Service)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    yield f"127.0.0.1:{httpd.server_address[1]}"
-    httpd.shutdown()
-    httpd.server_close()
+    with serving(_Service) as address:
+        yield address
 
 
 @pytest.fixture(autouse=True)
@@ -155,18 +143,6 @@ def test_every_field_that_loads_has_its_loader():
     assert runtime  # the module's values are what a run reads
 
 
-def test_a_file_instead_of_a_list_is_said_with_the_service_s_name(monkeypatch):  # the code-simplifier's note
-    from flowyard.lookups import fetch
-
-    def answering_a_file(*_args, to_file, **_kwargs):
-        to_file(None, "list.bin", "application/octet-stream")
-
-    monkeypatch.setattr(fetch.http, "send", answering_a_file)
-    with pytest.raises(StepFailed) as refused:
-        fetch.get_json("http://127.0.0.1/list", ai_values("openai"), [], 5, "OpenAI", [])
-    assert refused.value.values.get("service") == "OpenAI"
-
-
 def test_folder_names_odd_or_sent_as_literals_never_break_the_list():  # review of plans 64-67, minor 6
     from flowyard.lookups import mail
 
@@ -183,7 +159,13 @@ def test_discord_lists_within_its_time_and_skips_a_server_it_may_not_read(monkey
     ROUTES["/api/v10/guilds/10/channels"] = (200, [{"id": "21", "name": "general", "type": 0}])
     ROUTES["/api/v10/guilds/11/channels"] = (429, {"message": "You are being rate limited."})
     ROUTES["/api/v10/guilds/12/channels"] = (200, [{"id": "31", "name": "late", "type": 0}])
-    clock = iter([0.0, 0.0, 1.0, 99.0])  # the start, Team, Busy (refused: skipped), Late: past the time
-    monkeypatch.setattr(discord, "_now", lambda: next(clock))
     values = Values({"token": "bot-token-of-the-test"}, ["127.0.0.1"], "discord_bot", "Bot")
-    assert load("discordTrigger", "channel", values) == [{"value": "21", "label": "Team / #general"}]
+    found = load("discordTrigger", "channel", values)
+    assert found == [{"value": "21", "label": "Team / #general"}, {"value": "31", "label": "Late / #late"}] and type(found) is list
+    clock = iter([0.0, 0.0, 1.0, 99.0])  # the start, Team, Busy (refused: skipped), Late: past the time
+    with monkeypatch.context() as patched:
+        patched.setattr(discord, "time", type("Clock", (), {"monotonic": staticmethod(lambda: next(clock))}))
+        found = load("discordTrigger", "channel", values)
+    assert found == [{"value": "21", "label": "Team / #general"}] and isinstance(found, Cut)  # said: there are more
+    monkeypatch.setattr(discord, "MAX_SERVERS", 1)
+    assert isinstance(load("discordTrigger", "channel", values), Cut)

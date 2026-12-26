@@ -11,7 +11,7 @@ from flowyard.models import Execution
 from flowyard.projects import Invalid
 from tests._engine import definition, edge, fields, node
 from tests._world import API, sign_in
-from tests.test_run_to_a_step import run_now, start, world  # noqa: F401
+from tests.test_run_to_a_step import run_now, start
 
 FLOW = definition([node("m", "manualTrigger", "Start"),
                    node("h", "httpRequest", "Call", {"url": "http://192.0.2.1/never"}, 200),
@@ -21,7 +21,7 @@ FLOW = definition([node("m", "manualTrigger", "Start"),
 PINNED = {"h": {"main": [{"json": {"x": 7}}]}}
 
 
-def test_a_pinned_step_gives_its_data_and_what_leads_only_to_it_does_not_run(world):  # noqa: F811
+def test_a_pinned_step_gives_its_data_and_what_leads_only_to_it_does_not_run(world):
     client, people, ids = world
     run_id = start(client, people["mia"], ids["Invoices"], FLOW, pinned=PINNED)
     status, steps = run_now(client, run_id)
@@ -38,7 +38,7 @@ def test_a_start_that_leads_only_to_pins_does_not_run():
 
     flow = definition([node("m", "manualTrigger", "Start"), node("h", "httpRequest", "Call", {}, 200),
                        node("s", "set", "Use", fields(("x", "1")), 400)], [edge("m", "h"), edge("h", "s")])
-    assert service.leading_only_to(flow, {"h"}) == {"m"}
+    assert service.leading_only_to(flow, {"h"}, set()) == {"m"}
 
 
 @pytest.mark.parametrize(("pins", "values"), [
@@ -46,13 +46,13 @@ def test_a_start_that_leads_only_to_pins_does_not_run():
     ({"h": {"main": "not items"}}, {}),                   # no list of items
     (PINNED, {"environment": "production"}),             # never production's
 ])  # an output the step has no more is left out, not refused (review of plans 74-75, I2; test_switch_cases)
-def test_pins_that_do_not_hold_are_refused(world, pins, values):  # noqa: F811
+def test_pins_that_do_not_hold_are_refused(world, pins, values):
     client, people, ids = world
     with pytest.raises(Invalid):
         start(client, people["mia"], ids["Invoices"], FLOW, pinned=pins, **values)
 
 
-def test_the_api_takes_pins_with_the_editor_s_content(world):  # noqa: F811
+def test_the_api_takes_pins_with_the_editor_s_content(world):
     client, people, ids = world
     sign_in(client, people["mia"])
     answer = client.post(f"/api/v1/workflows/{ids['Invoices']}/runs", headers=API,
@@ -63,7 +63,7 @@ def test_the_api_takes_pins_with_the_editor_s_content(world):  # noqa: F811
         assert run.debug and run.reused["h"]["outputs"] == PINNED["h"]
 
 
-def test_run_to_a_step_before_a_pinned_one_runs_that_step(world):  # noqa: F811
+def test_run_to_a_step_before_a_pinned_one_runs_that_step(world):
     """Review I2: Start → A → Call (pinned) → Use: Run to A runs Start and A; a pin after them skips nothing."""
     client, people, ids = world
     chain = definition([node("m", "manualTrigger", "Start"), node("a", "set", "A", fields(("x", "1")), 200),
@@ -78,7 +78,7 @@ def test_run_to_a_step_before_a_pinned_one_runs_that_step(world):  # noqa: F811
             assert not steps["a"][0] and steps["a"][1]["main"][0]["json"]["x"] in (1, "1")
 
 
-def test_a_pinned_step_turned_off_gives_its_pinned_data(world):  # noqa: F811
+def test_a_pinned_step_turned_off_gives_its_pinned_data(world):
     """Review of 4. 12., minor 6: a pin is the editor's own choice for that step; it wins over Off."""
     client, people, ids = world
     flow = {**FLOW, "nodes": [{**one, "settings": {"disabled": True}} if one["id"] == "h" else one

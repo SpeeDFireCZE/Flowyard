@@ -52,7 +52,7 @@ describe("fields", () => {
     rows = setRow(rows, 0, "name", "id");
     expect(rows).toEqual([{ name: "id", value: "" }]);
     expect(removeRow(rows, 0)).toEqual([]);
-    const conditions = addRow({ kind: "conditions", choices: [{ value: "equals" }, { value: "contains" }] }, null);
+    const conditions = addRow({ kind: "conditions", choices: [{ value: "equals" }, { value: "contains" }] }, []);
     expect(conditions).toEqual([{ left: "", operator: "equals", right: "" }]);
   });
 

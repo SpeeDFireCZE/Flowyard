@@ -5,6 +5,7 @@
 <script setup>
 import { computed, ref } from "vue";
 import { t } from "../texts.js";
+import { toField } from "../settings/fields.js";
 import { previewOf } from "./stages.js";
 
 const props = defineProps({
@@ -15,10 +16,6 @@ const operation = ref("");
 const shown = computed(() => previewOf(props.data, operation.value));
 const kindName = computed(() => props.kinds.find((one) => one.kind === shown.value.signIn?.kind)?.label
   || shown.value.signIn?.kind || "");
-
-function choicesOf(field) {
-  return Array.isArray(field.choices) ? field.choices : [];
-}
 </script>
 
 <template>
@@ -37,12 +34,12 @@ function choicesOf(field) {
     <div v-for="field in shown.fields" :key="field.name" class="settings-field" :data-maker-window-field="field.name">
       <label v-if="field.kind !== 'switch'" :for="`maker-window-${field.name}`">{{ field.label || field.name }}<span v-if="field.required" aria-hidden="true"> *</span></label>
       <select v-if="field.kind === 'choice'" :id="`maker-window-${field.name}`" tabindex="-1">
-        <option v-for="choice in choicesOf(field)" :key="choice" :selected="choice === field.default">{{ choice }}</option>
+        <option v-for="choice in field.choices" :key="choice" :selected="choice === field.default">{{ choice }}</option>
       </select>
       <label v-else-if="field.kind === 'switch'" class="check-line">
         <input type="checkbox" :checked="field.default === true" tabindex="-1">{{ field.label || field.name }}</label>
       <textarea v-else-if="field.kind === 'json' || field.kind === 'pairs'" :id="`maker-window-${field.name}`"
-                class="code" rows="2" tabindex="-1" readonly :value="field.kind === 'pairs' ? '' : field.default ?? ''" />
+                class="code" rows="2" tabindex="-1" readonly :value="field.kind === 'pairs' ? '' : toField(field, field.default)" />
       <input v-else :id="`maker-window-${field.name}`" :type="field.kind === 'number' ? 'number' : 'text'" tabindex="-1"
              readonly :value="field.default ?? ''">
       <p v-if="field.hint" class="hint">{{ field.hint }}</p>

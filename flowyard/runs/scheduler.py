@@ -3,7 +3,7 @@
 
 A schedule runs in production while production is on, and in UAT only while UAT and Schedule in UAT
 are on. Each one has a state (ScheduleState): when it runs next, and its signature (the schedule, its
-version, its environment and the time zone): a change starts counting again from now. A tick first
+environment and the time zone): a change starts counting again from now. A tick first
 syncs the states with the workflows, then takes each slot that is due with
 UPDATE ... WHERE next_run_at = the time it saw and queues its run in the same transaction, so two
 servers never run one slot twice and a slot taken is never lost. Slots missed while nothing ran
@@ -13,9 +13,8 @@ and the others run (review of plan 13, M5); only the workflows switched on are r
 
 Next slots: every N minutes or hours from now; or at HH:MM on chosen days, in the instance's time
 zone (a summer-time change moves the slot with the clock of the zone); or by a cron (flowyard/cron.py, plan 63)."""
-# Adapted from the prototype (spike/flowyard_spike/scheduler.py, same author): the claim of a slot
-# and one run for missed slots; the slot and its run in one transaction, environments, days and the
-# time zone are new.
+# Adapted from Flowyard's prototype (same author): the claim of a slot and one run for missed slots; the slot
+# and its run in one transaction, environments, days and the time zone are new.
 from __future__ import annotations
 
 import hashlib
@@ -32,13 +31,14 @@ from sqlalchemy.orm import Session
 from .. import cron, instance_settings, maintenance, nodes
 from ..db import savepoint
 from ..nodes.base import uat_too
-from ..models import ScheduleState, Workflow, WorkflowVersion, utcnow
+from ..models import ScheduleState, utcnow
 from ..nodes.steps import DAYS
 from . import approvals
-from .start import QueueFull, WorkflowGone, queue_run, switched_on
+from .start import QueueFull, Start, WorkflowGone, queue_start, starts_on
 
 log = logging.getLogger("flowyard.runs")
 
+CLOCKS_APART = timedelta(minutes=5)  # how far apart the clocks of two servers may be
 PRESETS = {"every_day": set(range(7)), "weekdays": {0, 1, 2, 3, 4}, "weekend": {5, 6}}
 POLL_SECONDS = 15.0
 
@@ -73,48 +73,50 @@ def _params(node: dict[str, Any]) -> dict[str, Any]:
     return nodes.REGISTRY["scheduleTrigger"].merged_params(node.get("params"))
 
 
-def _signature(node: dict[str, Any], version_id: int, environment: str, zone: ZoneInfo) -> str:
+def _signature(node: dict[str, Any], environment: str, zone: ZoneInfo) -> str:
+    """The schedule as it was counted. Not its version: a save of anything else in the workflow counted it again, so
+    "every 6 hours" never ran in one saved every five (audit of 24. 12. 2026)."""
     params = _params(node)
     params.pop("uat_too", None)  # where it runs, not when: never counts a schedule again (review of plan 28b, I1)
-    text = json.dumps([params, version_id, environment, str(zone)], sort_keys=True)
+    text = json.dumps([params, environment, str(zone)], sort_keys=True)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _wanted(db: Session, zone: ZoneInfo, now: datetime) -> dict[tuple[int, str, str],
-                                                              tuple[str, dict[str, Any], WorkflowVersion]]:
-    """(workflow, step, environment) -> (signature, the step, its version) of every schedule that runs."""
+def _wanted(db: Session, zone: ZoneInfo, now: datetime) -> dict[tuple[int, str, str], tuple[str, Start, datetime]]:
+    """(workflow, step, environment) -> (signature, its start, the latest its next slot can be) of every schedule."""
     found = {}
-    for workflow, environment, version in switched_on(db):
-        for node in version.definition.get("nodes", []):
-            if node.get("type") != "scheduleTrigger" or not uat_too(node, environment):
-                continue
-            try:
-                next_slot(_params(node), now, zone)
-            except Exception:  # noqa: BLE001 - this one is left out, the others run
-                log.warning("the schedule %s of workflow %s cannot be counted", node.get("id"), workflow.id,
-                            exc_info=True)
-                continue
-            found[(workflow.id, node["id"], environment)] = (
-                _signature(node, version.id, environment, zone), node, version)
+    for one in starts_on(db, "scheduleTrigger"):
+        if not uat_too(one.node, one.environment):
+            continue
+        try:
+            latest = next_slot(_params(one.node), now + CLOCKS_APART, zone)
+        except Exception:  # noqa: BLE001 - this one is left out, the others run
+            log.warning("the schedule %s of workflow %s cannot be counted", one.node.get("id"), one.workflow_id,
+                        exc_info=True)
+            continue
+        found[(one.workflow_id, one.node["id"], one.environment)] = _signature(one.node, one.environment, zone), one, latest
     return found
 
 
 def sync(db: Session, now: datetime, zone: ZoneInfo) -> dict[tuple[int, str, str], Any]:
-    """The states as the workflows want them: new ones counted from now, changed ones counted again,
-    those no longer wanted gone."""
+    """The states as the workflows want them: new ones counted from now; changed ones, and those a clock that was ahead
+    counted too far (nothing ran until that time came), counted again; those no longer wanted gone."""
     wanted = _wanted(db, zone, now)
     states = {(state.workflow_id, state.node_id, state.environment): state for state in db.scalars(select(ScheduleState))}
     for key, state in states.items():
         if key not in wanted:
             db.execute(delete(ScheduleState).where(ScheduleState.id == state.id))
-    for key, (signature, node, _version) in wanted.items():
+    for key, (signature, one, latest) in wanted.items():
         state = states.get(key)
         if state is None:
             db.add(ScheduleState(workflow_id=key[0], node_id=key[1], environment=key[2], signature=signature,
-                                 next_run_at=next_slot(_params(node), now, zone)))
-        elif state.signature != signature:
-            db.execute(update(ScheduleState).where(ScheduleState.id == state.id, ScheduleState.signature == state.signature)
-                       .values(signature=signature, next_run_at=next_slot(_params(node), now, zone)))
+                                 next_run_at=next_slot(_params(one.node), now, zone)))
+        elif state.signature != signature or state.next_run_at > latest:
+            taken_over = not state.signature and state.next_run_at <= latest  # migration 0056: its slot stays
+            db.execute(update(ScheduleState).where(ScheduleState.id == state.id, ScheduleState.signature == state.signature,
+                                                   ScheduleState.next_run_at == state.next_run_at)
+                       .values(signature=signature, next_run_at=state.next_run_at if taken_over
+                               else next_slot(_params(one.node), now, zone)))
     db.flush()
     return wanted
 
@@ -134,8 +136,7 @@ def tick(db: Session, now: datetime) -> list[int]:
         found = wanted.get((workflow_id, node_id, environment))
         if found is None:
             continue
-        _signature_, node, version = found
-        params = _params(node)
+        params = _params(found[1].node)
         following = next_slot(params, seen, zone)  # on time: from the slot (review of plan 13, M5)
         if following <= now:  # slots were missed: one run, the next counted from now
             following = next_slot(params, now, zone)
@@ -147,9 +148,7 @@ def tick(db: Session, now: datetime) -> list[int]:
         item = {"json": {"scheduled_at": seen.astimezone(UTC).isoformat(), "fired_at": now.astimezone(UTC).isoformat()}}
         try:
             with savepoint(db):  # a run that fails to be queued undoes only itself; the slot stays taken
-                execution = queue_run(db, db.get(Workflow, workflow_id), environment=environment, start_node=node,
-                                      definition=version.definition, version_number=version.number, items=[item],
-                                      while_on=True)
+                execution = queue_start(db, found[1], [item])
         except QueueFull:
             log.warning("a scheduled run of workflow %s was left out: too many of its runs wait", workflow_id)
             continue
@@ -170,20 +169,21 @@ def tick(db: Session, now: datetime) -> list[int]:
 class Scheduler:
     """The thread of the server that ticks every POLL_SECONDS (each tick one transaction)."""
 
-    def __init__(self, database: Any, wake: Any = None, poll: float = POLL_SECONDS) -> None:
-        self.database, self.wake, self.poll = database, wake, poll
+    def __init__(self, database: Any, wake: Any) -> None:
+        self.database, self.wake = database, wake
         self.stopped = threading.Event()
         self.thread = threading.Thread(target=self._loop, name="flowyard-scheduler", daemon=True)
 
     def _loop(self) -> None:
-        while not self.stopped.wait(self.poll):
+        while not self.stopped.wait(POLL_SECONDS):
             try:
                 with self.database.session() as db:
                     queued = tick(db, utcnow())
-                if queued and self.wake is not None:
+                if queued:
                     self.wake()
-            except Exception:  # noqa: BLE001 - the next tick tries again
-                log.warning("the scheduler's tick failed", exc_info=True)
+            except Exception as error:  # noqa: BLE001 - the next tick tries again
+                if not self.database.away.tells(error):
+                    log.warning("the scheduler's tick failed", exc_info=True)
 
     def start(self) -> None:
         self.thread.start()

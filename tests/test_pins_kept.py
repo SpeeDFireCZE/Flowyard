@@ -9,7 +9,7 @@ import json
 import pytest
 from sqlalchemy import select
 
-from flowyard.models import PinnedStep, Workflow
+from flowyard.models import PinnedStep, RunFile, Workflow
 from tests._world import API, build, set_role, sign_in
 
 OUTPUTS = {"main": [{"json": {"order": 7}}, {"json": {"order": 8}}]}
@@ -29,12 +29,12 @@ def test_an_editor_pins_and_every_editor_finds_it_after_a_reload(client, world):
     sign_in(client, people["mia"])
     answer = client.put(address(ids), json={"outputs": OUTPUTS}, headers=API)
     assert answer.status_code == 200, answer.text
-    assert client.get(f"/api/v1/workflows/{ids['Invoices']}/pins", headers=API).json() == {"pins": {"set1": OUTPUTS}}
+    assert client.get(f"/api/v1/workflows/{ids['Invoices']}/pins", headers=API).json() == {"pins": {"set1": OUTPUTS}, "files": {}}
     set_role(client.app.state.database, ids["finance"], people["otto"], "editor")
     sign_in(client, people["otto"])
     assert client.get(f"/api/v1/workflows/{ids['Invoices']}/pins", headers=API).json()["pins"] == {"set1": OUTPUTS}
     assert client.delete(address(ids), headers=API).status_code == 204
-    assert client.get(f"/api/v1/workflows/{ids['Invoices']}/pins", headers=API).json() == {"pins": {}}
+    assert client.get(f"/api/v1/workflows/{ids['Invoices']}/pins", headers=API).json() == {"pins": {}, "files": {}}
 
 
 def test_a_new_pin_of_a_step_replaces_its_old_one(client, world):
@@ -89,6 +89,27 @@ def test_the_pins_go_with_their_workflow(client, world):
 
 def _pins_of(client, ids):
     return client.get(f"/api/v1/workflows/{ids['Invoices']}/pins", headers=API).json()["pins"]
+
+
+def test_a_pin_says_which_run_holds_each_of_its_files(client, world):
+    """Audit of 24. 12. 2026: the editor led Download to the last run, whichever held the file, and it answered 404. A
+    file of another workflow, one that is gone, and an id nobody gave have no run; tens of thousands of ids are no error."""
+    people, ids = world
+    database = client.app.state.database
+    holds, others = (_run_with(database, ids[workflow], "uat", "set1") for workflow in ("Invoices", "Notes"))
+    with database.session() as db:
+        for file_id, run in (("file-own", holds), ("file-other", others)):
+            db.add(RunFile(id=file_id, execution_id=run, name="a.txt", mime="text/plain", size=1, sha256="0" * 64))
+    sign_in(client, people["mia"])
+
+    def item(*files):
+        return {"json": {}, "binary": {f"f{number}": {"id": found} for number, found in enumerate(files)}}
+
+    answer = client.put(address(ids), json={"outputs": {"main": [item("file-own", "file-other", "gone")]}}, headers=API)
+    assert (answer.status_code, answer.json()["files"]) == (200, {"file-own": holds})
+    made_up = {"main": [item(*(f"{number}" for number in range(40_000)))]}
+    assert client.put(address(ids, "typed"), json={"outputs": made_up}, headers=API).json()["files"] == {}
+    assert client.get(f"/api/v1/workflows/{ids['Invoices']}/pins", headers=API).json()["files"] == {"file-own": holds}
 
 
 def test_the_pins_fit_in_a_run_s_request_with_room_for_its_content():
@@ -148,7 +169,8 @@ def test_a_pin_made_meanwhile_by_another_is_replaced_not_a_failure(client, world
     people, ids = world
     sign_in(client, people["mia"])
     client.put(address(ids), json={"outputs": OUTPUTS}, headers=API)
-    monkeypatch.setattr(pins, "_row", lambda *_args: None)  # it read before the other's row was there
+    real, looks = pins._row, iter([None])  # it read before the other's row was there
+    monkeypatch.setattr(pins, "_row", lambda *given: next(looks, real(*given)))
     again = client.put(address(ids), json={"outputs": {"main": [{"json": {"order": 9}}]}}, headers=API)
     assert again.status_code == 200, again.text
     monkeypatch.undo()

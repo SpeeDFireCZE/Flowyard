@@ -13,9 +13,9 @@ from sqlalchemy.orm import Session
 
 from .. import groups
 from ..models import User
-from ..projects import FieldProblem, Invalid
-from ..text_keys import fold
-from .base import client_ip, get_db, render, require_csrf, require_user
+from ..projects import Invalid
+from ..text_keys import by_name
+from .base import DB, client_ip, render, require_csrf, require_user
 from .forms import opened_dialog, problems_of
 from .overview import number
 
@@ -37,31 +37,26 @@ def groups_page(request: Request, db: Session, user: User, *, problems: list[Any
             inside = {member.id for member in members}
             card["members"] = [{"member": member, "removable": groups.may_remove(user, member.group_admin, member.source)}
                                for member in members]
-            # by the folded name in Python, as every list of people (review of 3. 12., 13: the databases sort apart)
-            found = db.execute(select(User.id, User.name).where(User.disabled.is_(False))).all()
-            card["candidates"] = [(str(row.id), row.name) for row in sorted(found, key=lambda row: (fold(row.name), row.id))
-                                  if row.id not in inside]
+            found = db.execute(select(User.id, User.name).where(User.disabled.is_(False)))
+            card["candidates"] = [(str(row.id), row.name) for row in by_name(found) if row.id not in inside]
         cards.append(card)
     return render(request, "groups.html", {"section": "groups", "cards": cards, "problems": problems or [],
                                            "open_form": open_form}, status_code)
 
 
 @router.get("/groups")
-def my_groups(request: Request, user: User = Depends(require_user), db: Session = Depends(get_db)) -> Response:
+def my_groups(request: Request, user: User = Depends(require_user), db: Session = DB) -> Response:
     return groups_page(request, db, user)
 
 
 @router.post("/groups/{group_id}/members")
 def add_member(request: Request, group_id: int, _csrf: None = Depends(require_csrf), user_id: str = Form(""),
-               user: User = Depends(require_user), db: Session = Depends(get_db)) -> Response:
-    chosen = number(user_id)
+               user: User = Depends(require_user), db: Session = DB) -> Response:
     try:
-        if chosen is None:
-            raise Invalid([FieldProblem("user_id", groups.USER_UNKNOWN)])
-        groups.add_member(db, user, group_id, chosen, ip=client_ip(request))
+        groups.add_member(db, user, group_id, number(user_id) or 0, ip=client_ip(request))
     except Invalid as refused:
         db.rollback()
-        problems = problems_of(refused, {"user_id": f"user_id-{group_id}"})
+        problems = problems_of(refused, suffix=f"-{group_id}")
         return groups_page(request, db, user, problems=problems, status_code=422,
                            open_form=opened_dialog(f"group-{group_id}-members", problems))
     db.commit()
@@ -70,7 +65,7 @@ def add_member(request: Request, group_id: int, _csrf: None = Depends(require_cs
 
 @router.post("/groups/{group_id}/leave")
 def leave_group(request: Request, group_id: int, _csrf: None = Depends(require_csrf),
-                user: User = Depends(require_user), db: Session = Depends(get_db)) -> Response:
+                user: User = Depends(require_user), db: Session = DB) -> Response:
     """Leave the group (the owner, 3. 12.)."""
     groups.leave(db, user, group_id, ip=client_ip(request))
     db.commit()
@@ -79,7 +74,7 @@ def leave_group(request: Request, group_id: int, _csrf: None = Depends(require_c
 
 @router.post("/groups/{group_id}/members/{user_id}/remove")
 def remove_member(request: Request, group_id: int, user_id: int, _csrf: None = Depends(require_csrf),
-                  user: User = Depends(require_user), db: Session = Depends(get_db)) -> Response:
+                  user: User = Depends(require_user), db: Session = DB) -> Response:
     groups.remove_member(db, user, group_id, user_id, ip=client_ip(request))
     db.commit()
     return _back(group_id, "group_member_removed")

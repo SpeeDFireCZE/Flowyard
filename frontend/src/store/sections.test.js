@@ -21,7 +21,7 @@ test("folded by default, open where asked: Flowyard first, the services, the cus
   const found = storeSections(TYPES, "", new Set(["discord"]));
   expect(keys(found)).toEqual([["flowyard", false, ["manualTrigger", "if", "set"]],
     ["discord", true, ["discordTrigger", "discordSend"]], ["custom", false, ["custom:x@1"]]]);
-  expect(found.map((one) => [one.label, one.family, one.count, Boolean(one.caption)])).toEqual([
+  expect(found.map((one) => [one.label, one.family, one.steps.length, Boolean(one.caption)])).toEqual([
     ["Flowyard", "flowyard", 3, false], ["Discord", "service", 2, true], ["Custom steps", "custom", 1, false]]);
 });
 
@@ -50,12 +50,6 @@ test("clearing the search gives back the folds that were open", () => {  // Revi
   storeSections(TYPES, "disc", open);
   const opened = keys(storeSections(TYPES, "  ", open)).filter(([, isOpen]) => isOpen).map(([key]) => key);
   expect(opened).toEqual(["flowyard"]);
-});
-
-test("a section the editor does not know falls back to the step's group, under Flowyard", () => {  // Review Focus 3
-  const odd = { ...type("odd", "logic"), section: "nowhere", section_label: undefined, section_order: undefined };
-  const [flowyard] = storeSections([...TYPES, odd], "", new Set());
-  expect(parts(flowyard).find(([key]) => key === "logic")[2]).toEqual(["if", "odd"]);
 });
 
 test("a section a newer server names is a service of its own", () => {  // Review Focus 2

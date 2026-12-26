@@ -9,34 +9,35 @@ variables, A), as runs/mailboxes.py looks at mailboxes.
   transaction: Telegram by getUpdates (long polling), Discord by the channel's messages after the last one.
 - The first look of a place only remembers where the newest message is: no flood of old ones.
 - Each message's runs are queued and the cursor moved on in one transaction (UPDATE ... WHERE cursor = the one
-  read): two servers never run a message twice, a crash leaves it unrun only with its cursor.
-- A look that fails runs nothing and says why in the log once, until it fails otherwise or works again; a token
-  never in what it says."""
+  read): two servers never run a message twice, a crash leaves it unrun only with its cursor. It goes to the steps
+  that watch the place as it comes, by the versions they have then: Telegram may hold a look for 25 seconds.
+- Every step reads by the right of its own version's author, also when others read the same place.
+- A look that took all it may is followed by another at once. One that fails runs nothing and says why in the log
+  once, until it fails otherwise or works again; a token never in what it says."""
 from __future__ import annotations
 
-import concurrent.futures
 import hashlib
 import logging
-import threading
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
 from sqlalchemy import delete, select, update
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .. import authors, instance_settings, maintenance, nodes
 from ..credentials import runtime
-from ..db import savepoint
+from ..db import added
 from ..engine import StepFailed
 from ..i18n_keys import N_
-from ..models import ChatPlace, User, Workflow, utcnow
+from ..models import ChatPlace, User
 from ..net import client as http
 from ..nodes.base import uat_too
 from ..nodes.services import chat
 from ..nodes import only_when
-from .start import QueueFull, WorkflowGone, queue_run, switched_on
+from ..whole_numbers import is_number
+from .pollers import Poller
+from .start import QueueFull, WorkflowGone, queue_start, starts_on
 
 log = logging.getLogger("flowyard.runs")
 
@@ -44,88 +45,124 @@ KINDS = {"telegramTrigger": "telegram", "discordTrigger": "discord"}
 DISCORD_API = "https://discord.com"  # the tests point it at a server of their own
 LONG_POLL_SECONDS = 25  # Telegram holds the question until a message comes, at most this
 TELEGRAM_EVERY = timedelta(seconds=1)
+FAILED_EVERY = timedelta(seconds=5)
+REFUSED_EVERY = timedelta(seconds=30)  # a bot Telegram refuses (its token revoked) is asked less often
 ONLY_MESSAGES = "%5B%22message%22%2C%22channel_post%22%5D"  # allowed_updates=["message","channel_post"], quoted
 POLL_SECONDS = 1
-PARALLEL = 4  # places read at once
 MAX_MESSAGES = 50  # a look's messages at most (oldest first; the rest next time)
 REFUSED = N_("{service} refused the look: {detail}")
 NO_MESSAGE_YET = N_("No message yet: send one to the bot.")
+NOBODY_ASKS = N_("Switch the workflow on and send the bot a message: Flowyard asks for its messages only then.")
 UNREADABLE = "Its credential cannot be read now."  # the log's words (English, as the log)
 NOT_ITS_HOST = N_("The credential goes only to {service}.")
 
 
 class _Taken(Exception):
-    """Another server moved the cursor first: it runs these messages."""
+    """Another server moved the cursor first, or the database began to move: these messages run there."""
+
+
+class _Refused(StepFailed):
+    """The service has no such bot, or lets it in no more."""
 
 
 def _hash(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def _person(db: Session, watcher: dict[str, Any]) -> Any:
-    """Whom a watcher reads its credential for: its version's author (authors.py), or who looks by hand."""
-    return authors.of_kept(db, watcher["workflow"], watcher.get("number"), watcher.get("saved_by"))
-
-
 def _watchers(db: Session) -> list[dict[str, Any]]:
     """Every chat start that is on: its workflow, environment, step, version and credential."""
-    found = []
-    for workflow, environment, version in switched_on(db):
-        for node in version.definition.get("nodes", []):
-            credential = (node.get("credentials") or {}).get("bot") \
-                if node.get("type") in KINDS and uat_too(node, environment) else None
-            if credential:
-                found.append({"workflow": workflow.id, "environment": environment, "node": node,
-                              "kind": KINDS[node["type"]], "credential": credential,
-                              "params": nodes.REGISTRY[node["type"]].merged_params(node.get("params")),
-                              "definition": version.definition, "number": version.number,
-                              "saved_by": version.saved_by})
+    return [_watcher(one.node, one.workflow_id, one.environment, start=one) for one in starts_on(db, *KINDS)
+            if uat_too(one.node, one.environment) and (one.node.get("credentials") or {}).get("bot")]
+
+
+def _watcher(node: dict[str, Any], workflow_id: int, environment: str, **more: Any) -> dict[str, Any]:
+    return {"workflow": workflow_id, "environment": environment, "node": node, "kind": KINDS[node["type"]],
+            "credential": (node.get("credentials") or {}).get("bot"),
+            "params": nodes.REGISTRY[node["type"]].merged_params(node.get("params")), **more}
+
+
+def _reader(db: Session, box: Any, watcher: dict[str, Any]) -> Any:
+    """What reads the credential of a step that is on, for the author of its version."""
+    person = authors.of_kept(db, watcher["workflow"], watcher["start"].number, None)
+    return runtime.reader(db, box, person, watcher["environment"], watcher["credential"], watcher["workflow"], for_run=True)
+
+
+def _step(watcher: dict[str, Any]) -> tuple[Any, ...]:
+    return watcher["workflow"], watcher["environment"], watcher["node"].get("id"), watcher["credential"], \
+        watcher["params"].get("channel")
+
+
+def _places(db: Session, box: Any, watchers: list[dict[str, Any]],
+            known: dict[tuple[Any, ...], str] | None = None) -> list[tuple[dict[str, Any], str | None]]:
+    """Each step with where it reads (_place_of); None for one whose credential cannot be read for whom it acts: it gets
+    nothing then. While its vault does not answer, the place `known` of the step. The transaction, in which nothing is
+    written yet, ends before a vault is asked."""
+    readers, found = [], []
+    for watcher in watchers:
+        try:
+            readers.append(_reader(db, box, watcher))
+        except Exception:  # noqa: BLE001 - a credential gone or no longer usable
+            readers.append(None)
+    db.commit()
+    for watcher, read in zip(watchers, readers, strict=True):
+        try:
+            found.append((watcher, _place_of(watcher, read()) if read is not None else None))
+        except Exception:  # noqa: BLE001 - a vault that fails, or a secret no longer there
+            found.append((watcher, (known or {}).get(_step(watcher))))
     return found
 
 
-def _place(db: Session, box: Any, watcher: dict[str, Any]) -> str | None:
-    """Where a step reads: a bot's token's hash, or a credential and channel; None when its credential cannot be
-    read (the look of its place says nothing for it)."""
+def _place_of(watcher: dict[str, Any], values: Any) -> str:
+    """A bot's token's hash, or a credential and channel."""
     if watcher["kind"] == "discord":
         return f"{watcher['credential']}:{str(watcher['params'].get('channel') or '').strip()}"
-    try:
-        values = runtime.values_for(db, box, _person(db, watcher), watcher["environment"],
-                                    watcher["credential"], watcher["workflow"], for_run=True)
-    except Exception:  # noqa: BLE001 - a credential gone or no longer usable: the step reads nothing
-        return None
     return _hash(str(values.get("token") or ""))
+
+
+def _watching(db: Session, box: Any, look: dict[str, Any]) -> list[dict[str, Any]]:
+    """The steps that watch the look's place now."""
+    same = [one for one in _watchers(db) if one["kind"] == look["kind"]]
+    known = {_step(one): look["at_place"] for one in look["watchers"]}
+    return [one for one, place in _places(db, box, same, known) if place == look["at_place"]]
+
+
+_unread: set[tuple[Any, ...]] = set()  # the steps said to be unable to read, each once until it can again
+
+
+def _say_unread(watcher: dict[str, Any], readable: bool) -> None:
+    step = _step(watcher)
+    if readable:
+        _unread.discard(step)
+    elif step not in _unread:
+        _unread.add(step)
+        log.warning("the %s start of workflow %s cannot read its messages: %s", watcher["kind"], watcher["workflow"],
+                    UNREADABLE)
 
 
 def _sync(db: Session, box: Any, now: datetime) -> dict[tuple[str, str], list[dict[str, Any]]]:
     """The places as the steps want them (a new one looks now; one no longer wanted gone); its watchers."""
     wanted: dict[tuple[str, str], list[dict[str, Any]]] = {}
     unread: list[dict[str, Any]] = []
-    for watcher in _watchers(db):
-        place = _place(db, box, watcher)
+    for watcher, place in _places(db, box, _watchers(db)):
+        _say_unread(watcher, place is not None)
         if place is None:
             unread.append(watcher)
         else:
             wanted.setdefault((watcher["kind"], place), []).append(watcher)
     rows = list(db.scalars(select(ChatPlace)))
     # A credential that cannot be read now (a vault down, access gone) keeps its place and cursor: the messages
-    # sent meanwhile run when it can be read again; said once (review of plans 34-36, I3).
-    kept = {row.id: watcher for watcher in unread for row in rows
-            if row.kind == watcher["kind"] and row.credential_id == watcher["credential"]}
+    # sent meanwhile run when it can be read again (review of plans 34-36, I3).
+    kept = {(watcher["kind"], watcher["credential"]) for watcher in unread}
     for row in rows:
-        if (row.kind, row.place) not in wanted and row.id not in kept:
+        watchers = wanted.get((row.kind, row.place))
+        if watchers is None and (row.kind, row.credential_id) not in kept:
             db.execute(delete(ChatPlace).where(ChatPlace.id == row.id))
-        elif row.id in kept and row.last_problem != UNREADABLE:
+        elif watchers is None:
             row.last_problem = UNREADABLE
-            log.warning("the %s start of workflow %s cannot read its messages: %s", row.kind,
-                        kept[row.id]["workflow"], UNREADABLE)
-    for kind, place in wanted.keys() - {(row.kind, row.place) for row in rows}:
-        try:  # another server may make it at the same time: then it is there (review of plans 34-36, minor)
-            with savepoint(db):
-                db.add(ChatPlace(kind=kind, place=place, next_look_at=now,
-                                 credential_id=wanted[(kind, place)][0]["credential"]))
-                db.flush()
-        except IntegrityError:
-            pass
+        elif row.credential_id not in {one["credential"] for one in watchers}:  # another one of the same bot
+            row.credential_id = watchers[0]["credential"]
+    for kind, place in wanted.keys() - {(row.kind, row.place) for row in rows}:  # or another server makes it now
+        added(db, ChatPlace(kind=kind, place=place, next_look_at=now, credential_id=wanted[(kind, place)][0]["credential"]))
     db.flush()
     return wanted
 
@@ -134,8 +171,7 @@ def _every(kind: str, watchers: list[dict[str, Any]]) -> timedelta:
     if kind == "telegram":  # held while its long poll lasts; the look frees it (review of plans 34-36, I4)
         return timedelta(seconds=LONG_POLL_SECONDS + 15)
     seconds = [one["params"].get("every") for one in watchers]
-    return timedelta(seconds=min((max(5, min(300, int(value))) for value in seconds
-                                  if isinstance(value, (int, float)) and not isinstance(value, bool)), default=10))
+    return timedelta(seconds=min((max(5, min(300, int(value))) for value in seconds if is_number(value)), default=10))
 
 
 def _claim(db: Session, box: Any, now: datetime, busy: frozenset[int] = frozenset()) -> list[dict[str, Any]]:
@@ -151,16 +187,18 @@ def _claim(db: Session, box: Any, now: datetime, busy: frozenset[int] = frozense
             continue
         held = now + _every(kind, watchers)
         taken = db.execute(update(ChatPlace).where(ChatPlace.id == place_id, ChatPlace.next_look_at == seen)
-                           .values(next_look_at=held, last_look_at=now)
+                           .values(next_look_at=held)
                            .execution_options(synchronize_session=False)).rowcount
         if taken:  # else another server looks
-            claimed.append({"place": place_id, "kind": kind, "cursor": cursor, "watchers": watchers, "at": now,
-                            "held": held})
+            claimed.append({"id": place_id, "kind": kind, "at_place": place, "cursor": cursor, "watchers": watchers,
+                            "at": now, "held": held, "waits": kind == "telegram"})  # its question waits for a message
     return claimed
 
 
-def _no_file(*_args: Any) -> Any:
-    raise StepFailed(REFUSED, service="chat", detail="a file instead of an answer")
+def _due_again(db: Session, look: dict[str, Any], at: datetime) -> None:
+    """The next look at the place `at`, not once its claim runs out."""
+    db.execute(update(ChatPlace).where(ChatPlace.id == look["id"], ChatPlace.next_look_at == look["held"])
+               .values(next_look_at=at).execution_options(synchronize_session=False))
 
 
 def _ask(url: str, values: Any, allowed: list[str], service: str, headers: list[tuple[str, str]],
@@ -170,15 +208,15 @@ def _ask(url: str, values: Any, allowed: list[str], service: str, headers: list[
         raise StepFailed(NOT_ITS_HOST, service=service)
     try:
         answer = http.send("GET", url, params=[], headers=headers, timeout=LONG_POLL_SECONDS + 15, allowed=allowed,
-                           form="json", to_file=_no_file, secret_headers=("Authorization",))
+                           form="json", secret_headers=("Authorization",))
     except http.RequestFailed as failed:
         raise StepFailed(REFUSED, service=service, detail=runtime.mask(f"{failed.kind}", secrets)) from None
-    body = answer.body
-    if answer.status >= 400 or (isinstance(body, dict) and body.get("ok") is False):
-        detail = (body.get("description") or body.get("message")) if isinstance(body, dict) else None
-        raise StepFailed(REFUSED, service=service, detail=runtime.mask(str(detail or f"HTTP {answer.status}"),
-                                                                        secrets)[:200])
-    return body
+    said = answer.fields
+    if answer.status >= 400 or said.get("ok") is False:
+        detail = said.get("description") or said.get("message") or f"HTTP {answer.status}"
+        raise (_Refused if answer.status in (401, 403, 404) else StepFailed)(
+            REFUSED, service=service, detail=runtime.mask(str(detail), secrets)[:200])
+    return answer.body
 
 
 def _telegram_item(update: dict[str, Any]) -> dict[str, Any]:
@@ -262,42 +300,54 @@ def _passes(watcher: dict[str, Any], item: dict[str, Any]) -> bool:
         chats = {one.strip() for one in str(params.get("chats") or "").split(",") if one.strip()}
         if chats and str((item.get("chat") or {}).get("id")) not in chats:
             return False
-        return not (params.get("commands_only") in (True, "true") and not item.get("command"))
-    author = item.get("author") or {}
-    return not author.get("bot") or params.get("bots_too") in (True, "true")
+        return bool(item.get("command")) or not params["commands_only"]
+    return params["bots_too"] or not (item.get("author") or {}).get("bot")
 
 
-def _run(database: Any, look: dict[str, Any], before: str | None, after: str, item: dict[str, Any] | None) -> list[int]:
-    """The runs of one message (every step that takes it) and the cursor moved on, in one transaction."""
+def _run(database: Any, box: Any, look: dict[str, Any], before: str | None, after: str,
+         item: dict[str, Any] | None) -> list[int]:
+    """The runs of one message and the cursor moved on. A workflow saved just now has another version: once more with
+    the steps as they are then."""
+    try:
+        return _run_once(database, box, look, before, after, item)
+    except WorkflowGone:
+        look.pop("watching", None)
+        return _run_once(database, box, look, before, after, item, last=True)
+
+
+def _run_once(database: Any, box: Any, look: dict[str, Any], before: str | None, after: str,
+              item: dict[str, Any] | None, last: bool = False) -> list[int]:
+    """The runs of every step that takes the message and the cursor moved on, in one transaction."""
     queued = []
     with database.session() as db:
-        moved = db.execute(update(ChatPlace).where(ChatPlace.id == look["place"], ChatPlace.cursor == before
-                                                   if before is not None else ChatPlace.cursor.is_(None))
+        if maintenance.on():
+            raise _Taken()
+        if item is not None and "watching" not in look:  # before the write: a vault may be asked
+            look["watching"] = _watching(db, box, look)
+        moved = db.execute(update(ChatPlace).where(ChatPlace.id == look["id"], ChatPlace.cursor == before)
                            .values(cursor=after, **({"last_item": item} if item is not None else {}))
                            .execution_options(synchronize_session=False)).rowcount
         if not moved:
             raise _Taken()
-        for watcher in look["watchers"] if item is not None else []:
+        for watcher in look["watching"] if item is not None else []:
             if not _passes(watcher, item):
                 continue
             try:
-                execution = queue_run(db, db.get(Workflow, watcher["workflow"]), environment=watcher["environment"],
-                                      start_node=watcher["node"], definition=watcher["definition"],
-                                      version_number=watcher["number"], items=[{"json": item}], while_on=True)
-            except (QueueFull, WorkflowGone):
+                queued.append(queue_start(db, watcher["start"], [{"json": item}]).id)
+            except (QueueFull, WorkflowGone) as refused:
+                if isinstance(refused, WorkflowGone) and not last:
+                    raise
                 log.warning("a chat message of workflow %s was left out: its queue is full or it is off",
                             watcher["workflow"])
-                continue
-            queued.append(execution.id)
     return queued
 
 
 def _said(database: Any, look: dict[str, Any], text: str | None) -> None:
     kept = text[:255] if text else None
     with database.session() as db:
-        if db.scalar(select(ChatPlace.last_problem).where(ChatPlace.id == look["place"])) == kept:
+        if db.scalar(select(ChatPlace.last_problem).where(ChatPlace.id == look["id"])) == kept:
             return
-        db.execute(update(ChatPlace).where(ChatPlace.id == look["place"]).values(last_problem=kept)
+        db.execute(update(ChatPlace).where(ChatPlace.id == look["id"]).values(last_problem=kept)
                    .execution_options(synchronize_session=False))
     if text:
         log.warning("the %s start of workflow %s cannot read its messages: %s", look["kind"],
@@ -306,106 +356,62 @@ def _said(database: Any, look: dict[str, Any], text: str | None) -> None:
         log.info("the %s start of workflow %s reads its messages again", look["kind"], look["watchers"][0]["workflow"])
 
 
-def _look(database: Any, box: Any, look: dict[str, Any]) -> list[int]:
-    """One place: its new messages' runs; a failure said once."""
+def _look(database: Any, box: Any, look: dict[str, Any], stopping: Any) -> list[int]:
+    """One place: its new messages' runs; a failure said once. What comes after the server's stop is left to the next
+    one (the poller gives the place back)."""
     secrets: list[str] = []
     queued: list[int] = []
-    problem = None
+    problem, wait = None, TELEGRAM_EVERY if look["kind"] == "telegram" else None
     watcher = look["watchers"][0]
     try:
         with database.session() as db:
-            values = runtime.values_for(db, box, _person(db, watcher), watcher["environment"],
-                                        watcher["credential"], watcher["workflow"], for_run=True)
-            allowed = instance_settings.http_allowed_hosts(db)
+            read, allowed = _reader(db, box, watcher), instance_settings.http_allowed_hosts(db)
+        values = read()
         secrets = runtime.secrets_of(values)
         cursor = look["cursor"]
-        for after, item in READERS[look["kind"]](values, allowed, cursor, secrets, watcher["params"]):
-            queued += _run(database, look, cursor, after, item)
+        found = READERS[look["kind"]](values, allowed, cursor, secrets, watcher["params"])
+        if stopping():
+            return []
+        for after, item in found:
+            queued += _run(database, box, look, cursor, after, item)
             cursor = after
+        if len(found) >= MAX_MESSAGES:  # there may be more
+            wait = timedelta(0)
     except _Taken:
         pass
     except StepFailed as failed:
-        try:
-            problem = runtime.mask(failed.message.format(**failed.values), secrets)
-        except (KeyError, IndexError, ValueError):
-            problem = failed.message
+        problem = runtime.mask(failed.words(), secrets)
+        wait = wait and (REFUSED_EVERY if isinstance(failed, _Refused) else FAILED_EVERY)
     except Exception as error:  # noqa: BLE001 - said by its kind only: its words can carry a message's content
-        problem = f"An unexpected {type(error).__name__}."
+        problem, wait = f"An unexpected {type(error).__name__}.", wait and FAILED_EVERY
+    if stopping():
+        return queued
     _said(database, look, problem)
-    if look["kind"] == "telegram":  # its long poll ended: the next look may come in a second
+    if wait is not None:
         with database.session() as db:
-            db.execute(update(ChatPlace).where(ChatPlace.id == look["place"], ChatPlace.next_look_at == look["held"])
-                       .values(next_look_at=look["at"] + TELEGRAM_EVERY).execution_options(synchronize_session=False))
+            _due_again(db, look, look["at"] + wait)
     return queued
 
 
 def newest(db: Session, box: Any, actor: User, workflow_id: int, node: dict[str, Any]) -> dict[str, Any]:
     """A run by hand (as Email received's): the newest message of the step's place that its filters take;
     StepFailed NO_MESSAGE_YET without one (the editor says so)."""
-    watcher = {"workflow": workflow_id, "environment": "uat", "node": node, "kind": KINDS[node["type"]],
-               "credential": (node.get("credentials") or {}).get("bot"),
-               "params": nodes.REGISTRY[node["type"]].merged_params(node.get("params")), "saved_by": actor.id}
-    if watcher["credential"] and watcher["kind"] == "discord":  # only a credential the person may use (review I2)
-        runtime.values_for(db, box, actor, "uat", watcher["credential"], workflow_id)
-    place = _place(db, box, watcher) if watcher["credential"] else None
-    item = db.scalar(select(ChatPlace.last_item).where(ChatPlace.kind == watcher["kind"], ChatPlace.place == place)) \
-        if place is not None else None
-    if not isinstance(item, dict) or not _passes(watcher, item):
+    watcher = _watcher(node, workflow_id, "uat")
+    if not watcher["credential"]:
         raise StepFailed(NO_MESSAGE_YET)
-    return item
+    # only a credential the person may use (review I2); one that cannot be read says so
+    read = runtime.reader(db, box, actor, "uat", watcher["credential"], workflow_id)
+    db.commit()  # nothing is written yet: a vault may be asked
+    place = _place_of(watcher, read())
+    found = db.execute(select(ChatPlace.last_item).where(ChatPlace.kind == watcher["kind"],
+                                                         ChatPlace.place == place)).one_or_none()
+    if found is None:
+        raise StepFailed(NOBODY_ASKS)
+    if not isinstance(found.last_item, dict) or not _passes(watcher, found.last_item):
+        raise StepFailed(NO_MESSAGE_YET)
+    return found.last_item
 
 
-def look(database: Any, files: Any, box: Any, now: datetime) -> list[int]:
-    """One pass, waiting for each place (the tests): the places due, read; the ids of the runs queued."""
-    with database.session() as db:
-        claimed = _claim(db, box, now)
-    if not claimed:
-        return []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=PARALLEL) as pool:
-        results = list(pool.map(lambda one: _look(database, box, one), claimed))
-    return [run for found in results for run in found]
-
-
-class ChatPoller:
-    """The thread of the server that claims the places every POLL_SECONDS and reads them in a pool of its own (a
-    Telegram bot's long poll never holds the others); each look wakes the workers for its own runs."""
-
-    def __init__(self, database: Any, files: Any, box: Any, wake: Any = None, poll: float = POLL_SECONDS) -> None:
-        self.database, self.box, self.wake, self.poll = database, box, wake, poll
-        self.stopped = threading.Event()
-        self.thread = threading.Thread(target=self._loop, name="flowyard-chats", daemon=True)
-        # each look on a daemon thread of its own, PARALLEL at once: a long poll never holds the server's exit (review)
-        self.slots = threading.BoundedSemaphore(PARALLEL)
-        self.busy: set[int] = set()
-        self.lock = threading.Lock()
-
-    def _loop(self) -> None:
-        while not self.stopped.wait(self.poll):
-            try:
-                with self.lock:
-                    busy = frozenset(self.busy)
-                with self.database.session() as db:
-                    claimed = _claim(db, self.box, utcnow(), busy)
-                for one in claimed:
-                    with self.lock:
-                        self.busy.add(one["place"])
-                    threading.Thread(target=self._one, args=(one,), name="flowyard-chat", daemon=True).start()
-            except Exception as error:  # noqa: BLE001 - the next pass tries again
-                log.warning("a look at the chats failed: %s", type(error).__name__)
-
-    def _one(self, one: dict[str, Any]) -> None:
-        try:
-            with self.slots:
-                if not self.stopped.is_set() and _look(self.database, self.box, one) and self.wake is not None:
-                    self.wake()
-        finally:
-            with self.lock:
-                self.busy.discard(one["place"])
-
-    def start(self) -> None:
-        self.thread.start()
-
-    def stop(self) -> None:
-        self.stopped.set()
-        if self.thread.is_alive():
-            self.thread.join(10)
+def poller(database: Any, box: Any, wake: Any = None) -> Poller:
+    return Poller("chats", database, claim=lambda db, now, busy: _claim(db, box, now, busy), give_back=_due_again,
+                  look=lambda look, stopping: _look(database, box, look, stopping), every=POLL_SECONDS, wake=wake)

@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from sqlalchemy import func, select
 
-from flowyard import insights
+from flowyard import insights, projects
 from flowyard.models import InsightsRollup, Workflow
 from tests._world import build, set_role
 
@@ -43,9 +43,8 @@ def test_the_sums_and_rates_of_production(database, world):
     with database.session() as db:
         db.get(Workflow, ids["Invoices"]).time_saved_minutes = 5
     put(database, ids["Invoices"], NOW - timedelta(hours=3), succeeded=3, failed=1, canceled=1, duration_ms=8000)
-    put(database, ids["Invoices"], NOW - timedelta(days=2), other_runs=2)
     found = numbers(database, people["mia"]).summary
-    assert (found.runs, found.succeeded, found.failed, found.canceled, found.other_runs) == (5, 3, 1, 1, 2)
+    assert (found.runs, found.succeeded, found.failed, found.canceled) == (5, 3, 1, 1)
     assert (found.failure_rate, found.average_ms, found.time_saved_minutes) == (0.25, 2000, 15)
     empty = numbers(database, people["otto"]).summary
     assert (empty.runs, empty.failure_rate, empty.average_ms, empty.time_saved_minutes) == (0, None, None, 0)
@@ -57,10 +56,10 @@ def test_up_to_48_hours_by_hours_beyond_by_days_of_the_zone(database, world):
     put(database, ids["Invoices"], NOW - timedelta(hours=5), failed=2)
     put(database, ids["Invoices"], NOW - timedelta(days=3), succeeded=4)
     hours = numbers(database, people["mia"], period("24h"))
-    assert (hours.kind, len(hours.buckets)) == ("hour", 24)
+    assert (period("24h").kind, len(hours.buckets)) == ("hour", 24)
     assert (hours.buckets[-1].succeeded, hours.buckets[-6].failed, hours.summary.runs) == (1, 2, 3)
     days = numbers(database, people["mia"], period("7d"))
-    assert (days.kind, [bucket.day for bucket in days.buckets][-1], len(days.buckets)) == ("day", date(2026, 11, 29), 7)
+    assert (period("7d").kind, [bucket.day for bucket in days.buckets][-1], len(days.buckets)) == ("day", date(2026, 11, 29), 7)
     assert [(bucket.succeeded, bucket.failed) for bucket in days.buckets][-4:] == [(4, 0), (0, 0), (0, 0), (1, 2)]
 
 
@@ -106,12 +105,12 @@ def test_a_project_and_a_workflow_filter(database, world):
 
 @pytest.mark.parametrize(("sort", "first"), [("name", "Invoices"), ("runs", "Notes"), ("failed", "Invoices"),
                                              ("failure_rate", "Invoices"), ("average_ms", "Notes"),
-                                             ("time_saved", "Notes"), ("other_runs", "Invoices")])
+                                             ("time_saved", "Notes")])
 def test_the_table_sorts_by_each_column_both_ways(database, world, sort, first):
     people, ids = world
     with database.session() as db:
         db.get(Workflow, ids["Notes"]).time_saved_minutes = 1
-    put(database, ids["Invoices"], NOW - timedelta(hours=1), succeeded=1, failed=1, duration_ms=200, other_runs=3)
+    put(database, ids["Invoices"], NOW - timedelta(hours=1), succeeded=1, failed=1, duration_ms=200)
     put(database, ids["Notes"], NOW - timedelta(hours=1), succeeded=4, duration_ms=8000)
     names = {ids["Invoices"]: "Invoices", ids["Notes"]: "Notes"}
     descending = sort != "name"
@@ -126,9 +125,9 @@ def test_the_table_sorts_by_each_column_both_ways(database, world, sort, first):
     ("week", None, None, "period"), ("custom", "2026-13-01", None, "from"), ("custom", None, None, "from"),
     ("custom", "2026-11-20", "2026-11-10", "to"), ("custom", "2024-01-01", "2026-11-28", "to")])
 def test_a_period_that_does_not_hold_is_refused_at_its_field(preset, start, end, field):
-    with pytest.raises(insights.InvalidPeriod) as refused:
+    with pytest.raises(projects.Invalid) as refused:
         period(preset, start, end)
-    assert refused.value.field == field
+    assert [problem.field for problem in refused.value.problems] == [field]
 
 
 def test_old_hours_are_merged_into_days_and_very_old_ones_dropped_without_changing_a_sum(database, world):
@@ -158,7 +157,7 @@ def test_the_upkeep_merges_the_old_hours(database, world):
 
     _people, ids = world
     put(database, ids["Invoices"], datetime.now(UTC) - timedelta(days=120), succeeded=1)
-    upkeep.Upkeep(database, None)._round(datetime.now(UTC))
+    upkeep.tidy(database, None, datetime.now(UTC))
     with database.session() as db:
         assert db.scalars(select(InsightsRollup.span)).all() == ["day"]
 

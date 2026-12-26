@@ -9,7 +9,7 @@ Otto a member without a role there."""
 from __future__ import annotations
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 
 from flowyard import definitions, workflow_versions, workflows
 from flowyard.models import AuditEvent, User, Workflow, WorkflowVersion
@@ -64,6 +64,24 @@ def test_the_same_content_again_is_no_new_version(database, world):  # noqa: F81
         assert versions(db, ids["Invoices"]) == 2
         workflow = db.get(Workflow, ids["Invoices"])
         assert workflow.uat_version_id == workflow.production_version_id
+
+
+def test_one_changed_to_true_is_a_new_version(database, world):  # noqa: F811
+    """To Python they are the same: "Saved", no version, and the draft with the change gone; production went on sending 1."""
+    people, ids = world
+
+    def body(value):
+        return flow({**TRIGGER, "id": "h", "name": "Call", "type": "httpRequest", "params": {
+            "url": "https://example.com", "method": "POST", "body": {"active": value}}})
+
+    with database.session() as db:
+        mia = db.get(User, people["mia"].id)
+        for number, value in enumerate((1, True, 1, 1.5, 0, False), 2):
+            assert workflow_versions.save(db, mia, ids["Invoices"], target="uat", base_version=number - 1,
+                                          definition=body(value)).number == number
+            kept = db.get(Workflow, ids["Invoices"]).uat_version.definition["nodes"][0]["params"]["body"]["active"]
+            assert kept is value or kept == value and type(kept) is type(value)
+        assert workflow_versions.save(db, mia, ids["Invoices"], target="uat", base_version=7, definition=body(False)).number == 7
 
 
 def test_a_save_from_an_older_version_is_a_conflict(database, world):  # noqa: F811
@@ -140,17 +158,34 @@ def test_a_workflow_gone_to_the_trash_meanwhile_gets_no_version(database, world,
     from flowyard import workflow_versions
 
     people, ids = world
-    real = workflow_versions._lock_workflow
+    real = workflows.hold
 
     def trashed_first(db, workflow_id):
         with database.session() as other:
             workflows.delete(other, other.get(User, people["mia"].id), ids["Invoices"])
         return real(db, workflow_id)
 
-    monkeypatch.setattr(workflow_versions, "_lock_workflow", trashed_first)
+    monkeypatch.setattr(workflows, "hold", trashed_first)
     with database.session() as db, pytest.raises(NotFound):
         workflow_versions.save(db, db.get(User, people["mia"].id), ids["Invoices"], target="uat", base_version=1,
                                definition=flow(TRIGGER))
+
+
+def test_who_lost_the_role_while_the_code_was_checked_saves_nothing(database, world, monkeypatch):  # noqa: F811
+    """The check of a save to production compiles code for seconds, with nothing of the database held."""
+    people, ids = world
+    real = definitions.check
+
+    def checked(definition, **more):
+        set_role(database, ids["finance"], people["mia"], "viewer")
+        return real(definition, **more)
+
+    monkeypatch.setattr(definitions, "check", checked)
+    with database.session() as db, pytest.raises(Forbidden):
+        workflow_versions.save(db, db.get(User, people["mia"].id), ids["Invoices"], target="production", base_version=1,
+                               definition=flow(TRIGGER))
+    with database.session() as db:
+        assert versions(db, ids["Invoices"]) == 1
 
 
 def test_the_module_of_saving_imports_on_its_own():
@@ -287,6 +322,18 @@ def test_a_save_from_the_editor_turns_its_environment_on(client):
         assert db.get(Workflow, ids["Invoices"]).uat_active is False
 
 
+def test_the_editor_is_told_which_credentials_a_save_would_take_off(client):
+    """Plan 87 (the owner, 26. 12.): it asks the person, and then saves without them."""
+    people, ids = build_roles_world(client.app.state.database)
+    sign_in(client, people["mia"])
+    made = flow(TRIGGER, {**TRIGGER, "id": "h", "name": "Call", "type": "httpRequest", "params": {"url": "https://api.example.com"},
+                          "credentials": {"auth": 999_999}})
+    answer = client.post(f"/api/v1/workflows/{ids['Invoices']}/save", json={"target": "uat", "base_version": 1, "definition": made},
+                         headers=API)
+    assert answer.status_code == 422 and answer.json() == {"error": "credentials", "problems": [
+        {"node_id": "h", "field": "auth", "message": "You may not use this credential.", "credential": None}]}
+
+
 def test_a_save_keeps_an_environment_somebody_turned_off(client):
     """Review of plan 61, I4: production turned off on purpose (an incident) was turned on by the next save; a save
     turns on what nobody turned off by hand."""
@@ -304,6 +351,8 @@ def test_a_save_keeps_an_environment_somebody_turned_off(client):
     client.patch(f"{path}/switches", json={"uat": True}, headers=API)
     client.patch(f"{path}/switches", json={"uat": False}, headers=API)
     client.patch(f"{path}/switches", json={"production": False}, headers=API)  # another environment, after
+    with client.app.state.database.session() as db:
+        db.execute(delete(AuditEvent))  # the audit log rotates (plan 88): what it said was all that told a save
     assert client.post(f"{path}/save", json={"target": "uat", "base_version": 3, "definition": flow(TRIGGER)},
                        headers=API).status_code == 200
     with client.app.state.database.session() as db:

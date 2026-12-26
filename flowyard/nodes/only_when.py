@@ -10,7 +10,7 @@ from typing import Any
 
 from ..engine import StepFailed
 from ..i18n_keys import N_
-from .steps import OPERATOR_LABELS, OPERATORS, compare
+from .conditions import OPERATOR, compare
 
 log = logging.getLogger("flowyard.runs")
 MOST = 10
@@ -28,29 +28,24 @@ def params_of(kind: str) -> list[dict[str, Any]]:
     return [
         {"name": "only_when", "label": N_("Only when"), "kind": "rows", "max": MOST, "default": [],
          "columns": [{"name": "field", "label": N_("Field"), "kind": "choice", "choices": list(fields),
-                      "choice_labels": fields},
-                     {"name": "operator", "label": N_("Condition"), "kind": "choice", "choices": OPERATORS,
-                      "choice_labels": OPERATOR_LABELS},
-                     {"name": "value", "label": N_("Value"), "kind": "text"}],
+                      "choice_labels": fields}, OPERATOR, {"name": "value", "label": N_("Value"), "kind": "text"}],
          "hint": N_("A message that does not fit starts no run; none: every message.")},
         {"name": "only_combine", "label": N_("Fits when"), "kind": "choice", "choices": ["all", "any"],
          "choice_labels": {"all": N_("All of them hold"), "any": N_("Any of them holds")}, "default": "all"},
     ]
 
 
-def fits(params: Any, values: dict[str, str]) -> bool:
+def fits(params: dict[str, Any], values: dict[str, str]) -> bool:
     """Whether a message of these `values` (field: text) fits the trigger's Only when."""
-    rows = [row for row in (params.get("only_when") if isinstance(params, dict) else None) or []
-            if isinstance(row, dict)]
-    if not rows:
+    if not params.get("only_when"):
         return True
     found = []
-    for row in rows:
+    for row in params["only_when"]:
         try:
             found.append(compare(row.get("operator") or "equals", values.get(str(row.get("field")), ""),
                                  row.get("value")))
         except StepFailed as failed:
-            log.warning("a condition of Only when cannot be read: %s", failed.message)
+            log.warning("a condition of Only when cannot be read: %s", failed.words())
             found.append(False)
     return any(found) if params.get("only_combine") == "any" else all(found)
 

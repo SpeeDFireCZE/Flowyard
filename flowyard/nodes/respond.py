@@ -10,13 +10,17 @@ import re
 from typing import Any
 
 from ..engine import StepFailed
+from ..engine.items import size_of
 from ..i18n_keys import N_
+from ..webhook_auth import HEADER_NAME
+from ..whole_numbers import is_number
 from .base import NodeType, StepContext
-from .steps import _pairs
+from .values import pairs, text
 
 BAD_CODE = N_("The answer's code is 200 to 599.")
 TOO_BIG = N_("The answer is larger than 1 MB.")
 MAX_ANSWER = 2**20
+MAX_LAST_ITEM = 10 * 2**20  # an answer after the last step, kept until the call takes it
 # Headers the answer may not set: the framing of the answer, Flowyard's own security headers, and (audit of 5. 12.,
 # execution I1) every header that reaches beyond this one answer: what a browser remembers for the whole origin
 # (reports of later requests with their addresses, client hints, other services, a service worker's scope), what
@@ -33,7 +37,6 @@ FORBIDDEN = frozenset({"content-length", "transfer-encoding", "connection", "set
 FORBIDDEN_PREFIXES = ("cross-origin-", "sec-", "proxy-", "x-accel-", "x-lighttpd-")
 # A kind of content a browser runs as code of Flowyard's own origin (the pages allow scripts from 'self')
 RUNS_AS_CODE = re.compile(r"script|wasm", re.IGNORECASE)
-TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]{1,100}")
 
 
 def _sendable(value: str) -> bool:
@@ -49,7 +52,7 @@ def _sendable(value: str) -> bool:
 def allowed_header(name: str, value: str) -> bool:
     """Whether the answer may carry the header: a sendable one that acts on this answer only."""
     lowered = name.lower()
-    if not TOKEN.fullmatch(name) or lowered in FORBIDDEN or lowered.startswith(FORBIDDEN_PREFIXES):
+    if not HEADER_NAME.fullmatch(name) or lowered in FORBIDDEN or lowered.startswith(FORBIDDEN_PREFIXES):
         return False
     if lowered == "content-type" and RUNS_AS_CODE.search(value.split(";")[0]):
         return False
@@ -57,10 +60,8 @@ def allowed_header(name: str, value: str) -> bool:
 
 
 def _code(value: Any) -> int:
-    if isinstance(value, str) and value.strip().isdigit():
-        value = int(value.strip())
     # 200-599: a 1xx cannot be the final answer of a call (review of plan 18, M1)
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != int(value) or not 200 <= value <= 599:
+    if not is_number(value) or value % 1 or not 200 <= value <= 599:
         raise StepFailed(BAD_CODE)
     return int(value)
 
@@ -91,33 +92,40 @@ class RespondToWebhook(NodeType):
 
     @staticmethod
     def run_batch(ctx: StepContext) -> Any:
-        if ctx.run.respond is not None and not getattr(ctx.run, "form_run", False):  # a form's run: Form ending's
+        if ctx.run.respond is not None and not ctx.run.form_run:  # a form's run: Form ending's
             ctx.run.respond(RespondToWebhook.answer(ctx))
         return {"main": list(ctx.items)}
 
     @staticmethod
     def answer(ctx: StepContext) -> dict[str, Any]:
-        body_kind, data = ctx.param("body", 0), [item.get("json", {}) for item in ctx.items]
+        body_kind, data = ctx.param("body", 0), ctx.items_data
         if body_kind == "all_items":
             kind, body = "json", data
         elif body_kind == "text":
-            text = ctx.param("text", 0)
-            kind, body = "text", "" if text is None else str(text)
+            kind, body = "text", text(ctx.param("text", 0))
         elif body_kind == "json":
             kind, body = "json", ctx.param("json", 0)
         elif body_kind == "empty":
             kind, body = "empty", None
         else:
             kind, body = "json", data[0] if data else {}
-        headers = [[name, value.strip()] for name, value in _pairs(ctx.param("headers", 0))
+        headers = [[name, value.strip()] for name, value in pairs(ctx.param("headers", 0))
                    if allowed_header(name, value.strip())]
         code = _code(ctx.param("code", 0))
         if code in (204, 304):  # an answer without a body by its code (review of plan 18, M1)
             kind, body = "empty", None
         answer = {"code": code, "headers": headers, "kind": kind, "body": body}
-        if len(json.dumps(answer, default=str)) > MAX_ANSWER:
+        if len(json.dumps(answer)) > MAX_ANSWER:
             raise StepFailed(TOO_BIG)
         return answer
+
+
+def after_last(items: list[Any]) -> dict[str, Any]:
+    """The answer after the last step: the first item it gave, as JSON."""
+    body = items[0].get("json", {}) if items else {}
+    if size_of(body) > MAX_LAST_ITEM:
+        return {"code": 500, "kind": "json", "body": {"error": "the answer is larger than 10 MB"}}
+    return {"code": 200, "kind": "json", "body": body}
 
 
 STEPS: tuple[type[NodeType], ...] = (RespondToWebhook,)

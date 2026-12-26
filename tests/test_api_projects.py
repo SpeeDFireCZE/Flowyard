@@ -10,15 +10,9 @@ from sqlalchemy import select
 
 from flowyard import projects
 from flowyard.models import PERSONAL_COLOR, Project, ProjectMember, User
-from tests._world import API, build, delete_meanwhile, events_after, last_event, set_role, sign_in
+from tests._world import API, delete_meanwhile, events_after, last_event, set_role, sign_in
 
 ROLE_TOO_LOW = "You don't have permission for this in the project. Ask the project's owner."
-
-
-@pytest.fixture
-def world(client):
-    people, ids = build(client.app.state.database)
-    return client, people, ids
 
 
 def _labels(response) -> list[str]:
@@ -296,7 +290,7 @@ def test_a_team_project_with_workflows_is_not_deleted(world):
     assert _stored(client, ids["finance"]) is not None
 
 
-@pytest.mark.parametrize(("method", "step"), [("patch", "_team_problems"), ("delete", "_has_workflows")])
+@pytest.mark.parametrize(("method", "step"), [("patch", "_team_problems"), ("delete", "_team_for_owner")])
 def test_a_project_deleted_meanwhile_is_not_found(world, monkeypatch, method, step):
     """Deleted by another request between the check and the write: 404 like a missing project,
     not a server error, and no audit event."""

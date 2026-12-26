@@ -8,13 +8,14 @@ import json
 from typing import Any
 
 from sqlalchemy import delete, or_, select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .. import audit, roles, workflows
+from .. import audit, workflows
+from ..db import added
 from ..i18n_keys import N_
 from ..models import Execution, ExecutionStep, PinnedStep, User, utcnow
-from ..projects import FieldProblem, Invalid
+from ..projects import FieldProblem, Invalid, by_id
+from . import run_files
 
 # Characters of a workflow's pins together, as JSON with their steps' ids (as runs.service._pins measures them): the
 # editor sends them all in a run's body, 2 MiB at most with the content (web/body_limit.py; review of plans 51-54, I2).
@@ -44,10 +45,9 @@ def of_workflow(db: Session, viewer: Any, workflow_id: int) -> dict[str, dict[st
         select(PinnedStep).where(PinnedStep.workflow_id == workflow.id).order_by(PinnedStep.id))}
 
 
-def _editable(db: Session, actor: User, workflow_id: int) -> int:
-    workflow = workflows.get_visible(db, actor, workflow_id)
-    roles.require_workflow(db, actor, workflow, "editor")
-    return workflow.id
+def files_of(db: Session, workflow_id: int, *outputs: dict[str, Any]) -> dict[str, int]:
+    """{the id of a file the pinned `outputs` carry: the run of the workflow that holds it}; one that is gone has none."""
+    return {row.id: row.execution_id for row in run_files.held(db, run_files.ids_of(*outputs), Execution.workflow_id == workflow_id)}
 
 
 def _row(db: Session, workflow_id: int, node_id: str) -> PinnedStep | None:
@@ -57,7 +57,7 @@ def _row(db: Session, workflow_id: int, node_id: str) -> PinnedStep | None:
 def pin(db: Session, actor: User, workflow_id: int, node_id: Any, outputs: Any, from_run: Any = None) -> None:
     """The step's pinned output (its earlier one replaced); `from_run`: the run of the workflow it was taken from, said
     in the audit with its environment (a pin outlives the run's keep days: security review of 1.1.2, M2)."""
-    found = _editable(db, actor, workflow_id)
+    found = workflows.get_as(db, actor, workflow_id, "editor").id
     if not isinstance(node_id, str) or not 0 < len(node_id) <= MAX_NAME:
         raise Invalid([FieldProblem("node_id", BAD_STEP)])
     outputs = _checked(outputs)
@@ -66,16 +66,12 @@ def pin(db: Session, actor: User, workflow_id: int, node_id: Any, outputs: Any, 
     if len(json.dumps({**together, node_id: outputs}, default=str)) > MAX_PINNED:
         raise Invalid([FieldProblem("outputs", TOO_MUCH)])
     row = _row(db, found, node_id)
-    if row is None:
-        try:  # another pinned it meanwhile (a double click): its row is replaced (review of plans 51-54, M5)
-            with db.begin_nested():
-                db.add(PinnedStep(workflow_id=found, node_id=node_id, outputs=outputs, pinned_by=actor.id,
-                                  pinned_at=utcnow()))
-        except IntegrityError:
-            row = db.scalar(select(PinnedStep).where(PinnedStep.workflow_id == found, PinnedStep.node_id == node_id))
+    if row is None and not added(db, PinnedStep(workflow_id=found, node_id=node_id, outputs=outputs, pinned_by=actor.id,
+                                                pinned_at=utcnow())):
+        row = _row(db, found, node_id)  # pinned meanwhile (a double click): replaced (review of plans 51-54, M5)
     if row is not None:
         row.outputs, row.pinned_by, row.pinned_at = outputs, actor.id, utcnow()
-    source = db.get(Execution, from_run) if isinstance(from_run, int) and not isinstance(from_run, bool) else None
+    source = by_id(db, Execution, from_run)
     taken = {"from_run": source.id, "environment": source.environment} if source and source.workflow_id == found else {}
     audit.record(db, "workflow.pinned", actor=actor, target_type="workflow", target_id=found,
                  details={"node_id": node_id, **taken})
@@ -83,7 +79,7 @@ def pin(db: Session, actor: User, workflow_id: int, node_id: Any, outputs: Any, 
 
 
 def unpin(db: Session, actor: User, workflow_id: int, node_id: str) -> None:
-    found = _editable(db, actor, workflow_id)
+    found = workflows.get_as(db, actor, workflow_id, "editor").id
     gone = db.execute(delete(PinnedStep).where(PinnedStep.workflow_id == found, PinnedStep.node_id == node_id))
     if gone.rowcount:
         audit.record(db, "workflow.unpinned", actor=actor, target_type="workflow", target_id=found,
@@ -109,7 +105,7 @@ def last_run(db: Session, actor: User, workflow_id: int, node_id: str) -> dict[s
     of the last LOOKED_AT records of the step gave one. A run's last record of the step counts, the one its data are
     read from (a step of a loop's body has one a batch; review of plans 74-75, M7). An editor of the workflow asks
     (pins are theirs); who sees the workflow reads its runs' data already."""
-    _editable(db, actor, workflow_id)
+    workflows.get_as(db, actor, workflow_id, "editor")
     found = db.execute(select(ExecutionStep.execution_id, ExecutionStep.status, ExecutionStep.output_counts,
                               ExecutionStep.outputs_shown, Execution.started_at, Execution.queued_at)
                        .join(Execution, Execution.id == ExecutionStep.execution_id)

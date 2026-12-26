@@ -3,9 +3,8 @@
 
 The end of a run adds it to the hour of its start in its environment (record_end, called by runs.queue._end in
 the same transaction as the end): every run, by hand too, by how it ended (succeeded, failed, canceled) and with the
-time of the finished ones (plan 30: the owner, 3. 12., chose Insights by environment; before it only production's
-automatic runs counted and the others were one number, "other runs", which the old rows keep). A run that never
-started adds nothing; a debug run counts nowhere.
+time of the finished ones (plan 30: the owner, 3. 12., chose Insights by environment). A run that never started adds
+nothing; a debug run counts nowhere.
 
 compute() reads only these sums, of the workflows the viewer may see (workflows.readable_condition),
 for a period (resolve_period): by hours up to 48 hours, else by days of the instance's time zone. An
@@ -13,27 +12,26 @@ hour row counts in the day its hour starts in (a zone with a half-hour offset sp
 upkeep merges the hours older than MERGE_AFTER into days (merge_old) and drops rows older than
 KEEP_FOR; the upkeep of runs never touches them.
 
-Periods, buckets and sorting adapted from the prototype (spike/flowyard_spike/insights.py, same
-author); the sums, the time zone and the merge are new."""
+Periods, buckets and sorting adapted from Flowyard's prototype (same author); the sums, the time zone and
+the merge are new."""
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, fields
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete, false, func, select, update
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from . import instance_settings
-from .db import savepoint
+from .db import added
 from .i18n_keys import N_
 from .models import Execution, InsightsRollup, Project, Workflow
-from .projects import known_id
+from .projects import FieldProblem, Invalid, known_id
 
-COUNTS = ("succeeded", "failed", "canceled", "duration_ms", "other_runs")
+COUNTS = ("succeeded", "failed", "canceled", "duration_ms")
 BY_STATUS = {"success": "succeeded", "error": "failed", "canceled": "canceled"}
 ENVIRONMENTS = ("production", "uat", "all")  # what the page and the API choose (plan 30)
 
@@ -54,17 +52,10 @@ def add(db: Session, workflow_id: int, span: str, bucket_start: datetime, amount
         return bool(db.execute(update(InsightsRollup).where(*key).values(raised)
                                .execution_options(synchronize_session=False)).rowcount)
 
-    if raise_row():
-        return
-    try:
-        with savepoint(db):
-            db.add(InsightsRollup(workflow_id=workflow_id, environment=environment, span=span, bucket_start=bucket_start,
-                                  **{column: amounts.get(column, 0) for column in COUNTS}))
-            db.flush()
-        return
-    except IntegrityError:
-        pass
-    raise_row()
+    if not raise_row() and not added(db, InsightsRollup(
+            workflow_id=workflow_id, environment=environment, span=span, bucket_start=bucket_start,
+            **{column: amounts.get(column, 0) for column in COUNTS})):
+        raise_row()
 
 
 def record_end(db: Session, execution_id: int) -> None:
@@ -77,8 +68,7 @@ def record_end(db: Session, execution_id: int) -> None:
     amounts: dict[str, Any] = {BY_STATUS[run.status]: 1}
     if run.status in ("success", "error"):
         amounts["duration_ms"] = run.duration_ms or 0
-    add(db, run.workflow_id, "hour", hour_of(run.started_at), amounts,
-        "production" if run.environment == "production" else "uat")
+    add(db, run.workflow_id, "hour", hour_of(run.started_at), amounts, run.environment)
 
 
 # -- periods ------------------------------------------------------------------------------------------
@@ -95,12 +85,9 @@ END_BEFORE_START = N_("The end must not be before the start.")
 TOO_LONG = N_("A period may be at most {days} days.")
 
 
-class InvalidPeriod(ValueError):
-    """A period that does not hold: `field` (period, from, to) and its message key."""
-
-    def __init__(self, field_name: str, message: str, values: dict[str, Any] | None = None) -> None:
-        super().__init__(message)
-        self.field, self.message, self.values = field_name, message, values or {}
+def _refused(at: str, message: str, **values: Any) -> Invalid:
+    """A period that does not hold, at its field: period, from or to."""
+    return Invalid([FieldProblem(at, message, values)])
 
 
 @dataclass(frozen=True)
@@ -123,7 +110,7 @@ def _date(text: str | None, name: str) -> date:
     try:
         return date.fromisoformat((text or "").strip())
     except ValueError:
-        raise InvalidPeriod(name, NOT_A_DATE) from None
+        raise _refused(name, NOT_A_DATE) from None
 
 
 def resolve_period(preset: str | None, start_text: str | None = None, end_text: str | None = None, *,
@@ -139,21 +126,21 @@ def resolve_period(preset: str | None, start_text: str | None = None, end_text: 
             else midnight(today - timedelta(days=count - 1), zone)
         return Period(preset, start, now, kind, zone, start.astimezone(zone).date(), today)
     if preset != "custom":
-        raise InvalidPeriod("period", UNKNOWN_PERIOD)
+        raise _refused("period", UNKNOWN_PERIOD)
     first = _date(start_text, "from")
     last = _date(end_text, "to") if end_text and end_text.strip() else today
     if last < first:
-        raise InvalidPeriod("to", END_BEFORE_START)
+        raise _refused("to", END_BEFORE_START)
     if (last - first).days + 1 > MAX_CUSTOM_DAYS:
-        raise InvalidPeriod("to", TOO_LONG, {"days": MAX_CUSTOM_DAYS})
+        raise _refused("to", TOO_LONG, days=MAX_CUSTOM_DAYS)
     try:  # a day at the edge of the calendar has no midnight in UTC (review of plan 14, M1)
         start = midnight(first, zone)
     except OverflowError:
-        raise InvalidPeriod("from", NOT_A_DATE) from None
+        raise _refused("from", NOT_A_DATE) from None
     try:
         end = midnight(last + timedelta(days=1), zone)
     except OverflowError:
-        raise InvalidPeriod("to", NOT_A_DATE) from None
+        raise _refused("to", NOT_A_DATE) from None
     # By hours only while the hours are still hours: older than MERGE_AFTER they are days (M2).
     hourly = end - start <= HOURLY_UP_TO and start >= now - MERGE_AFTER
     return Period("custom", start, end, "hour" if hourly else "day", zone, first, last)
@@ -166,7 +153,6 @@ class Numbers:
     failed: int = 0
     canceled: int = 0
     duration_ms: int = 0
-    other_runs: int = 0
     time_saved_minutes: int = 0
 
     @property
@@ -208,23 +194,25 @@ class Bucket:
 
 @dataclass(frozen=True)
 class Insights:
-    period: Period
     summary: Numbers
-    buckets: list[Bucket] = field(default_factory=list)
-    workflows: list[WorkflowNumbers] = field(default_factory=list)
-
-    @property
-    def kind(self) -> str:
-        return self.period.kind
+    buckets: list[Bucket]
+    workflows: list[WorkflowNumbers]
 
 
 SORTS = {"name": None, "runs": "runs", "failed": "failed", "failure_rate": "failure_rate",
-         "average_ms": "average_ms", "time_saved": "time_saved_minutes", "other_runs": "other_runs"}
+         "average_ms": "average_ms", "time_saved": "time_saved_minutes"}
 DEFAULT_SORT = "runs"
 
 
+def order_of(sort: str, order: str | None) -> tuple[str, bool]:
+    """The column the workflows are sorted by, and whether from the highest: as asked for, else the runs, and every
+    column but the names from the highest."""
+    sort = sort if sort in SORTS else DEFAULT_SORT
+    return sort, order == "desc" if order in ("asc", "desc") else sort != "name"
+
+
 def _sorted(rows: list[WorkflowNumbers], sort: str, descending: bool) -> list[WorkflowNumbers]:
-    attribute = SORTS.get(sort, SORTS[DEFAULT_SORT])
+    attribute = SORTS[sort]
     if attribute is None:
         return sorted(rows, key=lambda row: (row.name_key, row.workflow_id), reverse=descending)
     known = [row for row in rows if getattr(row.numbers, attribute) is not None]
@@ -275,9 +263,9 @@ def compute(db: Session, viewer: Any, period: Period, *, project_id: int | None 
         if per_workflow else []
     rows = []
     for workflow, name, name_key, project, minutes in named:
-        succeeded, failed, canceled, duration, other = per_workflow[workflow]
-        rows.append(WorkflowNumbers(workflow, name, name_key, project, Numbers(
-            succeeded, failed, canceled, duration, other, succeeded * (minutes or 0))))
+        sums_of = per_workflow[workflow]
+        rows.append(WorkflowNumbers(workflow, name, name_key, project,
+                                    Numbers(*sums_of, time_saved_minutes=sums_of[0] * (minutes or 0))))
     summary = sum((row.numbers for row in rows), Numbers())
     buckets = _buckets(period)
     by_start: dict[Any, list[int]] = defaultdict(lambda: [0, 0])
@@ -289,7 +277,7 @@ def compute(db: Session, viewer: Any, period: Period, *, project_id: int | None 
         by_start[key][1] += int(failed or 0)
     filled = [Bucket(bucket.start, bucket.day, *by_start.get(bucket.day if period.kind == "day" else bucket.start,
                                                               (0, 0))) for bucket in buckets]
-    return Insights(period, summary, filled, _sorted(rows, sort, descending))
+    return Insights(summary, filled, _sorted(rows, sort, descending))
 
 
 # -- the upkeep ----------------------------------------------------------------------------------------

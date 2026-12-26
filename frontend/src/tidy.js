@@ -3,17 +3,19 @@
 // layers - a step's layer is the longest path to it from a step without inputs (the triggers first) -
 // a layer's steps under each other in the order of the mean place of their parents and children
 // (sweeps until nothing changes, so a second Tidy up moves nothing), each layer centred on the
-// others; steps without any connection in a row under the flow; the whole kept at the old top left
-// corner. A turned-off connection counts. One change of the editor (graph.moveAll: one Undo).
+// others; steps without any connection in a row under the flow; each step with the room it takes on the
+// canvas; the whole kept at the old top left corner. A turned-off connection counts. One change of the
+// editor (graph.moveAll: one Undo).
 // Packages (the owner, 7. 12.: Tidy up put a package in the middle, over the steps): each laid out as a flow of its
 // own, under the flow from its left, one under another with room for their frames (a folded one takes the room of its
 // folded frame); folding or unfolding one moves those under it (packages.fold).
 import { STEP_SIZE, moveAll, outputsOf, stepHeight } from "./graph.js";
 import { FOLDED_HEIGHT, HEAD, PAD } from "./packages.js";
 
-export const COLUMN = 280; // a step is about 180 px wide
-export const ROW = 110; // ... and 56 px tall, an IF's two outputs a little more
-const CLEAR = ROW - STEP_SIZE.height;  // the least room between two steps under each other (a tall one: graph.stepHeight)
+export const COLUMN = 280; // from one layer to the next, more after one with a wider step than STEP_SIZE
+export const ROW = 110; // from one step to the one under it, more for a taller one
+const BESIDE = COLUMN - STEP_SIZE.width;  // the least room between two steps beside each other
+const CLEAR = ROW - STEP_SIZE.height;  // ... and under each other
 const SWEEPS = 8;
 const FRAME_ROOM = PAD + HEAD;  // a package's frame around its steps and its head above them
 const BETWEEN = 40;  // between the flow and the packages, and between two frames
@@ -37,20 +39,32 @@ function mean(values) {
 // false stood above its true after Tidy up when it had before).
 function outputPlace(edge, byId, types) {
   const node = byId.get(edge.from);
-  const outputs = node ? outputsOf(node, types?.[node.type]) : [];
+  const outputs = outputsOf(node, types?.[node.type]);
   const index = outputs.indexOf(edge.output);
   if (outputs.length < 2 || index < 0) return 0;
   return ((index + 1) / (outputs.length + 1) - 0.5) * 0.9;
 }
 
-// A step's height by its id among `nodes` (graph.stepHeight: a step of many outputs is taller).
-function heightsOf(nodes, types) {
+// A step's height by its id among `nodes`: as the canvas measured it, else graph.stepHeight (one of many outputs is
+// taller).
+function heightsOf(nodes, types, sizeOf) {
   const byId = new Map(nodes.map((node) => [node.id, node]));
-  return (id) => stepHeight(byId.get(id), types?.[byId.get(id).type]);
+  return (id) => sizeOf(id)?.height ?? stepHeight(byId.get(id), types?.[byId.get(id).type]);
+}
+
+// The left edges of `columns` (each the ids in it), one after another with room for the widest step of each: names of
+// ordinary length lay over the next steps (audit of 24. 12. 2026).
+function leftsOf(columns, sizeOf) {
+  const lefts = [0];
+  for (const column of columns) {
+    const widest = Math.max(...column.map((id) => sizeOf(id)?.width ?? STEP_SIZE.width));
+    lefts.push(lefts.at(-1) + Math.max(COLUMN, Math.ceil(widest) + BESIDE));
+  }
+  return lefts;
 }
 
 // {id: [x, y]} of `nodes` laid out from 0, 0 (their connections among themselves count).
-function layout(nodes, allEdges, types = null) {
+function layout(nodes, allEdges, types, sizeOf) {
   const ids = new Set(nodes.map((node) => node.id));
   const loops = new Set(nodes.filter((node) => node.type === "loop").map((node) => node.id));
   // the ways back into loops are left out (plan 20): the loop stands before its batch
@@ -98,7 +112,8 @@ function layout(nodes, allEdges, types = null) {
   }
   // A layer's steps by their middles, ROW apart or more for a tall one (the owner, 9. 12.: a Switch of ten cases),
   // the layer centred on 0 as before.
-  const heightOf = heightsOf(nodes, types);
+  const heightOf = heightsOf(nodes, types, sizeOf);
+  const lefts = leftsOf(layers, sizeOf);
   const placed = {};
   layers.forEach((layer, index) => {
     const middles = [0];
@@ -107,10 +122,11 @@ function layout(nodes, allEdges, types = null) {
       middles.push(middles[row - 1] + apart);
     }
     const centre = (middles[0] + middles[middles.length - 1]) / 2;
-    layer.forEach((id, row) => { placed[id] = [index * COLUMN, middles[row] - centre - heightOf(id) / 2]; });
+    layer.forEach((id, row) => { placed[id] = [lefts[index], middles[row] - centre - heightOf(id) / 2]; });
   });
   const lowest = linked.length ? bottomOf(placed, heightOf) + CLEAR : 0;
-  loose.forEach((node, index) => { placed[node.id] = [index * COLUMN, lowest]; });
+  const looseLefts = leftsOf(loose.map((node) => [node.id]), sizeOf);
+  loose.forEach((node, index) => { placed[node.id] = [looseLefts[index], lowest]; });
   const newLeft = Math.min(...Object.values(placed).map((position) => position[0]));
   const newTop = Math.min(...Object.values(placed).map((position) => position[1]));
   return Object.fromEntries(Object.entries(placed).map(([id, [x, y]]) => [id, [x - newLeft, y - newTop]]));
@@ -126,7 +142,7 @@ function shifted(placed, left, top) {
 }
 
 // {id: [x, y]} of every step after Tidy up (the definition is not changed).
-export function tidyPositions(definition, types = null) {
+function tidyPositions(definition, types = null, sizeOf = () => null) {
   const nodes = [...definition.nodes].sort(byPlace);
   if (!nodes.length) return {};
   const outside = nodes.filter((node) => !node.package);
@@ -134,10 +150,10 @@ export function tidyPositions(definition, types = null) {
   const left = Math.min(...anchor.map((node) => node.position[0]));
   const top = Math.min(...anchor.map((node) => node.position[1]));
   const result = {};
-  const heightOf = heightsOf(nodes, types);
+  const heightOf = heightsOf(nodes, types, sizeOf);
   let stepsTop = top;  // packages only: where they were
   if (outside.length) {
-    Object.assign(result, shifted(layout(outside, definition.edges, types), left, top));
+    Object.assign(result, shifted(layout(outside, definition.edges, types, sizeOf), left, top));
     stepsTop = bottomOf(result, heightOf) + CLEAR + BETWEEN + FRAME_ROOM;
   }
   const order = (definition.packages || []).map((one) => one.id);
@@ -146,7 +162,7 @@ export function tidyPositions(definition, types = null) {
   for (const packageId of order) {
     const inside = nodes.filter((node) => node.package === packageId);
     if (!inside.length) continue;
-    const placed = shifted(layout(inside, definition.edges, types), left, stepsTop);
+    const placed = shifted(layout(inside, definition.edges, types, sizeOf), left, stepsTop);
     Object.assign(result, placed);
     const frameTop = stepsTop - FRAME_ROOM;
     const frameBottom = folded.has(packageId) ? frameTop + FOLDED_HEIGHT : bottomOf(placed, heightOf) + PAD;
@@ -156,6 +172,7 @@ export function tidyPositions(definition, types = null) {
 }
 
 // `types`: the step types (their outputs' order); without them a branching step's children keep their order.
-export function tidy(graph, types = null) {
-  return moveAll(graph, tidyPositions(graph.definition, types));
+// `sizeOf(id)`: a step's size as the canvas measured it, null for one it did not draw.
+export function tidy(graph, types = null, sizeOf = () => null) {
+  return moveAll(graph, tidyPositions(graph.definition, types, sizeOf));
 }

@@ -110,7 +110,7 @@ def test_a_sort_without_a_field_is_unfinished_as_before():
 
 
 def test_a_definition_of_odd_shapes_is_refused_in_words_not_a_crash():  # the code-simplifier's note
-    odd = {"engine_version": 1, "settings": {}, "nodes": [{"id": "a", "type": ["x"]}], "edges": []}
+    odd = {"engine_version": 1, "settings": {}, "nodes": [{"id": "a", "type": ["x"], "params": {}}], "edges": []}
     assert upgrade(odd) is odd
     errors, _warnings = definitions.check(odd, full=False)
     assert errors  # refused, not a TypeError
@@ -143,6 +143,13 @@ def test_params_already_in_version_2_are_kept_whatever_the_version_says():  # re
 def test_sql_parameters_of_one_expression_are_kept_as_one():  # review of plans 64-67, I3
     assert converted("postgres", {"query": "q %s, %s", "parameters": "{{ json.ids }}"}) == {
         "query": "q %s, %s", "parameters": [], "parameters_list": "{{ json.ids }}"}
+
+
+@pytest.mark.parametrize("bare", [{}, {"params": None}])
+def test_a_step_without_parameters_has_none(bare):
+    """A program, a person or an AI leaves them out where there is nothing to set: no window opened on such a step."""
+    step = {"id": "h", "name": "Call", "type": "httpRequest", "position": [0, 0], **bare}
+    assert upgrade({"nodes": [step, "odd"], "edges": []})["nodes"] == [{**step, "params": {}}, "odd"]
 
 
 def _shared():

@@ -12,7 +12,7 @@ from html import unescape
 import pytest
 
 from flowyard import project_colors, projects
-from flowyard.models import User
+from flowyard.models import PERSONAL_COLOR, User
 from flowyard.web import project_colors as web_colors
 from tests._world import build, sign_in
 
@@ -55,7 +55,7 @@ def test_the_hue_of_a_colour_is_perceptual_and_none_for_a_grey():
     assert round(project_colors.hue("#0000ff")) == 264
     assert round(project_colors.hue("#7db2ff")) == 258
     # Greys have no hue worth keeping apart: the personal projects' colour is one.
-    assert project_colors.hue(project_colors.PERSONAL) is None
+    assert project_colors.hue(PERSONAL_COLOR) is None
     assert project_colors.hue("#808080") is None
 
 
@@ -71,7 +71,7 @@ def test_the_next_hue_is_in_the_middle_of_the_largest_gap():
 
 
 def test_the_suggestion_keeps_away_from_the_hues_of_the_given_colours_and_ignores_greys():
-    suggested = project_colors.suggest(["#7db2ff", project_colors.PERSONAL, "not a colour"])
+    suggested = project_colors.suggest(["#7db2ff", PERSONAL_COLOR, "not a colour"])
     assert project_colors.normalize(suggested) == suggested
     assert hue_distance(project_colors.hue(suggested), project_colors.hue("#7db2ff")) > 179
 

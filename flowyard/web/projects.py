@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The project pages: every project one can open (/projects; an admin also sees the
 personal projects of others there, R5), and one project (/projects/{id}): the overview's list
-of its workflows, its colour, who sees it and its members. An admin of the instance
-creates team projects (R2, R6), an owner of the project changes and deletes one and manages its
-members, with forms on these pages.
+of its workflows, its colour, who sees it and its members. Anybody creates team projects, an
+owner of the project changes and deletes one and manages its members, with forms on these pages.
 
 The page offers what the viewer's role in the project allows (R4, R5 of the design of users and
 API keys): a viewer and a runner see the workflows and the members, an editor also creates and
@@ -41,19 +40,15 @@ from ..models import Project, User
 from ..secrets import keys as secrets_keys
 from ..text_keys import fold
 from . import project_colors as color_sheets
-from .base import client_ip, get_db, render, require_csrf, require_user, safe_next
+from .base import DB, client_ip, render, require_csrf, require_user, safe_next
 from .forms import NOTHING_CHANGED, Problem, opened_dialog, problems_of
-from .members import chosen_member, last_owner, members_context
-from .overview import (SIZE_COOKIE, SORT_NAMES, filters_from, list_context, list_fragment, new_workflow_form,
-                       project_choices, project_options, remember_size, with_saved)
+from .members import NEW_MEMBER_FIELDS, chosen_member, members_context
+from .overview import (SIZE_COOKIE, SORT_NAMES, filters_from, list_context, list_fragment, new_workflow_form, number, project_choices,
+                       project_options, remember_size, with_choice, with_saved)
 
 router = APIRouter()
 
-# The domain's fields of a project -> the fields of the project form.
 VARIABLE_TYPES = {"text": N_("Text"), "number": N_("Number"), "boolean": N_("Yes or no"), "json": N_("JSON")}
-PROJECT_FIELDS = {"name": "project_name", "color": "project_color", "description": "project_description"}
-# The domain's fields of a new member -> the fields of the form Add a member (one choice for both).
-NEW_MEMBER_FIELDS = {"user_id": "member", "group_id": "member", "role": "new-role"}
 # How long a browser keeps the colours' style sheet at the address of its version (a new colour
 # is a new address), and how the preview of one colour and an outdated address are answered.
 SHEET_KEPT = "private, max-age=31536000, immutable"
@@ -130,7 +125,7 @@ def projects_page(request: Request, db: Session, viewer: User, *, problems: list
     counts = projects.counts(db, viewer)
     others = [project for project in found if project.kind == "personal" and project.owner_user_id != viewer.id]
     return render(request, "projects.html", {
-        "section": "projects", "here": "/projects", "may_create": True,  # every member (the owner, 3. 12.)
+        "section": "projects", "here": "/projects",
         "mine": [_summary(project, viewer, counts) for project in found if project not in others],
         "others": [_summary(project, viewer, counts) for project in others],
         "form": project_form(None, typed, offered=projects.suggest_color(db, viewer)), "problems": problems or [],
@@ -161,13 +156,15 @@ def project_page(request: Request, db: Session, viewer: User, project_id: int, p
         "section": "project", "current_project_id": project.id, "project": project, "here": listing["here"],
         "label": projects.label(project, viewer), "subtitle": subtitle(project, viewer),
         "may_edit": may_edit, "may_change": project.kind == "team" and role == "owner",
-        "project_secret_key": secrets_keys.key_of(db, project) if may_edit else None,  # plan 24
+        "project_secret_key": secrets_keys.shown(db, project) if may_edit else None,  # plan 24
         # the dialog Variables (plan 36): every member reads, an editor makes; a row says whether it may change
         "variables": variables.list(db, viewer, project.id), "typed_variable": typed_variable or {},
-        "variable_types": [(kind, VARIABLE_TYPES[kind]) for kind in variables.TYPES],
+        "variable_of": number(params.get("variable")),
+        "variable_address": lambda variable_id: with_choice(listing["here"], "variable", str(variable_id), "variables"),
+        "variable_types": [(kind, VARIABLE_TYPES[kind]) for kind in variables.TYPES], "variable_text": variables.as_text,
         "members": members_context(db, viewer, project, role, typed=typed_member,
                                    choices_address=None if params.get("members") == "1"
-                                   else with_members(listing["here"]) + "#members"),
+                                   else with_choice(listing["here"], "members", "1", "members")),
         "workflow_count": projects.workflow_count(db, project.id),
         "filters": filters, "listing": listing, "sort_names": SORT_NAMES, "tags": listing["tags"],
         "new": new_workflow_form(viewer, choices, preselected=project, typed=typed_new) if may_edit else None,
@@ -179,19 +176,19 @@ def project_page(request: Request, db: Session, viewer: User, project_id: int, p
 
 
 @router.get("/projects")
-def all_projects(request: Request, user: User = Depends(require_user), db: Session = Depends(get_db)) -> Response:
+def all_projects(request: Request, user: User = Depends(require_user), db: Session = DB) -> Response:
     return projects_page(request, db, user)
 
 
 @router.get("/projects/{project_id}")
 def one_project(request: Request, project_id: int, user: User = Depends(require_user),
-                db: Session = Depends(get_db)) -> Response:
+                db: Session = DB) -> Response:
     return remember_size(request, project_page(request, db, user, project_id, request.query_params))
 
 
 @router.get(color_sheets.SHEET_PATH)
 def project_colors_sheet(version: str = Query("", alias="v"), color: str | None = Query(None, alias="c"),
-                         user: User = Depends(require_user), db: Session = Depends(get_db)) -> Response:
+                         user: User = Depends(require_user), db: Session = DB) -> Response:
     """The colours' style sheet: one colour (?c=<rrggbb> or <rgb>, any case; 404 for what is no
     colour), else those of every project the user sees, kept long only at the address of its
     version (?v=); an outdated one gets the colours of now, not kept."""
@@ -209,14 +206,14 @@ def project_colors_sheet(version: str = Query("", alias="v"), color: str | None 
 @router.post("/projects")
 def create_project(request: Request, _csrf: None = Depends(require_csrf), project_name: str = Form(""),
                    project_color: str = Form(""), project_description: str = Form(""),
-                   user: User = Depends(require_user), db: Session = Depends(get_db)) -> Response:
+                   user: User = Depends(require_user), db: Session = DB) -> Response:
     typed = {"project_name": project_name, "project_color": project_color, "project_description": project_description}
     try:
         created = projects.create_team(db, user, name=project_name, color=project_color,
                                        description=project_description, ip=client_ip(request))
     except projects.Invalid as refused:
         db.rollback()
-        return projects_page(request, db, user, problems=problems_of(refused, PROJECT_FIELDS), typed=typed,
+        return projects_page(request, db, user, problems=problems_of(refused, prefix="project_"), typed=typed,
                              status_code=422)
     db.commit()
     return RedirectResponse(f"/projects/{created.id}?saved=project_created", status_code=303)
@@ -226,7 +223,7 @@ def create_project(request: Request, _csrf: None = Depends(require_csrf), projec
 def save_project(request: Request, project_id: int, _csrf: None = Depends(require_csrf), project_name: str = Form(""),
                  project_color: str = Form(""), project_description: str = Form(""),
                  next: str = Form(""),  # noqa: A002 - the form's field
-                 user: User = Depends(require_user), db: Session = Depends(get_db)) -> Response:
+                 user: User = Depends(require_user), db: Session = DB) -> Response:
     """Back to the project's list as it was (`next`), with the toast."""
     typed = {"project_name": project_name, "project_color": project_color, "project_description": project_description}
     back, params = _came_from(project_id, next)
@@ -236,7 +233,7 @@ def save_project(request: Request, project_id: int, _csrf: None = Depends(requir
                                 description=project_description, ip=client_ip(request))
     except projects.Invalid as refused:
         db.rollback()
-        return project_page(request, db, user, project_id, params, problems=problems_of(refused, PROJECT_FIELDS),
+        return project_page(request, db, user, project_id, params, problems=problems_of(refused, prefix="project_"),
                             open_form="edit", typed_project=typed, status_code=422)
     db.commit()
     code = "project_saved" if _details(saved) != before else NOTHING_CHANGED
@@ -246,26 +243,19 @@ def save_project(request: Request, project_id: int, _csrf: None = Depends(requir
 @router.post("/projects/{project_id}/delete")
 def delete_project(request: Request, project_id: int, _csrf: None = Depends(require_csrf),
                    next: str = Form(""),  # noqa: A002 - the form's field
-                   user: User = Depends(require_user), db: Session = Depends(get_db)) -> Response:
+                   user: User = Depends(require_user), db: Session = DB) -> Response:
     """To all projects; a refusal shows the project's list as it was (`next`)."""
     try:
         projects.delete(db, user, project_id, ip=client_ip(request))
     except projects.Invalid as refused:
         db.rollback()
         return project_page(request, db, user, project_id, _came_from(project_id, next)[1],
-                            problems=problems_of(refused, PROJECT_FIELDS), open_form="delete", status_code=422)
+                            problems=problems_of(refused), open_form="delete", status_code=422)
     db.commit()
     return RedirectResponse("/projects?saved=project_deleted", status_code=303)
 
 
 # --- the members ----------------------------------------------------------------------------------
-
-def with_members(address: str) -> str:
-    """The address with ?members=1: the dialog Members with its choice of New member."""
-    parts = urlsplit(address)
-    query = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True) if key != "members"]
-    return urlunsplit(parts._replace(query=urlencode([*query, ("members", "1")])))
-
 
 def _back_to_members(db: Session, user: User, project_id: int, back: str, code: str) -> RedirectResponse:
     """To the project's list as it was, with its toast and the dialog Members open again; to all
@@ -274,7 +264,7 @@ def _back_to_members(db: Session, user: User, project_id: int, back: str, code: 
         projects.get_visible(db, user, project_id)
     except projects.NotFound:
         return RedirectResponse("/projects?saved=project_left", status_code=303)
-    return RedirectResponse(with_saved(with_members(back), code) + "#members", status_code=303)
+    return RedirectResponse(with_choice(with_choice(back, "members", "1"), "saved", code, "members"), status_code=303)
 
 
 def _refused_members(request: Request, db: Session, user: User, project_id: int, params: Mapping[str, str],
@@ -283,9 +273,10 @@ def _refused_members(request: Request, db: Session, user: User, project_id: int,
     owner's row has no choice of the role (web/members.py), so a problem there (R6, a change sent
     anyway) stands in the summary, with the dialog closed."""
     db.rollback()
-    kept = last_owner(db, project_id)
-    problems = [Problem(problem.message, None, problem.values) if kept is not None and problem.field == f"role-{kept}"
-                else problem for problem in problems]
+    owners = project_members.active_owners(db, project_id)
+    last = f"role-{next(iter(owners))}" if len(owners) == 1 else None
+    problems = [Problem(problem.message, None, problem.values) if last is not None and problem.field == last else problem
+                for problem in problems]
     return project_page(request, db, user, project_id, params, problems=problems,
                         open_form=opened_dialog("members", problems), typed_member=typed, status_code=422)
 
@@ -293,7 +284,7 @@ def _refused_members(request: Request, db: Session, user: User, project_id: int,
 @router.post("/projects/{project_id}/members")
 def add_member(request: Request, project_id: int, _csrf: None = Depends(require_csrf), member: str = Form(""),
                role: str = Form(""), next: str = Form(""),  # noqa: A002 - the form's field
-               user: User = Depends(require_user), db: Session = Depends(get_db)) -> Response:
+               user: User = Depends(require_user), db: Session = DB) -> Response:
     """A person or a group ("user-<id>", "group-<id>") as a new member in `role`."""
     back, params = _came_from(project_id, next)
     try:
@@ -308,7 +299,7 @@ def add_member(request: Request, project_id: int, _csrf: None = Depends(require_
 @router.post("/projects/{project_id}/members/{member_id}")
 def change_member(request: Request, project_id: int, member_id: int, _csrf: None = Depends(require_csrf),
                   role: str = Form(""), next: str = Form(""),  # noqa: A002 - the form's field
-                  user: User = Depends(require_user), db: Session = Depends(get_db)) -> Response:
+                  user: User = Depends(require_user), db: Session = DB) -> Response:
     """Another role for a member; the same one changes nothing and says so."""
     back, params = _came_from(project_id, next)
     before = {member.id: member.role for member in project_members.list(db, user, project_id)}
@@ -325,15 +316,13 @@ def change_member(request: Request, project_id: int, member_id: int, _csrf: None
 @router.post("/projects/{project_id}/members/{member_id}/remove")
 def remove_member(request: Request, project_id: int, member_id: int, _csrf: None = Depends(require_csrf),
                   next: str = Form(""),  # noqa: A002 - the form's field
-                  user: User = Depends(require_user), db: Session = Depends(get_db)) -> Response:
+                  user: User = Depends(require_user), db: Session = DB) -> Response:
     """A member out of the project. The last owner stays: the problem stands at the role of that
     member in the dialog Members, or in the summary when that member is the last owner now."""
     back, params = _came_from(project_id, next)
     try:
         project_members.remove(db, user, project_id, member_id, ip=client_ip(request))
     except projects.Invalid as refused:
-        problems = [Problem(problem.message, problem.field or f"role-{member_id}", problem.values)
-                    for problem in problems_of(refused)]
-        return _refused_members(request, db, user, project_id, params, problems)
+        return _refused_members(request, db, user, project_id, params, problems_of(refused, {None: f"role-{member_id}"}))
     db.commit()
     return _back_to_members(db, user, project_id, back, "project_member_removed")

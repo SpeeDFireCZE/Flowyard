@@ -4,27 +4,30 @@
 the menu under the top row.
 
 The menu shows only pages that exist and that the user may open; nothing greyed out, nothing
-"coming soon". An item's roles must match the rule of its route (tests/test_navigation.py opens
+"coming soon". Whom an item is shown must match the rule of its route (tests/test_navigation.py opens
 every item as every role).
 
 Under the overview the panel lists the projects of the user's lists (projects.visible_projects:
 the personal project first, then the team projects by name), each with its colour and its number
-of workflows; at most PANEL_PROJECTS of them, then "All projects" (/projects), and "New project"
-for an admin of the instance, who alone creates team projects (R2). The panel also knows
+of workflows; at most PANEL_PROJECTS of them, then "New project" (every member makes team
+projects) and "All projects" (/projects). The panel also knows
 the address of the style sheet of the colours of every project the user sees (web/project_colors.py),
 which base.html links."""
 from __future__ import annotations
 
 import logging
+import time
+from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlencode
 
+from markupsafe import Markup
 from starlette.requests import Request
 
-from markupsafe import Markup
-
 from .. import projects, release_notes, updates
+from ..custom_steps import rights
 from ..i18n_keys import N_
 from ..models import ADMIN_ROLES, User
 from . import project_colors
@@ -41,15 +44,7 @@ class Item:
     label: str
     href: str
     icon: str
-    roles: tuple[str, ...] | None = None  # None: everyone signed in
-    # or a rule of the instance role (custom_steps.rights.may_make_role): its section's rights in one place
-    allowed: Any = None
-
-
-def _rights() -> Any:
-    from ..custom_steps import rights  # read at the call: a test may change it
-
-    return rights
+    allowed: Callable[[str | None], bool] | None = None  # by the instance role; None: everyone signed in
 
 
 MENU: tuple[Item, ...] = (
@@ -58,19 +53,20 @@ MENU: tuple[Item, ...] = (
     Item("credentials", N_("Credentials"), "/credentials", "key"),  # plan 21
     Item("groups", N_("Groups"), "/groups", "users"),  # one's groups; a group admin adds people (plan 28d)
     # a section of its own (plan 60); who sees it is custom_steps.rights' (review of plan 60, M6)
-    Item("custom-steps", N_("Custom steps"), "/custom-steps", "puzzle", allowed=lambda role: _rights().may_make_role(role)),
-    Item("settings", N_("Settings"), "/settings", "settings", ADMIN_ROLES),
+    Item("custom-steps", N_("Custom steps"), "/custom-steps", "puzzle", lambda role: rights.may_make_role(role)),
+    Item("settings", N_("Settings"), "/settings", "settings", lambda role: role in ADMIN_ROLES),
 )
 # The projects of the panel come after this item.
 PROJECTS_AFTER = "overview"
 PANEL_PROJECTS = 12
+WHY_KEPT = 300.0  # seconds: whether Flowyard could update itself changes only by hand
 ALL_PROJECTS_HREF = "/projects"
 NEW_PROJECT_HREF = "/projects#new"
 
 # My account is not in the menu: the account button at the foot of the panel opens it.
 ACCOUNT_HREF = "/account"
 
-# What the foot of the panel (and later My account) calls each instance role.
+# What the pages call each instance role.
 ROLE_NAMES = {"admin": N_("Admin"), "member": N_("Member")}
 
 
@@ -99,15 +95,14 @@ class NoticeRelease:
 @dataclass(frozen=True)
 class UpdateNotice:
     """A release newer than the running version (the last check found it): the button at the
-    foot of the side panel and its window with the notes of every skipped release. An owner gets
-    the button that updates, or the reason why it cannot (`reason`, a translation key)."""
+    foot of the side panel and its window with the notes of every skipped release, with the button
+    that updates or the reason why it cannot (`reason`, a translation key)."""
 
     running: str
     latest: str
     latest_url: str
     releases: list[NoticeRelease]
     more_version: str
-    may_update: bool
     reason: str | None
 
 
@@ -116,7 +111,6 @@ class Panel:
     """The projects part of the side panel, and a new release when there is one."""
 
     projects: list[PanelProject]
-    may_create: bool  # "New project": every member of the instance (the owner, 3. 12.)
     colors_href: str  # the style sheet of the colours of the projects the user sees
     update: UpdateNotice | None = None
 
@@ -125,28 +119,24 @@ def menu_for(viewer: dict[str, Any] | None) -> list[Item]:
     """The items the signed-in `viewer` (request.state.viewer) may open; none before sign-in."""
     if not viewer:
         return []
-    role = viewer.get("instance_role")
-    return [item for item in MENU if (item.allowed(role) if item.allowed is not None
-                                       else item.roles is None or role in item.roles)]
+    return [item for item in MENU if item.allowed is None or item.allowed(viewer.get("instance_role"))]
 
 
 def side_panel(request: Request) -> Panel | None:
-    """The projects of the side panel for the signed-in user of `request`, read in a session of
-    their own (labels in the request's language); None before sign-in, and when they cannot be
-    read: a page, an error page above all, must still come without them."""
-    viewer = request.state.viewer if "state" in request.scope else None
-    if not viewer:
-        return None
+    """The projects of the side panel for the signed-in user of `request` (labels in the request's
+    language), read in the request's own session while it is open: a page that held one connection of the
+    pool and waited for another stopped the whole instance (audit of 24. 12.); an error page opens one. None
+    when they cannot be read: a page must still come without them."""
+    own = getattr(request.state, "db", None)
     try:
-        with request.app.state.database.session() as db:
-            user = db.get(User, viewer["id"])
+        with nullcontext(own) if own is not None else request.app.state.database.session() as db:
+            user = db.get(User, request.state.viewer["id"])
             if user is None:
                 return None
             counts = projects.counts(db, user)
             shown = projects.visible_projects(db, user)[:PANEL_PROJECTS]
             return Panel([PanelProject(project.id, projects.label(project, user), project.color,
                                        counts.get(project.id, 0)) for project in shown],
-                         may_create=True,
                          colors_href=project_colors.href(projects.visible_colors(db, user)),
                          update=update_notice(request, db, user))
     except Exception:  # noqa: BLE001 - the page comes without the projects rather than not at all
@@ -162,12 +152,19 @@ def update_notice(request: Request, db: Any, user: User) -> UpdateNotice | None:
     state = updates.state(db)
     if not state.is_newer or state.latest is None:
         return None
-    reason = updates.why_no_update(request.app.state.settings)
     releases = [NoticeRelease(release.version, release.url, release.published_at[:10],
                               Markup(release_notes.to_html(release.body, state.repository)))
                 for release in state.releases]
     return UpdateNotice(state.running, state.latest, state.latest_url or "", releases, state.more_version,
-                        may_update=reason is None, reason=reason)
+                        _why_no_update(request))
+
+
+def _why_no_update(request: Request) -> str | None:
+    """updates.why_no_update, asked once in WHY_KEPT: six processes of git for each page of an admin otherwise."""
+    state, now = request.app.state, time.monotonic()
+    if state.no_update is None or now - state.no_update[0] > WHY_KEPT:
+        state.no_update = now, updates.why_no_update(state.settings)
+    return state.no_update[1]
 
 
 def initials(name: str | None) -> str:

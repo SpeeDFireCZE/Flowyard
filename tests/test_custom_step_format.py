@@ -8,6 +8,7 @@ import copy
 import pytest
 
 from flowyard.custom_steps import format as step_format
+from flowyard.net.hosts import host_allowed
 from flowyard.projects import Invalid
 
 CLOUDFLARE = {
@@ -80,9 +81,10 @@ def test_a_file_never_holds_a_secret_and_unknown_keys_are_refused():
 @pytest.mark.parametrize(("host", "allowed", "fits"), [
     ("api.cloudflare.com", ["api.cloudflare.com"], True), ("API.Cloudflare.com", ["api.cloudflare.com"], True),
     ("evil.com", ["api.cloudflare.com"], False), ("a.cloudflare.com", ["*.cloudflare.com"], True),
-    ("cloudflare.com", ["*.cloudflare.com"], False), ("x.evilcloudflare.com", ["*.cloudflare.com"], False)])
+    ("cloudflare.com", ["*.cloudflare.com"], False), ("x.evilcloudflare.com", ["*.cloudflare.com"], False),
+    ("203.0.113.9%.cloudflare.com", ["*.cloudflare.com"], False), ("203.0.113.9<.cloudflare.com", ["*.cloudflare.com"], False)])
 def test_a_host_fits_the_list_exactly_or_under_a_star(host, allowed, fits):
-    assert step_format.host_fits(host, allowed) is fits
+    assert host_allowed(host, allowed) is fits
 
 
 def test_a_choice_s_default_is_one_of_its_choices_and_a_number_s_a_number():
@@ -199,6 +201,20 @@ def test_a_default_is_a_plain_value_never_an_expression(kind, default):
         step_format.check(data)
 
 
+@pytest.mark.parametrize(("default", "fits"), [
+    ({"tags": ["a"]}, True), (["a"], True), ("a word", True), (7, True), (None, True), ("", True),
+    ('{"tags": ["a"]}', False), (' ["a"]', False), ('{"tags": ', False)])
+def test_a_json_default_is_the_value_never_its_text(default, fits):
+    """Audit of 24. 12. 2026: the maker kept what was typed; Try worked with the object, and every run of the installed
+    step, whose version never changes, sent the text."""
+    data = copy.deepcopy(CLOUDFLARE)
+    data["fields"] += [{"name": "x", "label": "X", "kind": "json", "default": default}]
+    if fits:
+        assert step_format.check(data)["fields"][-1]["default"] == default
+    else:
+        assert "not a text of it" in [str(one.message) for one in pytest.raises(Invalid, step_format.check, data).value.problems][0]
+
+
 @pytest.mark.parametrize("method", [["GET"], {"a": 1}, 7])
 def test_an_http_block_s_method_of_another_shape_is_a_problem_not_a_crash(method):
     """Review of 7. 12.: the method's check kept no guard of its type; a list or an object stays a problem."""
@@ -206,3 +222,55 @@ def test_an_http_block_s_method_of_another_shape_is_a_problem_not_a_crash(method
     data["operations"][0]["blocks"][0]["method"] = method
     with pytest.raises(Invalid):
         step_format.check(data)
+
+
+# --- audit of 24. 12. 2026 ------------------------------------------------------------------------------------------
+
+def _refused(data):
+    with pytest.raises(Invalid) as refused:
+        step_format.check(data)
+    return {problem.field for problem in refused.value.problems}
+
+
+def test_what_can_never_work_is_refused():
+    """A step that signs in and names no kind of credential was installed: each run said "Choose a credential.", and there
+    was no place to choose one."""
+    assert _refused(_with(credential=...)) == {"credential"}
+    assert _refused(_with(credential=None)) == {"credential"}
+    data = _with(credential=...)
+    for operation in data["operations"]:
+        for block in operation["blocks"]:
+            block.pop("sign_in", None)
+    assert step_format.check(data)
+
+
+def test_a_signature_is_null_so_a_token_cannot_hide_in_one():
+    assert step_format.check(_with(signature=None))
+    assert _refused(_with(signature={"token": "x"})) == _refused(_with(signature="x")) == {"signature"}
+
+
+@pytest.mark.parametrize("version", ["1.\u0663.0", "\u0661.0.0", "1.0.01"])
+def test_a_version_is_written_in_digits_everybody_reads(version):
+    """With another script's digit no workflow was found that uses it, and Delete took it away from under one that did."""
+    assert _refused(_with(version=version)) == {"version"}
+
+
+@pytest.mark.parametrize(("listed", "kept", "allowed"), [
+    ("NAS", "nas", True), ("db_1", "db_1", True), ("fd00::5", "fd00::5", True), ("FD00:0::5", "fd00::5", False),
+    ("192.168.1.10", "192.168.1.10", True), ("*.Example.com", "files.example.com", True), ("*.example.com", "example.com", False)])
+def test_a_server_of_the_local_network_is_named_as_its_credential_names_it(listed, kept, allowed):
+    from flowyard.net import hosts
+
+    data = _with(allowed={"smb": [listed]}, credential={"kind": "smb"}, scripts={}, fields=[],
+                 operations=[{"name": "go", "label": "Go", "blocks": [{"use": "smb", "operation": "list", "path": "/"}]}])
+    assert step_format.check(data) and hosts.listed(kept, [listed]) is allowed
+
+
+@pytest.mark.parametrize("host", ["nas:445", "a b", "-", "nas/x", "http://nas", "::::", "", ".", "[fd00::5]", "x" * 260])
+def test_what_is_no_host_is_none(host):
+    assert "allowed" in _refused(_with(allowed={"smb": [host]}))
+
+
+def test_the_name_of_a_web_host_may_be_written_in_capitals():
+    assert step_format.check(_with(allowed={"http": ["API.Cloudflare.com"]}))
+    assert host_allowed("api.cloudflare.com", ["API.Cloudflare.com"])

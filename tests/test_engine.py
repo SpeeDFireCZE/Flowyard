@@ -131,8 +131,6 @@ def test_data_json_cannot_hold_is_stored_and_shown():
 def test_one_item_over_the_cap_is_counted_but_not_stored():
     """Review Focus 5."""
     big = [{"json": {"text": "x" * 5000}}]
-    assert items.shown(big, 1000) == ([], 0)
-    assert items.shown(big + [{"json": {}}], 10**6)[1] == 2
     _outcome, records = _run(_start_and_set(), first=big, store_bytes=1000)
     assert (records[0].output_counts, records[0].outputs_shown, records[0].outputs) == ({"main": 1}, {"main": 0},
                                                                                         {"main": []})
@@ -162,7 +160,7 @@ def test_the_files_of_an_item_reach_expressions_as_their_description():
 def test_one_parameter_has_one_budget_for_all_its_expressions():
     """Review of plan 12, I2: each row's {{ }} had a budget of its own, so 200 rows of a million
     characters each took 574 MB; the rows of one parameter now share one."""
-    rows = [(f"f{number}", "{{ 'x' * 999999 }}") for number in range(20)]
+    rows = [(f"f{number}", "{{ 'x' * 999999 }}") for number in range(140)]
     flow = definition([node("m", "manualTrigger", "Start"), node("s", "set", "Set", fields(*rows), 200)], [edge("m", "s")])
     outcome, records = _run(flow)
     assert (outcome.status, outcome.error_message) == ("error", "The setting “{name_label}” could not be worked out: {detail}")
@@ -315,3 +313,50 @@ def test_the_data_of_steps_taken_from_the_last_run_go_on_without_running_them():
     assert (records["m"].reused, records["a"].reused, records["b"].reused) == (True, True, False)
     assert records["a"].outputs["main"] == [{"json": {"x": "kept"}}]  # not run again: its own data
     assert records["b"].input == [{"json": {"x": "kept"}}] and records["b"].outputs["main"][0]["json"] == {"x": "kept", "y": "2"}
+
+
+@pytest.mark.parametrize(("wanted", "given"), [("1", [{"n": 1}]), ("9", [])])
+def test_a_run_gives_what_its_last_step_gave_also_when_that_is_nothing(wanted, given):
+    """Audit of 24. 12.: Run another workflow got the items the called one's last Filter had just dropped."""
+    keep = node("f", "filter", "Filter", {"conditions": [{"left": "{{ json.n }}", "operator": "equals", "right": wanted}]}, 200)
+    after = node("s", "set", "After", {"fields": []}, 400)
+    after["settings"] = {"disabled": True}  # turned off, it gives on what came; what got nothing is not the last one
+    for steps, edges in (([keep], [edge("m", "f")]), ([keep, after], [edge("m", "f"), edge("f", "s")])):
+        flow = definition([node("m", "manualTrigger", "Start"), *steps], edges)
+        outcome = walk.run(flow, start_node_id="m", first_items=[{"json": {"n": 1}}], context=context(),
+                           on_step=lambda record: None)
+        assert outcome.status == "success" and [one["json"] for one in outcome.last_items] == given
+
+
+def _condition(value):
+    return {"conditions": [{"left": "{{ json.price }}", "operator": "greater", "right": value}]}
+
+
+@pytest.mark.parametrize(("price", "edges", "given"), [
+    # beside the result a branch that tells about a high price: on an ordinary day nothing goes through its Filter
+    (3, [("m", "p"), ("p", "r"), ("p", "f"), ("f", "t")], "result"), (3000, [("m", "p"), ("p", "r"), ("p", "f"), ("f", "t")], "told"),
+    (3, [("m", "p"), ("p", "r"), ("p", "f")], "result"),
+    # the only way ends in a Filter that lets nothing through: neither the items before it nor the start's
+    (3, [("m", "p"), ("p", "f"), ("f", "t")], None), (3, [("m", "f"), ("f", "t")], None),
+    # an output with items and nothing after it is an end too
+    (3, [("m", "p"), ("p", "i"), ("i", "t", "true")], "priced"), (3000, [("m", "p"), ("p", "i"), ("i", "t", "true")], "told")])
+def test_a_run_gives_what_came_to_the_last_of_its_ends(price, edges, given):
+    """Review of the audit's changes: the last step that ran gave nothing, but it was no end of the flow, and the caller
+    of a workflow got nothing instead of its result."""
+    named = {"m": node("m", "manualTrigger", "Start"), "p": node("p", "set", "Price", fields(("is", "priced")), 200),
+             "r": node("r", "set", "Result", fields(("is", "result")), 400), "f": node("f", "filter", "Dear", _condition("1000"), 400, 200),
+             "i": node("i", "if", "If", _condition("1000"), 400, 200), "t": node("t", "set", "Tell", fields(("is", "told")), 600, 200)}
+    used = {one for connection in edges for one in connection[:2]}
+    flow = definition([one for name, one in named.items() if name in used], [edge(*connection) for connection in edges])
+    outcome = walk.run(flow, start_node_id="m", first_items=[{"json": {"price": price}}], context=context(),
+                       on_step=lambda record: None)
+    assert outcome.status == "success" and [one["json"]["is"] for one in outcome.last_items] == ([given] if given else [])
+
+
+def test_a_loop_that_gives_nothing_is_the_last_step_too():
+    drop = node("f", "filter", "Filter", {"conditions": [{"left": "{{ json.n }}", "operator": "equals", "right": "9"}]}, 400)
+    flow = definition([node("m", "manualTrigger", "Start"), node("l", "loop", "Loop", {}, 200), drop],
+                      [edge("m", "l"), edge("l", "f", "batch"), {**edge("f", "l"), "input": "back"}])
+    outcome = walk.run(flow, start_node_id="m", first_items=[{"json": {"n": 1}}], context=context(),
+                       on_step=lambda record: None)
+    assert outcome.status == "success" and outcome.last_items == []

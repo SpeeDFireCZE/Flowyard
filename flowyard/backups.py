@@ -10,6 +10,7 @@ its start, manage.py restore). From Settings a restore is asked for (a file in t
 start, before anything opens the database."""
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -23,30 +24,27 @@ from pathlib import Path
 from typing import Any
 
 from alembic.runtime.migration import MigrationContext
-from sqlalchemy import update
+from sqlalchemy import delete, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from . import __version__, audit, dbmigrate, instance_settings
+from . import __version__, audit, dbmigrate, instance_settings, key_change
 from .backup_engines import UNREADABLE, BackupFailed, pg_dump, pg_restore, sqlite_dump, sqlite_restore
 from .db import Database
 from .i18n_keys import N_
-from .models import MaintenanceTask, utcnow
+from .models import MaintenanceTask, PasswordLink, UserSession, utcnow
+from .projects import FieldProblem, Invalid
 from .secret_box import SecretBox
-from .task_schedule import (BAD_EVERY, BAD_NUMBER, BAD_TIME, Schedule, ScheduleInvalid, last_slot, next_slot,
-                            number, parse)
-
-__all__ = ["BAD_EVERY", "BAD_NUMBER", "BAD_TIME", "UNREADABLE", "Backup", "BackupFailed", "RestoreRefused", "Schedule",
-           "ScheduleInvalid", "last_slot", "listing", "make", "next_slot", "restore"]
+from .task_schedule import Schedule, number, parse
 
 log = logging.getLogger("flowyard.backups")
 
 SCHEDULE_KEY = "backups.schedule"
 LAST_RESTORE_KEY = "backups.last_restore"
 PENDING_FILE = "restore-pending.json"
+FETCHED = "backups-fetched"  # a backup brought back from its place, decrypted, until the restore is done (plan 77)
 RESULT_FILE = "restore-result.json"  # how the start's restore ended, until the migrated database records it
 KEEP_RANGE = (1, 1000)
-KINDS = ("scheduled", "manual", "before-restore", "before-migration", "before-update")
 SUFFIXES = {"sqlite": ".sqlite", "postgresql": ".pgdump"}
 NAME = re.compile(r"flowyard-\d{8}-\d{6}(?:-\d{1,3})?\.(?:sqlite|pgdump)")
 
@@ -57,7 +55,7 @@ FOLDER_NOT_WRITABLE = N_("Flowyard cannot write into this folder: {problem}")
 FOLDER_SHARED = N_("Everybody on the server can put files into this folder. Choose one of Flowyard's own.")
 NOT_A_BACKUP = N_("This is not a backup of Flowyard.")
 OTHER_KEY = N_("The backup was made with another encryption key (key id {theirs}, this instance has {ours}): its "
-               "secrets could not be read. Start Flowyard with that key to restore it.")
+               "secrets could not be read. Put that key into the data folder as encryption_key.{theirs}, then restore it.")
 OTHER_DATABASE = N_("The backup is of {theirs}, this instance uses {ours}.")
 NEWER_FLOWYARD = N_("The backup was made by a newer Flowyard (revision {revision}). Update Flowyard first.")
 RESTORE_FAILED = N_("The restore failed; see the log.")
@@ -94,12 +92,15 @@ def files_path(path: Path) -> Path:
 
 
 def _pack_files(root: Path, into: Path) -> None:
-    """files/ into a tar: its folders and regular files by their path inside it, never a link."""
-    with tarfile.open(into, "w") as packed:
+    """files/ into a tar: its folders and regular files by their path inside it, never a link (`dereference`: a file
+    two runs share is there twice). Runs go on meanwhile: a file still being written (.part) is left out, and one that
+    goes before its turn too."""
+    with tarfile.open(into, "w", dereference=True) as packed:
         for path in sorted(root.rglob("*")) if root.is_dir() else ():
-            if path.is_symlink() or not (path.is_file() or path.is_dir()):
+            if path.is_symlink() or not (path.is_file() or path.is_dir()) or path.suffix == ".part":
                 continue
-            packed.add(path, arcname=path.relative_to(root).as_posix(), recursive=False)
+            with contextlib.suppress(FileNotFoundError):
+                packed.add(path, arcname=path.relative_to(root).as_posix(), recursive=False)
 
 
 def _check_files(path: Path) -> None:
@@ -140,11 +141,7 @@ def _swap_files(data_dir: Path) -> None:
 
 
 def schedule(db: Session) -> Schedule:
-    try:
-        stored = json.loads(instance_settings.get(db, SCHEDULE_KEY) or "{}")
-        return Schedule(**{**asdict(DEFAULT), **{key: stored[key] for key in asdict(DEFAULT) if key in stored}})
-    except (ValueError, TypeError):
-        return DEFAULT
+    return instance_settings.stored(db, SCHEDULE_KEY, DEFAULT)
 
 
 def _folder_problem(folder: str) -> tuple[str, dict[str, Any]] | None:
@@ -168,22 +165,20 @@ def _folder_problem(folder: str) -> tuple[str, dict[str, Any]] | None:
     return None
 
 
-def save_schedule(db: Session, values: dict[str, str], *, actor: Any, ip: str | None) -> Schedule:
-    """Settings → Tasks: when, how often, how many and where; ScheduleInvalid with each field's problem."""
-    problems: dict[str, tuple[str, dict[str, Any]]] = {}
+def save_schedule(db: Session, values: dict[str, str], *, actor: Any, ip: str | None) -> None:
+    """Settings → Tasks: when, how often, how many and where; Invalid with each field's problem."""
+    problems: list[FieldProblem] = []
     common = parse(values, problems)
     keep = number(values.get("keep", ""), "keep", KEEP_RANGE, problems)
     folder = values.get("folder", "").strip()
     # last, as it makes the folder: never for a form refused anyway (review M8)
     if not problems and (problem := _folder_problem(folder)) is not None:
-        problems["folder"] = problem
+        problems.append(FieldProblem("folder", *problem))
     if problems:
-        raise ScheduleInvalid(problems)
+        raise Invalid(problems)
     chosen = Schedule(**common, keep=keep, folder=folder, files=values.get("files") == "1")
     instance_settings.set(db, SCHEDULE_KEY, json.dumps(asdict(chosen)))
-    if actor is not None:
-        audit.record(db, "backups.schedule_changed", actor=actor, ip=ip, details=asdict(chosen))
-    return chosen
+    audit.record(db, "backups.schedule_changed", actor=actor, ip=ip, details=asdict(chosen))
 
 
 def folder_of(data_dir: Path, chosen: Schedule) -> Path:
@@ -269,11 +264,8 @@ def listing(folder: Path) -> list[Backup]:
     """The backups of a folder, the newest first."""
     found = []
     for path in folder.glob("flowyard-*") if folder.is_dir() else ():
-        if NAME.fullmatch(path.name):
-            try:
-                found.append(read(path))
-            except RestoreRefused:
-                continue
+        with contextlib.suppress(RestoreRefused):  # its .json, or a file of others
+            found.append(read(path))
     return sorted(found, key=lambda one: (str(one.meta.get("made_at", "")), one.path.stat().st_mtime_ns), reverse=True)
 
 
@@ -303,7 +295,8 @@ def check(settings: Any, database: Database, backup: Backup) -> None:
     if theirs != ours:
         raise RestoreRefused(OTHER_DATABASE, {"theirs": str(theirs), "ours": ours})
     key = SecretBox.key_id(settings.encryption_key)
-    if backup.meta.get("key_id") != key:
+    # what a kept key wrote may come back: the next start writes it with the one in use (key_change)
+    if backup.meta.get("key_id") not in (key, *key_change.kept_keys(settings.data_dir)):
         raise RestoreRefused(OTHER_KEY, {"theirs": str(backup.meta.get("key_id")), "ours": key})
     if not dbmigrate.is_known_revision(backup.meta.get("revision")):
         raise RestoreRefused(NEWER_FLOWYARD, {"revision": str(backup.meta.get("revision"))})
@@ -323,9 +316,13 @@ def archive(backup: Backup) -> Path:
     paths = [backup.path, backup.meta_path]
     if files_path(backup.path).exists():  # the runs' files, when it has them (plan 41)
         paths.append(files_path(backup.path))
-    with tarfile.open(name, "w") as packed:
-        for path in paths:
-            packed.add(path, arcname=path.name, recursive=False)
+    try:
+        with tarfile.open(name, "w") as packed:
+            for path in paths:
+                packed.add(path, arcname=path.name, recursive=False)
+    except BaseException:
+        os.unlink(name)
+        raise
     return Path(name)
 
 
@@ -348,6 +345,14 @@ def _unpack(path: Path, into: Path) -> Path:
     return into / names[0]
 
 
+def _nothing_there(settings: Any) -> bool:
+    """A new server's database, without a table yet: nothing to back up (a damaged one is no such: make() says so)."""
+    try:
+        return dbmigrate.current_revision(settings.database_url) is None
+    except SQLAlchemyError:
+        return False
+
+
 def restore(settings: Any, path: Path, *, backup_first: bool = True) -> Backup | None:
     """The backup at `path` (or a downloaded archive of one) into the live database, after a backup of what is
     there into the folder of the schedule (returned); the schema is the backup's until migrated. RestoreRefused
@@ -360,11 +365,10 @@ def restore(settings: Any, path: Path, *, backup_first: bool = True) -> Backup |
             if not files_path(backup.path).is_file():
                 raise RestoreRefused(NOT_A_BACKUP)
             _check_files(files_path(backup.path))
-        database = Database(settings.database_url)
-        try:
+        with Database(settings.database_url) as database:
             check(settings, database, backup)
             before = make(settings, database, kind="before-restore", files=True if with_files else None) \
-                if backup_first else None
+                if backup_first and not _nothing_there(settings) else None
             if with_files:
                 _unpack_files(settings.data_dir, files_path(backup.path))
             database.engine.dispose()
@@ -373,8 +377,6 @@ def restore(settings: Any, path: Path, *, backup_first: bool = True) -> Backup |
             except BaseException:
                 shutil.rmtree(settings.data_dir / "files.restoring", ignore_errors=True)
                 raise
-        finally:
-            database.dispose()
         if with_files:
             _swap_files(settings.data_dir)
     log.warning("the database was restored from %s (what was there is in %s)", path.name,
@@ -397,16 +399,13 @@ def before_migration(settings: Any) -> Backup | None:
         current = dbmigrate.current_revision(settings.database_url)
         if not current or current == dbmigrate.head_revision() or not dbmigrate.is_known_revision(current):
             return None  # empty, migrated already, or of a newer Flowyard (the migration refuses that)
-        database = Database(settings.database_url)
-        try:
+        with Database(settings.database_url) as database:
             with database.session() as db:
                 folder = folder_of(settings.data_dir, schedule(db))
             if any(one.meta.get("revision") == current and (one.meta.get("kind") == "before-migration" or _recent(one))
                    for one in listing(folder)):
                 return None  # once per revision; an update's backup of an hour ago is that one (review I5)
             made = make(settings, database, kind="before-migration", folder=folder)
-        finally:
-            database.dispose()
     except Exception as error:  # noqa: BLE001 - said, and the migration goes on
         log.warning("no backup before the migration: %s", error)
         return None
@@ -414,22 +413,28 @@ def before_migration(settings: Any) -> Backup | None:
     return made
 
 
-def ask_restore(settings: Any, database: Database, folder: Path, name: str) -> Backup:
-    """Settings: the backup checked and asked for; the next start restores it (apply_pending)."""
+def restorable(settings: Any, database: Database, folder: Path, name: str) -> Backup:
+    """The backup `name` of the folder, if it may be restored here; else RestoreRefused."""
     backup = find(folder, name)
     check(settings, database, backup)
+    return backup
+
+
+def ask_restore(settings: Any, backup: Backup) -> None:
+    """Settings: the next start restores it (apply_pending). The last thing its request does: one that ended in an error
+    after this restored at some later start, with what was made since."""
     marker = settings.data_dir / PENDING_FILE
     marker.unlink(missing_ok=True)
     _private(marker, json.dumps({"path": str(backup.path)}).encode())
-    return backup
 
 
 def apply_pending(settings: Any) -> dict[str, Any] | None:
     """At the start, before the database is opened: the restore Settings asked for, once. While the database does
     not answer the request waits for the next start; otherwise it is deleted first (a restore that fails does not
-    come back at every start), and how it ended is kept in the data folder until record_restore (review M4)."""
+    come back at every start), and how it ended is kept in the data folder until record_applied (review M4)."""
     marker = settings.data_dir / PENDING_FILE
     if not marker.exists():
+        shutil.rmtree(settings.data_dir / FETCHED, ignore_errors=True)  # of a server that ended in the middle of one
         return None
     if dbmigrate.connection_error(settings.database_url) is not None:
         log.warning("a restore waits for the database to answer")
@@ -450,27 +455,33 @@ def apply_pending(settings: Any) -> dict[str, Any] | None:
     except Exception:  # noqa: BLE001 - the server starts on the database as it is (the restore is one transaction)
         log.exception("the restore of %s failed", path.name)
         ended.update(outcome="failed", message=RESTORE_FAILED, values={})
+    shutil.rmtree(settings.data_dir / FETCHED, ignore_errors=True)
     result = settings.data_dir / RESULT_FILE
     result.unlink(missing_ok=True)
     _private(result, json.dumps(ended).encode())
     return ended
 
 
-def record_restore(database: Database, ended: dict[str, Any] | None = None, *, data_dir: Path | None = None) -> None:
-    """After the start's migration: how the restore ended (given, or kept in the data folder), for Settings → Tasks
-    and the audit log; the leases the restored database brought along are let go (review M1)."""
-    result = data_dir / RESULT_FILE if data_dir is not None else None
-    if ended is None:
-        try:
-            ended = json.loads(result.read_text()) if result is not None else None
-        except (OSError, ValueError):
-            ended = None
-    if ended is None:
+def record_applied(database: Database, data_dir: Path) -> None:
+    """After the start's migration: how the restore of apply_pending ended, recorded once."""
+    result = data_dir / RESULT_FILE
+    try:
+        ended = json.loads(result.read_text())
+    except (OSError, ValueError):
         return
+    record_restore(database, ended)
+    result.unlink(missing_ok=True)
+
+
+def record_restore(database: Database, ended: dict[str, Any]) -> None:
+    """How a restore ended, for Settings → Tasks and the audit log; the leases the restored database brought along are let
+    go (review M1), and so are its sessions and password links: those ended since the backup worked again, an intruder's
+    too (audit of 24. 12. 2026)."""
     with database.session() as db:
         instance_settings.set(db, LAST_RESTORE_KEY, json.dumps(ended))
         audit.record(db, "backups.restored" if ended["outcome"] == "ok" else "backups.restore_failed",
                      details={"backup": ended["name"]})
         db.execute(update(MaintenanceTask).values(lease_until=None, lease_by=None))
-    if result is not None:
-        result.unlink(missing_ok=True)
+        if ended["outcome"] == "ok":
+            db.execute(delete(UserSession))
+            db.execute(delete(PasswordLink))

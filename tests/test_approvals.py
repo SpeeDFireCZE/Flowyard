@@ -16,7 +16,7 @@ from flowyard import nodes
 from flowyard.engine import WaitForAnswer
 from flowyard.models import Approval, Execution, utcnow
 from flowyard.nodes.base import NodeType
-from flowyard.runs import approvals, queue, upkeep
+from flowyard.runs import approvals, queue, upkeep, workers
 from tests._engine import definition, edge, fields, node
 from tests.test_run_queue import made, pool, queued, status_of, steps_of, wait_for  # noqa: F401 - fixtures
 from tests.test_run_upkeep import make_run
@@ -38,7 +38,7 @@ class _Asks(NodeType):
             if ctx.wake is None:
                 _Asks.links.append(ctx.run.request_approval({"node_id": ctx.node["id"], "mode": "link", "approvers": [], "comment_on": False,
                                                              "valid_for": None, "remind_after": None}))
-            raise WaitForAnswer(said={})
+            raise WaitForAnswer()
         return {"yes" if ctx.wake.get("answer") == "approved" else "no": list(ctx.items)}
 
 
@@ -121,6 +121,20 @@ def test_a_wake_resumes_a_run_once(database, made, pool):  # noqa: F811
     assert [step.node_id for step in steps_of(database, run_id)] == ["m", "a", "s"]
 
 
+def test_a_run_whose_snapshot_is_gone_ends_in_words(database, made, pool):  # noqa: F811
+    """forget-encryption-key takes what a waiting run resumes from: the run says so, it never starts anew."""
+    run_id = _waiting(database, made, pool)
+    with database.session() as db:
+        db.query(Approval).update({"snapshot": None})
+    with database.session() as db:
+        assert approvals.answer(db, _approval(database, run_id).id, answer="approved", by="somebody", comment=None,
+                                now=utcnow())
+    wait_for(database, run_id, "error")
+    with database.session() as db:
+        assert db.get(Execution, run_id).error_message == workers.WAITED_IN_VAIN
+    assert [step.node_id for step in steps_of(database, run_id)] == ["m"]
+
+
 def test_due_expires_and_reminds_once(database, made):  # noqa: F811
     run_id = queued(database, made, FLOW)
     now = utcnow()
@@ -142,6 +156,25 @@ def test_due_expires_and_reminds_once(database, made):  # noqa: F811
         assert approvals.due(db, now + timedelta(hours=3)) == [run_id]
     request = _approval(database, run_id)
     assert (request.state, request.wake_reason, request.reminded) == ("expired", "expired", True)
+
+
+def test_the_runs_are_held_in_one_order(database, made, monkeypatch):  # noqa: F811
+    """Two that hold them the other way round (a deleted account, the scheduler) waited for each other."""
+    runs, now, held = [queued(database, made, FLOW) for _ in range(4)], utcnow(), []
+    with database.session() as db:
+        for number, run_id in reversed(list(enumerate(runs))):  # one ends, the next is reminded
+            db.get(Execution, run_id).status = "waiting"
+            approvals.open(db, run_id, "a", mode="people", approvers=["user-7", "user-8"], comment_on=False,
+                           valid_for=timedelta(hours=1 if number % 2 else 9), remind_after=timedelta(hours=1), now=now)
+    hold = approvals._hold
+    monkeypatch.setattr(approvals, "_hold", lambda db, run_id: (held.append(run_id), hold(db, run_id)))
+    with database.session() as db:
+        approvals.forget(db, user_id=7)
+    assert held == runs
+    held.clear()
+    with database.session() as db:
+        assert approvals.due(db, now + timedelta(hours=2)) == runs
+    assert held == runs
 
 
 def test_cancel_ends_a_waiting_run_and_closes_its_request(database, made, pool):  # noqa: F811
@@ -199,7 +232,7 @@ def test_a_resumed_run_still_masks_the_credentials_it_read_before_waiting(databa
     with database.session() as db:
         from flowyard.models import Workflow
 
-        credential = service.create(db, db.merge(user), SecretBox([settings.encryption_key]),
+        credential = service.create(db, db.merge(user), SecretBox(settings.encryption_key),
                                     project_id=db.get(Workflow, workflow_id).project_id, name="Echo", type="bearer",
                                     production={"token": token}, production_hosts="example.com",
                                     uat_uses_production=True).id
@@ -228,7 +261,7 @@ class _Stopped(_Asks):
 
         with ctx.run.database.session() as db:
             db.get(Run, ctx.run.execution_id).cancel_requested = True
-        raise WaitForAnswer(said={})
+        raise WaitForAnswer()
 
 
 def test_stop_while_the_request_goes_out_ends_the_run(database, made, pool, monkeypatch):  # noqa: F811

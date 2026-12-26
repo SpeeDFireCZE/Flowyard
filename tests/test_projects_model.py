@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 import manage
 from flowyard import accounts, projects
 from flowyard.db import Database
-from flowyard.models import (EMPTY_DEFINITION, PERSONAL_COLOR, PROJECT_KINDS, PROJECT_ROLES, AuditEvent, Project,
+from flowyard.models import (EMPTY_DEFINITION, PERSONAL_COLOR, AuditEvent, Project,
                              ProjectMember, Tag, User, Workflow, WorkflowTag, WorkflowVersion)
 from flowyard.text_keys import fold
 
@@ -35,9 +35,7 @@ def test_fold(text, expected):
 
 
 def test_constants():
-    assert PROJECT_KINDS == ("personal", "team")
     assert PERSONAL_COLOR == "#a39fad"  # a project's colour is any #rrggbb (flowyard.project_colors)
-    assert PROJECT_ROLES == ("owner", "editor", "runner", "viewer")
     assert EMPTY_DEFINITION == {"engine_version": 1, "nodes": [], "edges": [], "settings": {}}
 
 
@@ -79,7 +77,7 @@ def _count(database, model) -> int:
 def test_setup_creates_personal_project(database):
     with database.session() as session:
         owner = accounts.create_first_admin(session, email="owner@example.com", name="Olivia",
-                                            password="owner-password-1", language=None)
+                                            password="owner-password-1")
     with database.session() as session:
         (project,) = session.scalars(select(Project))
         event = session.scalar(select(AuditEvent).where(AuditEvent.action == "project.created"))
@@ -93,16 +91,15 @@ def test_setup_creates_personal_project(database):
 def test_setup_refused_creates_no_project(database):
     with pytest.raises(ValueError):
         with database.session() as session:
-            accounts.create_first_admin(session, email="owner@example.com", name="Olivia", password="short",
-                                        language=None)
+            accounts.create_first_admin(session, email="owner@example.com", name="Olivia", password="short")
     assert _count(database, Project) == 0
 
 
-def test_manage_create_owner_creates_personal_project(database_url, tmp_path, monkeypatch):
+def test_manage_create_admin_creates_a_personal_project(database_url, tmp_path, monkeypatch):
     monkeypatch.setenv("FLOWYARD_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("FLOWYARD_DATABASE_URL", database_url)
-    monkeypatch.setenv("FLOWYARD_OWNER_PASSWORD", "owner-password-1")
-    assert manage.main(["create-owner", "--email", "owner@example.com", "--name", "Olivia"]) == 0
+    monkeypatch.setenv("FLOWYARD_ADMIN_PASSWORD", "owner-password-1")
+    assert manage.main(["create-admin", "--email", "owner@example.com", "--name", "Olivia"]) == 0
     database = Database(database_url)
     try:
         with database.session() as session:

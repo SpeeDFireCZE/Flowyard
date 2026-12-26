@@ -1,28 +1,30 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Settings → Secret stores (spec 2026-11-29-flowyard-secret-stores-design.md; plan 24, Task 2): the
-connections to Infisical and Vault, New, Edit, Test and Delete, for the admins of the instance. How Flowyard
+"""Settings → Secret stores (spec 2026-11-29-flowyard-secret-stores-design.md; plans 24 and 46): the
+connections to the vaults, New, Edit, Test and Delete, for the admins of the instance. How Flowyard
 signs in there is never on the page: a field left empty keeps it."""
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import Response
 from sqlalchemy.orm import Session
+from starlette.datastructures import FormData
 
 from ... import instance_settings
-from ...models import User
+from ...models import User, utcnow
 from ...projects import Invalid
 from ...secrets import connections
 from ...secrets.base import StoreFailed, words
-from ..base import client_ip, get_db, require_csrf, require_instance_admin
-from ..forms import opened_dialog, problems_of
+from ..base import DB, client_ip, posted, require_csrf, require_instance_admin
+from ..forms import problems_of
+from ..overview import exact_time, number
 from . import page
 
 router = APIRouter()
 KIND_NAMES = {"infisical": "Infisical", "vault": "HashiCorp Vault", "aws": "AWS Secrets Manager",
               "azure": "Azure Key Vault"}  # plan 46
-FIELDS = {"name": "name", "kind": "kind", **{field: field for kinds in connections.FIELDS.values() for field in kinds}}
 
 
 @page.section("secret-stores")
@@ -42,25 +44,24 @@ def _values(form: Any) -> dict[str, str]:
 
 
 def _back(code: str, anchor: str = "stores") -> Response:
-    return RedirectResponse(f"/settings?section=secret-stores&saved={code}#{anchor}", status_code=303)
+    return page.back("secret-stores", code, anchor)
 
 
-def _refused(request: Request, db: Session, user: User, refused: Invalid, dialog: str, form: dict[str, Any]) -> Response:
-    db.rollback()
-    problems = problems_of(refused, FIELDS)
-    return page.settings_page(request, db, user, "secret-stores", problems=problems, status_code=422, form=form,
-                              open_form=opened_dialog(dialog, problems))
+def _refused(request: Request, db: Session, user: User, refused: Invalid, dialog: str,
+             form: dict[str, Any] | None = None) -> Response:
+    """The problems at the fields of the `dialog` alone: each has the fields of the others."""
+    return page.refused(request, db, user, "secret-stores", problems_of(refused, suffix=f"-{dialog}"), dialog=dialog,
+                        form=form)
 
 
 @router.post("/settings/secret-stores/policy")
-async def credential_place(request: Request, _csrf: None = Depends(require_csrf),
-                           user: User = Depends(require_instance_admin), db: Session = Depends(get_db)) -> Response:
+def credential_place(request: Request, _csrf: None = Depends(require_csrf),
+                     user: User = Depends(require_instance_admin), db: Session = DB,
+                     form: FormData = Depends(posted)) -> Response:
     """Where a new credential keeps its values, and whether people may choose another place (the owner, 7. 12.)."""
-    form = await request.form()
-    chosen = str(form.get("store") or "")
     try:
         instance_settings.set_credential_store_policy(
-            db, int(chosen) if chosen.isascii() and chosen.isdigit() else None, locked=form.get("locked") == "on",
+            db, number(str(form.get("store") or "")), locked=form.get("locked") == "on",
             actor=user, ip=client_ip(request))
     except ValueError:
         return _back("credential_place_gone", "credential-place")
@@ -69,9 +70,8 @@ async def credential_place(request: Request, _csrf: None = Depends(require_csrf)
 
 
 @router.post("/settings/secret-stores")
-async def create(request: Request, _csrf: None = Depends(require_csrf), user: User = Depends(require_instance_admin),
-                 db: Session = Depends(get_db)) -> Response:
-    form = await request.form()
+def create(request: Request, _csrf: None = Depends(require_csrf), user: User = Depends(require_instance_admin),
+           db: Session = DB, form: FormData = Depends(posted)) -> Response:
     try:
         made = connections.create(db, user, request.app.state.secret_box, name=str(form.get("name") or ""),
                                   kind=str(form.get("kind") or ""), values=_values(form), ip=client_ip(request))
@@ -83,25 +83,26 @@ async def create(request: Request, _csrf: None = Depends(require_csrf), user: Us
 
 
 @router.post("/settings/secret-stores/{store_id}")
-async def update(request: Request, store_id: int, _csrf: None = Depends(require_csrf),
-                 user: User = Depends(require_instance_admin), db: Session = Depends(get_db)) -> Response:
-    form = await request.form()
+def update(request: Request, store_id: int, _csrf: None = Depends(require_csrf),
+           user: User = Depends(require_instance_admin), db: Session = DB,
+           form: FormData = Depends(posted)) -> Response:
     try:
         connections.update(db, user, request.app.state.secret_box, store_id, name=str(form.get("name") or ""),
                            values=_values(form), ip=client_ip(request))
     except Invalid as refused:
         return _refused(request, db, user, refused, f"store-{store_id}-edit",
-                        {**_values(form), "name": str(form.get("name") or ""), "editing": store_id})
+                        {**_values(form), "name": str(form.get("name") or "")})
     db.commit()
     return _back("secret_store_saved", f"store-{store_id}")
 
 
 @router.post("/settings/secret-stores/{store_id}/test")
 def test(request: Request, store_id: int, _csrf: None = Depends(require_csrf),
-         user: User = Depends(require_instance_admin), db: Session = Depends(get_db)) -> Response:
+         user: User = Depends(require_instance_admin), db: Session = DB) -> Response:
     try:
-        connections.test(db, user, request.app.state.secret_box, store_id, ip=client_ip(request))
-        request.state.store_test = {"id": store_id, "works": True}
+        left = connections.test(db, user, request.app.state.secret_box, store_id, ip=client_ip(request))
+        ends = exact_time(utcnow() + timedelta(seconds=left), instance_settings.time_zone(db)) if left else None
+        request.state.store_test = {"id": store_id, "works": True, "ends": ends}
     except StoreFailed as failed:
         request.state.store_test = {"id": store_id, "works": False, "words": words(failed)}  # its step, the vault's words
     db.commit()  # the test is audited whether it worked or not
@@ -110,10 +111,10 @@ def test(request: Request, store_id: int, _csrf: None = Depends(require_csrf),
 
 @router.post("/settings/secret-stores/{store_id}/delete")
 def delete(request: Request, store_id: int, _csrf: None = Depends(require_csrf),
-           user: User = Depends(require_instance_admin), db: Session = Depends(get_db)) -> Response:
+           user: User = Depends(require_instance_admin), db: Session = DB) -> Response:
     try:
         connections.delete(db, user, store_id, ip=client_ip(request))
     except Invalid as refused:
-        return _refused(request, db, user, refused, f"store-{store_id}-delete", {})
+        return _refused(request, db, user, refused, f"store-{store_id}-delete")
     db.commit()
     return _back("secret_store_deleted")

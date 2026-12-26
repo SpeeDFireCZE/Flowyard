@@ -8,19 +8,17 @@ from __future__ import annotations
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import JSON, Boolean, CheckConstraint, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
+from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from .base import Base, UTCDateTime, code_point_string, utcnow
+from .base import JSON, Base, UTCDateTime, code_point_string, utcnow
 
 if TYPE_CHECKING:
     from .users import User
 
-PROJECT_KINDS = ("personal", "team")
-# A project's colour is any #rrggbb (flowyard.project_colors); the personal projects have this grey.
+# A project's colour is any #rrggbb (flowyard.project_colors); the personal projects have this muted grey of the dark
+# theme.
 PERSONAL_COLOR = "#a39fad"
-# Roles within a project, highest first; flowyard.roles ranks them and decides what each allows.
-PROJECT_ROLES = ("owner", "editor", "runner", "viewer")
 
 MAX_PROJECT_NAME = 100
 MAX_PROJECT_DESCRIPTION = 500
@@ -44,10 +42,9 @@ class Project(Base):
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    kind: Mapped[str] = mapped_column(String(20))
+    kind: Mapped[str] = mapped_column(String(20))  # personal or team
     # Personal: whose it is. Team: who founded it. A deleted user leaves NULL here, so the
-    # workflows stay, and an account that later gets the same id (SQLite reuses the highest
-    # id) does not get the project.
+    # workflows stay.
     owner_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), default=None)
     name: Mapped[str] = mapped_column(code_point_string(MAX_PROJECT_NAME), default="")
     name_key: Mapped[str] = mapped_column(code_point_string(MAX_PROJECT_NAME_KEY), default="")  # text_keys.fold(name)
@@ -81,7 +78,7 @@ class ProjectMember(Base):
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), default=None, index=True)
     group_id: Mapped[int | None] = mapped_column(ForeignKey("groups.id", ondelete="CASCADE"), default=None,
                                                  index=True)
-    role: Mapped[str] = mapped_column(String(20))  # one of PROJECT_ROLES
+    role: Mapped[str] = mapped_column(String(20))  # one of roles.ROLES
     added_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 

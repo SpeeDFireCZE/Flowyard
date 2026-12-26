@@ -9,7 +9,7 @@ import { runs } from "../api.js";
 import { t } from "../texts.js";
 import EarlierData from "./EarlierData.vue";
 import ItemsView from "./ItemsView.vue";
-import { earlierChoices, inputBefore, pinnedRecord, stepsLeadingTo } from "./inputBefore.js";
+import { GAVE, earlierChoices, inputBefore, pinnedRecord, stepsLeadingTo } from "./inputBefore.js";
 
 const props = defineProps({
   run: { type: Object, default: null }, // the editor's last run, as the API reads it
@@ -17,7 +17,7 @@ const props = defineProps({
   edges: { type: Array, default: () => [] }, // the editor's connections now
   inputs: { type: Array, default: () => ["main"] }, // the step's inputs (a Merge's a and b)
   inputLabels: { type: Object, default: () => ({}) },
-  files: { type: String, default: "" },
+  files: { type: Function, required: true }, // the address of a run's file by its id
   insertable: { type: Boolean, default: false },
   mayRun: { type: Boolean, default: false },
   names: { type: Object, default: () => ({}) }, // the steps' names now, by id (plan 74: Data of)
@@ -26,7 +26,6 @@ const props = defineProps({
 });
 // `items`: what the steps before gave, all inputs together, for the window to offer their fields' names (plan 65)
 const emit = defineEmits(["insert", "run-before", "items"]);
-const GAVE = ["success", "skipped"];
 const LIVE = ["queued", "running"];
 const found = ref(null);
 const failed = ref(false);
@@ -66,9 +65,9 @@ async function load() {
   found.value = inputBefore({ edges: into.value }, props.node, props.inputs, records);
   emit("items", found.value.inputs.flatMap((one) => one.items));
 }
-watch(() => [props.run?.id, props.run?.status, props.run?.steps?.length, JSON.stringify(into.value),
-  JSON.stringify(props.pins)], load,
-  { immediate: true });
+// each compared by itself: a new list of them each time asked for all the data again at every change of the workflow
+watch([() => props.run?.id, () => props.run?.status, () => props.run?.steps?.length, () => JSON.stringify(into.value),
+  () => JSON.stringify(props.pins)], load, { immediate: true });
 </script>
 
 <template>

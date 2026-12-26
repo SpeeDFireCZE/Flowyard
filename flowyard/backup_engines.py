@@ -95,9 +95,9 @@ def sqlite_restore(database_url: str, backup: Path, *, set_aside_damaged: bool =
     except sqlite3.DatabaseError as error:
         raise BackupFailed(DAMAGED, {"output": str(error)[:300]}) from None
     try:
-        found = source.execute("PRAGMA quick_check").fetchone()
-        if not found or found[0] != "ok":
-            raise BackupFailed(DAMAGED, {"output": str(found[0] if found else "")[:300]})
+        said = source.execute("PRAGMA quick_check").fetchone()[0]
+        if said != "ok":
+            raise BackupFailed(DAMAGED, {"output": said[:300]})
         if set_aside_damaged and live.exists() and not _readable(live):
             _set_aside(live)
         sqlite_copy_back(source, live)

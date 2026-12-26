@@ -12,14 +12,8 @@ import pytest
 
 from flowyard import insights
 from flowyard.models import Workflow
-from tests._world import API, build, sign_in
+from tests._world import API, sign_in
 from tests.test_key_selection import service_key
-
-
-@pytest.fixture
-def world(client):
-    people, ids = build(client.app.state.database)
-    return client, people, ids
 
 
 def put(client, workflow_id, hours_ago=1, **amounts):
@@ -37,7 +31,7 @@ def test_a_member_sees_the_numbers_of_their_workflows_only(world):
     client, people, ids = world
     with client.app.state.database.session() as db:
         db.get(Workflow, ids["Invoices"]).time_saved_minutes = 3
-    put(client, ids["Invoices"], succeeded=4, failed=1, duration_ms=5000, other_runs=2)
+    put(client, ids["Invoices"], succeeded=4, failed=1, duration_ms=5000)
     put(client, ids["List"], succeeded=50)
     sign_in(client, people["mia"])
     answer = client.get("/insights")
@@ -48,7 +42,6 @@ def test_a_member_sees_the_numbers_of_their_workflows_only(world):
     assert "UTC" in page  # the days' time zone
     summary = page[page.index('insights-summary"'):page.index("</dl>")]
     assert ">5<" in summary and "20 %" in summary and "1.0 s" in summary and "12 min" in summary
-    assert "Other runs" in summary and ">2<" in summary
 
 
 def test_the_chart_has_its_numbers_as_a_table_too(world):

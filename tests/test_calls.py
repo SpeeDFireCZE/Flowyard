@@ -8,21 +8,14 @@ import threading
 from datetime import timedelta
 from typing import Any, ClassVar
 
-import pytest
 from sqlalchemy import select
 
 from flowyard import nodes, workflow_versions, workflows
 from flowyard.models import Execution, ExecutionStep, RunFile, Workflow, utcnow
 from flowyard.nodes.base import NodeType
-from flowyard.runs import service, workers
+from flowyard.runs import workers
 from tests._engine import definition, edge, fields, node
-from tests._world import build
-
-
-@pytest.fixture
-def world(client):
-    people, ids = build(client.app.state.database)
-    return client, people, ids
+from tests.test_run_to_a_step import start
 
 
 def pool(client):
@@ -39,7 +32,7 @@ def run_now(client, run_id, stop=None):
         workers_._execute(run_id, "w")
     else:
         workers_.running[run_id] = workers._Running("w", stop)
-        outcome = workers_._walk(run_id, stop)
+        outcome = workers_._walk(run_id, stop, None, [], None)
         return outcome, steps_of(client, run_id)
     with client.app.state.database.session() as db:
         return db.get(Execution, run_id).status, steps_of(client, run_id)
@@ -69,11 +62,6 @@ def caller(target, wait=True, send="all", start=("m", "manualTrigger", "Start"))
                        node("r", "runWorkflow", "Run", {"workflow": target, "send": send, "wait": wait}, 400),
                        node("e", "noOp", "End", None, 600)],
                       [edge(start[0], "s"), edge("s", "r"), edge("r", "e")])
-
-
-def start(client, person, workflow_id, content, **values):
-    with client.app.state.database.session() as db:
-        return service.start_by_hand(db, person, workflow_id, definition=content, **values).id
 
 
 def children(client, parent):
@@ -337,7 +325,8 @@ def test_the_editor_lists_only_what_the_person_may_run(world):
 
 
 def test_a_workflow_deleted_for_good_is_called_no_more(world):
-    """I5: SQLite gives a new workflow the id of the deleted highest one; Run a workflow then called it."""
+    """Review of plan 20, I5: neither a version nor a draft names it, and its number is never given again (SQLite gave
+    the next workflow the highest deleted one's, and Run a workflow called that)."""
     from flowyard.models import WorkflowVersion
     from flowyard.runs import failure_actions
 

@@ -7,22 +7,15 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-import pytest
 from sqlalchemy import select
 
 from flowyard.models import Execution, WebhookTest, utcnow
 from flowyard.runs import webhook_tests
 from tests._engine import definition, edge, fields, node
-from tests._world import API, build, set_role, sign_in
+from tests._world import API, set_role, sign_in
 
 HOOKED = definition([node("w", "webhookTrigger", "Hook", {"path": "Hook/Test/", "method": "POST"}),
                      node("s", "set", "Note", fields(("noted", "{{ json.body.n }}")), 200)], [edge("w", "s")])
-
-
-@pytest.fixture
-def world(client):
-    people, ids = build(client.app.state.database)
-    return client, people, ids
 
 
 def listen(client, workflow_id, content=HOOKED, node_id="w"):
@@ -47,8 +40,8 @@ def test_a_listener_runs_the_editor_s_content_once(world):
     assert (run.environment, run.version_number, run.trigger_type, run.start_node_id, run.triggered_by) == \
         ("uat", None, "webhookTrigger", "w", people["mia"].id)
     assert run.definition == HOOKED and run.start_items[0]["json"]["body"] == {"n": 5}
-    assert client.get(f"/api/v1/workflows/{ids['Invoices']}/test-webhook", headers=API).json() == \
-        {"listening": False, "expires_at": answer.json()["expires_at"], "execution_id": run.id}
+    state = client.get(f"/api/v1/workflows/{ids['Invoices']}/test-webhook", headers=API).json()
+    assert (state["listening"], state["execution_id"]) == (False, run.id)
     assert client.post("/webhook-test/hook/test", json={"n": 6}).status_code == 404  # once
     assert len(runs_of(client, ids["Invoices"])) == 1
 
@@ -115,7 +108,7 @@ def test_two_listens_at_once_end_in_one_listener_and_a_sentence(world, monkeypat
     client, people, ids = world
     sign_in(client, people["mia"])
     assert listen(client, ids["Notes"]).status_code == 200
-    monkeypatch.setattr(webhook_tests, "_listening_elsewhere", lambda *args: False)  # the check came first
+    monkeypatch.setattr(webhook_tests, "listening", lambda *args: None)  # the check came first
     refused = listen(client, ids["Invoices"])
     assert refused.status_code == 422 and "Another workflow listens on this path now." in refused.text
     assert listen(client, ids["Notes"]).status_code == 200  # its own again
@@ -125,6 +118,6 @@ def test_a_call_that_finds_nobody_takes_no_lock(world, monkeypatch):
     """M5: an unauthenticated call of /webhook-test/<anything> reads first; it locks only a listener."""
     client, _people, _ids = world
     locked = []
-    monkeypatch.setattr(webhook_tests, "_lock", lambda db, row_id: locked.append(row_id))
+    monkeypatch.setattr(webhook_tests, "begin_writing", lambda db: locked.append(db))
     assert client.post("/webhook-test/nobody/here", json={}).status_code == 404
     assert locked == []

@@ -25,7 +25,7 @@ import flowyard
 from flowyard.models import ProjectMember
 from flowyard.web import forms
 from tests._world import build, sign_in
-from tests.test_forms import Page, render
+from tests.test_forms import Page, page_of, render
 
 STATIC = Path(flowyard.__file__).resolve().parent / "static"
 NOSCRIPT_CSS = (STATIC / "css" / "noscript.css").read_text(encoding="utf-8")
@@ -40,12 +40,6 @@ SIZES = {"dialog-narrow", "dialog-wide"}
 @pytest.fixture
 def world(client):
     return build(client.app.state.database)
-
-
-def page_of(client, path: str, status: int = 200) -> Page:
-    response = client.get(path)
-    assert response.status_code == status, (path, response.status_code)
-    return Page(response.text)
 
 
 def pages(world, member_ids: list[int]) -> list[tuple[str, str, dict[str, str]]]:
@@ -212,7 +206,8 @@ def test_without_javascript_a_link_stands_in_for_each_button_of_the_page(client,
             links = [link for link in page.find("a", href="#runs" if key == "runs-window" else f"#{key}")
                      if link.inside("noscript") is not None]
             assert any(texts_match(link, trigger) for link in links), (where, key)  # its own stand-in
-            assert "reveal" in page.by_id(key).classes(), (where, key)
+            if key != "runs-window":  # its address would open an empty one
+                assert "reveal" in page.by_id(key).classes(), (where, key)
 
 
 def texts_match(link, button) -> bool:

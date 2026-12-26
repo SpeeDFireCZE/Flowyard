@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // A newer version of a custom step, offered in the editor (plan 60; the owner, 7. 12.: installing one switches no
 // workflow, a workflow that uses an older one offers the update). Update puts the newer version in the editor's
-// content, its fields carried by name; it is saved and deployed as any change.
-import { findNode, record } from "./graph.js";
+// content, its fields carried by name, and says what did not go along; it is saved and deployed as any change.
+import { defaultOf, findNode, record } from "./graph.js";
 
 const PREFIX = "custom:";
 const KEY = "flowyard.custom-updates.";
@@ -18,11 +18,6 @@ function parts(typeName) {
 // The version a type's name ends with, as it is written ("custom:acme.cloudflare@1.2.0": "1.2.0").
 function versionText(typeName) {
   return typeName.slice(typeName.lastIndexOf("@") + 1);
-}
-
-// A copy of a field's default (null without one).
-function defaultOf(param) {
-  return JSON.parse(JSON.stringify(param.default ?? null));
 }
 
 function newer(a, b) {
@@ -60,15 +55,18 @@ export function offers(graph, types) {
   return [...found.values()];
 }
 
-// A field's value carried to the newer version, if it can take it (review of plan 60, M8): an expression always;
-// else a choice among its choices, a number, a switch's true or false; otherwise its default.
-export function carried(param, value) {
-  if (typeof value === "string" && value.includes("{{")) return value;
-  if (Array.isArray(param.choices) && !param.choices.includes(value)) return defaultOf(param);
-  if (param.kind === "number" && typeof value !== "number") return defaultOf(param);
-  if (param.kind === "switch" && typeof value !== "boolean") return defaultOf(param);
-  return value;
+// Whether the newer version's field can take a value (review of plan 60, M8): a choice among its choices, a number, a
+// switch's true or false, a list of pairs, a text; an expression everywhere but in pairs.
+function takes(param, value) {
+  if (param.kind === "pairs") return Array.isArray(value);
+  if (typeof value === "string" && value.includes("{{")) return true;
+  if (param.kind === "choice") return param.choices.some((one) => one.value === value);
+  if (param.kind === "number") return typeof value === "number";
+  if (param.kind === "switch") return typeof value === "boolean";
+  return param.kind === "json" || typeof value === "string";
 }
+
+const same = (one, other) => JSON.stringify(one ?? null) === JSON.stringify(other ?? null);
 
 // The steps updated that are still on the version they were updated to: {id: "updated"} (an Undo unmarks them).
 export function stillUpdated(graph, marks) {
@@ -76,23 +74,33 @@ export function stillUpdated(graph, marks) {
     .map(([id]) => [id, "updated"]));
 }
 
-// The offer's steps on the newer version, one step of Undo: {nodeIds, dropped} (the fields the newer one lacks).
+// The offer's steps on the newer version, one step of Undo: the labels of the fields somebody filled in, and of the
+// credentials, that the newer version does not take (audit of 24. 12. 2026: a step that added began to purge).
 export function update(graph, offer, types) {
   const type = types[offer.type];
-  const names = new Set(type.params.map((param) => param.name));
-  const dropped = [];
+  const lost = new Set();
   record(graph);
   for (const id of offer.nodeIds) {
     const node = findNode(graph, id);
-    const params = {};
-    for (const param of type.params) {
-      params[param.name] = param.name in node.params ? carried(param, node.params[param.name]) : defaultOf(param);
+    const before = new Map((types[node.type]?.params || []).map((param) => [param.name, param]));
+    const params = Object.fromEntries(type.params.map((param) => [param.name, defaultOf(param)]));
+    for (const [name, value] of Object.entries(node.params)) {
+      const param = type.params.find((one) => one.name === name);
+      if (param && takes(param, value)) params[name] = value;
+      else if (!same(value, before.get(name)?.default) && !same(value, "")) {
+        lost.add((param || before.get(name))?.label ?? name);
+      }
     }
-    for (const name of Object.keys(node.params)) if (!names.has(name) && !dropped.includes(name)) dropped.push(name);
-    node.type = offer.type;
-    node.params = params;
+    const credentials = {};
+    for (const [name, chosen] of Object.entries(node.credentials || {})) {
+      const old = types[node.type]?.credentials?.find((slot) => slot.name === name);
+      const slot = (type.credentials || []).find((one) => one.name === name && (!old || same(one.types, old.types)));
+      if (slot) credentials[name] = chosen;
+      else lost.add(old?.label ?? name);
+    }
+    Object.assign(node, { type: offer.type, params, credentials });
   }
-  return { nodeIds: [...offer.nodeIds], dropped };
+  return [...lost];
 }
 
 function storageOf(storage) {

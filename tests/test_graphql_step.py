@@ -4,44 +4,32 @@ to an endpoint with HTTP Request's Authentication; `data` and `errors` of the an
 from __future__ import annotations
 
 import json
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
 from flowyard.credentials.runtime import Values
 from flowyard.engine import walk
 from tests._engine import context, definition, edge, node
+from tests.fakes.http import Handler, serving
 
 SEEN: list[dict] = []
 
 
-class _Api(BaseHTTPRequestHandler):
+class _Api(Handler):
     def do_POST(self):  # noqa: N802 - the name http.server calls
-        asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        asked = json.loads(self.content())
         SEEN.append({"body": asked, "auth": self.headers.get("Authorization")})
         if "broken" in asked["query"]:
             answer = {"data": None, "errors": [{"message": "Cannot query field broken"}]}
         else:
             answer = {"data": {"user": {"id": asked["variables"]["id"], "name": "Ada"}}}
-        body = json.dumps(answer).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, *_args):
-        return
+        self.answer(200, answer)
 
 
 @pytest.fixture(scope="module")
 def server():
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Api)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{httpd.server_address[1]}/graphql"
-    httpd.shutdown()
-    httpd.server_close()
+    with serving(_Api) as address:
+        yield f"http://{address}/graphql"
 
 
 def run(url, params, with_token=True):

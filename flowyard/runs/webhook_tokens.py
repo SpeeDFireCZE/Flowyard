@@ -8,38 +8,27 @@ from __future__ import annotations
 import hmac
 import re
 import secrets
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import func, select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .. import audit, roles, workflows
-from ..db import savepoint
+from .. import audit
+from ..db import added
 from ..definitions import MAX_STEPS
 from ..i18n_keys import N_
 from ..models import User, WebhookToken, Workflow, utcnow
-from ..models.runs import MAX_NODE_ID
-from ..projects import FieldProblem, Invalid
+from ..projects import FieldProblem, Invalid, NotFound
 from ..secret_box import SecretBox, SecretBoxError
+from . import step_keeps
 
 ENVIRONMENTS = ("production", "uat")
 PREFIX = "fy_wh_"
-NO_STEP = N_("There is no such step.")
 TOO_MANY = N_("This workflow has too many tokens.")
 MAX_TOKENS = 2 * MAX_STEPS  # a workflow's steps × two environments (review of plan 28, minor 7)
 WHICH = N_("Choose production or UAT.")
 BEARER = re.compile(r"\s*(\S+)\s+(\S+)\s*")
-
-
-def _editable(db: Session, actor: User, workflow_id: int, node_id: Any) -> Workflow:
-    """The workflow, when `actor` may edit it (who sees and renews its tokens); a step id it could have."""
-    workflow = workflows.get_visible(db, actor, workflow_id)
-    roles.require_workflow(db, actor, workflow, "editor")
-    if not isinstance(node_id, str) or not 0 < len(node_id) <= MAX_NODE_ID:
-        raise Invalid([FieldProblem("node_id", NO_STEP)])
-    return workflow
 
 
 def _rows(db: Session, workflow_id: int, node_id: str) -> list[WebhookToken]:
@@ -56,7 +45,7 @@ def _row(db: Session, workflow_id: int, node_id: str, environment: str) -> Webho
 
 def tokens(db: Session, box: SecretBox, actor: User, workflow_id: int, node_id: Any) -> dict[str, str]:
     """The step's tokens by environment, for an editor of the workflow (none made yet: {})."""
-    _editable(db, actor, workflow_id, node_id)
+    step_keeps.editable(db, actor, workflow_id, node_id)
     found = {}
     for row in _rows(db, workflow_id, node_id):
         try:
@@ -82,28 +71,22 @@ def ensure(db: Session, box: SecretBox, actor: User, workflow_id: int, node_id: 
            ip: str | None = None) -> dict[str, str]:
     """The step's tokens, those missing made (the switch turned on, a copy of a workflow): two windows or two
     editors asking at once keep one pair, and each is told the pair kept (review of plan 28, I4)."""
-    workflow = _editable(db, actor, workflow_id, node_id)
+    workflow = step_keeps.editable(db, actor, workflow_id, node_id)
     have = {row.environment for row in _rows(db, workflow.id, node_id)}
     missing = [environment for environment in ENVIRONMENTS if environment not in have]
     _room(db, workflow.id, len(missing))
     for environment in missing:
-        try:
-            with savepoint(db):
-                db.add(WebhookToken(workflow_id=workflow.id, node_id=node_id, environment=environment,
-                                    token_encrypted=_new_token(box)[1], created_by=actor.id))
-                db.flush()
-        except IntegrityError:
-            continue  # made meanwhile by another request: that one is kept
-        audit.record(db, "webhook_token.made", actor=actor, target_type="workflow", target_id=workflow.id,
-                     details={"step": node_id, "environment": environment}, ip=ip)
+        if added(db, WebhookToken(workflow_id=workflow.id, node_id=node_id, environment=environment,
+                                  token_encrypted=_new_token(box)[1], created_by=actor.id)):
+            audit.record(db, "webhook_token.made", actor=actor, target_type="workflow", target_id=workflow.id,
+                         details={"step": node_id, "environment": environment}, ip=ip)
     return tokens(db, box, actor, workflow.id, node_id)
 
 
 def token_for(db: Session, box: SecretBox, workflow_id: int, node_id: str, environment: str) -> str:
     """The step's token of an environment, made when missing, for Flowyard itself (plan 70: the address it registers
     in Jira); no person's rights are asked, so only Flowyard's own code calls it. Audited as made by nobody."""
-    which = "production" if environment == "production" else "uat"
-    row = _row(db, workflow_id, node_id, which)
+    row = _row(db, workflow_id, node_id, environment)
     if row is not None:
         try:
             return box.decrypt(row.token_encrypted)
@@ -112,14 +95,14 @@ def token_for(db: Session, box: SecretBox, workflow_id: int, node_id: str, envir
             db.flush()
     _room(db, workflow_id, 1)
     token, encrypted = _new_token(box)
-    try:
-        with savepoint(db):
-            db.add(WebhookToken(workflow_id=workflow_id, node_id=node_id, environment=which, token_encrypted=encrypted))
-            db.flush()
-    except IntegrityError:  # made meanwhile by another request: that one is kept
-        return token_for(db, box, workflow_id, node_id, environment)
+    if not added(db, WebhookToken(workflow_id=workflow_id, node_id=node_id, environment=environment,
+                                  token_encrypted=encrypted)):
+        made = _row(db, workflow_id, node_id, environment)  # made meanwhile by another request: that one
+        if made is None:
+            raise NotFound()  # or the workflow was deleted for good meanwhile
+        return box.decrypt(made.token_encrypted)
     audit.record(db, "webhook_token.made", actor=None, target_type="workflow", target_id=workflow_id,
-                 details={"step": node_id, "environment": which})
+                 details={"step": node_id, "environment": environment})
     return token
 
 
@@ -128,15 +111,17 @@ def renew(db: Session, box: SecretBox, actor: User, workflow_id: int, node_id: A
     """A new token of the step for `environment`, made or in place of the old one (which stops working)."""
     if environment not in ENVIRONMENTS:
         raise Invalid([FieldProblem("environment", WHICH)])
-    workflow = _editable(db, actor, workflow_id, node_id)
+    workflow = step_keeps.editable(db, actor, workflow_id, node_id)
     token, encrypted = _new_token(box)
-    row = db.scalar(select(WebhookToken).where(  # held until the end: two New tokens at once go one after the other
+    held = select(WebhookToken).where(  # until the end: two New tokens at once go one after the other
         WebhookToken.workflow_id == workflow.id, WebhookToken.node_id == node_id,
-        WebhookToken.environment == environment).with_for_update())
+        WebhookToken.environment == environment).with_for_update()
+    row = db.scalar(held)
     if row is None:
         _room(db, workflow.id, 1)
-        row = WebhookToken(workflow_id=workflow.id, node_id=node_id, environment=environment)
-        db.add(row)
+        row = WebhookToken(workflow_id=workflow.id, node_id=node_id, environment=environment, token_encrypted=encrypted)
+        if not added(db, row):  # made meanwhile by another request
+            row = db.scalar(held)
     row.token_encrypted, row.created_by, row.created_at = encrypted, actor.id, utcnow()
     db.flush()
     audit.record(db, "webhook_token.renewed", actor=actor, target_type="workflow", target_id=workflow.id,
@@ -169,19 +154,9 @@ def matches_token(db: Session, box: SecretBox, workflow_id: int, node_id: str, e
     return bool(kept) and hmac.compare_digest(given.encode(), kept.encode())
 
 
-# A step's tokens stay a day at least: a colleague's step added but not saved yet keeps its own while others save
-# (review of 3. 12., 10).
-KEPT_A_WHILE = timedelta(days=1)
-
-
 def tidy(db: Session, actor: User, workflow: Workflow, started_from: datetime, *, ip: str | None = None) -> None:
-    """After a save (TODO: they stayed until the workflow went): the tokens of steps that neither the version in UAT
-    nor the one in production holds, made before the version the editor started from (`started_from`); a step being
-    added and tried meanwhile (the test address takes the editor's content) keeps its own."""
-    held = {node.get("id") for version in (workflow.uat_version, workflow.production_version) if version is not None
-            for node in (version.definition or {}).get("nodes", []) if isinstance(node, dict)}
-    gone = [row for row in db.scalars(select(WebhookToken).where(WebhookToken.workflow_id == workflow.id))
-            if row.node_id not in held and row.created_at <= min(started_from, utcnow() - KEPT_A_WHILE)]
+    """After a save: the tokens of steps that are gone."""
+    gone = step_keeps.left_behind(db, workflow, WebhookToken, WebhookToken.created_at, started_from)
     if not gone:
         return
     for row in gone:

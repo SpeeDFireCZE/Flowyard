@@ -11,22 +11,20 @@ Weblate. A text with a count is one key per plural form: "{count} workflow_one",
 A text that is not a key (a value from data) comes back whole, "#" included.
 
 Which language a request uses is decided by the web layer (the user's choice, otherwise
-the instance's default, otherwise English) and set with `language()`. Only the outage page,
-which cannot read the database, follows the browser's Accept-Language (`best_language()`).
+the instance's default, otherwise English) and set with `language()`. Only the pages before there is
+a database to ask (the outage page, the choice of the database) follow the browser's Accept-Language
+(`best_language()`).
 The log file is always English and never goes through this module."""
 from __future__ import annotations
 
 import json
 import logging
 import re
-import string
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
-
-from .i18n_keys import N_  # noqa: F401 - re-exported for convenience
 
 log = logging.getLogger("flowyard.i18n")
 
@@ -48,6 +46,8 @@ def _czech(count: int) -> str:
 # for a whole number. A new language needs both.
 PLURAL_RULES = {"cs": _czech, "en": _one_other}
 PLURAL_TAGS: dict[str, tuple[str, ...]] = {"cs": ("one", "few", "other"), "en": ("one", "other")}
+# What stands before the tenths of a number, where it is no point.
+DECIMAL_SIGN = {"cs": ","}
 
 # What a language calls itself: whoever is choosing a language does not read the current one.
 LANGUAGE_NAMES = {
@@ -163,18 +163,34 @@ def _format(text: str, fallback: str, values: dict[str, Any]) -> str:
     """Fill {placeholders}; a translation with wrong placeholders falls back to English."""
     for candidate in (text, fallback):
         try:
-            return candidate.format(**values)
+            return candidate.format_map(values)
         except (KeyError, IndexError, ValueError):
             continue
     return fallback
 
 
+class _Values(dict):
+    """The values of a sentence; those that are keys themselves are put into its language as they are asked for."""
+
+    def __init__(self, language: str | None, values: dict[str, Any]) -> None:
+        super().__init__(values)
+        self.language = language
+
+    def __getitem__(self, name: str) -> Any:
+        value = super().__getitem__(name)
+        if not isinstance(value, str) or not name.endswith(("_label", "_said")):
+            return value
+        if name.endswith("_label"):
+            return translate(value, self.language)
+        others = _Values(self.language, {one: self.get(one) for one in self if one != name})
+        return _format(translate(value, self.language), _source_text(value), others)
+
+
 def translate_with(key: str, language: str | None = None, /, **values: Any) -> str:
-    """The text of `key` with its values; a value named *_label is itself a key (a step's label of a parameter kept
-    with a run's error), put into the same language."""
-    values = {name: translate(value, language) if name.endswith("_label") and isinstance(value, str) else value
-              for name, value in values.items()}
-    return _format(translate(key, language), _source_text(key), values)
+    """The text of `key` with its values, two of which are keys themselves, put into the same language: one named *_label
+    (a step's label of a parameter kept with a run's error), and one named *_said, a sentence filled from the same values
+    (why a call failed), which may hold another."""
+    return _format(translate(key, language), _source_text(key), _Values(language, values))
 
 
 def plural_tag(language: str, n: Any) -> str:
@@ -185,6 +201,11 @@ def plural_tag(language: str, n: Any) -> str:
     return PLURAL_RULES.get(language, _one_other)(count)
 
 
+def decimal(number: float) -> str:
+    """A number with one place after the point, or after the comma where people write one."""
+    return f"{number:.1f}".replace(".", DECIMAL_SIGN.get(current_language(), "."))
+
+
 def translate_plural(key: str, n: Any, language: str | None = None, /, **values: Any) -> str:
     """A text with a count in the right form; `{count}` is the number."""
     code = language or current_language()
@@ -193,10 +214,6 @@ def translate_plural(key: str, n: Any, language: str | None = None, /, **values:
     table = TRANSLATIONS.get(code, {}) if code != SOURCE_LANGUAGE else {}
     text = table.get(f"{key}_{plural_tag(code, n)}", english)
     return _format(text, english, values)
-
-
-def placeholders(text: str) -> set[str]:
-    return {name for _, name, _, _ in string.Formatter().parse(text) if name}
 
 
 def register(env: Any) -> None:

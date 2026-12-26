@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BATCH = "https://api.osv.dev/v1/querybatch"
-PIN = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*==\s*([^\s;#]+)")
+PIN = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*==\s*([^\s;#]+)")
 PER_REQUEST = 1000  # the most queries OSV takes at once
 
 
@@ -26,9 +26,13 @@ def packages() -> list[tuple[str, str, str]]:
     found: set[tuple[str, str, str]] = set()
     for name in ("requirements.txt", "requirements-dev.txt", "constraints.txt"):
         for line in (ROOT / name).read_text(encoding="utf-8").splitlines():
+            line = line.partition("#")[0].strip()
+            if not line or line.startswith("-"):  # -r, -c
+                continue
             pinned = PIN.match(line)
-            if pinned:
-                found.add(("PyPI", pinned.group(1).lower(), pinned.group(2)))
+            if pinned is None:
+                sys.exit(f"{name}: no pin, so nobody can be asked about it: {line}")
+            found.add(("PyPI", pinned.group(1).lower(), pinned.group(2)))
     lock = json.loads((ROOT / "frontend" / "package-lock.json").read_text(encoding="utf-8"))
     for path, entry in lock["packages"].items():
         if path:
@@ -45,15 +49,20 @@ def _post(url: str, body: dict) -> dict:
 
 def main(post: Callable[[str, dict], dict] = _post) -> int:
     asked = packages()
-    vulnerable = []
-    for start in range(0, len(asked), PER_REQUEST):
-        part = asked[start:start + PER_REQUEST]
-        answer = post(BATCH, {"queries": [{"package": {"ecosystem": ecosystem, "name": name}, "version": version}
-                                          for ecosystem, name, version in part]})
-        for (ecosystem, name, version), result in zip(part, answer["results"], strict=True):
-            ids = [vuln["id"] for vuln in result.get("vulns", [])]
-            if ids:
-                vulnerable.append(f"{ecosystem} {name} {version}: {', '.join(ids)}")
+    known: dict[tuple[str, str, str], list[str]] = {}
+    waiting: list[tuple[tuple[str, str, str], dict]] = [(one, {}) for one in asked]  # with the page of its answer to ask for
+    while waiting:
+        part, waiting = waiting[:PER_REQUEST], waiting[PER_REQUEST:]
+        answer = post(BATCH, {"queries": [{"package": {"ecosystem": ecosystem, "name": name}, "version": version, **page}
+                                          for (ecosystem, name, version), page in part]})
+        for (one, _page), result in zip(part, answer["results"], strict=True):
+            if not isinstance(result, dict) or not set(result) <= {"vulns", "next_page_token"} \
+                    or not isinstance(result.get("vulns", []), list):
+                sys.exit(f"OSV gave no answer about {' '.join(one)}: {result}")
+            known.setdefault(one, []).extend(vuln["id"] for vuln in result.get("vulns", []))
+            if result.get("next_page_token"):
+                waiting.append((one, {"page_token": result["next_page_token"]}))
+    vulnerable = [f"{' '.join(one)}: {', '.join(ids)}" for one, ids in known.items() if ids]
     for line in vulnerable:
         print(line)
     print(f"{len(asked)} packages asked about at OSV: "

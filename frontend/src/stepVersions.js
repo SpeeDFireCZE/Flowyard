@@ -56,8 +56,9 @@ function switchConditions(params) {
 const STEPS = { sort: [sort], summarize: [summarize], switch: [switchCases, switchConditions], postgres: [sql],
   mysql: [sql] };
 
-// The node in its type's latest version when it is of one before; else the same node.
+// The node in its type's latest version when it is of one before, with parameters when it came without; else the same node.
 export function upgradeNode(node) {
+  if (node && typeof node === "object" && (node.params ?? null) === null) return upgradeNode({ ...node, params: {} });
   // its own conversions only: "constructor" or "toString" names none (the code-simplifier of 1.2.0)
   const steps = node && typeof node.type === "string" && Object.hasOwn(STEPS, node.type) ? STEPS[node.type] : null;
   const version = node?.type_version ?? 1;

@@ -14,7 +14,7 @@ import re
 import pytest
 from sqlalchemy import select
 
-from flowyard import api_keys
+from flowyard import api_keys, key_selection
 from flowyard.models import ApiKey, User
 from flowyard.principals import KeyLimit
 from tests._world import sign_in
@@ -34,7 +34,7 @@ def offered(page, dialog_id: str, name: str) -> list[int]:
 def key_named(database, name: str) -> ApiKey:
     with database.session() as db:
         key = db.scalar(select(ApiKey).where(ApiKey.name == name))
-        return key, api_keys.limit_of(db, key) if key is not None else None
+        return key, key_selection.limit_of(db, key) if key is not None else None
 
 
 # --- service keys (Settings → API) ---------------------------------------------------------------------

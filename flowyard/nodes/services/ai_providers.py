@@ -6,16 +6,17 @@ it must call, OpenAI a JSON schema, Gemini a response schema. The key travels in
 body; a request goes through the run's guard of hosts, by its clock."""
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
-from ...credentials.runtime import mask
+from ... import strict_json
+from ...credentials.runtime import secrets_of
 from ...engine import StepFailed
 from ...i18n_keys import N_
-from ...net import client as http
-from ..steps import REQUEST_MESSAGES
+from ...net.guard import _ip_or_none, blocked_reason, system_resolver
+from ..values import as_dict, as_list
+from . import refusal, words
 
 ANTHROPIC_API = "https://api.anthropic.com"  # the tests point these at a provider of their own
 OPENAI_API = "https://api.openai.com"
@@ -28,11 +29,16 @@ NO_ANSWER = N_("{service} gave no answer: {detail}")
 NOT_THE_SHAPE = N_("The answer is not of the shape the step asks for: {detail}")
 CUT = N_("The answer reached the longest answer ({max} tokens) and was cut off; a model that reasons counts its "
          "reasoning in it too: allow a longer answer.")
-# Why a provider stopped (review of plan 32, I1): at the length the step allowed, or blocked; an empty or cut text is
-# never a success.
-CUT_OFF = {"length", "max_tokens", "MAX_TOKENS"}
-BLOCKED = {"content_filter", "refusal", "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "OTHER",
-           "LANGUAGE", "IMAGE_SAFETY", "MALFORMED_FUNCTION_CALL"}
+TOO_MUCH = N_("The question and its answer are longer together than the model takes, and the answer was cut off: shorten the "
+              "question.")
+PUBLIC_OVER_HTTP = N_("A gateway at a public address takes https://: over http:// its key would travel in the clear.")
+# Why a provider stopped, in small letters: at its end, at the length the step allowed, or at the model's own. Any other
+# reason (blocked, broken off, one that is new) is no answer: an empty or cut text is never a success (review of plan 32,
+# I1; audit of 24. 12. 2026: what nobody had listed was one).
+FINISHED = {"end_turn", "stop_sequence", "tool_use", "stop", "tool_calls", "function_call", "eos", "eos_token", "complete",
+            "finish_reason_unspecified"}
+CUT_OFF = {"length", "max_tokens"}
+MODEL_FULL = {"model_context_window_exceeded", "model_length"}
 SERVICES = {"anthropic": "Claude", "openai": "OpenAI", "gemini": "Gemini", "ai_gateway": "The AI gateway"}
 
 
@@ -55,9 +61,28 @@ class Answer:
     tokens_out: int
 
 
-def api_base(kind: str, base: str) -> str:
-    """Where a kind's questions go: the provider's own API, or a gateway's address."""
-    return {"anthropic": ANTHROPIC_API, "openai": OPENAI_API, "gemini": GEMINI_API}.get(kind, base)
+def _public_over_http(base: str) -> bool:
+    """A gateway at http:// whose host is a public address: its key would go in the clear (review of plan 32, M9)."""
+    parts = urlsplit(base)
+    if parts.scheme != "http" or not parts.hostname:
+        return False
+    literal = _ip_or_none(parts.hostname)
+    try:
+        found = [literal] if literal else [_ip_or_none(one) for one in system_resolver(parts.hostname, parts.port or 80)]
+    except OSError:
+        return False  # not found: the request says so
+    return any(address is not None and blocked_reason(address) is None for address in found)
+
+
+def api_base(values: Any) -> str:
+    """Where a credential's questions go: the provider's own API, or a gateway's address (PUBLIC_OVER_HTTP for one its key
+    would be read on the way to)."""
+    base = {"anthropic": ANTHROPIC_API, "openai": OPENAI_API, "gemini": GEMINI_API}.get(values.kind)
+    if base is None:
+        base = str(values.get("base_url") or "")
+        if _public_over_http(base):
+            raise StepFailed(PUBLIC_OVER_HTTP)
+    return base.rstrip("/")
 
 
 def _whole(value: Any) -> int:
@@ -77,7 +102,7 @@ def _request(kind: str, base: str, key: str, question: Question) -> tuple[str, l
             body["tools"] = [{"name": TOOL, "description": "Give the answer in this shape.",
                               "input_schema": question.schema}]
             body["tool_choice"] = {"type": "tool", "name": TOOL}
-        return (f"{ANTHROPIC_API}/v1/messages",
+        return (f"{base}/v1/messages",
                 [("x-api-key", key), ("anthropic-version", ANTHROPIC_VERSION)], body)
     if kind == "gemini":
         config: dict[str, Any] = {"maxOutputTokens": question.max_tokens}
@@ -90,7 +115,7 @@ def _request(kind: str, base: str, key: str, question: Question) -> tuple[str, l
         if question.system:
             body["systemInstruction"] = {"parts": [{"text": question.system}]}
         model = question.model.removeprefix("models/")  # as Gemini's list of models names them (review M12)
-        return (f"{GEMINI_API}/v1beta/models/{quote(model, safe='')}:generateContent",
+        return (f"{base}/v1beta/models/{quote(model, safe='')}:generateContent",
                 [("x-goog-api-key", key)], body)
     messages = [{"role": "system", "content": question.system}] if question.system else []
     messages.append({"role": "user", "content": question.prompt})
@@ -102,7 +127,7 @@ def _request(kind: str, base: str, key: str, question: Question) -> tuple[str, l
     if question.schema is not None:
         body["response_format"] = {"type": "json_schema",
                                    "json_schema": {"name": TOOL, "schema": question.schema, "strict": True}}
-    url = f"{OPENAI_API}/v1/chat/completions" if kind == "openai" else f"{base.rstrip('/')}/chat/completions"
+    url = f"{base}/v1/chat/completions" if kind == "openai" else f"{base}/chat/completions"  # a gateway's holds its /v1
     headers = [("Authorization", f"Bearer {key}")] if key else []
     return url, headers, body
 
@@ -120,20 +145,15 @@ def _gemini_schema(schema: dict[str, Any]) -> dict[str, Any]:
     return found
 
 
-def _dict(value: Any) -> dict[str, Any]:
-    return value if isinstance(value, dict) else {}
-
-
-def _list(value: Any) -> list[Any]:
-    return value if isinstance(value, list) else []
-
-
 def _stopped(kind: str, reason: Any, question: Question) -> None:
-    """A cut or blocked answer fails the item (review of plan 32, I1)."""
-    if reason in CUT_OFF:
+    """An answer that did not come to its end fails the item (review of plan 32, I1); no reason given is an end."""
+    said = str(reason or "stop").lower()
+    if said in CUT_OFF:
         raise StepFailed(CUT, max=question.max_tokens)
-    if reason in BLOCKED:
-        raise StepFailed(NO_ANSWER, service=SERVICES[kind], detail=str(reason))
+    if said in MODEL_FULL:
+        raise StepFailed(TOO_MUCH)
+    if said not in FINISHED:
+        raise StepFailed(NO_ANSWER, service=SERVICES[kind], detail=str(reason)[:200])
 
 
 def _parts(kind: str, found: dict[str, Any], question: Question) -> tuple[str, Any, str, tuple[int, int]]:
@@ -141,8 +161,8 @@ def _parts(kind: str, found: dict[str, Any], question: Question) -> tuple[str, A
     of its kind (review M5)."""
     service = SERVICES[kind]
     if kind == "anthropic":
-        blocks = [block for block in _list(found.get("content")) if isinstance(block, dict)]
-        usage = _dict(found.get("usage"))
+        blocks = [block for block in as_list(found.get("content")) if isinstance(block, dict)]
+        usage = as_dict(found.get("usage"))
         _stopped(kind, found.get("stop_reason"), question)
         called = next((block.get("input") for block in blocks if block.get("type") == "tool_use"
                        and block.get("name") == TOOL), None)
@@ -150,31 +170,30 @@ def _parts(kind: str, found: dict[str, Any], question: Question) -> tuple[str, A
         return (text, called, str(found.get("model") or question.model),
                 (_whole(usage.get("input_tokens")), _whole(usage.get("output_tokens"))))
     if kind == "gemini":
-        candidates = [one for one in _list(found.get("candidates")) if isinstance(one, dict)]
+        candidates = [one for one in as_list(found.get("candidates")) if isinstance(one, dict)]
         if not candidates:
-            reason = _dict(found.get("promptFeedback")).get("blockReason") or "no candidate"
+            reason = as_dict(found.get("promptFeedback")).get("blockReason") or "no candidate"
             raise StepFailed(NO_ANSWER, service=service, detail=str(reason)[:200])
         _stopped(kind, candidates[0].get("finishReason"), question)
-        parts = _list(_dict(candidates[0].get("content")).get("parts"))
-        usage = _dict(found.get("usageMetadata"))
+        parts = as_list(as_dict(candidates[0].get("content")).get("parts"))
+        usage = as_dict(found.get("usageMetadata"))
         thinking = _whole(usage.get("thoughtsTokenCount"))  # its reasoning, counted apart (review M13)
         return ("".join(str(part.get("text", "")) for part in parts if isinstance(part, dict)), None,
                 str(found.get("modelVersion") or question.model),
                 (_whole(usage.get("promptTokenCount")), _whole(usage.get("candidatesTokenCount")) + thinking))
-    choices = [one for one in _list(found.get("choices")) if isinstance(one, dict)]
+    choices = [one for one in as_list(found.get("choices")) if isinstance(one, dict)]
     if not choices:
         raise StepFailed(NO_ANSWER, service=service, detail="no choice")
-    message = _dict(choices[0].get("message"))
+    message = as_dict(choices[0].get("message"))
     if message.get("refusal"):
         raise StepFailed(NO_ANSWER, service=service, detail=str(message["refusal"])[:300])
     _stopped(kind, choices[0].get("finish_reason"), question)
-    usage = _dict(found.get("usage"))
-    return (str(message.get("content") or ""), None, str(found.get("model") or question.model),
+    usage = as_dict(found.get("usage"))
+    content = message.get("content")
+    if isinstance(content, list):  # in parts, as some gateways give it
+        content = "".join(str(part.get("text", "")) for part in content if isinstance(part, dict))
+    return (str(content or ""), None, str(found.get("model") or question.model),
             (_whole(usage.get("prompt_tokens")), _whole(usage.get("completion_tokens"))))
-
-
-def _no_number(text: str) -> Any:
-    raise ValueError(text)  # NaN or Infinity is no number of JSON (review M8)
 
 
 def _answer(kind: str, found: dict[str, Any], question: Question) -> Answer:
@@ -189,28 +208,23 @@ def _answer(kind: str, found: dict[str, Any], question: Question) -> Answer:
             raise StepFailed(NOT_THE_SHAPE, detail="no data")
         return Answer(None, called, model, *tokens)
     try:
-        return Answer(None, json.loads(text, parse_constant=_no_number), model, *tokens)
+        return Answer(None, strict_json.loads(text), model, *tokens)
     except ValueError:
         raise StepFailed(NOT_THE_SHAPE, detail="no JSON") from None
 
 
-def ask(kind: str, values: Any, question: Question, *, timeout: float, allowed: list[str], save_file: Any,
-        secrets: list[str]) -> Answer:
+def ask(ctx: Any, values: Any, question: Question, seconds: Any) -> Answer:
     """Ask, and the answer; StepFailed in words (never a secret)."""
-    url, headers, body = _request(kind, str(values.get("base_url") or ""), str(values.get("api_key") or ""), question)
-    service = SERVICES[kind]
-    try:
-        answer = http.send("POST", url, params=[], headers=headers, json_body=body, timeout=timeout, allowed=allowed,
-                           form="auto", to_file=save_file, fail_status=False,
-                           secret_headers=("x-api-key", "x-goog-api-key", "Authorization"))
-    except http.RequestFailed as failed:
-        raise StepFailed(REQUEST_MESSAGES[failed.kind], **mask(failed.values, secrets)) from None
-    found = answer.body if isinstance(answer.body, dict) else {}
-    if answer.status >= 400:  # its words, or the status and the start of a page (a proxy's; review M4)
-        said = found.get("error")
-        detail = (said.get("message") if isinstance(said, dict) else said) or \
-            f"HTTP {answer.status}: {str(answer.body or '')[:200]}"
-        raise StepFailed(REFUSED, service=service, detail=mask(str(detail), secrets)[:500])
+    url, headers, body = _request(values.kind, api_base(values), str(values.get("api_key") or ""), question)
+    service = SERVICES[values.kind]
+    answer = ctx.call("POST", url, seconds=seconds, hidden=secrets_of(values), headers=headers, json_body=body, to_file=None,
+                      secret_headers=("x-api-key", "x-goog-api-key", "Authorization"))
+    if answer.status >= 400 or answer.fields.get("error"):  # some say it with a 200
+        raise StepFailed(REFUSED, service=service, detail=refusal(answer, values, "error"))
     if not isinstance(answer.body, dict):
         raise StepFailed(NO_ANSWER, service=service, detail=f"HTTP {answer.status}: no JSON")
-    return _answer(kind, found, question)
+    try:
+        return _answer(values.kind, answer.body, question)
+    except StepFailed as failed:  # what the provider said in it may repeat the question's key
+        raise StepFailed(failed.message, **{name: words(one, values) if isinstance(one, str) else one
+                                            for name, one in failed.values.items()}) from None

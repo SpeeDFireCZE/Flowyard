@@ -8,14 +8,14 @@ import html
 
 import pytest
 
-from flowyard import maintenance
+from flowyard import i18n, instance_settings, maintenance
 from flowyard.models import utcnow
 from tests.conftest import OWNER_EMAIL, OWNER_PASSWORD, form_token, login
 
 
 @pytest.fixture
 def moving():
-    maintenance.begin(maintenance.MOVING)
+    assert maintenance.try_begin(maintenance.MOVING)
     yield
     maintenance.end()
 
@@ -23,9 +23,9 @@ def moving():
 def test_writes_are_refused_while_moving(client, owner):
     login(client, OWNER_EMAIL, OWNER_PASSWORD)
     token = form_token(client, "/settings?section=log")
-    maintenance.begin(maintenance.MOVING)
+    assert maintenance.try_begin(maintenance.MOVING)
     try:
-        answers = [client.post("/settings/log/rotation", data={"csrf_token": token, "max_mb": "5", "backups": "2"}),
+        answers = [client.post("/settings/log/app/rotation", data={"csrf_token": token, "at": "5", "unit": "mb", "backups": "2"}),
                    client.post("/webhook/anything", json={}),
                    client.post("/form/anything", data={"csrf_token": token}),
                    client.patch("/api/v1/workflows/1", json={"name": "x"}, headers={"X-Flowyard": "1"})]
@@ -35,7 +35,7 @@ def test_writes_are_refused_while_moving(client, owner):
         assert answer.status_code == 503 and answer.headers["retry-after"] == "30", answer.request.url
         assert "moving to another database" in html.unescape(answer.text)
     assert answers[1].headers["content-type"].startswith("application/json")
-    assert client.post("/settings/log/rotation", data={"csrf_token": token, "max_mb": "5", "backups": "2"}
+    assert client.post("/settings/log/app/rotation", data={"csrf_token": token, "at": "5", "unit": "mb", "backups": "2"}
                        ).status_code == 303
 
 
@@ -68,12 +68,18 @@ def test_the_loops_take_nothing(database, moving):
     assert ran == []
 
 
-def test_the_state_says_what_happens():
-    maintenance.begin(maintenance.MOVING)
+def test_the_bar_says_in_the_reader_s_language_what_happens(client, owner):
+    """The move's thread has no reader: its words were put into the bar in English."""
+    with client.app.state.database.session() as db:
+        instance_settings.set(db, instance_settings.DEFAULT_LANGUAGE_KEY, "cs")
+    assert maintenance.try_begin(maintenance.MOVING)
     try:
-        maintenance.step("users (3 of 40)")
-        found = maintenance.state()
-        assert found["on"] and found["step"] == "users (3 of 40)" and found["since"] is not None
+        maintenance.progress("waiting")
+        assert i18n.translate(maintenance.PHASES["waiting"], "cs") in html.unescape(client.get("/login").text)
+        maintenance.progress("copying", table="users", done=3, total=40)
+        page = html.unescape(client.get("/login").text)
+        assert i18n.translate(maintenance.PHASES["copying"], "cs") in page and "users (7 %)" in page
+        assert maintenance.state()["on"] and maintenance.state()["since"] is not None
     finally:
         maintenance.end()
     assert maintenance.state()["on"] is False and not maintenance.on()

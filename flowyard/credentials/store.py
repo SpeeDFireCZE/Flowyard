@@ -1,13 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The store of credentials' values (spec 2026-11-29-flowyard-credentials-design.md; the 0.1 design: one
-interface, so an external vault can come later). Every value of a credential goes through put, get,
-is_set, names and delete, by credential and environment ("production" or "uat"); nothing else reads the
-columns. The internal store keeps a JSON object of the values encrypted with the instance's key
-(secret_box: the key's id rides along, so keys rotate)."""
+interface; one kept in a vault is secrets/values.py's). Every value of a credential kept in Flowyard goes through put,
+get, is_set, names and delete, by credential and environment ("production" or "uat"); nothing else reads the
+columns. It is a JSON object of the values encrypted with the instance's key (secret_box)."""
 from __future__ import annotations
 
 import json
-from typing import Any
 
 from ..models import CREDENTIAL_ENVIRONMENTS, Credential
 from ..secret_box import SecretBox
@@ -21,7 +19,7 @@ def _column(environment: str) -> str:
     return COLUMNS[environment]
 
 
-def put(db: Any, box: SecretBox, credential: Credential, environment: str, values: dict[str, str]) -> None:
+def put(box: SecretBox, credential: Credential, environment: str, values: dict[str, str]) -> None:
     """Keep `values` (names to texts) of the environment, encrypted."""
     setattr(credential, _column(environment), box.encrypt(json.dumps(values, ensure_ascii=False)))
 

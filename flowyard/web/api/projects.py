@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""/api/v1/projects: the projects somebody sees, the team projects an admin of the
-instance creates (R2, R6; anybody else gets 403 with the reason) and an owner of the project changes and deletes
-(a member with a lower role gets 403, see flowyard.projects and flowyard.roles).
+"""/api/v1/projects: the projects somebody sees, the team projects anybody creates and an owner of the project changes
+and deletes (a member with a lower role gets 403, see flowyard.projects and flowyard.roles).
 
 GET /api/v1/projects lists the default projects (one's personal project and the team projects
 one sees); ?all=1 adds the personal projects of others for an admin (R5) and changes
@@ -14,17 +13,17 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import Depends, Query, Request
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from ... import projects
 from ...models import Project, User
 from ...principals import Viewer
-from ..base import client_ip, get_db, require_principal, require_user
-from . import Body, listing, timestamp
+from ..base import DB, client_ip, require_principal, require_user
+from . import Body, listing, routes, timestamp
 
-router = APIRouter(prefix="/api/v1")
+router = routes()
 
 
 class NewProject(Body):
@@ -56,7 +55,7 @@ def _one(db: Session, viewer: Viewer, project: Project) -> dict[str, Any]:
 @router.get("/projects")
 def list_projects(include_all: bool = Query(False, alias="all"),
                   viewer: Viewer = Depends(require_principal("projects:read")),
-                  db: Session = Depends(get_db)) -> dict[str, Any]:
+                  db: Session = DB) -> dict[str, Any]:
     found = projects.visible_projects(db, viewer, include_others_personal=include_all)
     counts = projects.counts(db, viewer)
     return listing([project_json(project, viewer, counts.get(project.id, 0)) for project in found])
@@ -64,7 +63,7 @@ def list_projects(include_all: bool = Query(False, alias="all"),
 
 @router.post("/projects", status_code=201)
 def create_project(request: Request, body: NewProject, user: User = Depends(require_user),
-                   db: Session = Depends(get_db)) -> dict[str, Any]:
+                   db: Session = DB) -> dict[str, Any]:
     project = projects.create_team(db, user, name=body.name, color=body.color, description=body.description,
                                    ip=client_ip(request))
     db.commit()
@@ -73,13 +72,13 @@ def create_project(request: Request, body: NewProject, user: User = Depends(requ
 
 @router.get("/projects/{project_id}")
 def get_project(project_id: int, viewer: Viewer = Depends(require_principal("projects:read")),
-                db: Session = Depends(get_db)) -> dict[str, Any]:
+                db: Session = DB) -> dict[str, Any]:
     return _one(db, viewer, projects.get_visible(db, viewer, project_id))
 
 
 @router.patch("/projects/{project_id}")
 def change_project(request: Request, project_id: int, body: ProjectChanges, user: User = Depends(require_user),
-                   db: Session = Depends(get_db)) -> dict[str, Any]:
+                   db: Session = DB) -> dict[str, Any]:
     current = projects.get_visible(db, user, project_id)
     project = projects.update(
         db, user, project_id, name=current.name if body.name is None else body.name,
@@ -91,7 +90,7 @@ def change_project(request: Request, project_id: int, body: ProjectChanges, user
 
 @router.delete("/projects/{project_id}", status_code=204)
 def delete_project(request: Request, project_id: int, user: User = Depends(require_user),
-                   db: Session = Depends(get_db)) -> Response:
+                   db: Session = DB) -> Response:
     projects.delete(db, user, project_id, ip=client_ip(request))
     db.commit()
     return Response(status_code=204)

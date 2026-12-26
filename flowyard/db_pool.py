@@ -13,13 +13,13 @@ from sqlalchemy.orm import Session
 from . import audit, instance_settings
 from .i18n_keys import N_
 from .projects import FieldProblem, Invalid
+from .whole_numbers import WHOLE_NUMBER, whole
 
 SIZE_KEY = "database.pool_size"
 ON_KEY = "database.pool"
 BEYOND_WORKERS = 8  # besides the workers, the pages and the loops in the background take connections
 HIGHEST = 500  # room for 256 runs at once and the pages (plan 75)
 ABOVE_WORKERS = 2  # the least beyond the workers (review of plans 55-59, I5): under it the pages would wait
-NOT_A_SIZE = N_("Enter a whole number from {low} to {high}.")
 
 
 def default_size(workers: int) -> int:
@@ -34,24 +34,19 @@ def lowest(workers: int) -> int:
 
 def chosen(db: Session, workers: int) -> tuple[int, bool]:
     """(the most connections, whether the pool is on) as saved; the defaults otherwise."""
-    size = instance_settings.get(db, SIZE_KEY)
-    fits = size and size.isdigit() and lowest(workers) <= int(size) <= HIGHEST
-    return (int(size) if fits else default_size(workers), instance_settings.get(db, ON_KEY) != "0")
+    size = whole(instance_settings.get(db, SIZE_KEY), lowest(workers), HIGHEST)
+    return size or default_size(workers), instance_settings.get(db, ON_KEY) != "0"
 
 
 NO_ROOM = N_("PostgreSQL lets in {room} connections (max_connections less the reserved): choose a pool of at most "
              "that, or raise max_connections on the server.")
 
 
-def save(db: Session, typed: str | None, on: bool, *, workers: int, actor: Any, ip: str | None) -> tuple[int, bool]:
+def save(db: Session, typed: str | None, on: bool, *, workers: int, actor: Any, ip: str | None) -> None:
     """The pool from the page: an empty size is the default; Invalid names a wrong one. Changes are audited."""
-    text = (typed or "").strip()
-    if not text:
-        size = default_size(workers)
-    elif not text.isdigit() or not lowest(workers) <= int(text) <= HIGHEST:
-        raise Invalid([FieldProblem("pool_size", NOT_A_SIZE, {"low": lowest(workers), "high": HIGHEST})])
-    else:
-        size = int(text)
+    size = whole(typed, lowest(workers), HIGHEST) if (typed or "").strip() else default_size(workers)
+    if size is None:
+        raise Invalid([FieldProblem("pool_size", WHOLE_NUMBER, {"low": lowest(workers), "high": HIGHEST})])
     room = server_room(db)
     if room is not None and size > room:  # a pool PostgreSQL would not let in (review of plans 74-75, M3)
         raise Invalid([FieldProblem("pool_size", NO_ROOM, {"room": room})])
@@ -61,17 +56,16 @@ def save(db: Session, typed: str | None, on: bool, *, workers: int, actor: Any, 
             instance_settings.set(db, key, stored)
             audit.record(db, "settings.changed", actor=actor, target_type="settings", target_id=key,
                          details={"changes": {key: {"from": old, "to": new}}}, ip=ip)
-    return size, on
 
 
-def reset(db: Session, actor: Any = None) -> bool:
-    """The defaults again (manage.py reset-pool; tests): whether anything changed. Audited when it did."""
+def reset(db: Session, actor: Any) -> bool:
+    """The defaults again (manage.py reset-pool): whether anything changed. Audited when it did."""
     changed = any(instance_settings.get(db, key) for key in (SIZE_KEY, ON_KEY))
     for key in (SIZE_KEY, ON_KEY):
         instance_settings.set(db, key, "")
-    if changed and actor is not None:  # manage.py's actor is no account: its audit_email names it
-        audit.record(db, "settings.changed", actor_email=getattr(actor, "audit_email", None), target_type="settings",
-                     target_id=SIZE_KEY, details={"changes": {"database.pool": {"to": "defaults"}}})
+    if changed:
+        audit.record(db, "settings.changed", actor=actor, target_type="settings", target_id=SIZE_KEY,
+                     details={"changes": {"database.pool": {"to": "defaults"}}})
     return changed
 
 

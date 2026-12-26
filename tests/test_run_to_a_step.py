@@ -13,19 +13,13 @@ from sqlalchemy import select
 
 from flowyard.models import Execution, ExecutionStep, utcnow
 from flowyard.projects import Invalid
-from flowyard.runs import service, workers
+from flowyard.runs import service, taken, workers
 from tests._engine import definition, edge, fields, node
-from tests._world import API, build, sign_in
+from tests._world import API, sign_in
 
 FLOW = definition([node("m", "manualTrigger", "Start"), node("a", "set", "One", fields(("x", "1")), 200),
                    node("b", "set", "Two", fields(("y", "2")), 400), node("c", "set", "Side", fields(("z", "3")), 200, 200)],
                   [edge("m", "a"), edge("a", "b"), edge("m", "c")])
-
-
-@pytest.fixture
-def world(client):
-    people, ids = build(client.app.state.database)
-    return client, people, ids
 
 
 def run_now(client, run_id):
@@ -82,6 +76,12 @@ def test_a_changed_step_or_connection_runs_again_with_what_follows(world):
     rewired["edges"].append(edge("c", "b"))  # a new connection into Two
     _status, steps = run_now(client, start(client, people["mia"], ids["Invoices"], rewired, stop_at="b", reuse_run=first))
     assert (steps["a"][0], steps["c"][0], steps["b"][0]) == (True, False, False)
+
+
+def test_one_made_true_runs_the_step_again():
+    """To Python 1 is True: the call with the new body gave the data of the old one."""
+    one, moved = (node("h", "httpRequest", "Call", {"body": {"on": 1}}, at) for at in (0, 400))
+    assert taken._same(one, moved) and not taken._same(one, node("h", "httpRequest", "Call", {"body": {"on": True}}))
 
 
 def test_a_step_the_start_does_not_reach_is_refused(world):

@@ -32,9 +32,9 @@ NOT_SIGNED_IN = "Signing in through the provider did not work. Try again, or ask
 def idp(monkeypatch):
     fake = FakeIdP()
     monkeypatch.setattr(oidc, "TRANSPORT", fake.transport())
-    oidc.forget_cache()
+    oidc._cache.clear()
     yield fake
-    oidc.forget_cache()
+    oidc._cache.clear()
 
 
 @pytest.fixture
@@ -43,8 +43,7 @@ def site(make_client):
     example.com allowed, the claim "ops" mapped to Ops."""
     client = make_client(public_origin=ORIGIN, base_url=ORIGIN)
     with client.app.state.database.session() as db:
-        admin = accounts.create_first_admin(db, email="olivia@example.com", name="Olivia", password="password-of-olivia-1",
-                                            language=None)
+        admin = accounts.create_first_admin(db, email="olivia@example.com", name="Olivia", password="password-of-olivia-1")
         ops = groups.create(db, admin, name="Ops", description="", may_have_api_keys=False)
         provider = OidcProvider(name="Staff SSO", issuer=ISSUER, client_id=CLIENT_ID, enabled=True,
                                 client_secret=client.app.state.secret_box.encrypt(CLIENT_SECRET),
@@ -200,8 +199,7 @@ def test_a_provider_that_does_not_answer_gives_the_general_sentence_at_once(site
 def test_without_a_public_address_no_provider_starts(make_client, idp, caplog):
     client = make_client()
     with client.app.state.database.session() as db:
-        accounts.create_first_admin(db, email="olivia@example.com", name="Olivia", password="password-of-olivia-1",
-                                    language=None)
+        accounts.create_first_admin(db, email="olivia@example.com", name="Olivia", password="password-of-olivia-1")
         provider = OidcProvider(name="Staff SSO", issuer=ISSUER, client_id=CLIENT_ID, enabled=True)
         db.add(provider)
         db.flush()
@@ -289,7 +287,7 @@ def _through_the_cluster(site, idp, monkeypatch, *, internal=INTERNAL):
         return idp.handle(request)
 
     monkeypatch.setattr(oidc, "TRANSPORT", httpx.MockTransport(handle))
-    oidc.forget_cache()
+    oidc._cache.clear()
     return client, found, seen
 
 
@@ -335,7 +333,7 @@ def test_the_internal_address_is_a_server_and_its_port(database, internal, ok):
 
     with database.session() as db:
         admin = accounts.create_first_admin(db, email="olivia@example.com", name="Olivia",
-                                            password="password-of-olivia-1", language=None)
+                                            password="password-of-olivia-1")
         changes = {"name": "Keycloak", "issuer": ISSUER, "client_id": CLIENT_ID, "client_secret": CLIENT_SECRET,
                    "internal_url": internal}
         if ok:
@@ -356,7 +354,7 @@ def test_a_new_internal_address_asks_for_the_client_secret_again(database):
 
     with database.session() as db:
         admin = accounts.create_first_admin(db, email="olivia@example.com", name="Olivia",
-                                            password="password-of-olivia-1", language=None)
+                                            password="password-of-olivia-1")
         made = sign_in.save_provider(db, admin, None, {"name": "Keycloak", "issuer": ISSUER, "client_id": CLIENT_ID,
                                                        "client_secret": CLIENT_SECRET}, box=BOX, public_origin=ORIGIN,
                                      ip=None)
@@ -405,8 +403,7 @@ def _save_keycloak(db, **changes):
     from flowyard.auth import settings as sign_in
     from tests.test_instance_mail import BOX
 
-    admin = accounts.create_first_admin(db, email="olivia@example.com", name="Olivia", password="password-of-olivia-1",
-                                        language=None)
+    admin = accounts.create_first_admin(db, email="olivia@example.com", name="Olivia", password="password-of-olivia-1")
     changes = {"name": "Keycloak", "issuer": "", "client_id": CLIENT_ID, "client_secret": CLIENT_SECRET,
                "internal_url": INTERNAL + "/realms/staff", **changes}
     return sign_in.save_provider(db, admin, None, changes, box=BOX, public_origin=ORIGIN, ip=None)
@@ -467,12 +464,12 @@ def test_an_issuer_of_the_inside_is_refused_whatever_its_scheme_or_port(database
     from tests.test_instance_mail import BOX
 
     monkeypatch.setattr(oidc, "TRANSPORT", FakeIdP(issuer=found).transport())
-    oidc.forget_cache()
+    oidc._cache.clear()
     changes = {"name": "Keycloak", "issuer": "", "client_id": CLIENT_ID, "client_secret": CLIENT_SECRET,
                "internal_url": internal + "/realms/staff"}
     with database.session() as db:
         admin = accounts.create_first_admin(db, email="olivia@example.com", name="Olivia",
-                                            password="password-of-olivia-1", language=None)
+                                            password="password-of-olivia-1")
         if refused:
             with pytest.raises(Refused) as caught:
                 sign_in.save_provider(db, admin, None, changes, box=BOX, public_origin=ORIGIN, ip=None)

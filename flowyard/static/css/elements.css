@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* Look C "Calm": the elements of the look spec (§7) that came with Settings → Users, Groups, API
+/* The elements of the look spec (§7) that came with Settings → Users, Groups, API
    and the API keys of My account: the table (on a narrow screen each row a block of its own), the
    badge, cards of choices with tick boxes, a key shown once with Copy, the sample of a request,
    the cards of the groups and the actions of a row without JavaScript; and with the members of a
@@ -123,6 +123,7 @@
   font-size: 14px;
 }
 .notice > svg.icon { margin-top: 1px; color: var(--info); }
+.notice-danger { border-color: var(--danger); background: var(--danger-bg); color: var(--text); }
 .card .notice { margin-bottom: 14px; }
 .notice.dialog-takeover { margin: -4px 0 16px; color: var(--text); }
 
@@ -140,7 +141,7 @@
 }
 
 /* --- the usage of the API ----------------------------------------------------------------------- */
-#own-keys input[type="number"], #rotation input[type="number"], #api-retention input[type="number"] { max-width: 200px; }
+#own-keys input[type="number"], #rotation input[type="number"] { max-width: 200px; }
 .table-card > .pager { margin-top: 14px; }
 
 /* --- the groups ------------------------------------------------------------------------------ */
@@ -169,11 +170,17 @@
   border-bottom: 1px solid var(--line);
 }
 .member-row:first-child { padding-top: 0; }
-.member-row form { margin: 0; }
 .member-text { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
-.member-name { font-weight: 600; }
+.member-name { font-weight: 600; overflow-wrap: anywhere; }
 .member-add { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin: 0 0 16px; }
 .member-add .field { flex: 1 1 240px; margin: 0; }
+
+/* --- a choice of a few in one line, a problem among plain words, a code, a list without its dots (the editor's too) --- */
+.settings-choices { display: flex; flex-wrap: wrap; gap: 0 16px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.settings-choices legend { width: 100%; padding: 0; }
+.settings-problem { margin: 4px 0 0; color: var(--danger); font-size: 12.5px; }
+.code { font-family: var(--font-code); font-size: 0.9em; overflow-wrap: anywhere; }
+.plain-list { margin: 0; padding: 0; list-style: none; }
 
 /* --- the members of a project ----------------------------------------------------------------- */
 /* The number of members in the head of a project's page: a button (a link without JavaScript)
@@ -216,7 +223,7 @@
 .member-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
 .member-kept { align-items: center; }
 .member-note { color: var(--text-muted); font-size: 12.5px; }
-.member-role { display: flex; align-items: flex-start; gap: 8px; margin: 0; }
+.member-role { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin: 0; }
 .member-role .field { width: 140px; margin: 0; }
 .member-role select { height: 30px; padding: 0 8px; font-size: 13px; }
 /* The problem of a role (the last owner) under the choice and its buttons, not squeezed into the
@@ -248,7 +255,6 @@
 /* A form's pages and conditions (plan 44; static/js/form.js) */
 .form-part { min-width: 0; margin: 0; padding: 0; border: 0; display: grid; gap: 14px; }
 .form-part + .form-part { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--line); }
-.form-part[hidden], .form-field[hidden], .form-pager[hidden], .form-actions[hidden] { display: none; }
 .form-part-title { padding: 0; margin-bottom: 4px; font-size: 17px; font-weight: 600; }
 .form-part-title:focus { outline: none; }
 .form-pager { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -275,6 +281,7 @@
 .log-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; margin: 0 0 14px; }
 .log-controls .field { margin: 0; }
 .log-controls select { width: auto; min-width: 0; max-width: 100%; }
+.log-controls input[type="text"] { width: 12em; }
 .log-controls .form-actions { margin: 0; }
 .log-view {
   max-height: 60vh;
@@ -300,8 +307,9 @@
 /* The level is in the line's text; the bar only helps the eye find it. */
 .log-line.error, .log-line.critical { border-left-color: var(--danger); background: var(--danger-bg); }
 .log-line.warning { border-left-color: var(--warn); }
+.log-table td.cell-who { min-width: 8em; }
 @media (max-width: 860px) {
-  .log-controls .field, .log-controls select { width: 100%; }
+  .log-controls .field, .log-controls select, .log-controls input[type="text"] { width: 100%; }
 }
 
 /* --- Updates: the button of a new release at the foot of the side panel, its window ------------ */
@@ -372,13 +380,12 @@
    owner, 28. 11.); a tick box that cannot change keeps the arrow. */
 .check-line { display: flex; width: fit-content; max-width: 100%; align-items: center; gap: 8px; min-height: 32px;
   font-size: 14px; cursor: pointer; }
-.check-line input { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--primary); cursor: pointer; }
+.check-line input { cursor: pointer; }
 .check-line:has(> input:disabled), .check-line > input:disabled { cursor: default; }
 /* A check line in a field (a switch of a step's window) stays one: .field > label would make it a bold block whose box
    sits on the text's baseline (the owner, 3. 12.) */
 .field > .check-line { display: flex; margin: 0; font-size: 14px; font-weight: 400; line-height: 1.4; }
 .selection-project > .check-line { font-weight: 600; }
-.selection-list [hidden] { display: none; }
 .cell-actions .inline-form { display: inline-flex; margin: 0 6px 0 0; }
 
 /* A credential's values for one environment (plan 21): a framed group in New and Edit. */
@@ -391,10 +398,9 @@
 .choose-database-kinds { display: grid; gap: 8px; margin: 0 0 16px; padding: 0; border: 0; }
 .choose-database-kinds .check-line { width: auto; align-items: flex-start; }
 .choose-database-kinds .check-line input { margin-top: 2px; }
-/* PostgreSQL's fields only once PostgreSQL is chosen (the owner, 3. 12.); a browser without :has() shows them, and the
-   server refuses them with SQLite chosen. */
+/* PostgreSQL's fields only once PostgreSQL is chosen (the owner, 3. 12.), SQLite's file only with SQLite (plan 75); a
+   browser without :has() shows them all, and the server refuses PostgreSQL's with SQLite chosen. */
 .choose-database-form:has(input[name="kind"][value="sqlite"]:checked) .choose-database-postgres { display: none; }
-/* SQLite's file only with SQLite chosen, PostgreSQL's fields only with PostgreSQL (plan 75; all shown without :has) */
 .choose-database-form:has(input[name="kind"][value="postgresql"]:checked) .choose-database-sqlite { display: none; }
 .database-move-form:has(select[name="kind"] option[value="sqlite"]:checked) .database-postgres { display: none; }
 .database-move-form:has(select[name="kind"] option[value="postgresql"]:checked) .database-sqlite { display: none; }
@@ -411,6 +417,14 @@ form:has(input[name="use_internal"]:not(:checked)) .field:has(> input[name="inte
   border: 1px solid color-mix(in srgb, var(--warn) 60%, var(--line)); border-radius: var(--radius-control);
   background: var(--warn-bg); color: var(--text); font-size: 14px; }
 .maintenance-bar .muted { margin-left: 6px; }
+
+/* A log sent on (plan 85): only the chosen target's fields (all of them without :has) */
+.log-shipping-form:has(select[name="kind"] option:not([value="bulk"], [value="json"]):checked) .to-machine,
+.log-shipping-form:has(select[name="kind"] option:is([value="bulk"], [value="json"]):checked) .to-people,
+.log-shipping-form:not(:has(select[name="kind"] option[value="bulk"]:checked)) .to-index,
+.log-shipping-form:not(:has(select[name="kind"] option[value="email"]:checked)) .to-email,
+.log-shipping-form:not(:has(select[name="auth"] option[value="basic"]:checked)) .to-user,
+.log-shipping-form:has(select[name="auth"] option[value="none"]:checked) .to-secret { display: none; }
 
 /* Where the backups go (plan 77): only the chosen place's fields (all of them without :has) */
 .backup-place-form:not(:has(select[name="kind"] option[value="s3"]:checked)) .place-s3,

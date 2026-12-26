@@ -4,7 +4,7 @@
 import { expect, test } from "vitest";
 import CASES from "./stepVersions.cases.json";
 import { upgradeNode } from "./stepVersions.js";
-import { createGraph, pasteSteps } from "./graph.js";
+import { createGraph } from "./graph.js";
 
 test.each(CASES.cases)("%s %j", (type, before, after, version = 1) => {
   const node = { id: "a", type, type_version: version, params: before };
@@ -18,18 +18,17 @@ test("a step of version 2 or of another type stays as it is", () => {
   expect(upgradeNode(set)).toBe(set);
 });
 
-test("a definition opened and steps pasted from an editor of before are converted", () => {
+test("a step that came without parameters has none", () => {
+  const bare = { id: "h", name: "Call", type: "httpRequest", position: [0, 0] };
+  expect([upgradeNode(bare), upgradeNode({ ...bare, params: null })]).toEqual([{ ...bare, params: {} }, { ...bare, params: {} }]);
+  expect(createGraph({ nodes: [bare], edges: [] }).definition.nodes[0].params).toEqual({});
+});
+
+test("a definition opened from an editor of before is converted", () => {
   const graph = createGraph({ engine_version: 1, settings: {}, edges: [], nodes: [
     { id: "s", name: "Sort", type: "sort", type_version: 1, position: [0, 0], params: { field1: "total" } }] });
   expect(graph.definition.nodes[0]).toMatchObject({ type_version: 2, params: { order: [{ field: "total",
     direction: "asc" }] } });
-  const copied = JSON.stringify({ flowyard: "steps", origin: "", edges: [], nodes: [
-    { id: "w", name: "Kind", type: "switch", type_version: 1, position: [0, 0], params: { value: "x", cases: "2" },
-      credentials: {}, settings: {} }] });
-  const TYPES = { switch: { type: "switch", outputs: ["other"], params: [] } };
-  const [pasted] = pasteSteps(graph, copied, TYPES);
-  const node = graph.definition.nodes.find((one) => one.id === pasted);
-  expect(node ? [node.type_version, node.params.cases.map((one) => one.id)] : null).toEqual([3, ["1", "2"]]);
 });
 
 test("a type named as an object's own property is no step of a version (code review of 1.2.0)", () => {

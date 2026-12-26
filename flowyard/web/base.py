@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
+import secrets
 from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from fastapi import Depends, FastAPI, Form, Request
 from fastapi.exceptions import RequestValidationError
@@ -23,13 +25,16 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session
+from starlette.datastructures import FormData
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.requests import HTTPConnection
 
-from .. import __version__, api_keys, i18n, key_selection
+from .. import __version__, api_keys, applog, i18n, key_selection, maintenance, text_keys, web_sessions
+from ..db import comes_back, database_error_text
 from ..i18n_keys import N_
-from ..models import ADMIN_ROLES, API_SCOPES, ApiKey, User
+from ..models import API_SCOPES, ApiKey, User
 from ..principals import KeyLimit, Viewer
-from ..projects import FieldProblem, Invalid, NotFound
+from ..projects import FieldProblem, Invalid, NotFound, is_admin
 from ..roles import Forbidden
 from . import forms, navigation, project_colors
 
@@ -38,6 +43,8 @@ log = logging.getLogger("flowyard.web")
 PACKAGE_DIR = Path(__file__).resolve().parent.parent
 TEMPLATES_DIR = PACKAGE_DIR / "templates"
 STATIC_DIR = PACKAGE_DIR / "static"
+# Static files need no session: they are answered without a database lookup and stay cacheable.
+STATIC_PREFIX = "/static/"
 SESSION_COOKIE = "flowyard_session"
 # The theme of every page before sign-in, and of users who have not chosen one.
 DEFAULT_THEME = "dark"
@@ -54,6 +61,7 @@ templates.env.globals.update(menu_for=navigation.menu_for, side_panel=navigation
                              new_project_href=navigation.NEW_PROJECT_HREF, role_names=navigation.ROLE_NAMES,
                              flowyard_version=__version__, return_path=navigation.return_path)
 templates.env.filters["initials"] = navigation.initials
+templates.env.filters["seen"] = text_keys.seen  # what a run holds: a stranger may have written it
 # The class that draws a project's colour (pc-<rrggbb>, from /project-colors.css).
 templates.env.filters["color_class"] = project_colors.class_name
 # What the form macros and the toast need: the problems of each field, a problem's text, the
@@ -63,7 +71,7 @@ templates.env.globals.update(problems_by_field=forms.problems_by_field, problem_
                              around=forms.around)
 
 ERROR_CODES = {400: "bad_request", 401: "unauthenticated", 403: "forbidden", 404: "not_found",
-               405: "method_not_allowed", 409: "conflict", 413: "too_large", 415: "unsupported_media_type",
+               405: "method_not_allowed", 408: "timeout", 409: "conflict", 413: "too_large", 415: "unsupported_media_type",
                422: "invalid", 429: "too_many_requests", 500: "server_error", 503: "unavailable"}
 ERROR_TITLES = {401: N_("Sign in required"), 403: N_("Access denied"), 404: N_("Page not found"),
                 422: N_("The request could not be processed"), 503: N_("Back in a moment")}
@@ -84,31 +92,35 @@ def error_sentence(status_code: int) -> str:
 
 templates.env.globals["error_sentence"] = error_sentence
 
-_ASSET_VERSIONS: dict[str, str] = {}
+_VERSIONS: dict[str, tuple[tuple[int, int], str]] = {}  # by a file: when it was written and its size, its hash
+
+
+def version_of(path: str) -> str:
+    """The version of a page's own file as it is on the disk now: the start of its content's SHA-256; "" for none. An
+    update writes the new files while the old process still serves (audit of 24. 12.: a browser kept the new script under
+    the old version's address for a year)."""
+    file = Path(os.path.normpath(STATIC_DIR / path.removeprefix(STATIC_PREFIX)))  # /css/././app.css is /css/app.css
+    try:
+        written = (file.stat().st_mtime_ns, file.stat().st_size)
+        known = _VERSIONS.get(str(file))
+        if known is None or known[0] != written:
+            known = _VERSIONS[str(file)] = written, hashlib.sha256(file.read_bytes()).hexdigest()[:12]
+        return known[1]
+    except OSError:
+        return ""
 
 
 def asset(path: str) -> str:
-    """The address of a page's own file with its version, the start of its content's SHA-256 (?v=…): the browser keeps
-    it as long as it likes, and an update changes the address of what changed (the owner, 5. 12.: the old style
-    sheets stayed after the Aurora's deploy; asking again each time made the pages' scripts come late)."""
-    version = _ASSET_VERSIONS.get(path)
-    if version is None:
-        file = STATIC_DIR / path.removeprefix("/static/")
-        version = hashlib.sha256(file.read_bytes()).hexdigest()[:12] if file.is_file() else "0"
-        _ASSET_VERSIONS[path] = version
-    return f"{path}?v={version}"
+    """The address of a page's own file with its version (?v=…): the browser keeps it as long as it likes, and an update
+    changes the address of what changed (the owner, 5. 12.: the old style sheets stayed after the Aurora's deploy; asking
+    again each time made the pages' scripts come late)."""
+    return f"{path}?v={version_of(path)}"
 
 
 templates.env.globals["asset"] = asset
 
 
-def _maintenance() -> dict[str, Any]:
-    from .. import maintenance
-
-    return maintenance.state()
-
-
-templates.env.globals["maintenance_state"] = _maintenance  # the bar of every page while the database moves (plan 48)
+templates.env.globals["maintenance_state"] = maintenance.state  # the bar of every page while the database moves (48)
 
 
 class LoginRequired(Exception):
@@ -144,22 +156,49 @@ def through_key(request: Request) -> bool:
     return bool(getattr(request.state, "bearer", False))
 
 
-def client_ip(request: Request) -> str:
+def client_ip(request: HTTPConnection) -> str:
     return request.client.host if request.client else ""
 
 
 def get_db(request: Request) -> Iterator[Session]:
+    """The one session of the request; the page's side panel reads in it too (navigation.side_panel)."""
     with request.app.state.database.session() as session:
-        yield session
+        request.state.db = session
+        try:
+            yield session
+        finally:
+            request.state.db = None
 
 
-def current_user(request: Request, db: Session = Depends(get_db)) -> User | None:
+# How every route takes it (`db: Session = DB`). It ends with the route's function, before the answer goes out: with the
+# scope of the request, FastAPI's default, a download somebody read slowly kept its connection of the pool, and an answer
+# said "stored" before it was (audit of 24. 12. 2026).
+DB = Depends(get_db, scope="function")
+
+
+async def posted(request: Request) -> FormData:
+    """The form as it was sent. It can only be read on the event loop; the route that takes it from here is a plain
+    def, which runs on a thread: there the database, a vault or a provider that does not answer holds up nobody else
+    (tests/conftest.py refuses a statement on the event loop)."""
+    return await request.form()
+
+
+def posted_texts(form: FormData = Depends(posted)) -> dict[str, str]:
+    """The fields of the form as text, without its CSRF token."""
+    return {key: str(value) for key, value in form.items() if key != "csrf_token"}
+
+
+def current_user(request: Request, db: Session = DB) -> User | None:
     """The signed-in user, loaded in this request's database session (None if nobody). A request
-    with a key is refused: what uses the session is for sessions only."""
+    with a key is refused: what uses the session is for sessions only. Who asks was found when the
+    head of the request came, and its body may come much later: an account turned off or a session
+    ended meanwhile writes nothing any more (audit of 24. 12. 2026)."""
     if through_key(request):
         raise KeyRefused(SESSION_REQUIRED)
-    user_id = request.state.viewer["id"] if request.state.viewer else None
-    return db.get(User, user_id) if user_id is not None else None
+    user = db.get(User, request.state.viewer["id"]) if request.state.viewer else None
+    if user is None or user.disabled:
+        return None
+    return user if request.method in READ_METHODS or web_sessions.goes_on(db, request.state.session_id) else None
 
 
 def require_user(user: User | None = Depends(current_user)) -> User:
@@ -169,7 +208,7 @@ def require_user(user: User | None = Depends(current_user)) -> User:
 
 
 def require_instance_admin(user: User = Depends(require_user)) -> User:
-    if user.instance_role not in ADMIN_ROLES:
+    if not is_admin(user):
         raise StarletteHTTPException(403)
     return user
 
@@ -183,7 +222,7 @@ class PrincipalRequirement:
             raise ValueError(f"unknown scope {scope!r}: a route names one of models.API_SCOPES or ANY_SCOPE")
         self.scope = scope
 
-    def __call__(self, request: Request, db: Session = Depends(get_db)) -> Viewer:
+    def __call__(self, request: Request, db: Session = DB) -> Viewer:
         if not through_key(request):
             user = current_user(request, db)
             if user is None:
@@ -246,10 +285,11 @@ def render(request: Request, name: str, context: dict[str, Any] | None = None, s
     return templates.TemplateResponse(request, name, values, status_code=status_code)
 
 
-def _error_page(request: Request, status_code: int, detail: str | None = None) -> Response:
-    title = ERROR_TITLES.get(status_code, SERVER_ERROR_TITLE)
-    return render(request, "error.html", {"status_code": status_code, "title": title, "detail": detail},
-                  status_code=status_code)
+class TooMany(StarletteHTTPException):
+    """The request is one too many just now; `detail`: why, a translation key."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(429, detail)
 
 
 def error_response(request: Request, status_code: int, detail: str | None = None) -> Response:
@@ -257,25 +297,30 @@ def error_response(request: Request, status_code: int, detail: str | None = None
     sentence, a translation key)."""
     if is_api(request):
         return JSONResponse({"error": ERROR_CODES.get(status_code, "error")}, status_code=status_code)
-    return _error_page(request, status_code, detail)
+    return render(request, "error.html", {
+        "status_code": status_code, "title": ERROR_TITLES.get(status_code, SERVER_ERROR_TITLE), "detail": detail}, status_code)
 
 
-# A request that found no free connection to the database within the pool's wait (plan 56): a clear answer, asked
-# again in a moment, never the 500 page.
+# A request that found no free connection to the database within the pool's wait (plan 56), or a database that is away
+# for a moment: a clear answer, asked again in a moment, never the 500 page.
 BUSY = N_("Flowyard is busy: every connection to the database is in use. Try again in a moment.")
+AWAY = N_("Flowyard cannot reach its database right now. Try again in a moment.")
 BUSY_RETRY_AFTER = "10"
 
 
 def unhandled_response(request: Request, error: Exception) -> Response:
-    """The answer to an error nothing caught: 503 "busy" for a full pool of connections, else the 500 page; said in
-    the log."""
-    if not isinstance(error, PoolTimeout):
-        log.error("unhandled error on %s %s", request.method, request.url.path, exc_info=error)
+    """The answer to an error nothing caught: 503 while the database is busy or away (db.comes_back), else the 500 page;
+    said in the log."""
+    sparing, path = request.app.state.sparing, applog.shown_path(request.url.path)
+    if not comes_back(error):
+        if (more := sparing.more(type(error).__name__)) is not None:
+            log.error("unhandled error on %s %s%s", request.method, path, more, exc_info=error)
         return error_response(request, 500)
-    log.warning("no free connection to the database for %s %s: %s", request.method, request.url.path, error)
+    if (more := sparing.more("no database")) is not None:
+        log.warning("no database for %s %s: %s%s", request.method, path, database_error_text(error), more)
     request.state.viewer = None  # the page without the side panel: it would ask the database again
     answer = (JSONResponse({"error": "busy"}, status_code=503) if is_api(request)
-              else _error_page(request, 503, BUSY))
+              else error_response(request, 503, BUSY if isinstance(error, PoolTimeout) else AWAY))
     answer.headers["Retry-After"] = BUSY_RETRY_AFTER
     return answer
 
@@ -324,12 +369,25 @@ def _shape_problems(errors: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return problems
 
 
+def _asked_for(request: Request) -> str:
+    """The page a sign-in comes back to: the one asked for; for a form that was sent, the page it stood on (its own
+    address only takes a form: sign-in led to "Something went wrong"; audit of 24. 12.)."""
+    url: Any = request.url if request.method in READ_METHODS else urlsplit(request.headers.get("referer", ""))
+    if url is not request.url and url.netloc != request.url.netloc:
+        return "/"
+    return safe_next(url.path + (f"?{url.query}" if url.query else ""))
+
+
 def install_error_handlers(app: FastAPI) -> None:
     # The handlers that draw a page are plain functions, which Starlette runs in its thread pool:
     # the side panel of a signed-in user's error page reads the database (navigation.side_panel).
     @app.exception_handler(StarletteHTTPException)
     def http_error(request: Request, exc: StarletteHTTPException) -> Response:
-        return error_response(request, exc.status_code)
+        if not isinstance(exc, TooMany):
+            return error_response(request, exc.status_code)
+        if is_api(request):
+            return JSONResponse({"error": ERROR_CODES[429], "problems": [problem_json(FieldProblem(None, exc.detail))]}, 429)
+        return error_response(request, 429, exc.detail)
 
     @app.exception_handler(LoginRequired)
     async def login_required(request: Request, _exc: LoginRequired) -> Response:
@@ -338,8 +396,7 @@ def install_error_handlers(app: FastAPI) -> None:
             response = error_response(request, 401)
             response.headers["WWW-Authenticate"] = "Bearer"
             return response
-        target = request.url.path + (f"?{request.url.query}" if request.url.query else "")
-        return RedirectResponse(f"/login?next={quote(target, safe='/')}", status_code=303)
+        return RedirectResponse(f"/login?next={quote(_asked_for(request), safe='/')}", status_code=303)
 
     @app.exception_handler(KeyRefused)
     def key_refused(request: Request, exc: KeyRefused) -> Response:
@@ -378,15 +435,14 @@ def install_error_handlers(app: FastAPI) -> None:
                                 status_code=422)
         return error_response(request, 422)
 
-    @app.exception_handler(Exception)
-    def server_error(request: Request, exc: Exception) -> Response:
-        log.exception("unhandled error on %s %s", request.method, request.url.path, exc_info=exc)
-        return error_response(request, 500)
+    app.add_exception_handler(Exception, unhandled_response)
 
 
 # --- session cookie, CSRF and redirects shared by the sign-in and account pages --------------
 
 CSRF_COOKIE = "flowyard_csrf"
+# A form of a tab open since before another sign-in, or of a browser that keeps no cookies
+NOT_FROM_THIS_PAGE = N_("This form did not come from this page. Reload the page and try again.")
 
 
 def cookie_secure(request: Request) -> bool:
@@ -403,10 +459,8 @@ def cookie_name(request: Any, name: str) -> str:
     return f"__Host-{name}" if cookie_secure(request) else name
 
 
-def set_session_cookie(request: Request, response: Response, token: str, *, max_age: timedelta | None = None) -> None:
-    """The session cookie; it lasts max_age (default: the configured session_max_age)."""
-    age = request.app.state.settings.session_max_age if max_age is None else max_age
-    response.set_cookie(cookie_name(request, SESSION_COOKIE), token, max_age=int(age.total_seconds()),
+def set_session_cookie(request: Request, response: Response, token: str, *, max_age: timedelta) -> None:
+    response.set_cookie(cookie_name(request, SESSION_COOKIE), token, max_age=int(max_age.total_seconds()),
                         httponly=True, samesite="lax", secure=cookie_secure(request), path="/")
 
 
@@ -419,8 +473,6 @@ def render_anonymous_form(request: Request, name: str, context: dict[str, Any], 
                           may_be_stored: bool = False) -> Response:
     """Render a form shown before sign-in. Its CSRF token is bound to a random flowyard_csrf
     cookie, which is set here when the browser has none yet."""
-    import secrets
-
     csrf_cookie = cookie_name(request, CSRF_COOKIE)
     value = request.cookies.get(csrf_cookie)
     new_cookie = not value
@@ -438,12 +490,17 @@ def render_anonymous_form(request: Request, name: str, context: dict[str, Any], 
     return response
 
 
-def require_pre_session_csrf(request: Request, csrf_token: str = Form("")) -> None:
-    """Dependency of the forms shown before sign-in: the token must be the one bound to the
-    browser's flowyard_csrf cookie."""
+def from_its_page(request: Request, csrf_token: Any) -> bool:
+    """Whether a form shown before sign-in came from its page: its token is the one bound to the browser's
+    flowyard_csrf cookie."""
     value = request.cookies.get(cookie_name(request, CSRF_COOKIE)) or ""
-    if not request.app.state.csrf.verify_before_sign_in(csrf_token, value):
-        raise StarletteHTTPException(403)
+    return isinstance(csrf_token, str) and request.app.state.csrf.verify_before_sign_in(csrf_token, value)
+
+
+def require_pre_session_csrf(request: Request, csrf_token: str = Form("")) -> None:
+    """Dependency of the forms shown before sign-in (from_its_page)."""
+    if not from_its_page(request, csrf_token):
+        raise Forbidden(NOT_FROM_THIS_PAGE)
 
 
 def require_csrf(request: Request, csrf_token: str = Form("")) -> None:
@@ -452,7 +509,7 @@ def require_csrf(request: Request, csrf_token: str = Form("")) -> None:
     requires one on its own."""
     session_id = request.state.session_id
     if session_id is not None and not request.app.state.csrf.verify_session(csrf_token, session_id):
-        raise StarletteHTTPException(403)
+        raise Forbidden(NOT_FROM_THIS_PAGE)
 
 
 def safe_next(target: str | None) -> str:

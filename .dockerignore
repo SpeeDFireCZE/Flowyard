@@ -5,7 +5,6 @@
 **/__pycache__
 flowyard/static/editor
 tests
-spike
 docs
 screenshots
 data

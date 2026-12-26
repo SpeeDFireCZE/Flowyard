@@ -1,16 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """OpenID Connect providers people sign in through (design of sign-in through LDAP and OpenID
-Connect, S2 and section 4). flowyard.auth.settings checks and changes them; only an owner of the
-instance does."""
+Connect, S2 and section 4). flowyard.auth.settings checks and changes them, for an admin of the
+instance."""
 from __future__ import annotations
 
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, Integer, String, Text
+from sqlalchemy import Boolean, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from .base import Base, UTCDateTime, code_point_string, utcnow
+from .base import JSON, Base, UTCDateTime, code_point_string, utcnow
 
 MAX_PROVIDER_NAME = 100
 # An account's external_id is "<issuer>|<subject>" in a String(1000), and a subject has up to 255

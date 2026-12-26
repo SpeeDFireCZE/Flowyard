@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// A param of rows (plan 66: Sort's order, Summarize's sums, Switch's cases, the SQL steps' parameters): rows added,
-// removed and moved, each a new list. A param with ids (Switch) gives a new row the next free number as its id: the
+// A new row of a param of rows (plan 66: Sort's order, Summarize's sums, Switch's cases, the SQL steps' parameters); the
+// rest is as for the window's other rows (fields.js). A param with ids (Switch) gives it the next free number as its id: the
 // id is the case's output, so it never changes when rows around it are added, removed or moved.
-// A row removed and a cell set: as for the window's other rows (fields.js).
-export { removeRow as removeRowAt, setRow as setCell } from "./fields.js";
-
 const MAX = 200;
 
 export function canAdd(param, rows) {
-  return (rows || []).length < Math.min(param.max ?? MAX, MAX);
+  return rows.length < Math.min(param.max ?? MAX, MAX);
 }
 
 function nextId(rows) {
@@ -22,17 +19,7 @@ function newCell(column) {
 }
 
 export function addRowOf(param, rows) {
-  const list = rows || [];
-  if (!canAdd(param, list)) return list;
+  if (!canAdd(param, rows)) return rows;
   const row = Object.fromEntries(param.columns.map((column) => [column.name, newCell(column)]));
-  return [...list, param.ids ? { id: nextId(list), ...row } : row];
-}
-
-// The row at `index` moved by `step` (-1 up, 1 down); at an end, the rows as they were.
-export function moveRow(rows, index, step) {
-  const to = index + step;
-  if (to < 0 || to >= rows.length) return rows;
-  const moved = [...rows];
-  [moved[index], moved[to]] = [moved[to], moved[index]];
-  return moved;
+  return [...rows, param.ids ? { id: nextId(rows), ...row } : row];
 }

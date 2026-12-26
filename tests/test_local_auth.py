@@ -53,7 +53,7 @@ def test_throttled_login_refused_even_with_right_password(database):
         assert login(database, "ann@example.com", "wrong-password", throttle) is None
     with database.session() as session, pytest.raises(accounts.SignInThrottled):
         accounts.authenticate(session, throttle, email="ann@example.com", password=PASSWORD, ip="10.0.0.1")
-    assert events(database)[-1][0] == "user.login_throttled"
+    assert [event[0] for event in events(database)] == ["user.login_failed"] * 5  # the page records the refusal, once
 
 
 def test_attempt_is_counted_before_the_password_is_checked(database, monkeypatch):

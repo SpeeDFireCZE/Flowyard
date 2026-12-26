@@ -21,10 +21,10 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import func, select
 
-from flowyard import api_keys, groups, instance_settings, projects, users_admin
+from flowyard import accounts, api_keys, groups, instance_settings, projects, users_admin
 from flowyard.models import ApiKey, Group, User, utcnow
 from flowyard.roles import Forbidden
-from tests._world import events_after, last_event
+from tests._world import events_after, last_event, problems_of
 
 TOKEN = re.compile(r"fy_[A-Za-z0-9_-]{43}")
 OWN_KEYS_FORBIDDEN = "Your account may not have API keys of its own."
@@ -32,7 +32,6 @@ KEYS_FORBIDDEN = "Only the admins of the instance manage its API keys."
 OWN_KEY_LIMIT = "You have as many API keys of your own as an account may have (limit: {max}). Revoke one first."
 SCOPES_MISSING = "Choose at least one area."
 SCOPES_UNKNOWN = "Choose everything, or areas from the list."
-PERSONAL_HAS_NO_SCOPES = "A key of one's own reads what its owner may; it has no areas of its own."
 NAME_MISSING = "Enter a name.#of an API key"
 NAME_TOO_LONG = "The name can have at most {max} characters.#of an API key"
 NAME_NOT_ALLOWED = "The name contains characters that are not allowed.#of an API key"
@@ -83,10 +82,6 @@ def _key(database, key_id) -> ApiKey | None:
         return db.get(ApiKey, key_id)
 
 
-def _problems(refused) -> list[tuple]:
-    return [(problem.field, problem.message, dict(problem.values)) for problem in refused.value.problems]
-
-
 # --- the key itself ------------------------------------------------------------------------------
 
 def test_a_key_is_shown_once_and_stored_only_as_its_hash(database, people):
@@ -116,10 +111,10 @@ def test_the_name_is_stripped_and_checked(database, people):
                           ("tab\there", (NAME_NOT_ALLOWED, {}))):
         with pytest.raises(projects.Invalid) as refused:
             _personal(database, people["owner"], name)
-        assert _problems(refused) == [("name", *problem)]
+        assert problems_of(refused) == [("name", *problem)]
         with pytest.raises(projects.Invalid) as refused:
             _service(database, people["owner"], name)
-        assert _problems(refused) == [("name", *problem)]
+        assert problems_of(refused) == [("name", *problem)]
 
 
 def test_making_a_key_is_recorded_without_the_key(database, people):
@@ -186,10 +181,10 @@ def _set_limit(database, value: str) -> None:
 
 def test_the_limit_is_an_instance_setting(database, people):
     with database.session() as db:
-        assert api_keys.own_limit(db) == 5
+        assert instance_settings.api_own_key_limit(db) == 5
     _set_limit(database, "2")
     with database.session() as db:
-        assert api_keys.own_limit(db) == 2
+        assert instance_settings.api_own_key_limit(db) == 2
 
 
 def test_the_limit_counts_only_the_active_keys_of_one_account(database, people):
@@ -198,7 +193,7 @@ def test_the_limit_counts_only_the_active_keys_of_one_account(database, people):
     _personal(database, people["mia"], "Two")
     with pytest.raises(projects.Invalid) as refused:
         _personal(database, people["mia"], "Three")
-    assert _problems(refused) == [(None, OWN_KEY_LIMIT, {"max": 2})]
+    assert problems_of(refused) == [(None, OWN_KEY_LIMIT, {"max": 2})]
     _personal(database, people["owner"], "Olivia's own")  # another account has its own count
     _service(database, people["owner"], "Service 1")  # service keys are never limited
     _service(database, people["owner"], "Service 2")
@@ -225,13 +220,13 @@ def test_two_keys_made_at_once_keep_the_limit(database, people, monkeypatch):
     counts again and is refused - on SQLite and on PostgreSQL."""
     _set_limit(database, "1")
     barrier = threading.Barrier(2, timeout=10)
-    original = api_keys._lock_owner
+    original = accounts.locked
 
     def lock_together(*args, **kwargs):
         barrier.wait()
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(api_keys, "_lock_owner", lock_together)
+    monkeypatch.setattr(accounts, "locked", lock_together)
     outcomes = {}
 
     def run(name):
@@ -275,13 +270,13 @@ def test_a_service_key_reads_everything_or_the_chosen_areas(database, people, gi
 def test_unknown_scopes_are_refused(database, people, scopes, message):
     with pytest.raises(projects.Invalid) as refused:
         _service(database, people["owner"], scopes=scopes)
-    assert _problems(refused) == [("scopes", message, {})]
+    assert problems_of(refused) == [("scopes", message, {})]
 
 
 def test_every_problem_of_a_service_key_comes_together(database, people):
     with pytest.raises(projects.Invalid) as refused:
         _service(database, people["owner"], name="", scopes=[])
-    assert _problems(refused) == [("name", NAME_MISSING, {}), ("scopes", SCOPES_MISSING, {})]
+    assert problems_of(refused) == [("name", NAME_MISSING, {}), ("scopes", SCOPES_MISSING, {})]
 
 
 @pytest.mark.parametrize("who", ["mia", "otto", "dora"])
@@ -460,14 +455,14 @@ def test_the_scopes_of_a_service_key_change(database, people):
          {"name": "Grafana", "from": ["*"], "to": ["projects:read", "users:read"]}, None)]
     with database.session() as db, pytest.raises(projects.Invalid) as refused:
         api_keys.set_scopes(db, _fresh(db, people["admin"]), key_id, ["everything"])
-    assert _problems(refused) == [("scopes", SCOPES_UNKNOWN, {})]
+    assert problems_of(refused) == [("scopes", SCOPES_UNKNOWN, {})]
 
 
 def test_a_personal_key_has_no_scopes_to_change(database, people):
     key_id, _ = _personal(database, people["mia"])
     with database.session() as db, pytest.raises(projects.Invalid) as refused:
         api_keys.set_scopes(db, _fresh(db, people["owner"]), key_id, ["users:read"])
-    assert _problems(refused) == [("scopes", PERSONAL_HAS_NO_SCOPES, {})]
+    assert problems_of(refused) == [("scopes", api_keys.KEY_OF_ANOTHER, {})]
 
 
 def test_a_service_key_outlives_whoever_made_it(database, people):

@@ -7,6 +7,9 @@
 <script setup>
 import { ref } from "vue";
 import { t } from "../texts.js";
+import JsonText from "./JsonText.vue";
+import PairsField from "./PairsField.vue";
+import { meantBy } from "./draft.js";
 import { expression } from "./stages.js";
 
 const pageExpression = expression("page");
@@ -19,48 +22,26 @@ const props = defineProps({
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"];
 const FILE_OPERATIONS = [["list", "List a folder"], ["read", "Read a file"], ["write", "Write a file"],
   ["rename", "Rename or move"], ["delete", "Delete"]];
-const startText = ref(props.block.start === undefined ? "" : JSON.stringify(props.block.start));
-const parametersText = ref(parametersShown(props.block.parameters));
-
-// The query's values as their field shows them: an expression as it is, a list as JSON.
-function parametersShown(value) {
-  if (value === undefined) return "";
-  return typeof value === "string" ? value : JSON.stringify(value);
+// A key the block may leave out: gone without a value.
+function put(key, value) {
+  if (value === undefined) delete props.block[key];
+  else props.block[key] = value;
 }
 
-// What paginate starts from: a number or JSON, else the text as it is.
+// What paginate starts from: a number or JSON, else a text.
+const startText = ref(props.block.start === undefined ? "" : JSON.stringify(props.block.start));
 function setStart(text) {
   startText.value = text;
-  if (!text.trim()) {
-    delete props.block.start;
-    return;
-  }
-  try {
-    props.block.start = JSON.parse(text);
-  } catch {
-    props.block.start = text;
-  }
+  put("start", meantBy(text));
 }
 
-// The query's parameters: a JSON list, or an expression that gives one.
+// The query's parameters: a JSON list, or an expression that gives one, shown as it is.
+const { parameters = "" } = props.block;
+const parametersText = ref(typeof parameters === "string" ? parameters : JSON.stringify(parameters));
 function setParameters(text) {
   parametersText.value = text;
-  if (!text.trim()) {
-    delete props.block.parameters;
-    return;
-  }
-  try {
-    const found = JSON.parse(text);
-    props.block.parameters = Array.isArray(found) ? found : text;
-  } catch {
-    props.block.parameters = text;
-  }
-}
-
-// A key the block may leave out: gone when empty.
-function setOptional(key, value) {
-  if (value === "") delete props.block[key];
-  else props.block[key] = value;
+  const found = meantBy(text);
+  put("parameters", found === undefined || Array.isArray(found) ? found : text);
 }
 
 function setOperation(value) {
@@ -68,37 +49,6 @@ function setOperation(value) {
   if (value !== "rename") delete props.block.new_path;
   if (value !== "write") delete props.block.content;
   else if (props.block.content === undefined) props.block.content = "";
-}
-const bodyText = ref(props.block.body === undefined ? "" : JSON.stringify(props.block.body, null, 2));
-const bodyProblem = ref("");
-
-function setBody(text) {
-  bodyText.value = text;
-  if (!text.trim()) {
-    delete props.block.body;
-    bodyProblem.value = "";
-    return;
-  }
-  try {
-    props.block.body = JSON.parse(text);
-    bodyProblem.value = "";
-  } catch {
-    bodyProblem.value = t("Not JSON yet: the body is kept as it was.");
-  }
-}
-
-function pairs(key) {
-  return props.block[key] || [];
-}
-
-function addPair(key) {
-  props.block[key] = [...pairs(key), { name: "", value: "" }];
-}
-
-function removePair(key, index) {
-  const left = pairs(key).filter((_one, at) => at !== index);
-  if (left.length) props.block[key] = left;
-  else delete props.block[key];
 }
 </script>
 
@@ -116,20 +66,13 @@ function removePair(key, index) {
         <input :id="`${id}-url`" v-model="block.url" class="code" spellcheck="false" maxlength="2000">
       </div>
     </div>
-    <fieldset v-for="key in ['query', 'headers']" :key="key" class="maker-pairs">
-      <legend>{{ key === "query" ? t("Query parameters") : t("Headers") }}</legend>
-      <div v-for="(pair, index) in pairs(key)" :key="index" class="settings-row">
-        <input v-model="pair.name" class="code" :aria-label="t('Name')" :placeholder="t('Name')" spellcheck="false">
-        <input v-model="pair.value" class="code" :aria-label="t('Value')" :placeholder="t('Value')" spellcheck="false">
-        <button type="button" class="btn small ghost" :aria-label="t('Remove')" @click="removePair(key, index)">✕</button>
-      </div>
-      <button type="button" class="btn small" @click="addPair(key)">{{ key === "query" ? t("Add a parameter") : t("Add a header") }}</button>
-    </fieldset>
+    <PairsField :pairs="block.query || []" :legend="t('Query parameters')" :add="t('Add a parameter')"
+                @change="(pairs) => put('query', pairs.length ? pairs : undefined)" />
+    <PairsField :pairs="block.headers || []" :legend="t('Headers')" :add="t('Add a header')"
+                @change="(pairs) => put('headers', pairs.length ? pairs : undefined)" />
     <div v-if="block.method !== 'GET' && block.method !== 'HEAD'" class="settings-field">
       <label :for="`${id}-body`">{{ t("Body (JSON)") }}</label>
-      <textarea :id="`${id}-body`" class="code" rows="5" spellcheck="false" :value="bodyText"
-                @input="setBody($event.target.value)" />
-      <p v-if="bodyProblem" class="settings-problem" role="alert">{{ bodyProblem }}</p>
+      <JsonText :id="`${id}-body`" :rows="5" :value="block.body" @change="(value) => put('body', value)" />
     </div>
     <label v-if="data.credential" class="check-line">
       <input v-model="block.sign_in" type="checkbox">{{ t("Sign in with the credential of the step") }}</label>
@@ -137,7 +80,7 @@ function removePair(key, index) {
   <div v-else-if="block.use === 'script'" class="settings-field">
     <label :for="`${id}-script`">{{ t("Script") }}</label>
     <select :id="`${id}-script`" v-model="block.name">
-      <option v-for="name in Object.keys(data.scripts || {})" :key="name" :value="name">{{ name }}</option>
+      <option v-for="name in Object.keys(data.scripts)" :key="name" :value="name">{{ name }}</option>
     </select>
   </div>
   <div v-else-if="block.use === 'smb' || block.use === 'ftp'" class="maker-block-form">
@@ -189,21 +132,21 @@ function removePair(key, index) {
       <div v-for="key in ['to', 'cc', 'bcc']" :key="key" class="settings-field">
         <label :for="`${id}-${key}`">{{ { to: t("To#of an email"), cc: t("Copy#of an email"), bcc: t("Blind copy") }[key] }}</label>
         <input :id="`${id}-${key}`" class="code" spellcheck="false" :value="block[key] || ''"
-               @input="key === 'to' ? (block.to = $event.target.value) : setOptional(key, $event.target.value)">
+               @input="put(key, $event.target.value || (key === 'to' ? '' : undefined))">
       </div>
     </div>
     <div class="settings-field">
       <label :for="`${id}-subject`">{{ t("Subject") }}</label>
-      <input :id="`${id}-subject`" :value="block.subject || ''" @input="setOptional('subject', $event.target.value)">
+      <input :id="`${id}-subject`" :value="block.subject || ''" @input="put('subject', $event.target.value || undefined)">
     </div>
     <div class="settings-field">
       <label :for="`${id}-text`">{{ t("Text") }}</label>
-      <textarea :id="`${id}-text`" rows="4" :value="block.text || ''" @input="setOptional('text', $event.target.value)" />
+      <textarea :id="`${id}-text`" rows="4" :value="block.text || ''" @input="put('text', $event.target.value || undefined)" />
     </div>
     <div class="settings-field">
       <label :for="`${id}-html`">{{ t("HTML") }}</label>
       <textarea :id="`${id}-html`" class="code" rows="3" spellcheck="false" :value="block.html || ''"
-                @input="setOptional('html', $event.target.value)" />
+                @input="put('html', $event.target.value || undefined)" />
       <p class="hint">{{ t("Addresses separated by commas. Sent from the address of the credential.") }}</p>
     </div>
   </div>

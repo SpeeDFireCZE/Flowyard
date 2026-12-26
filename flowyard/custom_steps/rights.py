@@ -6,11 +6,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..models import ADMIN_ROLES
-
-
-def _admin(user: Any) -> bool:
-    return user is not None and getattr(user, "instance_role", None) in ADMIN_ROLES and not user.disabled
+from ..models import ADMIN_ROLES, User
+from ..roles import is_active_admin
 
 
 def may_make_role(role: str | None) -> bool:
@@ -20,14 +17,14 @@ def may_make_role(role: str | None) -> bool:
 
 def may_make(user: Any) -> bool:
     """The section Custom steps, drafts and Try: an instance's admin, for now (may_make_role)."""
-    return user is not None and not user.disabled and may_make_role(getattr(user, "instance_role", None))
+    return isinstance(user, User) and not user.disabled and may_make_role(user.instance_role)
 
 
 def may_install(user: Any) -> bool:
     """Import, Install and Delete of an installed step (it appears to everybody): an instance's admin."""
-    return _admin(user)
+    return is_active_admin(user)
 
 
 def sees_all_drafts(user: Any) -> bool:
     """An admin sees every draft; anybody else their own."""
-    return _admin(user)
+    return is_active_admin(user)

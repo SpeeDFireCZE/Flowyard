@@ -4,14 +4,19 @@
 from __future__ import annotations
 
 import io
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
+from smbprotocol.file_info import FileAttributes
 
 from flowyard.credentials.runtime import Values
 from flowyard.engine import walk
 from flowyard.nodes.services import smb
 from tests._engine import MemoryFiles, context, definition, edge, node
+
+
+MODIFIED = datetime(2026, 5, 4, 3, 2, 1, tzinfo=UTC)
 
 
 class _Share:
@@ -39,8 +44,8 @@ class _Share:
         prefix = path.rstrip("\\") + "\\"
         for name, content in self.files.items():
             if name.startswith(prefix) and "\\" not in name[len(prefix):]:
-                yield SimpleNamespace(name=name[len(prefix):], is_dir=lambda: False,
-                                      stat=lambda content=content: SimpleNamespace(st_size=len(content), st_mtime=0))
+                yield SimpleNamespace(name=name[len(prefix):], smb_info=SimpleNamespace(
+                    file_attributes=FileAttributes.FILE_ATTRIBUTE_NORMAL, end_of_file=len(content), last_write_time=MODIFIED))
 
     def open_file(self, path, mode="rb", **kwargs):
         self._call(kwargs)
@@ -112,13 +117,13 @@ def test_a_path_that_climbs_or_a_host_not_allowed_is_refused(share):
     outcome, record, _ = run({"operation": "download", "path": "../secret.txt"})
     assert outcome.status == "error" and record.error["message"] == "A path stays inside the share: no “..”."
     outcome, record, _ = run({"operation": "list", "path": "in"}, allowed=())
-    assert record.error["message"] == "The connection was refused: {detail}" and share.sessions == []
+    assert record.error["message"] == "This address may not be called: {refused_said}" and share.sessions == []
 
 
 def test_a_referral_to_another_server_and_an_unknown_operation_are_refused(share):
     outcome, record, _ = run({"operation": "list", "path": "referred"})
     assert outcome.status == "error" and record.error["message"] == "The share sent the step to another server: {server}."
-    outcome, record, _ = run({"operation": None, "path": "in/a.txt"})
+    outcome, record, _ = run({"operation": "wipe", "path": "in/a.txt"})
     assert outcome.status == "error" and "\\\\127.0.0.1\\docs\\in\\a.txt" in share.files
 
 
@@ -138,7 +143,7 @@ def test_a_transfer_stops_on_cancel_and_a_gone_file_says_so(share):
                              items=[{"json": {}, "binary": {"data": gone}}])
     assert record.error["message"] == "The file “{name}” of the item is gone."
     outcome, record, _ = run({"operation": "list", "path": "in"})
-    assert record.outputs["main"][0]["json"]["modified"] == ""  # st_mtime 0: unknown
+    assert record.outputs["main"][0]["json"] == {"name": "a.txt", "type": "file", "size": 5, "modified": "2026-05-04T03:02:01Z"}
 
 
 def test_the_pool_below_smbclient_gives_each_run_its_own_session(monkeypatch):

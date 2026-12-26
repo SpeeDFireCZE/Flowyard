@@ -83,7 +83,7 @@ class Azure:
         for _page in range(MOST_PAGES):
             query = {"restype": "container", "comp": "list", "prefix": self.prefix,
                      **({"marker": marker} if marker else {})}
-            tree = listed(LABEL, self._ask("GET", None, query).content)
+            tree = listed(LABEL, self._ask("GET", None, query))
             for blob in tree.iter("Blob"):
                 name = (blob.findtext("Name") or "")[len(self.prefix):]
                 if name and "/" not in name:

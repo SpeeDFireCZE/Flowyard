@@ -14,7 +14,7 @@ const moreOpen = computed(() => props.problems.some((one) => ["id", "version", "
 
 onMounted(async () => {
   const found = await makerApi.nodeTypes();
-  icons.value = (found.body?.items || []).filter((one) => !one.custom).map((one) => ({ type: one.type, label: one.label }));
+  icons.value = (found.body.items || []).filter((one) => !one.custom).map((one) => ({ type: one.type, label: one.label }));
 });
 
 function text(key) {
@@ -70,7 +70,7 @@ function set(key, value) {
         <input id="maker-author" :value="text('author')" maxlength="500" @input="set('author', $event.target.value)">
       </div>
       <div class="settings-field">
-        <label for="maker-license">{{ t("Licence") }}</label>
+        <label for="maker-license">{{ t("License") }}</label>
         <input id="maker-license" :value="text('license')" maxlength="500" @input="set('license', $event.target.value)">
       </div>
     </div>

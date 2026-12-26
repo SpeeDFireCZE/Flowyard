@@ -5,8 +5,8 @@ own Notify): a secret store failing, sign-in through LDAP or SSO not working, th
 Email received not reading its mailbox in production (no run starts, so no Notify could), a maintenance task failing,
 and (plan 55, flowyard/watch.py) a disk running out of space and a slow database.
 Only on a change: the first failure after it worked, and
-"works again" after a failure; the state is in notification_states, changed by a conditional UPDATE, so two processes
-never send one change twice and a restart sends no "works again" for nothing.
+"works again" once it did not fail for a while (CALM); the state is in notification_states, changed by a conditional
+UPDATE, so two processes never send one change twice and a restart sends no "works again" for nothing.
 
 The texts are an admin's (the owner: editable, as Jellyscope's): each event's title and text for both changes, with
 its variables ({store}, {error}, …); an unknown one stays as written; Reset puts the default (in the instance's
@@ -23,24 +23,29 @@ import re
 import threading
 import time
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import delete, event, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import and_, delete, event, select, update
 from sqlalchemy.orm import Session
 
 from .. import audit, instance_settings
+from ..db import added
 from ..i18n import translate, translate_with
 from ..i18n_keys import N_
 from ..models import NotificationState, Project, Workflow, utcnow
+from ..projects import FieldProblem, Invalid
+from ..text_keys import one_line_break
 from . import channels
 
 log = logging.getLogger("flowyard.notifications")
 
 PARTS = ("failed_title", "failed_text", "recovered_title", "recovered_text")
 MAX_TEXT = 2000
+CALM = timedelta(minutes=5)
 KNOWN_SECONDS = 300.0  # how long a state the database decided is taken as known (review I4)
 PENDING_SECONDS = 5.0  # a state asked for and not decided yet
+STOP_SECONDS = 10.0  # what still waits has at the server's stop
 
 
 @dataclass(frozen=True)
@@ -76,9 +81,9 @@ EVENTS: dict[str, Event] = {
         N_("The instance's mail server fails"),
         (_ERROR, _TIME),
         N_("Flowyard: the mail server fails"),
-        N_("Flowyard could not send an e-mail (an invitation, a forgotten password) at {time}: {error}"),
+        N_("Flowyard could not send an email (an invitation, a forgotten password) at {time}: {error}"),
         N_("Flowyard: the mail server works again"),
-        N_("Flowyard sent an e-mail again at {time}.")),
+        N_("Flowyard sent an email again at {time}.")),
     "mailbox": Event(
         N_("Email received cannot read its mailbox (production)"),
         (*_WORKFLOW, ("step", N_("The step Email received"), "Orders in"), _ERROR,
@@ -89,7 +94,7 @@ EVENTS: dict[str, Event] = {
         N_("The step {step} of {workflow} ({project}) reads its mailbox again since {time}.")),
     "task": Event(
         N_("A maintenance task fails"),
-        (("task", N_("The task (Settings → Tasks)"), "Backup"), _ERROR, _TIME),
+        (("task", N_("The task (Settings → Tasks and backups)"), "Backup"), _ERROR, _TIME),
         N_("Flowyard: the task {task} failed"),
         N_("The task {task} failed at {time}: {error}"),
         N_("Flowyard: the task {task} works again"),
@@ -115,12 +120,6 @@ EVENTS: dict[str, Event] = {
 TOO_LONG = N_("At most {max} characters.")
 
 
-class TextsInvalid(Exception):
-    def __init__(self, problems: dict[str, tuple[str, dict[str, Any]]]) -> None:
-        super().__init__(", ".join(problems))
-        self.problems = problems
-
-
 # --- settings ------------------------------------------------------------------------------------------------------
 
 def is_on(db: Session, name: str) -> bool:
@@ -129,39 +128,36 @@ def is_on(db: Session, name: str) -> bool:
 
 def set_on(db: Session, name: str, on: bool, *, actor: Any, ip: str | None) -> None:
     instance_settings.set(db, f"notifications.event.{name}.on", "1" if on else "0")
-    if actor is not None:
-        audit.record(db, "notifications.event_switched", actor=actor, ip=ip, details={"event": name, "on": on})
+    audit.record(db, "notifications.event_switched", actor=actor, ip=ip, details={"event": name, "on": on})
 
 
-def texts(db: Session, name: str, language: str | None = None) -> dict[str, str]:
+def texts(db: Session, name: str) -> dict[str, str]:
     """The event's four texts: an admin's, or the defaults in the instance's language."""
-    language = language or instance_settings.instance_language(db)
+    language = instance_settings.instance_language(db)
     return {part: instance_settings.get(db, f"notifications.text.{name}.{part}")
             or translate(getattr(EVENTS[name], part), language) for part in PARTS}
 
 
 def save_texts(db: Session, name: str, values: dict[str, str], *, actor: Any, ip: str | None) -> None:
     """An admin's texts; one left empty is the default again."""
-    problems = {part: (TOO_LONG, {"max": MAX_TEXT}) for part in PARTS if len(values.get(part) or "") > MAX_TEXT}
+    problems = [FieldProblem(part, TOO_LONG, {"max": MAX_TEXT}) for part in PARTS if len(values.get(part) or "") > MAX_TEXT]
     if problems:
-        raise TextsInvalid(problems)
+        raise Invalid(problems)
     language = instance_settings.instance_language(db)
     for part in PARTS:
-        text = (values.get(part) or "").strip()
+        text = one_line_break(values.get(part) or "").strip()  # a browser sends "\r\n"
         # the default as the form shows it stays the default: it follows the instance's language (review M13)
         if text and text != translate(getattr(EVENTS[name], part), language):
             instance_settings.set(db, f"notifications.text.{name}.{part}", text)
         else:
             instance_settings.remove(db, f"notifications.text.{name}.{part}")
-    if actor is not None:
-        audit.record(db, "notifications.texts_saved", actor=actor, ip=ip, details={"event": name})
+    audit.record(db, "notifications.texts_saved", actor=actor, ip=ip, details={"event": name})
 
 
 def reset_texts(db: Session, name: str, *, actor: Any, ip: str | None) -> None:
     for part in PARTS:
         instance_settings.remove(db, f"notifications.text.{name}.{part}")
-    if actor is not None:
-        audit.record(db, "notifications.texts_reset", actor=actor, ip=ip, details={"event": name})
+    audit.record(db, "notifications.texts_reset", actor=actor, ip=ip, details={"event": name})
 
 
 def render(template: str, values: dict[str, Any]) -> str:
@@ -178,18 +174,33 @@ def forget(db: Session, key: str) -> None:
     db.execute(delete(NotificationState).where(NotificationState.key == key))
 
 
-def changed(db: Session, key: str, failing: bool) -> bool:
-    """Set the state of `key`; whether it changed (never for a key seen first while it works)."""
+def changed(db: Session, key: str, failing: bool, name: str, values: dict[str, Any]) -> bool:
+    """Set the state of `key`; whether it changed (never for a key seen first while it works). It works again only when
+    it did not fail for CALM: one that failed now and then sent a message at every change, day and night (audit of 24.
+    12. 2026). Until then what is to be said of it (the event `name` and its `values`) waits there for look_again()."""
     if db.get(NotificationState, key) is None:
-        try:
-            with db.begin_nested():
-                db.add(NotificationState(key=key, failing=False, changed_at=utcnow()))
-        except IntegrityError:  # another process made it first
-            pass
-    return bool(db.execute(update(NotificationState).where(NotificationState.key == key,
-                                                           NotificationState.failing.is_not(failing))
-                           .values(failing=failing, changed_at=utcnow())
-                           .execution_options(synchronize_session=False)).rowcount)
+        added(db, NotificationState(key=key, failing=False, changed_at=utcnow()))  # or another process did meanwhile
+    now, state = utcnow(), NotificationState
+    turned = and_(state.key == key, state.failing.is_not(failing), *([] if failing else [state.changed_at <= now - CALM]))
+    if db.execute(update(state).where(turned).values(failing=failing, changed_at=now, waits=None)
+                  .execution_options(synchronize_session=False)).rowcount:
+        return True
+    if failing:  # still, and when it did last
+        still = update(state).where(state.key == key).values(changed_at=now, waits=None)
+    else:
+        still = update(state).where(state.key == key, state.failing, state.waits.is_(None)).values(
+            waits=[name, {"time": _time(db), **values}])
+    db.execute(still.execution_options(synchronize_session=False))
+    return False
+
+
+def look_again(db: Session) -> None:
+    """What worked again within CALM of its last failure and did not fail since is told now (the watch, every minute):
+    nobody may ask it again for days, and then neither this nor its next failure was told."""
+    state = NotificationState
+    for row in db.scalars(select(state).where(state.failing, state.waits.is_not(None), state.changed_at <= utcnow() - CALM)).all():
+        name, values = row.waits
+        record(db, name, row.key, False, values)
 
 
 # --- sending -------------------------------------------------------------------------------------------------------
@@ -231,12 +242,12 @@ class _Sender:
             return
         try:
             with database.session() as db:
-                decided = key is None or changed(db, key, failing)  # decided here (record_apart) or by the caller
+                decided = key is None or changed(db, key, failing, name, values)  # here (record_apart) or by the caller
                 on = decided and is_on(db, name)
                 if on:
                     said = texts(db, name)
                     language = instance_settings.instance_language(db)
-                    values = {**values, "time": _time(db)}
+                    values = {"time": _time(db), **values}
         except Exception:
             if key is not None:
                 with self.lock:
@@ -274,25 +285,25 @@ def start(database: Any, box: Any, origin: str | None) -> None:
     SENDER.start(database, box, origin)
 
 
-def stop(timeout: float = 10.0) -> None:
+def stop() -> None:
     """At the server's stop: what waits is sent first (review M15), then the thread ends."""
-    flush(timeout)
+    flush()
     if SENDER.thread is not None and SENDER.thread.is_alive():
         SENDER.jobs.put(None)
-        SENDER.thread.join(timeout)
+        SENDER.thread.join(STOP_SECONDS)
     SENDER.thread = None
 
 
-def flush(timeout: float = 10.0) -> None:
-    """Wait until what was asked is sent (the tests; a stop)."""
-    ends = time.monotonic() + timeout
+def flush() -> None:
+    """Wait until what was asked is sent (the tests; a stop), for STOP_SECONDS at most."""
+    ends = time.monotonic() + STOP_SECONDS
     while SENDER.jobs.unfinished_tasks and time.monotonic() < ends:
         time.sleep(0.02)
 
 
 def record(db: Session, name: str, key: str, failing: bool, values: dict[str, Any]) -> None:
     """A state in the caller's transaction; its message, when it changed, leaves after the commit."""
-    if changed(db, key, failing):
+    if changed(db, key, failing, name, values):
         db.info.setdefault("flowyard_notices", []).append((name, None, failing, values))
 
 
@@ -345,6 +356,12 @@ def sign_in_said(provider: str, key: str, problem: str | None) -> None:
     record_apart("signin", f"signin:{key}", problem is not None, {"provider": provider, "error": problem or ""})
 
 
+def store_said(store_id: int, name: str, failed: Any) -> None:
+    """A vault answered (None), or failed (a StoreFailed of its own, secrets.values)."""
+    record_apart("store", f"store:{store_id}", failed is not None, {
+        "store": name, **({"error": {"message": failed.message, "values": failed.values}} if failed else {})})
+
+
 def mail_said(problem: str | None) -> None:
-    """The instance's mail server took an e-mail (None), or did not (mail.send)."""
+    """The instance's mail server took an e-mail (None), or did not (mail.send_prepared)."""
     record_apart("mail", "mail", problem is not None, {"error": problem or ""})

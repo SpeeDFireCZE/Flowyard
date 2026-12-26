@@ -1,39 +1,40 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Code (plan 37; spec 2026-12-04 Akamai and Code, B; the owner, 4. 12.): a few lines of JavaScript over the items,
 run in QuickJS (quickjs-ng), which has no files, network, modules, timers or anything of Flowyard's process (checked
-4. 12.: std, os, fetch and require are undefined, import() is refused).
-
-After the review of plan 37 the engine runs in a process of its own (nodes/code_child.py, an empty environment, a
-gigabyte of address space at most), one for a step's items: Flowyard keeps the wall clock and ends that process when a
-call runs past its time limit (QuickJS's own limit counts the CPU of the whole process, and the answer's JSON was made
-past it), Cancel and the run's deadline end it too, and the steps' data cross once, not for each item.
+4. 12.: std, os, fetch and require are undefined, import() is refused), in a process of its own for a step's items
+(apart.py with code_child.py): QuickJS's own time limit counts the CPU of the whole process, and the answer's JSON was
+made past it.
 
 - Once for all items: `items` (the input's data) and `files` (each item's files: id, name, mime, size) -> an array;
   each element an object (the item's data) or {json, binary} whose files are the input's, by their id.
 - For each item: `item`, `index`, `files` -> an object, an array of objects (several items) or null (none); each new
   item keeps the input item's files.
-- Both see `steps` (the data of the steps before, by name, as {{ }} has them) and `env` ("production" or "uat")."""
+- Both see `steps` (the data of the steps before, by name, as {{ }} has them), `env` ("production" or "uat") and `vars`
+  (the project's variables). The steps' data and the variables go there only when the code asks for them: 20 MB of data
+  in the steps before broke every Code step (audit of 24. 12. 2026).
+- JavaScript has only floating-point numbers, exact to 2**53: a longer whole number goes in as its text, or an id would
+  come back as another one."""
 from __future__ import annotations
 
 import hashlib
 import json
-import os
-import select
-import subprocess
-import sys
+import math
+import re
 import threading
 import time
-import weakref
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
 from ..engine import StepFailed
 from ..i18n_keys import N_
-from .base import MAX_LOG_LINE, MAX_LOG_LINES, NodeType, ProjectVars, StepContext
+from ..whole_numbers import is_number
+from .apart import Apart
+from .base import MAX_LOG_LINES, NodeType, ProjectVars, StepContext
+from .values import number
 
 CHILD = Path(__file__).with_name("code_child.py")
-MEMORY = 64 * 2**20
+MEMORY = 256 * 2**20  # what 64 MB of items take as JavaScript has them, mostly
 MAX_CODE = 100_000
 MAX_ITEMS = 100_000  # the walk's own caps (engine/walk.py), refused before they cross
 MAX_CHARS = 64 * 2**20
@@ -43,7 +44,7 @@ EXAMPLE = "// items: the input's data. Return the new items.\nreturn items.map(i
 FAILED = N_("The code failed on line {line}: {detail}")
 FAILED_SOMEWHERE = N_("The code failed: {detail}")
 TOO_LONG = N_("The code ran longer than its time limit.")
-TOO_MUCH_MEMORY = N_("The code used more than 64 MB of memory.")
+TOO_MUCH_MEMORY = N_("The code used more than 256 MB of memory.")
 TOO_DEEP = N_("The code called itself too deep.")
 TOO_MANY = N_("The code returned more than 100 000 items or about 64 MB.")
 ASYNC = N_("The code returns its items, not a promise: it runs without async.")
@@ -52,115 +53,90 @@ NOT_A_LIST = N_("Once for all items, the code returns an array of objects.")
 NOT_AN_OBJECT = N_("Each item the code returns is an object (or null for none, For each item).")
 CODE_TOO_LONG = N_("The code has at most 100 000 characters.")
 SYNTAX = N_("Line {line}, column {column}: {detail}")  # the engine's own words (plan 81)
+UNFINISHED = N_("Line {line}, column {column}: the code ends here before it is whole; a bracket or a quote is not closed.")
 BAD_TIME_LIMIT = N_("1 to 60 seconds.")
 MODES = {"all": N_("Once for all items"), "each": N_("For each item")}
+NAMES = {"all": ["items", "files", "steps", "env", "vars"], "each": ["item", "index", "files", "steps", "env", "vars"]}
 NOTHING = object()  # the code returned undefined, a function or a symbol
 KINDS = {"memory": TOO_MUCH_MEMORY, "time": TOO_LONG, "deep": TOO_DEEP, "promise": ASYNC, "too_many": TOO_MANY,
          "too_big": TOO_MANY}
 
 
-def _end(process: subprocess.Popen) -> None:
-    if process.poll() is None:
-        process.kill()
-    process.wait(5)
-    for pipe in (process.stdin, process.stdout):
-        if pipe is not None:
-            pipe.close()
-
-
 VARS_CLOSED = "flowyard: the project's variables are closed to this run"  # what `vars` throws then (code_child)
+LINE_KEPT = 5000  # characters of a console's line, cut to what a record holds once its secrets are masked (workers.py)
+EXACT = 2**53 - 1
+LONG = re.compile(r"[0-9]{16}")
+LONG_NUMBER = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|(?<![0-9.])-?[0-9]{16,}(?![0-9.eE])')  # a text is gone over whole
 
 
-class _Sandbox:
-    """One process of the engine for a step's items (nodes/code_child.py): set up once, then a call at a time."""
+def _to_js(value: Any) -> str:
+    """The value as JSON for JavaScript, a whole number past EXACT as a text."""
+    given = json.dumps(value)
+    return given if not LONG.search(given) else LONG_NUMBER.sub(
+        lambda found: found[0] if found[0].startswith('"') or abs(int(found[0])) <= EXACT else f'"{found[0]}"', given)
+
+
+def _asks(code: str, name: str) -> bool:
+    """Whether the code may read `name`: it says so, or can come to it without saying it."""
+    return any(one in code for one in (name, "arguments", "eval"))
+
+
+def _setup(code: str, names: list[str], **more: Any) -> dict[str, Any]:
+    return {"code": code, "names": names, "steps": "{}", "vars": "{}", "env": "uat", "memory": MEMORY,
+            "max_lines": MAX_LOG_LINES, "max_line": LINE_KEPT, "max_items": MAX_ITEMS, "max_chars": MAX_CHARS, **more}
+
+
+class Sandbox:
+    """The engine for a step's items (nodes/code_child.py): set up once, then a call at a time."""
 
     def __init__(self, ctx: StepContext, code: str, names: list[str], *, shown: bool = True) -> None:
-        self.process = subprocess.Popen([sys.executable, "-I", str(CHILD)], stdin=subprocess.PIPE,
-                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={}, close_fds=True)
-        self.ended = weakref.finalize(self, _end, self.process)  # with the step, or when it fails
         # `shown` False (a custom step's script, plan 59): neither the other steps' data nor the project's variables.
         # Variables that are not the run's to read (13. 12.) fail the code only when it asks for one: `closed`
-        try:
-            given, self.closed = dict(ProjectVars(ctx.run)) if shown else {}, None
-        except StepFailed as refused:
-            given, self.closed = {}, refused
-        self._send({"code": code, "names": names, "steps": ctx.steps if shown else {}, "env": ctx.run.environment,
-                    "vars": given, "vars_closed": VARS_CLOSED if self.closed is not None else "",
-                    "memory": MEMORY, "max_lines": MAX_LOG_LINES,
-                    "max_line": MAX_LOG_LINE, "max_items": MAX_ITEMS, "max_chars": MAX_CHARS})
-        ready = self._read(ctx, STARTUP)
+        given, self.closed = {}, None
+        if shown and _asks(code, "vars"):
+            try:
+                given = dict(ProjectVars(ctx.run))
+            except StepFailed as refused:
+                self.closed = refused
+        self.lines = code.count("\n") + 1
+        self.apart = Apart(CHILD, late=TOO_LONG, gone=GONE, large=TOO_MANY)
+        self.ended = self.apart.ended
+        ready = self.apart.ask(_setup(
+            code, names, steps=_to_js(ctx.steps) if shown and _asks(code, "steps") else "{}", env=ctx.run.environment,
+            vars=_to_js(given), vars_closed=VARS_CLOSED if self.closed else ""), STARTUP, ctx.pause)
         if ready != ["ready"]:
-            self.ended()
-            raise _failure(ready)
-
-    def _send(self, message: dict[str, Any]) -> None:
-        try:
-            self.process.stdin.write(json.dumps(message).encode() + b"\n")
-            self.process.stdin.flush()
-        except (BrokenPipeError, OSError, ValueError):
-            self.ended()
-            raise StepFailed(GONE) from None
-
-    def _read(self, ctx: StepContext, seconds: float) -> Any:
-        """One answer within `seconds` of the wall clock; else the process ends (StepFailed TOO_LONG). Cancel and the
-        run's deadline end it too (the walk's pause raises)."""
-        until, kept = time.monotonic() + seconds, bytearray()
-        try:
-            while b"\n" not in kept:
-                left = until - time.monotonic()
-                if left <= 0:
-                    raise StepFailed(TOO_LONG)
-                if ctx.pause is not None:
-                    ctx.pause(0)
-                ready, _, _ = select.select([self.process.stdout], [], [], min(0.2, left))
-                if ready:
-                    chunk = os.read(self.process.stdout.fileno(), 1 << 20)
-                    if not chunk:
-                        raise StepFailed(GONE)
-                    kept += chunk
-                    if len(kept) > MAX_CHARS + 4096:
-                        raise StepFailed(TOO_MANY)
-        except BaseException:
-            self.ended()
-            raise
-        return json.loads(bytes(kept).split(b"\n", 1)[0])
+            raise self._failure(ready)
 
     def call(self, ctx: StepContext, args: list[Any], seconds: float) -> Any:
-        self._send({"args": args, "seconds": seconds})
-        given = self._read(ctx, seconds + 0.5)
-        if not isinstance(given, dict):
-            self.ended()
-            raise StepFailed(GONE)
-        lines, left = given.get("log") or [[], 0]
+        given = self.apart.ask({"args": _to_js(args), "seconds": seconds}, seconds + 0.5, ctx.pause)
+        lines, left = given["log"]
         if lines or left:
             ctx.log(lines, left)  # console's lines, kept even when the code threw (plan 39)
-        answer = given.get("answer") or []
+        answer = given["answer"]
         if answer[0] == "ok":
             return answer[1]
         if answer[0] == "nothing":
             return NOTHING
-        self.ended()  # a failed call starts the next item afresh
-        if self.closed is not None and answer[0] == "thrown" and VARS_CLOSED in str(answer[1]):
-            raise self.closed  # the code asked for a variable that is not the run's to read: that sentence
-        raise _failure(answer)
+        raise self._failure(answer)
 
-
-def _failure(answer: list[Any]) -> StepFailed:
-    if answer and answer[0] in KINDS:
-        return StepFailed(KINDS[answer[0]])
-    if answer and answer[0] == "thrown":
-        detail = str(answer[1] or "?")
-        if answer[2]:
-            return StepFailed(FAILED, line=answer[2], detail=detail)
+    def _failure(self, answer: list[Any]) -> StepFailed:
+        """Why the code gave nothing; the next item starts afresh."""
+        self.ended()
+        if answer[0] != "thrown":
+            return StepFailed(KINDS[answer[0]])
+        _kind, detail, line, _column = answer
+        if self.closed is not None and VARS_CLOSED in detail:
+            return self.closed  # the code asked for a variable that is not the run's to read: that sentence
+        if 1 <= line <= self.lines:  # a line of the code, not of what is around it
+            return StepFailed(FAILED, line=line, detail=detail)
         return StepFailed(FAILED_SOMEWHERE, detail=detail)
-    return StepFailed(GONE)
 
 
-def _sandbox(ctx: StepContext, names: list[str]) -> _Sandbox:
-    """The step's sandbox: kept across its items (For each item), made again after one ended."""
-    found = ctx.kept.get("sandbox")
+def sandbox(ctx: StepContext, key: str, code: str, names: list[str], *, shown: bool = True) -> Sandbox:
+    """The step's sandbox `key`: kept across its items, made again after one ended."""
+    found = ctx.kept.get(key)
     if found is None or not found.ended.alive:
-        found = ctx.kept["sandbox"] = _Sandbox(ctx, _code(ctx), names)
+        found = ctx.kept[key] = Sandbox(ctx, code, names, shown=shown)
     return found
 
 
@@ -170,15 +146,10 @@ def _files(item: dict[str, Any]) -> dict[str, Any]:
             for key, ref in (item.get("binary") or {}).items() if isinstance(ref, dict)}
 
 
-def _is_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
-
-
 def _seconds(ctx: StepContext, index: int) -> float:
     """The time limit within LIMITS, never past the run's deadline (and at least 0.1 s)."""
-    value = ctx.param("time_limit", index)
-    seconds = float(value) if _is_number(value) else 5.0
-    seconds = min(max(seconds, LIMITS[0]), LIMITS[1])
+    seconds = number(ctx.param("time_limit", index))
+    seconds = min(max(5.0 if seconds is None else seconds, LIMITS[0]), LIMITS[1])
     return max(0.1, min(seconds, ctx.run.deadline - time.monotonic()))
 
 
@@ -217,19 +188,16 @@ class Code(NodeType):
         {"name": "code", "label": N_("JavaScript"), "kind": "text", "default": EXAMPLE, "required": True, "lines": 12,
          "code": True, "max": MAX_CODE,
          "hint": N_("The body of a function: items (or item and index), files, steps, env and vars; return the new "
-                    "items. No files of the server, network or modules.")},
+                    "items. No files of the server, network or modules. A whole number of more than 15 digits comes in as "
+                    "a text.")},
         {"name": "time_limit", "label": N_("Time limit (seconds)"), "kind": "number", "default": 5,
          "hint": N_("1 to 60 seconds.")},
     ]
 
     @staticmethod
     def run_batch(ctx: StepContext) -> Any:
-        sandbox = _Sandbox(ctx, _code(ctx), ["items", "files", "steps", "env", "vars"])
-        try:
-            found = sandbox.call(ctx, [[one.get("json", {}) for one in ctx.items], [_files(one) for one in ctx.items]],
-                                 _seconds(ctx, 0))
-        finally:
-            sandbox.ended()
+        found = sandbox(ctx, "code", _code(ctx), NAMES["all"]).call(
+            ctx, [ctx.items_data, [_files(one) for one in ctx.items]], _seconds(ctx, 0))
         if not isinstance(found, list):
             raise StepFailed(NOT_A_LIST)
         refs = {ref.get("id"): ref for one in ctx.items for ref in (one.get("binary") or {}).values()
@@ -238,72 +206,96 @@ class Code(NodeType):
 
     @staticmethod
     def run_item(ctx: StepContext, index: int, item: dict[str, Any]) -> Any:
-        found = _sandbox(ctx, ["item", "index", "files", "steps", "env", "vars"]).call(
+        found = sandbox(ctx, "code", _code(ctx), NAMES["each"]).call(
             ctx, [item.get("json", {}), index, _files(item)], _seconds(ctx, index))
         if found is None:
             return []
-        if found is NOTHING:
-            raise StepFailed(NOT_AN_OBJECT)
         files = item.get("binary") or {}
         return [_item(one, files, {}) for one in (found if isinstance(found, list) else [found])]
 
 
 # The syntax checked as the code is written (plan 81): the same QuickJS as runs, in its process, the code compiled only
-NAMES = {"all": ["items", "files", "steps", "env", "vars"], "each": ["item", "index", "files", "steps", "env", "vars"]}
 CHECK_SECONDS = 3.0  # the whole check, the process's start included
-CHECKED: OrderedDict[str, tuple[int, int, str] | None] = OrderedDict()  # by mode and code; the newest last
+CHECKS_SECONDS = 5.0  # those of all the steps of a definition: what is left over is not told of
+OWN_SECONDS = 0.5  # what a code that closes its function early may run meanwhile
+UNTOLD_SECONDS = 60.0  # what the check could not tell is asked again after them
+CHECKED: OrderedDict[str, tuple[tuple[int, int, str] | None, float]] = OrderedDict()  # by mode and code, and how long; the newest last
 MAX_CHECKED = 256
 _checked_lock = threading.Lock()
 
 
-def _compiled(code: str, names: list[str]) -> tuple[int, int, str] | None:
-    """(line, column, the engine's words) of the code's syntax error, or None: it compiles (or the check could not
-    tell: out of time or memory is no syntax error). Nothing of the code runs: the wrapper only defines it."""
-    process = subprocess.Popen([sys.executable, "-I", str(CHILD)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                               stderr=subprocess.DEVNULL, env={}, close_fds=True)
-    setup = {"code": code, "names": names, "steps": {}, "env": "uat", "vars": {}, "memory": MEMORY,
-             "max_items": MAX_ITEMS, "max_chars": MAX_CHARS, "compile_seconds": CHECK_SECONDS - 1}
+def _compiled(code: str, names: list[str], seconds: float) -> list[Any]:
+    """What the engine says of the code: ["ready"], ["thrown", its words, line, column], or that it could not tell
+    (StepFailed: out of time). The function is only defined; what a code that closes it early runs, it runs in the
+    sandbox."""
+    process = Apart(CHILD, late=TOO_LONG, gone=GONE, large=TOO_MANY)
     try:
-        out, _ = process.communicate(json.dumps(setup).encode() + b"\n", timeout=CHECK_SECONDS)
-        answer = json.loads(out.split(b"\n", 1)[0] or b"null")
-    except (subprocess.TimeoutExpired, OSError, ValueError):
-        return None
+        return process.ask(_setup(code, names, compile_seconds=OWN_SECONDS), seconds)
     finally:
-        _end(process)
-    if isinstance(answer, list) and len(answer) >= 3 and answer[0] == "thrown":
-        return int(answer[2] or 1), int(answer[3] if len(answer) > 3 else 0), str(answer[1])
-    return None
+        process.ended()
 
 
-def syntax(code: str, mode: str) -> tuple[int, int, str] | None:
-    """The code's syntax error (line, column, words), or None; the same code is checked once (a small cache)."""
-    names = NAMES.get(mode, NAMES["all"])
-    key = hashlib.sha256(f"{','.join(names)}\n{code}".encode()).hexdigest()
+def _remember(key: str, found: tuple[int, int, str] | None, seconds: float) -> None:
     with _checked_lock:
-        if key in CHECKED:
-            CHECKED.move_to_end(key)
-            return CHECKED[key]
-    found = _compiled(code, names)
-    with _checked_lock:
-        CHECKED[key] = found
+        CHECKED[key] = found, time.monotonic() + seconds
+        CHECKED.move_to_end(key)
         while len(CHECKED) > MAX_CHECKED:
             CHECKED.popitem(last=False)
+
+
+def syntax(code: str, mode: str, until: float = math.inf) -> tuple[int, int, str] | None:
+    """The code's syntax error (line, column, the engine's words, none for code that ends too early), or None: it
+    compiles, or the check could not tell (out of time or memory; past `until` it is not asked at all). The same code is
+    checked once (a small cache)."""
+    names = NAMES.get(mode, NAMES["all"])
+    key = hashlib.sha256(f"{','.join(names)}\n{code}".encode()).hexdigest()
+    now = time.monotonic()
+    with _checked_lock:
+        known, forgotten = CHECKED.get(key, (None, now))
+        if forgotten > now:
+            CHECKED.move_to_end(key)
+            return known
+    if until <= now:
+        return None
+    try:
+        answer = _compiled(code, names, min(CHECK_SECONDS, until - now))
+    except StepFailed:
+        answer = ["late"]
+    if answer[0] not in ("ready", "thrown"):
+        _remember(key, None, UNTOLD_SECONDS)
+        return None
+    found = None
+    if answer[0] == "thrown":
+        _kind, words, line, column = answer
+        lines = code.split("\n")
+        if line <= len(lines):  # the engine counts a column in bytes, people in letters
+            found = line, len(lines[line - 1].encode()[:max(0, column - 1)].decode(errors="ignore")) + 1, words
+        else:
+            found = len(lines), len(lines[-1]) + 1, ""
+    _remember(key, found, math.inf)
     return found
 
 
-def problems(params: dict[str, Any], *, compiled: bool = True) -> list[tuple[str, str, dict[str, Any]]]:
+def syntax_said(error: tuple[int, int, str]) -> tuple[str, dict[str, Any]]:
+    """syntax()'s error as a sentence and its values."""
+    line, column, words = error
+    return SYNTAX if words else UNFINISHED, {"line": line, "column": column, **({"detail": words} if words else {})}
+
+
+def problems(params: dict[str, Any], *, compiled: bool = True, until: float = math.inf) -> list[tuple[str, str, dict[str, Any]]]:
     """(param, sentence, its values) of the limits, and of the syntax when `compiled` (the full check only: the
-    editor's and Save to production; a run's or an import's never starts a process for it, code review of 1.2.0)."""
+    editor's and Save to production; a run's or an import's never starts a process for it, code review of 1.2.0),
+    `until` then."""
     found: list[tuple[str, str, dict[str, Any]]] = []
     written = str(params.get("code") or "")
     if len(written) > MAX_CODE:
         found.append(("code", CODE_TOO_LONG, {}))
     elif compiled and written.strip():
-        error = syntax(written, str(params.get("mode") or "all"))
+        error = syntax(written, str(params.get("mode") or "all"), until)
         if error is not None:
-            found.append(("code", SYNTAX, {"line": error[0], "column": error[1], "detail": error[2]}))
+            found.append(("code", *syntax_said(error)))
     seconds = params.get("time_limit")
-    if seconds is not None and not (_is_number(seconds) and LIMITS[0] <= seconds <= LIMITS[1]):
+    if seconds is not None and not (is_number(seconds) and LIMITS[0] <= seconds <= LIMITS[1]):
         found.append(("time_limit", BAD_TIME_LIMIT, {}))
     return found
 

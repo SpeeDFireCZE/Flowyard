@@ -6,23 +6,16 @@ from __future__ import annotations
 import re
 from datetime import timedelta
 
-import pytest
 from sqlalchemy import select
 
 from flowyard.models import Approval, Execution, GroupMember, Group, Workflow, utcnow
 from flowyard.runs import approvals, records
 from tests._engine import definition, edge, fields, node
-from tests._world import build, events_after, last_event, sign_in
+from tests._world import events_after, last_event, sign_in
 
 FLOW = definition([node("m", "manualTrigger", "Start"),
                    node("a", "approval", "Approve", {"channels": "ntfy", "title": "Pay Ada?", "text": "Invoice 7"}, 200),
                    node("s", "set", "After", fields(("x", "1")), 400)], [edge("m", "a"), edge("a", "s", "approved")])
-
-
-@pytest.fixture
-def world(client):
-    people, ids = build(client.app.state.database)
-    return client, people, ids
 
 
 def _request(client, people, ids, *, mode="link", approvers=(), comment_on=False, editor=False, by="mia"):
@@ -92,7 +85,7 @@ def test_signed_in_mode_refuses_anyone_not_chosen(world):
     assert client.post(f"/approval/{token}", data={"csrf_token": "x", "answer": "approved"}).status_code == 403
     sign_in(client, people["otto"])  # a member of the chosen group
     assert _answer(client, token, "rejected").status_code == 200
-    assert _stored(client, run_id).answered_by == f"Otto ({people['otto'].email})"
+    assert _stored(client, run_id).answered_by == "Otto"
 
 
 def test_a_closed_request_never_shows_its_text(world):
@@ -149,7 +142,7 @@ def test_the_editor_s_runner_answers_through_the_api_and_others_may_not(world):
     sign_in(client, people["mia"])
     answered = client.post(f"/api/v1/runs/{run_id}/approval", json={"answer": "approved", "comment": "ok"},
                            headers=headers)
-    assert answered.status_code == 200 and _stored(client, run_id).answered_by == f"Mia ({people['mia'].email})"
+    assert answered.status_code == 200 and _stored(client, run_id).answered_by == "Mia"
     assert client.post(f"/api/v1/runs/{run_id}/approval", json={"answer": "rejected"},
                        headers=headers).status_code == 409
     run_id, _token = _request(client, people, ids, editor=False, by="mia")  # a saved version's run: the link only

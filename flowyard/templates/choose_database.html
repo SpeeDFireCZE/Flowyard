@@ -12,7 +12,7 @@
   {%- else %}
   <p>{{ _("Flowyard keeps its workflows, runs and accounts in a database. Choose where; it is asked only once.") }}</p>
   {%- if works %}
-  <p class="notice" role="status" data-choice-said>{{ said }}</p>
+  <p class="notice" role="status">{{ said }}</p>
   {%- elif said or advice %}
   {#- why not, and what to do: as the problems of any refused form #}
   <div class="problems" role="alert" data-choice-problem>
@@ -47,8 +47,8 @@
       <div class="field"><label for="choice-user">{{ _("User") }}</label>
         <input id="choice-user" name="user" value="{{ typed.user or '' }}" autocomplete="off" maxlength="63"></div>
       <div class="field"><label for="choice-password">{{ _("Password") }}</label>
-        <input id="choice-password" name="password" type="password" autocomplete="off" maxlength="1000"{% if again %} autofocus aria-describedby="choice-password-again"{% endif %}>
-        {%- if again %}<p class="hint" id="choice-password-again" data-choice-again>{{ _("Type the password again, then Save.") }}</p>{% endif %}</div>
+        <input id="choice-password" name="password" type="password" autocomplete="new-password" maxlength="1000"{% if again %} autofocus aria-describedby="choice-password-again"{% endif %}>
+        {%- if again %}<p class="hint" id="choice-password-again">{{ _("Type the password again, then Save.") }}</p>{% endif %}</div>
     </fieldset>
     <div class="form-actions">
       <button type="submit" name="action" value="test" class="btn" data-choice-test>{{ _("Test") }}</button>

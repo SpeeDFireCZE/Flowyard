@@ -8,72 +8,59 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, Form, Request
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
-from ... import trash
+from ... import instance_settings, trash
 from ...i18n_keys import N_
 from ...models import User
-from ...projects import Invalid, NotFound
-from ..base import client_ip, get_db, require_csrf, require_instance_admin
-from ..forms import NOTHING_CHANGED, Problem, problems_of
+from ...projects import Invalid
+from ...whole_numbers import whole
+from ..base import DB, client_ip, require_csrf, require_instance_admin
+from ..forms import NOTHING_CHANGED, no_whole_number, problems_of
 from ..overview import relative_time
 from . import page
 
 router = APIRouter()
 
-WHOLE_NUMBER = N_("Enter a whole number from {low} to {high}.")
 KIND_NAMES = {"workflow": N_("Workflow#in the trash"), "project": N_("Project#in the trash")}
 
 
 @page.section("trash")
 def _trash(request: Request, db: Session, user: User) -> dict[str, Any]:
-    items = trash.list_trash(db, user)
+    items, zone = trash.list_trash(db, user), instance_settings.time_zone(db)
     return {"trash": {"items": [{"item": item, "kind_name": KIND_NAMES[item.kind],
-                                 "deleted": relative_time(item.deleted_at),
-                                 "purge_at": f"{item.purge_at:%Y-%m-%d} UTC"} for item in items],
+                                 "deleted": relative_time(item.deleted_at, zone),
+                                 "purge_at": f"{item.purge_at.astimezone(zone):%Y-%m-%d}"} for item in items],
                       "days": trash.retention_days(db), "range": trash.RETENTION_RANGE}}
-
-
-def _back(code: str) -> Response:
-    return RedirectResponse(f"/settings?section=trash&saved={code}", status_code=303)
-
-
-def _known(kind: str) -> str:
-    if kind not in trash.KINDS:
-        raise NotFound()
-    return kind
 
 
 @router.post("/settings/trash/{kind}/{item_id}/restore")
 def restore(request: Request, kind: str, item_id: int, _csrf: None = Depends(require_csrf),
-            user: User = Depends(require_instance_admin), db: Session = Depends(get_db)) -> Response:
+            user: User = Depends(require_instance_admin), db: Session = DB) -> Response:
     try:
-        trash.restore(db, user, _known(kind), item_id, ip=client_ip(request))
+        trash.restore(db, user, kind, item_id, ip=client_ip(request))
     except Invalid as refused:
-        db.rollback()
-        return page.settings_page(request, db, user, "trash", problems=problems_of(refused), status_code=422)
+        return page.refused(request, db, user, "trash", problems_of(refused))
     db.commit()
-    return _back("trash_restored")
+    return page.back("trash", "trash_restored")
 
 
 @router.post("/settings/trash/{kind}/{item_id}/purge")
 def purge(request: Request, kind: str, item_id: int, _csrf: None = Depends(require_csrf),
-          user: User = Depends(require_instance_admin), db: Session = Depends(get_db)) -> Response:
-    trash.purge(db, user, _known(kind), item_id, ip=client_ip(request), box=request.app.state.secret_box)
+          user: User = Depends(require_instance_admin), db: Session = DB) -> Response:
+    trash.purge(db, user, kind, item_id, ip=client_ip(request), box=request.app.state.secret_box)
     db.commit()
-    return _back("trash_purged")
+    return page.back("trash", "trash_purged")
 
 
 @router.post("/settings/trash/retention")
 def save_retention(request: Request, _csrf: None = Depends(require_csrf), retention_days: str = Form(""),
-                   user: User = Depends(require_instance_admin), db: Session = Depends(get_db)) -> Response:
-    low, high = trash.RETENTION_RANGE
-    value = page.whole_number(retention_days, trash.RETENTION_RANGE)
+                   user: User = Depends(require_instance_admin), db: Session = DB) -> Response:
+    value = whole(retention_days, *trash.RETENTION_RANGE)
     if value is None:
-        problem = Problem(WHOLE_NUMBER, field="retention_days", values={"low": low, "high": high})
-        return page.settings_page(request, db, user, "trash", problems=[problem], status_code=422,
-                                  form={"retention_days": retention_days})
+        return page.refused(request, db, user, "trash", [no_whole_number("retention_days", trash.RETENTION_RANGE)],
+                            form={"retention_days": retention_days})
     changed = trash.set_retention_days(db, user, value, ip=client_ip(request))
     db.commit()
-    return _back("trash_retention_saved" if changed else NOTHING_CHANGED)
+    return page.back("trash", "trash_retention_saved" if changed else NOTHING_CHANGED)

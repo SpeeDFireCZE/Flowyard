@@ -6,23 +6,24 @@
 import { computed, ref, watch } from "vue";
 import { t } from "../texts.js";
 import { api } from "../api.js";
+import { whyRefused } from "../saving.js";
 import { copyText } from "./clipboard.js";
 import { ENVIRONMENTS, ensureTokens, panelOf, renewAndRead } from "./webhookTokens.js";
 
 const props = defineProps({
   node: { type: Object, required: true },
-  workflow: { type: [Number, String], default: null },
+  workflow: { type: String, required: true },
   locked: { type: Boolean, default: false },
 });
 const LABELS = { production: "Production", uat: "UAT and test" };
-const panel = computed(() => (props.workflow ? panelOf(props.node, props.locked) : "none"));
+const panel = computed(() => panelOf(props.node, props.locked));
 const tokens = ref({});
 const problem = ref("");
 const asking = ref(""); // the environment whose New token waits for its confirmation
 const copied = ref("");
 
-// Once when the switch turns on or another step opens, never at each change of the step (a new node object):
-// one call at a time (review of plan 28, I4).
+// Once when the switch turns on, never at each change of the step (a new node object): one call at a time (review of
+// plan 28, I4).
 let loading = null;
 async function load() {
   problem.value = "";
@@ -30,13 +31,13 @@ async function load() {
   loading = ensureTokens(api, props.workflow, props.node.id);
   try {
     tokens.value = await loading;
-  } catch (error) {
-    problem.value = error.message || t("The tokens could not be read.");
+  } catch (refused) {
+    problem.value = refused.body?.message || t("The tokens could not be read.");
   } finally {
     loading = null;
   }
 }
-watch([() => panel.value, () => props.node.id], load, { immediate: true });
+watch(panel, load, { immediate: true });
 
 async function renew(environment) {
   asking.value = "";
@@ -44,8 +45,8 @@ async function renew(environment) {
     tokens.value = await renewAndRead(api, props.workflow, props.node.id, environment);
     copied.value = "";
     problem.value = ""; // an earlier refusal is over (review of plan 28, minor 2)
-  } catch (error) {
-    problem.value = error.message;
+  } catch (refused) {
+    problem.value = whyRefused(refused.status, refused.body);
   }
 }
 
@@ -56,7 +57,7 @@ async function copy(environment, event) {
 </script>
 
 <template>
-  <section v-if="panel !== 'none'" class="settings-addresses settings-tokens" data-webhook-tokens>
+  <section v-if="panel !== 'none'" class="settings-addresses" data-webhook-tokens>
     <h3 class="settings-addresses-title">{{ t("Tokens") }}</h3>
     <p v-if="panel === 'required'" class="settings-note" data-token-required>{{ t("Requires a token.") }}</p>
     <template v-else>

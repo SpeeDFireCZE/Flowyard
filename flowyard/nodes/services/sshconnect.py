@@ -6,17 +6,20 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
-import socket
 from typing import Any
 
 import paramiko
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives import serialization
 
 from ...engine import StepFailed
 from ...i18n_keys import N_
-from . import address, failure, port_of, seconds_left
+from ...net.held import Held
+from . import address, port_of, seconds_left
 
 WRONG_HOST_KEY = N_("The server's key ({key}) is not the one of the credential.")
 BAD_KEY = N_("The private key of the credential could not be read.")
+LOCKED_KEY = N_("The private key of the credential has a passphrase: give one without it.")
 
 
 def fingerprint(key: paramiko.PKey) -> str:
@@ -25,6 +28,17 @@ def fingerprint(key: paramiko.PKey) -> str:
 
 
 def _private_key(text: str) -> paramiko.PKey:
+    """The key in any of its usual forms: OpenSSH's, RSA's and EC's own, and PKCS#8 (named by no kind), which openssl and
+    clouds write and paramiko does not read."""
+    text = text.strip() + "\n"
+    try:
+        read = serialization.load_ssh_private_key if "BEGIN OPENSSH" in text else serialization.load_pem_private_key
+        text = read(text.encode(), password=None).private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.OpenSSH, serialization.NoEncryption()).decode()
+    except TypeError:  # the library's way to say that it is encrypted
+        raise StepFailed(LOCKED_KEY) from None
+    except (ValueError, UnsupportedAlgorithm):
+        raise StepFailed(BAD_KEY) from None
     for kind in (paramiko.Ed25519Key, paramiko.ECDSAKey, paramiko.RSAKey):
         try:
             return kind.from_private_key(io.StringIO(text))
@@ -33,19 +47,16 @@ def _private_key(text: str) -> paramiko.PKey:
     raise StepFailed(BAD_KEY)
 
 
-def connect(ctx: Any, values: dict[str, str]) -> paramiko.Transport:
-    """An authenticated transport; StepFailed for a refused address, a wrong key or a failed sign-in."""
+def connect(ctx: Any, values: dict[str, str], held: Held) -> paramiko.Transport:
+    """An authenticated transport over a connection of `held`, which closes it; StepFailed for a refused address, a wrong
+    key of the server or an unreadable one of the credential."""
     port = port_of(values, 22)
     pinned = address(ctx, values["host"], port)
     timeout = seconds_left(ctx)
+    transport = paramiko.Transport(held.connect(pinned, port, timeout))
     try:
-        sock = socket.create_connection((pinned, port), timeout=timeout)
-        transport = paramiko.Transport(sock)
         transport.banner_timeout = transport.auth_timeout = timeout
         transport.start_client(timeout=timeout)
-    except (OSError, paramiko.SSHException, EOFError) as error:
-        raise failure(error) from None
-    try:
         wanted = (values.get("host_key") or "").strip().rstrip("=")
         offered = transport.get_remote_server_key()
         if wanted and fingerprint(offered) != (wanted if wanted.startswith("SHA256:") else f"SHA256:{wanted}"):
@@ -55,10 +66,7 @@ def connect(ctx: Any, values: dict[str, str]) -> paramiko.Transport:
             transport.auth_publickey(values["user"], _private_key(values["private_key"]))
         else:
             transport.auth_password(values["user"], values.get("password", ""))
-    except (paramiko.SSHException, EOFError, OSError) as error:
-        transport.close()
-        raise failure(error) from None
-    except BaseException:  # a wrong key, an unreadable private key: no connection left open
-        transport.close()
+    except BaseException:
+        transport.close()  # its thread too: the caller never gets it
         raise
     return transport

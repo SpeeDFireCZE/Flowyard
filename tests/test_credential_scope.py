@@ -49,11 +49,11 @@ def test_a_credential_of_one_workflow_is_used_and_offered_only_there(world):
     box = client.app.state.secret_box
     with client.app.state.database.session() as db:
         assert db.get(Credential, whole).workflow_id is None and db.get(Credential, one).workflow_id == ids["Invoices"]
-        assert runtime.values_for(db, box, people["mia"], "production", one, ids["Invoices"])["token"] == "s3cret-tok"
+        assert runtime.reader(db, box, people["mia"], "production", one, ids["Invoices"])()["token"] == "s3cret-tok"
         with pytest.raises(StepFailed) as refused:
-            runtime.values_for(db, box, people["mia"], "production", one, ids["Payments"])
+            runtime.reader(db, box, people["mia"], "production", one, ids["Payments"])()
         assert refused.value.message == "“{name}” is not for this workflow."
-        assert runtime.values_for(db, box, people["mia"], "production", whole, ids["Payments"])["token"]
+        assert runtime.reader(db, box, people["mia"], "production", whole, ids["Payments"])()["token"]
     sign_in(client, people["mia"])
     offered = lambda workflow: sorted(one["name"] for one in client.get(  # noqa: E731
         f"/api/v1/workflows/{workflow}/credentials?types=bearer").json()["choices"])
@@ -79,6 +79,12 @@ def test_a_workflow_is_chosen_from_the_project_and_by_one_who_may_edit_it(world)
         service.update(db, people["mia"], client.app.state.secret_box, one, for_whole_project=False,
                        workflow_id=ids["Payments"])
         assert db.get(Credential, one).workflow_id == ids["Payments"]
+    whole = made(client, people, ids, name="Bank")
+    with client.app.state.database.session() as db:  # "saved", and the whole project went on using it
+        with pytest.raises(projects.Invalid) as missing:
+            service.update(db, people["mia"], client.app.state.secret_box, whole, for_whole_project=False)
+        assert [(one.field, one.message) for one in missing.value.problems] == [
+            ("workflow", "Choose its workflow, or tick For the whole project.")]
 
 
 def test_a_workflow_purged_from_the_trash_takes_its_credentials_along(world):

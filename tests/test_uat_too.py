@@ -99,7 +99,7 @@ def test_a_schedule_s_signature_does_not_change_with_the_new_switch():
     from zoneinfo import ZoneInfo
 
     node = {"id": "p", "type": "scheduleTrigger", "params": {"mode": "every", "every": 10, "unit": "minutes"}}
-    before = scheduler._signature(node, 4, "production", ZoneInfo("UTC"))
+    before = scheduler._signature(node, "production", ZoneInfo("UTC"))
     for switch in (False, True):
-        assert scheduler._signature({**node, "params": {**node["params"], "uat_too": switch}}, 4, "production",
+        assert scheduler._signature({**node, "params": {**node["params"], "uat_too": switch}}, "production",
                                     ZoneInfo("UTC")) == before

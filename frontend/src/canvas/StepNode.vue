@@ -14,7 +14,7 @@ import { LABEL_MOST, portsHeight, shortLabel } from "../graph.js";
 
 const props = defineProps({ id: { type: String, required: true }, data: { type: Object, required: true },
   selected: { type: Boolean, default: false }, dragging: { type: Boolean, default: false } });
-const actions = inject(STEP_ACTIONS, null);
+const actions = inject(STEP_ACTIONS);
 
 // The bar stays inside the canvas: moved in from an edge, below the step when there is no room above.
 const barBox = ref(null);
@@ -38,26 +38,26 @@ async function placeTheBar() {
 const { getSelectedNodes, onMoveEnd } = useVueFlow();
 let leaving = null;
 function enter(event) {
-  if (event.pointerType !== "mouse" || event.buttons || !actions) return;
+  if (event.pointerType !== "mouse" || event.buttons) return;
   window.clearTimeout(leaving);
   actions.hovered.value = props.id;
 }
 function leave(event) {
-  if (event.pointerType !== "mouse" || !actions) return;
+  if (event.pointerType !== "mouse") return;
   window.clearTimeout(leaving);
   leaving = window.setTimeout(() => {
     if (actions.hovered.value === props.id) actions.hovered.value = null;
   }, 250);
 }
 const shown = computed(() => {
-  if (props.dragging || !actions) return false;
+  if (props.dragging) return false;
   if (actions.hovered.value) return actions.hovered.value === props.id;
   return props.selected && getSelectedNodes.value.length === 1;
 });
 watch(shown, (on) => on && placeTheBar(), { immediate: true });
 watch(() => props.dragging, (now, before) => before && !now && shown.value && placeTheBar()); // where it was dropped
-// Turned off from its bar (the owner, 4. 12.); never a start step: it would only look off (review C1)
-const mayTurnOff = computed(() => actions && !actions.readOnly.value && props.data.group !== "trigger");
+// Turned off from its bar (the owner, 4. 12.)
+const mayTurnOff = computed(() => !actions.readOnly.value && props.data.switchable);
 // again where the canvas moved or the window changed (a phone turned): it moved with its step
 const again = () => shown.value && placeTheBar();
 onMoveEnd(again);
@@ -113,7 +113,7 @@ function outputTitle(output) {
     <span class="step-text"><span class="step-name" :title="data.name">{{ data.name }}</span><span v-if="data.name !== data.label" class="step-kind">{{ data.label }}</span>
       <span v-if="data.missing && !data.off" class="step-missing" :data-missing="id">{{ t("Missing: {list}", { list: data.missing }) }}</span></span>
     <span v-if="data.warn" class="step-warn" :title="data.warn" aria-hidden="true">!</span>
-    <button v-if="data.badge && data.badgeAction && actions" type="button" class="step-badge step-badge-action nodrag nopan"
+    <button v-if="data.badge && data.badgeAction" type="button" class="step-badge step-badge-action nodrag nopan"
             :aria-label="data.badgeAction" :title="data.badgeAction" :data-unmark="id" @pointerdown.stop
             @click.stop="actions.unmark(id)">{{ data.badge }}</button>
     <span v-else-if="data.badge" class="step-badge">{{ data.badge }}</span>
@@ -131,14 +131,14 @@ function outputTitle(output) {
     <span v-if="data.run && data.run.times > 1" class="step-run-times" aria-hidden="true">×{{ data.run.times }}</span>
     <!-- The bar over a step (plan 19, Task 2; the owner, 4. 12.: on a pointer over it too): Run to this step, Turn
          off or on, and Edit or Open the step. -->
-    <NodeToolbar v-if="actions?.bar.value" :is-visible="shown" :position="below ? Position.Bottom : Position.Top">
+    <NodeToolbar v-if="actions.bar.value" :is-visible="shown" :position="below ? Position.Bottom : Position.Top">
       <div ref="barBox" class="step-toolbar nopan nodrag" :style="shift ? { transform: `translateX(${shift}px)` } : null"
            @click.stop @pointerdown.stop @dblclick.stop @pointerenter="enter" @pointerleave="leave">
         <!-- icons, their words in the title and for a screen reader (the owner, 4. 12.); a step turned off runs
              nothing: no run that stops at it (review minor 5) -->
         <button v-if="actions.mayRunTo.value && !data.off" type="button" class="edge-tool" data-step-run-to
                 :aria-label="t('Run to this step')" :title="t('Run to this step')" @click="actions.runTo(id)">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path :d="PLAY" /></svg>
+          <Icon :path="PLAY" filled />
         </button>
         <button v-if="mayTurnOff" type="button" class="edge-tool" :class="{ 'edge-tool-off': data.off }" data-step-switch
                 :aria-label="data.off ? t('Turn on') : t('Turn off')" :title="data.off ? t('Turn on') : t('Turn off')"

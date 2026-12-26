@@ -5,6 +5,7 @@ a reload never sends again."""
 from __future__ import annotations
 
 import html
+import re
 from datetime import timedelta
 
 import pytest
@@ -13,7 +14,7 @@ from sqlalchemy import select, update
 from flowyard.models import Execution, FormSend
 from flowyard.runs import form_sends, upkeep
 from tests._engine import definition, edge, node
-from tests.test_form_pages import token, world  # noqa: F401
+from tests.test_form_pages import token
 from tests.test_webhooks import deploy, runs
 
 FIELDS = [{"kind": "text", "label": "Name", "name": "name", "required": True, "hint": "", "options": []}]
@@ -48,10 +49,10 @@ def age(client, hours=25):
 
 
 def state(client, address):
-    return client.get(address + "/state").json()["state"]
+    return re.search(r'data-form-state="(\w+)"', client.get(address).text).group(1)
 
 
-def test_the_sent_page_follows_the_run(world):  # noqa: F811
+def test_the_sent_page_follows_the_run(world):
     client, people, ids = world
     deploy(client, people, ids, flow(mode="page", title="Thank you, {{ json.name }}", text="Line one\nline two"))
     address = send(client)
@@ -73,19 +74,38 @@ def test_the_sent_page_follows_the_run(world):  # noqa: F811
     assert "Something went wrong. Try again later." in failed and state(client, address) == "failed"
 
 
-def test_another_browser_or_an_old_send_gets_404(world, make_client):  # noqa: F811
+def test_the_pages_after_a_send_tell_the_form_s_page_how_it_is(world):
+    """For Back (plan 83; static/js/form.js, tested in the walk): while the run works it leads to what comes out, then to an
+    empty form. The name of the form's address on both pages has to be the same one."""
+    client, people, ids = world
+    deploy(client, people, ids, flow())
+    address = send(client)
+    action = re.search(r'<form method="post" action="([^"]+)"', client.get("/form/Orders").text).group(1)
+    working = client.get(address).text
+    assert f'data-form-state="working" data-form-of="{action}"' in working and "/static/js/form.js" in working
+    assert address.startswith(f"{action}/sent/")
+    finish(client)
+    assert f'data-form-state="sent" data-form-of="{action}"' in client.get(address).text
+    age(client)  # nobody keeps it any more: Back would lead here again and again
+    gone = client.get(address)
+    assert gone.status_code == 404 and f'data-form-of="{action}"' in gone.text and "data-form-state" not in gone.text
+    nowhere = client.get("/form/nowhere").text
+    assert "data-form-of" not in nowhere and "form.js" not in nowhere
+
+
+def test_another_browser_or_an_old_send_gets_404(world, make_client):
     client, people, ids = world
     deploy(client, people, ids, flow())
     address = send(client)
     other = make_client()
-    assert other.get(address).status_code == 404 and other.get(address + "/state").status_code == 404
+    assert other.get(address).status_code == 404 and client.get(address + "/more").status_code == 404
     age(client)
     assert client.get(address).status_code == 404
     with client.app.state.database.session() as db:
         assert form_sends.forget_old(db, form_sends.utcnow()) == 1
 
 
-def test_a_reload_never_sends_again(world):  # noqa: F811
+def test_a_reload_never_sends_again(world):
     client, people, ids = world
     deploy(client, people, ids, flow())
     address = send(client)
@@ -95,7 +115,7 @@ def test_a_reload_never_sends_again(world):  # noqa: F811
 
 
 @pytest.mark.parametrize("url", ["javascript:alert(1)", "data:text/html,x", "//elsewhere.example/x", "ftp://x/y", ""])
-def test_the_ending_s_text_is_text_and_a_bad_redirect_is_refused(world, url):  # noqa: F811
+def test_the_ending_s_text_is_text_and_a_bad_redirect_is_refused(world, url):
     """Review Focus 4."""
     client, people, ids = world
     deploy(client, people, ids, flow())
@@ -110,7 +130,7 @@ def test_the_ending_s_text_is_text_and_a_bad_redirect_is_refused(world, url):  #
     assert refused.status_code == 200 and "This address is not allowed." in html.unescape(refused.text)
 
 
-def test_a_send_follows_its_run_after_the_form_changed(world):  # noqa: F811
+def test_a_send_follows_its_run_after_the_form_changed(world):
     """Review Focus 1: the form switched off or removed meanwhile; its address answers 404, the send's page goes on."""
     client, people, ids = world
     deploy(client, people, ids, flow())
@@ -122,17 +142,17 @@ def test_a_send_follows_its_run_after_the_form_changed(world):  # noqa: F811
     assert "Done" in client.get(address).text
 
 
-def test_the_upkeep_forgets_old_sends(world):  # noqa: F811
+def test_the_upkeep_forgets_old_sends(world):
     client, people, ids = world
     deploy(client, people, ids, flow())
     send(client)
     age(client)
-    upkeep.Upkeep(client.app.state.database, None)._round(form_sends.utcnow())
+    upkeep.tidy(client.app.state.database, None, form_sends.utcnow())
     with client.app.state.database.session() as db:
         assert db.scalars(select(FormSend)).all() == []
 
 
-def test_a_run_s_first_form_ending_is_its_answer(world, make_client):  # noqa: F811
+def test_a_run_s_first_form_ending_is_its_answer(world, make_client):
     """Task 1's ruling: a run's worker keeps the first answer of a form's run; a second Form ending passes on."""
     import time
 
@@ -151,7 +171,7 @@ def test_a_run_s_first_form_ending_is_its_answer(world, make_client):  # noqa: F
 
 
 @pytest.mark.parametrize("planted", ['x; Domain=evil.example', "a" * 200, "bad value", ""])
-def test_a_send_cookie_of_another_shape_is_replaced_not_sent_back(world, planted):  # noqa: F811
+def test_a_send_cookie_of_another_shape_is_replaced_not_sent_back(world, planted):
     """CodeQL review of 7./8. 12.: the browser's send secret came back from its own cookie as it was; one of another
     shape than Flowyard makes is replaced by a new one."""
     client, people, ids = world

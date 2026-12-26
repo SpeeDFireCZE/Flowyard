@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import select
 
 from flowyard import authors, i18n, projects, users_admin, variables, workflow_members, workflow_versions, workflows
-from flowyard.credentials import service as credentials
+from flowyard.credentials import service as credentials, sharing
 from flowyard.models import User, Workflow, WorkflowVersion, WorkflowVersionStanding
 from tests._engine import definition, edge, fields, node
 from tests._world import API, add_user, build, set_role, sign_in
@@ -173,13 +173,16 @@ def test_somebody_given_only_the_workflow_leaves_no_role_so_their_version_gains_
     people, ids, _number, _signature = _working_world(client)
     database = client.app.state.database
     with database.session() as db:
-        guest = add_user(db, "Guest", "member")
-        workflow_members.add(db, db.get(User, people["mia"].id), ids["Invoices"], user_id=guest.id, role="editor")
+        guest, mia = add_user(db, "Guest", "member"), db.get(User, people["mia"].id)
+        workflow_members.add(db, mia, ids["Invoices"], user_id=guest.id, role="editor")
         version, _workflow = workflow_versions.latest(db, guest, ids["Invoices"])
         kept = dict(version.definition)
+        # they could when they saved it (no other save takes it since 26. 12.), and may not any more
+        lent = sharing.share(db, mia, kept["nodes"][2]["credentials"]["secret"], user_id=guest.id, role="user")
         kept["notes"] = [{"id": "g", "text": "guest", "position": [0, 0]}]
         number = workflow_versions.save(db, guest, ids["Invoices"], target="uat", base_version=version.number,
                                         definition=kept).number
+        sharing.unshare(db, mia, lent.credential_id, lent.id)
         guest_id = guest.id
     status, _steps = _start(client, ids)
     assert status == "error"  # the guest may not use Finance's credential: as before
@@ -265,7 +268,7 @@ def _pages(client, people, ids):
 def test_a_workflow_whose_version_s_author_is_gone_says_save_it_again(client):
     people, ids, number, _signature = _working_world(client)
     listing, page, said, users = _pages(client, people, ids)
-    again = i18n.translate(authors.SAVE_AGAIN)
+    again = i18n.translate("Save it again")
     assert again not in listing and again not in page and said["author_gone"] == []
     assert "1 workflow runs a version this account saved" in users.replace("\xa0", " ") or "workflows run" in users
     with client.app.state.database.session() as db:
@@ -385,8 +388,8 @@ def test_a_credential_is_read_for_an_account_turned_off_only_as_its_version_s_au
         mia.disabled = True
         db.flush()
         with pytest.raises(StepFailed):
-            runtime.values_for(db, box, mia, "uat", made, None)
-        assert runtime.values_for(db, box, mia, "uat", made, None, for_run=True)["secret"] == "s"
+            runtime.reader(db, box, mia, "uat", made, None)()
+        assert runtime.reader(db, box, mia, "uat", made, None, for_run=True)()["secret"] == "s"
 
 
 def test_a_workflow_gone_meanwhile_acts_for_nobody():

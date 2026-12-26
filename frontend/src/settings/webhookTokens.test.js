@@ -5,10 +5,9 @@ import { ensureTokens, panelOf, renewAndRead } from "./webhookTokens.js";
 describe("the tokens of a Webhook step that requires one (plan 28, Task 4)", () => {
   test("what the panel shows: nothing without the switch, the tokens to an editor, a line to a reader", () => {
     expect(panelOf({ params: {} }, false)).toBe("none");
-    expect(panelOf({ params: { require_token: false } }, false)).toBe("none");
-    expect(panelOf({ params: { require_token: true } }, false)).toBe("tokens");
-    expect(panelOf({ params: { require_token: true } }, true)).toBe("required");
+    expect(panelOf({ params: { auth: "none" } }, false)).toBe("none");
     expect(panelOf({ params: { auth: "token" } }, false)).toBe("tokens");
+    expect(panelOf({ params: { auth: "token" } }, true)).toBe("required");
     expect(panelOf({ params: { auth: "basic" } }, false)).toBe("none");
   });
 
@@ -36,6 +35,6 @@ describe("the tokens of a Webhook step that requires one (plan 28, Task 4)", () 
     const api = {
       ensureWebhookTokens: async () => ({ status: 403, body: { message: "You may not edit this workflow." } }),
     };
-    await expect(ensureTokens(api, 7, "hook")).rejects.toThrow("You may not edit this workflow.");
+    await expect(ensureTokens(api, 7, "hook")).rejects.toMatchObject({ status: 403, body: { message: "You may not edit this workflow." } });
   });
 });

@@ -4,16 +4,16 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import Depends
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from ...models import User
 from ...runs import pins
-from ..base import get_db, require_user
-from . import Body, timestamp
+from ..base import DB, require_user
+from . import Body, routes, timestamp
 
-router = APIRouter(prefix="/api/v1")
+router = routes()
 
 
 class Pin(Body):
@@ -22,20 +22,22 @@ class Pin(Body):
 
 
 @router.get("/workflows/{workflow_id}/pins")
-def list_pins(workflow_id: int, user: User = Depends(require_user), db: Session = Depends(get_db)) -> dict[str, Any]:
-    return {"pins": pins.of_workflow(db, user, workflow_id)}
+def list_pins(workflow_id: int, user: User = Depends(require_user), db: Session = DB) -> dict[str, Any]:
+    """`files`: the run that holds each file of the pinned data, by the file's id (a run's address leads to it)."""
+    found = pins.of_workflow(db, user, workflow_id)
+    return {"pins": found, "files": pins.files_of(db, workflow_id, *found.values())}
 
 
 @router.put("/workflows/{workflow_id}/pins/{node_id}")
 def pin_step(workflow_id: int, node_id: str, body: Pin, user: User = Depends(require_user),
-             db: Session = Depends(get_db)) -> dict[str, Any]:
+             db: Session = DB) -> dict[str, Any]:
     pins.pin(db, user, workflow_id, node_id, body.outputs, body.from_run)
     db.commit()
-    return {"node_id": node_id, "outputs": body.outputs}
+    return {"node_id": node_id, "outputs": body.outputs, "files": pins.files_of(db, workflow_id, body.outputs)}
 
 
 @router.get("/workflows/{workflow_id}/pins/{node_id}/last-run")
-def last_run(workflow_id: int, node_id: str, user: User = Depends(require_user), db: Session = Depends(get_db)) -> Any:
+def last_run(workflow_id: int, node_id: str, user: User = Depends(require_user), db: Session = DB) -> Any:
     """The newest run that gave the step's whole output (plan 75: Pin the last run's output); run null when none did
     (an answer, not a missing address: the editor's console stays clean)."""
     found = pins.last_run(db, user, workflow_id, node_id)
@@ -44,7 +46,7 @@ def last_run(workflow_id: int, node_id: str, user: User = Depends(require_user),
 
 @router.delete("/workflows/{workflow_id}/pins/{node_id}", status_code=204)
 def unpin_step(workflow_id: int, node_id: str, user: User = Depends(require_user),
-               db: Session = Depends(get_db)) -> Response:
+               db: Session = DB) -> Response:
     pins.unpin(db, user, workflow_id, node_id)
     db.commit()
     return Response(status_code=204)

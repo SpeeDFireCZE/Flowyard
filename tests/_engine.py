@@ -24,7 +24,7 @@ class MemoryFiles:
 
     def save(self, stream, name: str, mime: str) -> FileRef:
         self.begun = True
-        content = stream.read()
+        content = b"".join(iter(lambda: stream.read(2**20), b""))  # in pieces, as the run's store reads it
         ref = FileRef(id=f"f{len(self.files) + 1}", name=name, mime=mime, size=len(content), sha256="0" * 64)
         self.files[ref.id] = content
         return ref

@@ -12,18 +12,21 @@ import imaplib
 import socket
 import ssl
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 
 from ...engine import StepFailed
 from ...i18n_keys import N_
-from ...net.connect import checked_address
-from ...net.guard import BlockedTarget
-from . import REFUSED, failure, port_of
+from . import allowed_address, failure, port_of
 
 NOT_ASCII = N_("The server takes only a user and password in ASCII.")
 TOO_LONG = N_("The mailbox did not answer in time.")
 TOO_MUCH = N_("The mailbox sent more than a look reads.")
+BROKEN = (imaplib.IMAP4.error, OSError, EOFError)  # how a mailbox fails
+
+
+class MailTooLarge(StepFailed):
+    """One mail is larger than a mail may be, whatever its server said."""
 
 
 class Budget:
@@ -50,34 +53,31 @@ class Budget:
 class _Watched:
     """imaplib's reading of the server, within a Budget: each line and literal counted, the time checked."""
 
-    budget: Budget | None = None
+    budget: Budget
 
     def _timed(self, reading: Callable[[], bytes]) -> bytes:
         try:
             return reading()
         except TimeoutError:  # the socket's time was the budget's
-            if self.budget is not None and self.budget.over():
+            if self.budget.over():
                 raise StepFailed(TOO_LONG) from None
             raise
 
     def read(self, size: int) -> bytes:
-        if self.budget is not None:
-            if size > self.budget.literal:
-                raise StepFailed(TOO_MUCH)
-            self.budget.take(size, self.sock)  # type: ignore[attr-defined]
+        if size > self.budget.literal:
+            raise MailTooLarge(TOO_MUCH)
+        self.budget.take(size, self.sock)  # type: ignore[attr-defined]
         return self._timed(lambda: super(_Watched, self).read(size))  # type: ignore[misc]
 
     def readline(self) -> bytes:
-        if self.budget is not None:
-            self.budget.take(0, self.sock)  # type: ignore[attr-defined]
+        self.budget.take(0, self.sock)  # type: ignore[attr-defined]
         line = self._timed(lambda: super(_Watched, self).readline())  # type: ignore[misc]
-        if self.budget is not None:
-            self.budget.take(len(line), self.sock)  # type: ignore[attr-defined]
+        self.budget.take(len(line), self.sock)  # type: ignore[attr-defined]
         return line
 
 
 class _Pinned(_Watched, imaplib.IMAP4):
-    def __init__(self, host: str, port: int, pinned: str, timeout: float, budget: Budget | None) -> None:
+    def __init__(self, host: str, port: int, pinned: str, timeout: float, budget: Budget) -> None:
         self._pinned, self.budget = pinned, budget
         super().__init__(host, port, timeout)
 
@@ -86,7 +86,7 @@ class _Pinned(_Watched, imaplib.IMAP4):
 
 
 class _PinnedTls(_Watched, imaplib.IMAP4_SSL):
-    def __init__(self, host: str, port: int, pinned: str, timeout: float, budget: Budget | None) -> None:
+    def __init__(self, host: str, port: int, pinned: str, timeout: float, budget: Budget) -> None:
         self._pinned, self.budget = pinned, budget
         super().__init__(host, port, ssl_context=ssl.create_default_context(), timeout=timeout)
 
@@ -97,6 +97,10 @@ class _PinnedTls(_Watched, imaplib.IMAP4_SSL):
 
 def _sign_in(client: imaplib.IMAP4, user: str, password: str) -> None:
     if (user + password).isascii():
+        # imaplib quotes the password alone: "shared mailbox" was two words, CORP\ada another name. So a user typed in
+        # quotes, which worked, is quoted already
+        if not (len(user) > 1 and user[0] == user[-1] == '"'):
+            user = '"' + user.replace("\\", "\\\\").replace('"', '\\"') + '"'
         client.login(user, password)
     elif "AUTH=PLAIN" in client.capabilities:
         client.authenticate("PLAIN", lambda _challenge: f"\0{user}\0{password}".encode("utf-8"))
@@ -107,14 +111,12 @@ def _sign_in(client: imaplib.IMAP4, user: str, password: str) -> None:
         client.capabilities = tuple(data[-1].decode("ascii", "replace").upper().split())
 
 
-def connect(values: dict[str, Any], allowed: list[str], timeout: float, budget: Budget | None = None) -> imaplib.IMAP4:
-    """Signed in to the mailbox of `values`; StepFailed when the guard refuses its host or the server says no."""
+def connect(values: Any, allowed: list[str], timeout: float, budget: Budget) -> imaplib.IMAP4:
+    """Signed in to the mailbox of the credential `values`; StepFailed when the guard refuses its host or the server says
+    no."""
     security = values.get("security") or "tls"
     port = port_of(values, 993 if security == "tls" else 143)
-    try:
-        pinned = checked_address(values["host"], port, allowed)
-    except BlockedTarget as blocked:
-        raise StepFailed(REFUSED, detail=str(blocked)[:300]) from None
+    pinned = allowed_address(values["host"], port, allowed)
     client: imaplib.IMAP4 | None = None
     try:
         if security == "tls":
@@ -125,10 +127,21 @@ def connect(values: dict[str, Any], allowed: list[str], timeout: float, budget: 
                 client.starttls(ssl_context=ssl.create_default_context())
         _sign_in(client, values.get("user", ""), values.get("password", ""))
         return client
-    except (imaplib.IMAP4.error, OSError, EOFError, StepFailed) as error:
+    except (*BROKEN, StepFailed) as error:
         if client is not None:
             with contextlib.suppress(OSError):  # a failed STARTTLS leaves no socket to close
                 client.shutdown()
         if isinstance(error, StepFailed):
             raise
-        raise failure(error) from None
+        raise failure(error, values) from None
+
+
+@contextlib.contextmanager
+def signed_in(values: Any, allowed: list[str], timeout: float, budget: Budget) -> Iterator[imaplib.IMAP4]:
+    """connect(), signed out of at the end of the block."""
+    client = connect(values, allowed, timeout, budget)
+    try:
+        yield client
+    finally:
+        with contextlib.suppress(*BROKEN, StepFailed):
+            client.logout()

@@ -8,16 +8,19 @@ import datetime
 import decimal
 import os
 import secrets
+import threading
 import time
-from pathlib import Path
 
 import pytest
+from psycopg.types.range import Range
 
 from flowyard.credentials.runtime import Values
 from flowyard.engine import walk
+from flowyard.nodes import REGISTRY
 from flowyard.nodes.services import sql
 from tests._engine import context, definition, edge, node
-from tests.conftest import _pg_host, _pg_user, pg_password
+from tests.conftest import _pg_host, _pg_user, needs_pg, pg_password
+from tests.fakes import odd
 
 
 # A credential carries its own password; the server's file is never used by the step (review of plan 22).
@@ -34,11 +37,6 @@ def run(kind, values, params, items=None, allowed=(_pg_host(), "127.0.0.1"), dea
                        context=context(allowed_hosts=list(allowed), credential=lambda _id: given,
                                        deadline=time.monotonic() + deadline), on_step=records.append)
     return outcome, records[-1]
-
-
-# the test server's password file, as ./run_tests.sh exports it (never read here, libpq reads it)
-needs_pg = pytest.mark.skipif(not (os.environ.get("PGPASSFILE") and Path(os.environ["PGPASSFILE"]).exists()),
-                              reason="no PostgreSQL server for the tests (PGPASSFILE)")
 
 
 @pytest.fixture
@@ -67,7 +65,104 @@ def test_postgres_rows_come_in_parts_and_stop_at_the_cap(pg):
     outcome, record = run("postgres", pg, {"query": "SELECT repeat('x', 1000) AS x FROM generate_series(1, 20000) g"})
     assert record.error["message"] == "The query gives more than {rows} rows or {mb} MB."
     outcome, record = run("postgres", pg, {"query": "SELECT pg_sleep(5)"}, deadline=2)
-    assert outcome.status == "error" and "QueryCanceled" in record.error["values"]["detail"]
+    assert outcome.status == "error" and record.error["message"] == "The query did not end in time."
+
+
+def _told(kind, values, params):
+    """The names of the steps a run went through whose database step gives its error to the next one, and how long it took."""
+    given, began, records = Values(values, [values["host"]], kind, "Db"), time.monotonic(), []
+    flow = definition([node("m", "manualTrigger", "Start"),
+                       dict(node("q", kind, "Query", params, 200, settings={"on_error": "error_output"}), credentials={"database": 4}, type_version=2),
+                       node("t", "noOp", "Tell somebody", None, 400)], [edge("m", "q"), edge("q", "t", "error")])
+    outcome = walk.run(flow, start_node_id="m", first_items=[{"json": {}}], context=context(
+        allowed_hosts=[_pg_host(), "127.0.0.1"], credential=lambda _id: given, deadline=began + 30), on_step=records.append)
+    assert outcome.status == "success", outcome.error_values
+    return [one.node_name for one in records if one.status == "success"], records[1].outputs["error"][0]["json"]["error"]["message"], \
+        time.monotonic() - began
+
+
+@needs_pg
+def test_a_query_that_hangs_ends_with_its_own_time_not_the_run(pg):
+    """It took all the run had: neither Retry nor the output Error came any more (review of the audit's changes)."""
+    ran, said, took = _told("postgres", pg, {"query": "SELECT pg_sleep(20)", "timeout_seconds": 1})
+    assert (ran, said) == (["Start", "Query", "Tell somebody"], "The query did not end in time.") and took < 5
+    way = odd.Proxy(_pg_host(), 5432)  # and with a server that says nothing any more, not even that
+    with odd.listening(way) as port:
+        threading.Timer(0.7, way.mute.set).start()
+        ran, said, took = _told("postgres", {**pg, "host": "127.0.0.1", "port": str(port)}, {"query": "SELECT pg_sleep(20)", "timeout_seconds": 1})
+    assert (ran, said) == (["Start", "Query", "Tell somebody"], "The query did not end in time.") and took < 8
+    assert [REGISTRY[kind].default("timeout_seconds") for kind in ("postgres", "mysql")] == [60, 60]  # as it has been
+
+
+def test_a_mysql_that_says_nothing_ends_with_the_step_s_time():
+    with odd.listening(odd.silent) as port:
+        values = {"host": "127.0.0.1", "port": str(port), "user": "u", "password": "p", "database": "d", "ssl": "disabled"}
+        ran, said, took = _told("mysql", values, {"query": "SELECT 1", "timeout_seconds": 1})
+    assert (ran, said) == (["Start", "Query", "Tell somebody"], "The query did not end in time.") and took < 5
+
+
+def test_what_mysql_changed_is_confirmed_in_a_time_of_its_own():
+    """It had what the query left of the Timeout: an UPDATE of 50 s whose COMMIT takes 12 was "did not end in time", and
+    Retry did it once more (last review of the audit)."""
+    done = []
+
+    def answers(query):
+        if query.startswith(("UPDATE", "COMMIT")):
+            time.sleep(0.7)
+            done.append(query)
+
+    with odd.listening(odd.mysql(answers)) as port:
+        values = {"host": "127.0.0.1", "port": str(port), "user": "u", "password": "p", "database": "d", "ssl": "disabled"}
+        outcome, record = run("mysql", values, {"query": "UPDATE stock SET pieces = pieces - 1", "timeout_seconds": 1})
+    assert outcome.status == "success" and record.outputs["main"][0]["json"] == {"sql": {"rows_changed": 5}}, record.error
+    assert done == ["UPDATE stock SET pieces = pieces - 1", "COMMIT"]
+
+
+@needs_pg
+def test_what_postgres_changed_is_confirmed_in_a_time_of_its_own(pg, monkeypatch):
+    import psycopg
+
+    monkeypatch.setattr(sql, "LATER", 0.2)
+    name = f"flowyard_test_commit_{secrets.token_hex(4)}"
+    with psycopg.connect(host=pg["host"], user=pg["user"], password=pg["password"], dbname="postgres", autocommit=True) as admin:
+        admin.execute(f"CREATE DATABASE {name}")
+        try:
+            with psycopg.connect(host=pg["host"], user=pg["user"], password=pg["password"], dbname=name, autocommit=True) as made:
+                made.execute("CREATE TABLE stock (pieces int)")
+                made.execute("CREATE FUNCTION slow() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN PERFORM pg_sleep(0.7); RETURN NULL; END'")
+                made.execute("CREATE CONSTRAINT TRIGGER slow AFTER INSERT ON stock DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION slow()")
+            outcome, record = run("postgres", {**pg, "database": name},
+                                  {"query": "INSERT INTO stock SELECT 1 FROM (SELECT pg_sleep(0.7)) AS waits", "timeout_seconds": 1})
+            assert outcome.status == "success" and record.outputs["main"][0]["json"] == {"sql": {"rows_changed": 1}}, record.error
+        finally:
+            admin.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
+
+
+@needs_pg
+def test_a_database_with_its_own_way_of_dates_is_read(pg):
+    """The step broke at the first timestamptz or interval."""
+    import psycopg
+
+    name = f"flowyard_test_style_{secrets.token_hex(4)}"
+    with psycopg.connect(host=pg["host"], user=pg["user"], password=pg["password"], dbname="postgres", autocommit=True) as admin:
+        admin.execute(f"CREATE DATABASE {name}")
+        try:
+            admin.execute(f"ALTER DATABASE {name} SET datestyle = 'German, DMY'")
+            admin.execute(f"ALTER DATABASE {name} SET intervalstyle = 'postgres_verbose'")
+            query = "SELECT '2026-12-25 10:00+00'::timestamptz AS at, '2026-12-25'::date AS day, '90 minutes'::interval AS span"
+            outcome, record = run("postgres", {**pg, "database": name}, {"query": query})
+            assert outcome.status == "success", record.error
+            assert record.outputs["main"][0]["json"] == {**record.outputs["main"][0]["json"], "day": "2026-12-25", "span": "1:30:00"}
+        finally:
+            admin.execute(f"DROP DATABASE {name} WITH (FORCE)")
+
+
+@pytest.mark.parametrize(("value", "text"), [
+    (datetime.timedelta(hours=8), "8:00:00"), (datetime.timedelta(days=30), "30 days, 0:00:00"), (datetime.timedelta(hours=-1), "-1:00:00"),
+    (Range(1, 5), "[1, 5)"), (Range(1, None), "[1, )"), (Range(empty=True), "empty"), (datetime.time(8), "08:00:00")])
+def test_times_and_ranges_read_as_they_have_been(value, text):
+    """Only what was no time to anybody ("-1 day, 23:00:00") is written another way: a workflow compares the text."""
+    assert sql._jsonable(value) == text
 
 
 @needs_pg
@@ -95,7 +190,7 @@ def test_a_query_error_and_a_host_not_allowed_say_so(pg):
     assert outcome.status == "error" and record.error["message"] == "The service answered with an error: {detail}"
     assert pg["password"] not in str(record.error)
     outcome, record = run("postgres", pg, {"query": "SELECT 1"}, allowed=())
-    assert record.error["message"] == "The connection was refused: {detail}"
+    assert record.error["message"] == "This address may not be called: {refused_said}"
 
 
 def _listener():
@@ -209,7 +304,10 @@ def test_the_parameters_may_be_one_expression_giving_the_list():  # review of pl
         def __init__(self, **params):
             self.params = params
 
-        def param(self, name, _index):
+        def param(self, name, _index, **_more):
+            return self.params.get(name)
+
+        def text(self, name, _index):
             return self.params.get(name)
 
     assert sql._query(Given(query="select %s, %s", parameters=[{"value": "x"}], parameters_list=[1, 2]), 0) == \

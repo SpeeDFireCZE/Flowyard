@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Plan 31, Task 3 (spec 2026-12-04 tasks and notifications, §3): the instance's notifications go through the channels
 an admin sets in Settings → Notifications: e-mail (through Settings → Email), Telegram, Discord and ntfy; each on or
-off, with Send a test; their secrets encrypted and never shown again."""
+off, with Test and save; their secrets encrypted and never shown again."""
 from __future__ import annotations
 
 import json
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import re
 
 import pytest
 from sqlalchemy import select
@@ -15,8 +14,10 @@ from flowyard import mail
 from flowyard.models import AuditEvent, Setting
 from flowyard.nodes.services import chat
 from flowyard.notifications import channels
+from flowyard.projects import Invalid
 from tests.conftest import OWNER_EMAIL, OWNER_PASSWORD, form_token, login
 from tests.fakes import smtp
+from tests.fakes.http import Handler, serving
 
 TOKEN = "123456:ABC-secret_token_0123456789abcdefgh"
 HOOK_SECRET = "hook-secret-part-0123456789"
@@ -24,32 +25,21 @@ NTFY_TOKEN = "tk_secret_ntfy_token_1234567890"
 SEEN: list[dict] = []
 
 
-class _Service(BaseHTTPRequestHandler):
+class _Service(Handler):
     def do_POST(self):  # noqa: N802
-        raw = self.rfile.read(int(self.headers["Content-Length"]))
-        SEEN.append({"path": self.path, "body": raw.decode(), "headers": {k.lower(): v for k, v in self.headers.items()}})
+        raw = self.content()
+        SEEN.append({"path": self.path, "body": raw.decode(), "headers": self.lowered()})
         status = 500 if "broken" in self.path else 200
-        data = json.dumps({"ok": status == 200, "result": {}, "id": "1", "description": "down"}).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-
-    def log_message(self, *_args):
-        return
+        self.answer(status, {"ok": status == 200, "result": {}, "id": "1", "description": "down"})
 
 
 @pytest.fixture
 def service(monkeypatch):
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Service)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    address = f"http://127.0.0.1:{httpd.server_address[1]}"
-    monkeypatch.setattr(chat, "TELEGRAM_API", address)
-    SEEN.clear()
-    yield address
-    httpd.shutdown()
-    httpd.server_close()
+    with serving(_Service) as address:
+        address = f"http://{address}"
+        monkeypatch.setattr(chat, "TELEGRAM_API", address)
+        SEEN.clear()
+        yield address
 
 
 @pytest.fixture
@@ -59,11 +49,6 @@ def smtp_server():
     yield port
     found.shutdown()
     found.server_close()
-
-
-def admin_of(client, owner):
-    with client.app.state.database.session() as db:
-        return db.merge(owner[0])
 
 
 def save(client, owner, channel, **values):
@@ -121,9 +106,9 @@ def test_the_secrets_are_kept_encrypted_never_shown_and_kept_when_left_empty(cli
     ("ntfy", {"on": "1", "server": "https://ntfy.sh", "topic": "alerts", "priority": "loud"}, "priority"),
 ])
 def test_values_that_do_not_hold_are_refused_at_their_field(client, owner, channel, values, field):
-    with pytest.raises(channels.ChannelsInvalid) as refused:
+    with pytest.raises(Invalid) as refused:
         save(client, owner, channel, **values)
-    assert field in refused.value.problems
+    assert field in [one.field for one in refused.value.problems]
 
 
 def test_settings_saves_a_channel_and_sends_a_test(client, owner, service):
@@ -132,19 +117,36 @@ def test_settings_saves_a_channel_and_sends_a_test(client, owner, service):
     answer = client.post("/settings/notifications/ntfy", data={"csrf_token": token, "on": "1", "server": service,
                                                                "topic": "alerts", "token": "", "priority": "default"})
     assert answer.status_code == 303 and "saved=notification_channel_saved" in answer.headers["location"]
-    tested = client.post("/settings/notifications/ntfy/test", data={"csrf_token": token})
+    tested = client.post("/settings/notifications/ntfy/test", data={"csrf_token": token, "on": "1", "server": service,
+                                                                    "topic": "alerts", "priority": "default", "typed": "1"})
     assert tested.status_code == 303 and "saved=notification_test_sent" in tested.headers["location"]
     assert json.loads(SEEN[-1]["body"])["topic"] == "alerts"
     refused = client.post("/settings/notifications/ntfy", data={"csrf_token": token, "on": "1", "server": service,
                                                                 "topic": "with space", "token": "",
                                                                 "priority": "default"})
     assert refused.status_code == 422 and 'id="field-ntfy-topic-error"' in refused.text
-    broken = client.post("/settings/notifications/discord", data={"csrf_token": token, "on": "1",
-                                                                  "webhook_url": f"{service}/broken/x"})
-    assert broken.status_code == 303
-    failed = client.post("/settings/notifications/discord/test", data={"csrf_token": token})
+    broken = {"csrf_token": token, "on": "1", "webhook_url": f"{service}/broken/x"}
+    assert client.post("/settings/notifications/discord", data=broken).status_code == 303
+    failed = client.post("/settings/notifications/discord/test", data={**broken, "webhook_url": "", "typed": "1"})  # the stored one
     assert failed.status_code == 422 and "HTTP 500" in failed.text
     assert client.post("/settings/notifications/pigeon", data={"csrf_token": token}).status_code == 404
+
+
+def test_the_test_button_of_a_page_open_since_1_2_2_turns_nothing_off(client, owner, service):
+    """It sent nothing of the channel: the test arrived, and the channel was switched off."""
+    login(client, OWNER_EMAIL, OWNER_PASSWORD)
+    save(client, owner, "discord", on="1", webhook_url=f"{service}/api/webhooks/1/{HOOK_SECRET}")
+    save(client, owner, "ntfy", on="1", server=service, topic="alerts", priority="high")
+    page = client.get("/settings?section=notifications").text
+    assert re.search(r'<button type="submit" class="btn" name="typed" value="1" formaction="/settings/notifications/ntfy/test">', page)
+    for channel in ("discord", "ntfy"):
+        answer = client.post(f"/settings/notifications/{channel}/test",
+                             data={"csrf_token": form_token(client, "/settings?section=notifications")})
+        assert answer.status_code == 303 and "saved=notification_test_sent" in answer.headers["location"]
+    assert len(SEEN) == 2
+    with client.app.state.database.session() as db:
+        found = channels.view(db)
+        assert found["discord"]["on"] and (found["ntfy"]["on"], found["ntfy"]["topic"], found["ntfy"]["priority"]) == (True, "alerts", "high")
 
 
 def test_discord_gets_at_most_2000_characters_and_pings_nobody(client, owner, service):
@@ -180,13 +182,11 @@ def test_a_channel_switched_off_keeps_what_was_typed(client, owner):
 
 
 def test_the_page_keeps_texts_folded_and_a_channel_s_buttons_together(client, owner):
-    """The review of the GUI, 4. 12.: an event's texts behind Edit the texts; Save and Send a test side by side; a
+    """The review of the GUI, 4. 12.: an event's texts behind Edit the texts; Save and Test and save side by side; a
     secret's field lets a password manager be (accesslint: autocomplete off blocks them)."""
     login(client, OWNER_EMAIL, OWNER_PASSWORD)
     page = client.get("/settings?section=notifications").text
     assert page.count("<details class=\"event-texts\"") == 7  # disk and database: plan 55
-    assert 'form="notification-test-ntfy"' in page and 'id="notification-test-ntfy"' in page
-    import re
-
+    assert 'formaction="/settings/notifications/ntfy/test"' in page
     secrets = re.findall(r'<input type="password"[^>]*>', page)
     assert len(secrets) == 3 and all('autocomplete="new-password"' in one for one in secrets)

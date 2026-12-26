@@ -4,39 +4,18 @@ the form's description for a step's slot, and POST /api/v1/credentials taking th
 secrets of the vault."""
 from __future__ import annotations
 
-import pytest
-
 from flowyard import i18n
-from flowyard.credentials import service
-from flowyard.models import Project, User, WorkflowMember
-from flowyard.secrets import connections, keys
-from tests._world import API, build, sign_in
-from tests.fakes import vaults
-
-
-@pytest.fixture
-def world(client):
-    people, ids = build(client.app.state.database)
-    fake = vaults.Vault()
-    server, address = vaults.start(fake)
-    with client.app.state.database.session() as db:
-        ids["store"] = connections.create(db, people["owner"], client.app.state.secret_box, name="Company Vault",
-                                          kind="vault", values={"address": address, "auth": "token",
-                                                                "token": "vault-t0ken"}).id
-        finance_key = keys.key_of(db, db.get(Project, ids["finance"]))
-        other_key = keys.key_of(db, db.get(Project, ids["mia"]))
-    fake.put("flowyard/production/shared", {"token": "shared-tok"}, {"flowyard": finance_key})
-    fake.put("flowyard/production/mine", {"token": "mine-tok"}, {"flowyard": other_key})
-    yield client, people, ids, fake
-    server.shutdown()
-    server.server_close()
+from flowyard.credentials import kinds, service
+from flowyard.models import User, WorkflowMember
+from tests._world import API, sign_in
+from tests.test_credential_vault_pages import world  # noqa: F401 - the fixture
 
 
 def form_of(client, workflow_id, types="bearer,smtp,nonsense"):
     return client.get(f"/api/v1/workflows/{workflow_id}/credential-form?types={types}")
 
 
-def test_the_form_describes_the_kinds_a_slot_takes(world):
+def test_the_form_describes_the_kinds_a_slot_takes(world):  # noqa: F811
     client, people, ids, fake = world
     with client.app.state.database.session() as db:
         db.get(User, people["mia"].id).language = "cs"
@@ -67,7 +46,7 @@ def test_the_form_describes_the_kinds_a_slot_takes(world):
     assert {field["name"]: field["input"] for field in lines}["private_key"] == "lines"
 
 
-def test_who_may_create_is_said_and_another_s_workflow_is_not_found(world):
+def test_who_may_create_is_said_and_another_s_workflow_is_not_found(world):  # noqa: F811
     """Review Focus 4: one who edits the workflow by a grant on it is no editor of its project."""
     client, people, ids, fake = world
     sign_in(client, people["otto"])
@@ -83,7 +62,7 @@ def test_who_may_create_is_said_and_another_s_workflow_is_not_found(world):
     assert (found["store_default"], found["store_default_name"], found["store_chosen"]) == ("", "", False)
 
 
-def test_the_api_makes_a_credential_of_one_workflow_in_a_vault(world):
+def test_the_api_makes_a_credential_of_one_workflow_in_a_vault(world):  # noqa: F811
     client, people, ids, fake = world
     sign_in(client, people["mia"])
     body = {"project": ids["finance"], "name": "Vaulted", "type": "bearer", "production": {"token": "typed-s3cret"},
@@ -105,7 +84,7 @@ def test_the_api_makes_a_credential_of_one_workflow_in_a_vault(world):
     assert elsewhere.status_code == 422 and [one["field"] for one in elsewhere.json()["problems"]] == ["workflow"]
 
 
-def test_an_environment_other_than_production_or_uat_is_refused_not_a_server_error(world):
+def test_an_environment_other_than_production_or_uat_is_refused_not_a_server_error(world):  # noqa: F811
     """Review of plan 25, M3."""
     client, people, ids, fake = world
     sign_in(client, people["mia"])
@@ -117,7 +96,7 @@ def test_an_environment_other_than_production_or_uat_is_refused_not_a_server_err
         "references.staging.[key]"]
 
 
-def test_an_old_body_still_makes_one_for_the_whole_project(world):
+def test_an_old_body_still_makes_one_for_the_whole_project(world):  # noqa: F811
     client, people, ids, fake = world
     sign_in(client, people["mia"])
     made = client.post("/api/v1/credentials", headers=API, json={
@@ -127,7 +106,7 @@ def test_an_old_body_still_makes_one_for_the_whole_project(world):
     assert made.json()["workflow"] is None and made.json()["store"] is None
 
 
-def test_the_page_and_the_window_hide_the_same_fields(world):
+def test_the_page_and_the_window_hide_the_same_fields(world):  # noqa: F811
     """Review of plan 25, M8: one rule says which value is typed hidden, on the page and in the editor's window."""
     import re
 
@@ -139,11 +118,11 @@ def test_the_page_and_the_window_hide_the_same_fields(world):
     hidden = {name for name in VALUE_FIELDS
               if re.search(rf'<input type="password" id="field-production_{name}"', page)}
     assert hidden == {name for name in VALUE_FIELDS if name in PASSWORD_FIELDS} != set()
-    drawn = {field["name"]: field["input"] for kind in describe_kinds(service.FIELDS) for field in kind["fields"]}
+    drawn = {field["name"]: field["input"] for kind in describe_kinds(kinds.FIELDS) for field in kind["fields"]}
     assert {name for name, kind in drawn.items() if kind == "password"} == set(PASSWORD_FIELDS) & set(drawn)
 
 
-def test_the_form_starts_in_the_admin_s_place_and_says_when_the_choice_is_the_admin_s(world):
+def test_the_form_starts_in_the_admin_s_place_and_says_when_the_choice_is_the_admin_s(world):  # noqa: F811
     """The owner, 7. 12.: the editor's window of a new credential starts where an admin chose; with the choice off it
     says the place instead of offering one."""
     from flowyard import instance_settings

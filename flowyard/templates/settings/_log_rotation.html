@@ -1,0 +1,30 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- Settings → Log → Rotation (web/settings/log_rotation.py; plan 88): the same card at each log: when it is put aside, how
+    many older ones are kept, and Rotate now after a question. `rotation` is the context. -#}
+{%- from "_macros.html" import field, number_with_unit, dialog_button %}
+{%- from "_list_parts.html" import question %}
+{%- set typed, always = form.get("rotation") or rotation.chosen, rotation.name == "app" %}
+<section class="card" id="rotation">
+  <div class="card-head"><div class="card-title"><h2>{{ _("Rotation") }}</h2></div></div>
+  <p class="card-text">{{ _("At this size, or after so many days, the log is put aside and a new one begins.") }}
+    {%- if rotation.size and rotation.looks %} {{ _("The task Rotate the logs (Settings → Tasks and backups) looks whether it is time; the log has about {size} now.", size=rotation.size) }}
+    {%- elif rotation.size %} {{ _("The task Rotate the logs is off (Settings → Tasks and backups): only Rotate now puts the log aside. It has about {size} now.", size=rotation.size) }}{% endif %}
+    {%- if shipping.chosen.on and rotation.name == "api" %} {{ _("What still waits to be sent on stays in it, for 30 days at most.") }}
+    {%- elif shipping.chosen.on and rotation.name == "audit" %} {{ _("What still waits to be sent on stays in it.") }}{% endif %}</p>
+  <form method="post" action="/settings/log/{{ rotation.name }}/rotation" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- number_with_unit("at", _("Rotate at"), typed.at, "unit", _("MB or days"), [("mb", "MB"), ("days", _("days#a unit"))], typed.unit,
+                         problems=problems, key="rotation-at", min=1, max=rotation.ranges.days[1], required=always,
+                         hint=_("From 1 to 100 MB, or 1 to 365 days; by days, a new one begins at 100 MB too.") if always
+                              else _("From 1 to 100 MB (at its size once a day at most), or 1 to 365 days. Empty: it does not rotate.")
+                              if rotation.name == "audit" else _("From 1 to 100 MB, or 1 to 365 days. Empty: it does not rotate.")) }}
+    {{- field("backups", _("Older logs to keep"), type="number", value=typed.backups, problems=problems, key="rotation-backups",
+              min=0, max=rotation.most, required=true, inputmode="numeric", hint=_("From 0 to 100. The oldest beyond them are deleted.")) }}
+    <div class="form-actions"><button type="submit" class="btn">{{ _("Save rotation") }}</button>
+      {{- dialog_button("rotate-now", _("Rotate now…")) }}</div>
+  </form>
+</section>
+{%- set keep = rotation.chosen.backups %}
+{{ question("rotate-now", _("Rotate the log now?"), "/settings/log/" ~ rotation.name ~ "/rotate", _("Rotate now"), csrf_token,
+            text=_n("A new log begins. This one goes to the older logs, of which the newest {count} is kept.", keep) if keep
+                 else _("A new log begins. What this one has is deleted for good: no older logs are kept.")) }}

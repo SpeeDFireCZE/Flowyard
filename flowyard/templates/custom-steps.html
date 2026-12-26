@@ -5,8 +5,8 @@
 {%- extends "base.html" %}
 {% block title %}{{ _("Custom steps") }}{% endblock %}
 {% block content %}
-{%- from "_macros.html" import dialog, dialog_button %}
-{%- from "_list_parts.html" import cancel %}
+{%- from "_macros.html" import described, dialog, dialog_button, said_at %}
+{%- from "_list_parts.html" import cancel, question %}
 <div class="page-head">
   <div><h1>{{ _("Custom steps") }}</h1>
     <p class="subtitle">{{ _("Steps made from Flowyard's building blocks, shared as files. Each reaches only the hosts it lists; it never holds a credential.") }}</p></div>
@@ -27,7 +27,7 @@
     {%- if step.author %}<div><dt>{{ _("Author") }}</dt><dd>{{ step.author }}</dd></div>{% endif %}
     <div><dt>{{ _("May reach") }}</dt><dd data-pending-hosts>{{ pending.hosts|join(", ") or _("Nothing on the network") }}</dd></div>
     {%- if pending.recipients %}
-    <div><dt>{{ _("Sends email to") }}</dt><dd data-pending-recipients>{{ pending.recipients|join(", ") }}</dd></div>
+    <div><dt>{{ _("Sends email to") }}</dt><dd>{{ pending.recipients|join(", ") }}</dd></div>
     {%- endif %}
     <div><dt>{{ _("Sign-in") }}</dt><dd>{{ pending.credential or _("None") }}</dd></div>
     <div><dt>{{ _("Operations") }}</dt><dd>{{ pending.operations|join(", ") }}</dd></div>
@@ -50,17 +50,15 @@
       <th scope="col"><span class="sr-only">{{ _("Actions") }}</span></th></tr></thead>
     <tbody>
       {%- for entry in drafts %}{% set draft = entry.draft %}
-      <tr data-draft-row="{{ draft.id }}">
+      <tr>
         <td class="cell-main"><a class="cell-strong" href="/custom-steps/drafts/{{ draft.id }}">{{ draft.data.get("name") or _("Unnamed step") }}</a>
           <code class="hint">{{ draft.data.get("id") }}</code></td>
         <td data-label="{{ _('Version') }}">{{ draft.data.get("version") }}</td>
         <td data-label="{{ _('Changed') }}">{{ entry.changed }}</td>
         <td class="cell-actions">
-          <a class="btn small" href="/custom-steps/drafts/{{ draft.id }}">{{ _("Open") }}</a>
-          <form method="post" action="/custom-steps/drafts/{{ draft.id }}/delete" class="inline-form">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <button type="submit" class="btn small danger" aria-label="{{ _('Delete the draft {name}', name=draft.data.get('name') or draft.id) }}">{{ _("Delete") }}</button>
-          </form>
+          {%- set named = draft.data.get("name") or _("Unnamed step") %}
+          <a class="btn small" href="/custom-steps/drafts/{{ draft.id }}" aria-label="{{ _('Open {name}', name=named) }}">{{ _("Open") }}</a>
+          {{ dialog_button("draft-" ~ draft.id ~ "-delete", _("Delete…"), "btn small", aria_label=_("Delete… the draft {name}", name=named)) }}
         </td>
       </tr>
       {%- endfor %}
@@ -96,18 +94,13 @@
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <button type="submit" class="btn small" data-edit-step aria-label="{{ _('Edit {name}', name=row.data.name) }}">{{ _("Edit") }}</button>
           </form>
-          <a class="btn small" href="/custom-steps/{{ row.id }}/export" download>{{ _("Export") }}</a>
-          {%- if may_install and row.id in newest_rows and unused_older.get(row.step_id) %}
-          <form method="post" action="/custom-steps/by-id/{{ row.step_id }}/delete-unused" class="inline-form">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <button type="submit" class="btn small" data-delete-unused="{{ row.step_id }}">{{ _n("Delete {count} unused older version", unused_older[row.step_id]) }}</button>
-          </form>
+          {%- set named = row.data.name ~ " " ~ row.version %}
+          <a class="btn small" href="/custom-steps/{{ row.id }}/export" download aria-label="{{ _('Export {name}', name=named) }}">{{ _("Export") }}</a>
+          {%- if may_install and unused_older[row.id] %}
+          {{ dialog_button("older-" ~ row.id ~ "-delete", _("Delete older versions…"), "btn small", aria_label=_("Delete older versions… of {name}", name=row.data.name)) }}
           {%- endif %}
           {%- if may_install %}
-          <form method="post" action="/custom-steps/{{ row.id }}/delete" class="inline-form">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <button type="submit" class="btn small danger" aria-label="{{ _('Delete {name}', name=row.data.name) }}">{{ _("Delete") }}</button>
-          </form>
+          {{ dialog_button("step-" ~ row.id ~ "-delete", _("Delete…"), "btn small", aria_label=_("Delete… {name}", name=named)) }}
           {%- endif %}
         </td>
       </tr>
@@ -115,12 +108,30 @@
     </tbody>
   </table>
   {%- else %}
-  <p class="empty-note">{{ _("No custom step is installed yet.") }}</p>
+  <p class="hint">{{ _("No custom step is installed yet.") }}</p>
   {%- endif %}
 </section>
+{%- for entry in drafts %}
+{{ question("draft-" ~ entry.draft.id ~ "-delete", _("Delete the draft “{name}”?", name=slot),
+            "/custom-steps/drafts/" ~ entry.draft.id ~ "/delete", _("Delete the draft"), csrf_token,
+            name=entry.draft.data.get("name") or _("Unnamed step"), text=_("What was made in it is gone. This cannot be undone.")) }}
+{%- endfor %}
+{%- if may_install %}
+{%- for entry in custom_steps %}
+{%- set row = entry.row %}
+{{ question("step-" ~ row.id ~ "-delete", _("Delete “{name}”?", name=slot), "/custom-steps/" ~ row.id ~ "/delete", _("Delete"), csrf_token,
+            name=row.data.name ~ " " ~ row.version, text=_("The editor no longer offers it. A step a workflow uses is not deleted.")) }}
+{%- if unused_older[row.id] %}
+{{ question("older-" ~ row.id ~ "-delete", _("Delete the older versions of “{name}”?", name=slot),
+            "/custom-steps/by-id/" ~ row.step_id ~ "/delete-unused",
+            _n("Delete {count} unused older version", unused_older[row.id]), csrf_token, name=row.data.name,
+            text=_("The newest version and every one a workflow uses stay.")) }}
+{%- endif %}
+{%- endfor %}
+{%- endif %}
 {%- set start = form.get("start") or "empty" %}
 {%- call dialog("new-step", _("New step"), open=open_form == "new-step", closedby="closerequest") %}
-  <form method="post" action="/custom-steps/new" class="dialog-form" enctype="multipart/form-data" data-new-step-form>
+  <form method="post" action="/custom-steps/new" class="dialog-form" enctype="multipart/form-data">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <fieldset class="settings-choices">
       <legend>{{ _("How to start") }}</legend>
@@ -128,7 +139,7 @@
         <span><strong>{{ _("Empty") }}</strong> <span class="hint">{{ _("The maker leads you through it, stage by stage.") }}</span></span></label>
       <label class="check-line"><input type="radio" name="start" value="example" {% if start == "example" %}checked{% endif %}>
         <span><strong>{{ _("From an example") }}</strong> <span class="hint">{{ _("A step that works, to change to what you need.") }}</span></span></label>
-      <div class="field new-step-more">
+      <div class="field">
         <label for="field-new-example">{{ _("Example") }}</label>
         <select id="field-new-example" name="example">
           {%- for name, title in examples %}<option value="{{ name }}" {% if form.get("example") == name %}selected{% endif %}>{{ _(title) }}</option>{% endfor %}
@@ -136,9 +147,10 @@
       </div>
       <label class="check-line"><input type="radio" name="start" value="paste" {% if start == "paste" %}checked{% endif %}>
         <span><strong>{{ _("Paste a file") }}</strong> <span class="hint">{{ _("A step's JSON, such as one an AI wrote for you.") }}</span></span></label>
-      <div class="field new-step-more">
+      <div class="field">
         <label for="field-new-text">{{ _("The step's JSON") }}</label>
-        <textarea id="field-new-text" name="text" class="code" rows="8" spellcheck="false" aria-describedby="field-new-text-hint">{{ form.get("text", "") }}</textarea>
+        <textarea id="field-new-text" name="text" class="code" rows="8" spellcheck="false"{{ described("field-new-text", problems, "new-text") }}>{{ form.get("text", "") }}</textarea>
+        {{- said_at("field-new-text", problems, "new-text") }}
         <p class="hint" id="field-new-text-hint">{{ _("The maker shows what it still lacks. How to have an AI write one: the guide.") }} <a href="/custom-steps/guide#guide-ai">{{ _("How to make a step") }}</a></p>
       </div>
     </fieldset>
@@ -150,7 +162,8 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <div class="field">
       <label for="field-step-file">{{ _("File") }}</label>
-      <input type="file" id="field-step-file" name="file" accept=".json,application/json" required aria-describedby="field-step-file-hint">
+      <input type="file" id="field-step-file" name="file" accept=".json,application/json" required{{ described("field-step-file", problems, "step-file") }}>
+      {{- said_at("field-step-file", problems, "step-file") }}
       <p class="hint" id="field-step-file-hint">{{ _("A .flowyard-step.json. You will see where it may reach before it is installed.") }}</p>
     </div>
     <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn primary">{{ _("Read the file") }}</button></div>

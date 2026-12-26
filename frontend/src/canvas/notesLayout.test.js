@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Plan 62: a note stuck to a step's side is drawn against that side, a gap away.
 import { expect, test } from "vitest";
+import { STEP_SIZE } from "../graph.js";
 import { NOTE_GAP, notePlace, stuckNotePlaces } from "./notesLayout.js";
 
 const STEP = { x: 100, y: 200, width: 220, height: 72 };
@@ -34,6 +35,6 @@ test("the stuck notes of steps that moved, placed against where the steps are no
 
 test("a note not measured yet, or a step not measured, takes the sizes it is drawn with first", () => {
   const at = new Map([["a", { x: 0, y: 0 }]]);
-  expect(stuckNotePlaces([{ id: "n1", step: "a", side: "bottom" }], at, () => undefined, { width: 180, height: 70 }))
-    .toEqual(new Map([["note:n1", { x: 0, y: 82 }]]));
+  expect(stuckNotePlaces([{ id: "n1", step: "a", side: "bottom" }], at, () => undefined))
+    .toEqual(new Map([["note:n1", { x: 0, y: STEP_SIZE.height + NOTE_GAP }]]));
 });

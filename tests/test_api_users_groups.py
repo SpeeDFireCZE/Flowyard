@@ -241,7 +241,7 @@ def test_a_change_says_which_sessions_it_ended_and_which_projects_lost_their_own
                                          description="")
         db.execute(update(ProjectMember).where(ProjectMember.project_id == marketing.id).values(user_id=mia.id))
         for _ in range(2):
-            web_sessions.create_session(db, db.get(User, mia.id), max_age=timedelta(hours=1), ip=None, user_agent=None)
+            web_sessions.create_session(db, db.get(User, mia.id), max_age=timedelta(hours=1))
     path = f"/api/v1/users/{mia.id}"
     sign_in(client, people["admin"])
     answer = client.patch(path, json={"disabled": True}, headers=API).json()
@@ -249,7 +249,7 @@ def test_a_change_says_which_sessions_it_ended_and_which_projects_lost_their_own
     answer = client.patch(path, json={"disabled": True}, headers=API).json()  # the same: nothing more
     assert (answer["sessions_ended"], answer["projects_left_without_owner"]) == (0, [])
     with database.session() as db:
-        web_sessions.create_session(db, db.get(User, mia.id), max_age=timedelta(hours=1), ip=None, user_agent=None)
+        web_sessions.create_session(db, db.get(User, mia.id), max_age=timedelta(hours=1))
     answer = client.patch(path, json={"disabled": False, "role": "admin", "password": "another-password-3"},
                           headers=API).json()
     assert (answer["instance_role"], answer["sessions_ended"], answer["projects_left_without_owner"]) == ("admin", 1, [])

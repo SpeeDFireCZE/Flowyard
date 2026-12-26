@@ -103,6 +103,17 @@ def test_everything_installed_for_the_tests_is_pinned():
     assert wrong == {}
 
 
+def test_the_constraints_say_who_needs_each_package():
+    """The first part is what requirements.txt pulls in, the second only what the tests' tools add: httpcore and
+    certifi, which httpx brings to every installation, stood among the tools."""
+    text = (REPO_ROOT / "constraints.txt").read_text(encoding="utf-8")
+    application, tools = text.split("# What the application pulls in")[1].split("# What the test tools pull in")
+    with_the_application, _missing = needed_packages(installed_with("requirements.txt"))
+    listed = [{canonicalize_name(line.split("==")[0]) for line in part.splitlines() if "==" in line and line[0] != "#"}
+              for part in (application, tools)]
+    assert sorted(listed[0] - with_the_application) == [] and sorted(listed[1] & with_the_application) == []
+
+
 def test_what_the_application_imports_comes_with_its_requirements():
     """A module the application imports is installed by requirements.txt alone, not only by the tests' file: a fresh
     install (the Docker image of plan 27) has nothing else (httpx was in requirements-dev.txt only)."""

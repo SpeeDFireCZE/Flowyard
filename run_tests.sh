@@ -26,7 +26,12 @@ if [ "${1:-}" = "--full" ]; then
     shift
 fi
 
-if [ -f .test.env ]; then set -a; . ./.test.env; set +a; fi
+# What the environment already says wins over .test.env, as in tests/conftest.py.
+if [ -f .test.env ]; then
+    while IFS='=' read -r key value || [ -n "$key" ]; do
+        if [[ $key =~ ^[A-Z_]+$ ]] && [ -z "${!key:-}" ]; then export "$key=$value"; fi
+    done < .test.env
+fi
 export FLOWYARD_TEST_PG_HOST="${FLOWYARD_TEST_PG_HOST:-localhost}" FLOWYARD_TEST_PG_USER="${FLOWYARD_TEST_PG_USER:-postgres}"
 export FLOWYARD_TEST_PG_DBNAME="flowyard_test_$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
 LOGS="$(mktemp -d)"
@@ -51,6 +56,7 @@ for backend in sqlite postgres; do
     echo "=== pytest on $backend${only:+ (the database tests; --full for all)} ==="
     "$PY" -m pytest --db="$backend" "${only[@]}" "$@" 2>&1 | tee "$LOGS/$backend.log"
     rc=${PIPESTATUS[0]}
+    [ "$rc" -eq 5 ] && [ $# -gt 0 ] && rc=0  # none of the tests asked for is one of the database's: no failure
     [ "$rc" -ne 0 ] && status=1
     echo "$backend: $(tail -n 1 "$LOGS/$backend.log" | sed 's/^=* *//; s/ *=*$//') (exit $rc)" >> "$LOGS/summary"
 done
@@ -63,6 +69,7 @@ if command -v npm >/dev/null && [ -d frontend/node_modules ]; then
     [ "$rc" -ne 0 ] && status=1
     echo "vitest: $(grep -E 'Tests +[0-9]' "$LOGS/vitest.log" | tail -n 1 | sed 's/^ *//') (exit $rc)" >> "$LOGS/summary"
 else
+    [ "$FULL" -eq 1 ] && status=1  # before a release nothing is skipped
     echo "vitest: skipped (no Node.js or no frontend/node_modules; bash frontend/install.sh)" >> "$LOGS/summary"
 fi
 

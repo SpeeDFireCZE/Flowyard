@@ -136,7 +136,7 @@ def test_an_admin_is_told_and_the_roles_say_what_a_move_takes(client, world):
 
 
 def test_the_plain_page_links_to_the_choice_of_who_gets_it(client, world):
-    """Left in TODO.md: the choice of every account and group only on the dialog's own address."""
+    """The choice of every account and group only on the dialog's own address."""
     people, ids = world
     sign_in(client, people["owner"])
     page = page_of(client, f"/workflows/{ids['Invoices']}")

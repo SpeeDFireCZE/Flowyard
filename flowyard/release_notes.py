@@ -20,6 +20,7 @@ default repository is Flowyard's.
 """
 from __future__ import annotations
 
+import functools
 import html
 import re
 
@@ -229,6 +230,7 @@ def _render_escaped(lines: list[str], repository: str, depth: int = 0) -> str:
     return "".join(writer.out)
 
 
+@functools.lru_cache(maxsize=64)  # the side panel shows the same notes on every page of an admin
 def to_html(text: str, repository: str = "SpeeDFireCZE/flowyard") -> str:
     """The release notes (markdown) as HTML for the update window. Escaped first - see the module."""
     if not text:

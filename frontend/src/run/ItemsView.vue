@@ -8,14 +8,15 @@
 import { computed } from "vue";
 import { t, tn } from "../texts.js";
 import { itemsView as view } from "./itemsView.js";
-import { FIELD_TYPE, expressionOf, schemaOf, tableOf } from "./schema.js";
+import { FIELD_TYPE, MOST_ITEMS, expressionOf, schemaOf, tableOf } from "./schema.js";
+import { seen } from "./seen.js";
 
 const props = defineProps({
   title: { type: String, default: "" }, // none in the step window, whose part says it
   items: { type: Array, default: () => [] },
   count: { type: Number, default: 0 },
   shown: { type: Number, default: 0 },
-  files: { type: String, required: true }, // the address of the run's files, without the id
+  files: { type: Function, required: true }, // the address of a run's file by its id ("": none)
   // The schema's fields go into a parameter (plan 18, Task 10): dragged, or by Insert; `source` is
   // the earlier step they come from (null: this step's input).
   insertable: { type: Boolean, default: false },
@@ -43,8 +44,8 @@ function sizeText(bytes) {
 
 function filesOf(item) {
   return Object.entries(item.binary || {}).map(([key, ref]) => {
-    const href = `${props.files}/${encodeURIComponent(ref.id)}`;
-    return { key, ...ref, href, preview: PREVIEW.includes(ref.mime) ? `${href}?inline=1` : null };
+    const href = props.files(ref.id);
+    return { key, ...ref, href, preview: href && PREVIEW.includes(ref.mime) ? `${href}?inline=1` : null };
   });
 }
 </script>
@@ -64,33 +65,34 @@ function filesOf(item) {
     <ul v-else-if="view === 'schema'" class="items-schema">
       <li v-for="field in schema" :key="field.id" :style="{ paddingLeft: `${field.depth * 16}px` }"
           :draggable="insertable ? 'true' : null" :data-field-path="field.path" @dragstart="insertable && drag($event, field)">
-        <span class="items-schema-name">{{ field.name }}</span>
+        <span class="items-schema-name">{{ seen(field.name) }}</span>
         <button v-if="insertable" type="button" class="btn small ghost items-insert" :data-insert="field.path"
-                :aria-label="`${t('Insert')} ${field.path}`" @click="emit('insert', expressionOf(field, source))">{{ t("Insert") }}</button>
+                :aria-label="`${t('Insert')} ${field.path}`" @mousedown.prevent
+                @click="emit('insert', expressionOf(field, source))">{{ t("Insert") }}</button>
         <span class="items-schema-type">{{ t(TYPES[field.type]) }}</span>
-        <span class="items-schema-sample">{{ field.sample }}</span>
+        <span class="items-schema-sample">{{ seen(field.sample) }}</span>
       </li>
       <li v-if="!schema.length" class="settings-note">{{ t("The items have no fields.") }}</li>
     </ul>
     <div v-else-if="view === 'table' && table.columns.length" class="items-table-wrap">
       <table class="items-table">
-        <thead><tr><th scope="col">#</th><th v-for="column in table.columns" :key="column" scope="col">{{ column }}</th></tr></thead>
+        <thead><tr><th scope="col">#</th><th v-for="column in table.columns" :key="column" scope="col">{{ seen(column) }}</th></tr></thead>
         <tbody>
           <tr v-for="row in table.rows" :key="row[0]">
-            <td v-for="(value, index) in row" :key="index">{{ value }}</td>
+            <td v-for="(value, index) in row" :key="index">{{ seen(value) }}</td>
           </tr>
         </tbody>
       </table>
     </div>
     <template v-else>
-      <pre v-for="(item, index) in items.slice(0, 100)" :key="index" class="items-json">{{ JSON.stringify(item.json, null, 2) }}</pre>
+      <pre v-for="(item, index) in items.slice(0, MOST_ITEMS)" :key="index" class="items-json">{{ seen(JSON.stringify(item.json, null, 2)) }}</pre>
     </template>
     <p v-if="items.length && view !== 'schema' && table.more" class="settings-note items-more">{{ tn("{count} more item", table.more) }}</p>
-    <template v-for="(item, index) in items.slice(0, 100)" :key="`files-${index}`">
+    <template v-for="(item, index) in items.slice(0, MOST_ITEMS)" :key="`files-${index}`">
       <div v-for="file in filesOf(item)" :key="file.id" class="items-file">
-        <img v-if="file.preview" :src="file.preview" :alt="file.name" class="items-preview">
-        <span>{{ file.key }}: {{ file.name }} <span class="settings-note">({{ file.mime }}, {{ sizeText(file.size) }})</span></span>
-        <a class="btn small" :href="file.href" download>{{ t("Download") }}</a>
+        <img v-if="file.preview" :src="file.preview" :alt="seen(file.name)" class="items-preview" loading="lazy">
+        <span>{{ file.key }}: {{ seen(file.name) }} <span class="settings-note">({{ file.mime }}, {{ sizeText(file.size) }})</span></span>
+        <a v-if="file.href" class="btn small" :href="file.href" download>{{ t("Download") }}</a>
       </div>
     </template>
   </section>

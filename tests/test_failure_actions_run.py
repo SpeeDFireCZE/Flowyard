@@ -13,7 +13,7 @@ from sqlalchemy import func, select
 
 from flowyard import workflow_versions, workflows
 from flowyard.models import Execution, User, Workflow, utcnow
-from flowyard.runs import failures, records
+from flowyard.runs import failures, queue, records
 from tests._engine import definition, edge, fields, node
 from tests._world import build, set_role
 
@@ -51,9 +51,10 @@ def failed_run(client, ids, content, environment="production", trigger="manualTr
         run = records.create(db, workflow=db.get(Workflow, ids["Invoices"]), environment=environment,
                              trigger_type=trigger, start_node_id=start, definition=content, version_number=2,
                              triggered_by=None)
-        run.status, run.started_at = "running", utcnow()
-        records.finish(db, run.id, status="error", error_message="The run took longer than {minutes} minutes.",
-                       error_values={"minutes": 3}, error_node_id="d", now=utcnow())
+        run.status, run.started_at, run.worker_id = "running", utcnow(), "w"
+        db.flush()
+        assert queue.finish_owned(db, run.id, "w", status="error", now=utcnow(), error_node_id="d",
+                                  error_message="The run took longer than {minutes} minutes.", error_values={"minutes": 3})
         return run.id
 
 

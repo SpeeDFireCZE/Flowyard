@@ -8,7 +8,7 @@ import copy
 import pytest
 
 from flowyard import definitions
-from flowyard.engine import notes, walk
+from flowyard.engine import listed, notes, walk
 from tests._engine import context, definition, edge, fields, node
 
 
@@ -26,13 +26,14 @@ GOOD = [{"id": "n1", "text": "Token is Pavel's\nsecond line", "step": "s", "side
 
 def _note_errors(flow):
     errors, _warnings = definitions.check(flow, full=True)
-    return [problem for problem in errors if problem.message in notes.SENTENCES]
+    return [problem for problem in errors if problem.message in (notes.BAD_NOTES, notes.BAD_NOTE_TEXT, notes.BAD_NOTE_PLACE,
+                                                                    notes.NOTE_OF_NO_STEP)]
 
 
 def test_a_workflow_keeps_stuck_and_free_notes():
     assert _note_errors(_flow(GOOD)) == []
     assert _note_errors(_flow()) == []  # an old definition without notes stays valid
-    assert notes.listed(_flow(GOOD)) == GOOD
+    assert listed(_flow(GOOD), "notes") == GOOD
 
 
 def _changed(change):

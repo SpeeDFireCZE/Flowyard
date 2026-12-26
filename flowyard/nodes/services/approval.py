@@ -11,35 +11,30 @@ from typing import Any
 
 from ...engine import StepFailed, WaitForAnswer
 from ...i18n_keys import N_
+from ...whole_numbers import is_number
 from ..base import NodeType, StepContext
 from . import notify
 
 WHO = {"link": N_("Anyone with the link"), "signed_in": N_("Signed-in people I choose")}
 UNITS = {"hours": N_("Hours"), "days": N_("Days")}
+HOURS_OF = {"hours": 1, "days": 24}
 ANSWERS = {"approved": N_("Approved"), "rejected": N_("Rejected"), "expired": N_("Expired")}
-LONGEST = timedelta(days=30)
+LONGEST = 30 * 24  # hours
 CALLED_WAITING = N_("A workflow called with Wait for it cannot wait for an approval.")
 BAD_VALIDITY = N_("Valid for 1 hour to 30 days.")
 BAD_REMINDER = N_("Remind after 1 hour or more, and before the request expires.")
 NO_APPROVERS = N_("Choose the people or groups who may answer.")
+NOT_REMINDED = N_("{channel} did not take the reminder: {why_said}")
 REMINDER = "Reminder: "  # before the title of the reminder (in the message, as the author wrote the rest)
+VALID, REMIND = ("validity", "valid_for", "valid_unit"), ("reminder", "remind_after", "remind_unit")
 
 
-def _period(params: dict[str, Any], number: str, unit: str) -> timedelta | None:
-    """A number of hours or days of the step's params; None when it is no whole number."""
+def _hours(params: dict[str, Any], switch: str, number: str, unit: str) -> int | None:
+    """The hours of a period of the step's params: 0 when it is no whole number, None when its switch is off."""
+    if not params.get(switch):
+        return None
     value = params.get(number)
-    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
-        return None
-    try:
-        amount = int(str(value).strip())
-    except ValueError:
-        return None
-    return timedelta(days=amount) if params.get(unit) == "days" else timedelta(hours=amount)
-
-
-def _on(params: dict[str, Any], name: str) -> bool:
-    """Whether the switch `name` of the step's params is on."""
-    return params.get(name) in (True, "true")
+    return int(value) * HOURS_OF.get(str(params.get(unit)), 1) if is_number(value) and value == int(value) else 0
 
 
 def _approvers(params: dict[str, Any]) -> list[str]:
@@ -49,13 +44,11 @@ def _approvers(params: dict[str, Any]) -> list[str]:
 def problems(params: dict[str, Any]) -> list[tuple[str, str]]:
     """(param, sentence) for each setting out of its range (flowyard.definitions and the step itself)."""
     found: list[tuple[str, str]] = []
-    valid = _period(params, "valid_for", "valid_unit") if _on(params, "validity") else None
-    if _on(params, "validity") and (valid is None or not timedelta(hours=1) <= valid <= LONGEST):
+    valid, remind = _hours(params, *VALID), _hours(params, *REMIND)
+    if valid is not None and not 1 <= valid <= LONGEST:
         found.append(("valid_for", BAD_VALIDITY))
-    if _on(params, "reminder"):
-        remind = _period(params, "remind_after", "remind_unit")
-        if remind is None or remind < timedelta(hours=1) or remind > LONGEST or (valid is not None and remind >= valid):
-            found.append(("remind_after", BAD_REMINDER))
+    if remind is not None and not (1 <= remind <= LONGEST and (valid is None or remind < valid)):
+        found.append(("remind_after", BAD_REMINDER))
     if params.get("who") == "signed_in" and not _approvers(params):
         found.append(("approvers", NO_APPROVERS))
     return found
@@ -93,25 +86,31 @@ class Approval(NodeType):
     @staticmethod
     def run_batch(ctx: StepContext) -> Any:
         params = ctx.node.get("params") or {}
-        wake = ctx.wake
-        if wake is None and getattr(ctx.run, "debug", False):  # step by step: pretend, send nothing
+        if ctx.wake is None and ctx.run.debug:  # step by step: pretend, send nothing
             return _go_on(ctx, {"reason": "answered", "answer": params.get("debug_answer") or "approved"})
-        if wake is not None and wake.get("reason") in ("answered", "expired"):
-            return _go_on(ctx, wake)
-        return send_and_wait(ctx, params, {})
+        ended = how_it_ended(ctx)
+        return _go_on(ctx, ended) if ended else send_and_wait(ctx, params, {})
+
+
+def how_it_ended(ctx: StepContext) -> dict[str, Any] | None:
+    """The wake of a request that was answered or expired, None while there is none or it only reminds. The step has its
+    record now: which channels did not take the request or its reminder is said in its console."""
+    if ctx.wake is None or ctx.wake.get("reason") not in ("answered", "expired"):
+        return None
+    ctx.log(ctx.kept.get("unsent") or [])
+    return ctx.wake
 
 
 def send_and_wait(ctx: StepContext, params: dict[str, Any], extra: dict[str, Any]) -> Any:
     """What Approval and Form share (plans 35 and 49): the request opened once (its link), the message with the link
     sent through the channels ticked, the run waiting; woken to remind, the reminder sent once. `extra` goes into
     the request (Form: its kind and its form)."""
-    wake = ctx.wake
     ticked, title, text = notify.message(ctx)
-    if wake is not None:  # time to remind: once, a failure only said
-        said, failed = notify.send(ctx, ticked, REMINDER + title, text + "\n\n" + ctx.kept["link"],
-                                   kept_key="reminded")
-        raise WaitForAnswer(said={**ctx.kept.get("said", {}), "reminder": _summary(said, failed)})
-    if getattr(ctx.run, "called_waiting", False):
+    if ctx.wake is not None:  # time to remind: once, a failure only said (how_it_ended)
+        _said, failed = notify.send(ctx, ticked, REMINDER + title, text + "\n\n" + ctx.kept["link"], kept_key="reminded")
+        ctx.kept["unsent"] = [*(ctx.kept.get("unsent") or []), *notify.lines(failed, NOT_REMINDED)]
+        raise WaitForAnswer()
+    if ctx.run.called_waiting:
         raise StepFailed(CALLED_WAITING)
     found = problems(params)
     if found:
@@ -119,24 +118,19 @@ def send_and_wait(ctx: StepContext, params: dict[str, Any], extra: dict[str, Any
     if "link" not in ctx.kept:  # a Retry after a failed send keeps its request
         ctx.kept["link"] = ctx.run.request_approval({**_request(ctx, params), "title": title, "text": text,
                                                      **extra})
-    said, failed = notify.send(ctx, ticked, title, text + "\n\n" + ctx.kept["link"], kept_key="sent")
+    _said, failed = notify.send(ctx, ticked, title, text + "\n\n" + ctx.kept["link"], kept_key="sent")
     if len(failed) == len(ticked):
-        raise StepFailed(notify.NOT_EVERY_CHANNEL, detail="; ".join(failed)[:500])
-    ctx.kept["said"] = said
-    raise WaitForAnswer(said=said)
+        raise notify.not_sent(failed)
+    ctx.kept["unsent"] = notify.lines(failed)
+    raise WaitForAnswer()
 
 
 def _request(ctx: StepContext, params: dict[str, Any]) -> dict[str, Any]:
     signed_in = params.get("who") == "signed_in"
+    valid, remind = (hours and timedelta(hours=hours) for hours in (_hours(params, *VALID), _hours(params, *REMIND)))
     return {"node_id": ctx.node["id"], "mode": "signed_in" if signed_in else "link",
-            "approvers": _approvers(params) if signed_in else [],
-            "comment_on": _on(params, "comment"),
-            "valid_for": _period(params, "valid_for", "valid_unit") if _on(params, "validity") else None,
-            "remind_after": _period(params, "remind_after", "remind_unit") if _on(params, "reminder") else None}
-
-
-def _summary(said: dict[str, str], failed: list[str]) -> str:
-    return "sent" if not failed else ("failed: " if len(failed) == len(said) else "partly: ") + "; ".join(failed)[:300]
+            "approvers": _approvers(params) if signed_in else [], "comment_on": bool(params.get("comment")),
+            "valid_for": valid, "remind_after": remind}
 
 
 def _go_on(ctx: StepContext, wake: dict[str, Any]) -> dict[str, list[Any]]:

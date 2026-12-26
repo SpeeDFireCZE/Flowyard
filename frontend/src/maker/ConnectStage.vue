@@ -5,7 +5,7 @@
 <script setup>
 import { computed, ref, watch } from "vue";
 import { t } from "../texts.js";
-import { BLOCK_PROTOCOL, hostsOf, protocolsOf } from "./draft.js";
+import { blocksOf, hostsOf, protocolsOf } from "./draft.js";
 
 const props = defineProps({
   data: { type: Object, required: true },
@@ -20,30 +20,21 @@ const protocols = computed(() => protocolsOf(props.data));
 const typed = ref({});
 watch(protocols, () => {
   for (const protocol of protocols.value) {
-    if (!(protocol in typed.value)) typed.value[protocol] = (props.data.allowed?.[protocol] || []).join("\n");
+    if (!(protocol in typed.value)) typed.value[protocol] = (props.data.allowed[protocol] || []).join("\n");
   }
 }, { immediate: true });
 
 function changed(protocol, text) {
   typed.value[protocol] = text;
   const hosts = hostsOf(text);
-  const allowed = { ...(props.data.allowed || {}) };
+  const allowed = { ...props.data.allowed };
   if (hosts.length || protocol === "http") allowed[protocol] = hosts;
   else delete allowed[protocol];
   props.data.allowed = allowed;
 }
 
-// The kinds the step's blocks need: an http block that signs in any http kind; a protocol block its own.
-const needed = computed(() => {
-  const uses = new Set((props.data.operations || []).flatMap((one) => (one?.blocks || []).map((block) => block?.use)));
-  const kinds = new Set();
-  for (const [use, accepted] of Object.entries(BLOCK_KINDS)) if (uses.has(use)) accepted.forEach((one) => kinds.add(one));
-  return kinds;
-});
-// Whether a block of the step connects by another protocol than HTTP.
-const OTHER_PROTOCOLS = Object.keys(BLOCK_PROTOCOL).filter((use) => use !== "http");
-const usesProtocol = computed(() => (props.data.operations || []).some((operation) => (operation?.blocks || [])
-  .some((block) => OTHER_PROTOCOLS.includes(block?.use))));
+// The kinds the step's blocks need: none when all of them connect by HTTP (one that signs in takes any http kind).
+const needed = computed(() => new Set(blocksOf(props.data).flatMap((block) => BLOCK_KINDS[block.use] || [])));
 
 function fits(kind) {
   return needed.value.size ? needed.value.has(kind.kind) : kind.http;
@@ -66,7 +57,7 @@ function choose(kind) {
 <template>
   <div class="maker-form" data-maker-connect>
     <section class="maker-group" aria-labelledby="maker-hosts-title" data-maker-hosts>
-      <h2 id="maker-hosts-title" class="card-title-text">{{ t("Where it may connect") }}</h2>
+      <h2 id="maker-hosts-title">{{ t("Where it may connect") }}</h2>
       <p class="hint">{{ t("One host a line: api.example.com, or *.example.com for every host under it. No address, port or https:// — the step reaches nothing else, not even by a redirect.") }}</p>
       <div v-for="protocol in protocols" :key="protocol" class="settings-field" :data-maker-hosts-for="protocol">
         <label :for="`maker-hosts-${protocol}`">{{ t(PROTOCOL_NAMES[protocol] || protocol) }}</label>
@@ -76,7 +67,7 @@ function choose(kind) {
           ? t("The hosts of the addresses its HTTP blocks call, such as api.cloudflare.com.")
           : t("The host of the credential whoever uses the step chooses must be one of these. On the local network also a name or an address, such as nas or 192.168.1.10.") }}</p>
       </div>
-      <p v-if="!usesProtocol" class="hint">{{ t("A file share, an SSH or FTP server, a database or a mail server shows here once a block of the step uses it (What it does).") }}</p>
+      <p v-if="!needed.size" class="hint">{{ t("A file share, an SSH or FTP server, a database or a mail server shows here once a block of the step uses it (What it does).") }}</p>
     </section>
     <fieldset class="settings-choices maker-choices" data-maker-sign-in>
       <legend>{{ t("How the step signs in") }}</legend>

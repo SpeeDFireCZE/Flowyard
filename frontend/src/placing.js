@@ -2,7 +2,7 @@
 // Where the steps of a file go (plan 80; the owner, 11. 12.: imported steps lay over the workflow's, "vyhraď jim místo
 // jako pro balíčky"): under everything the workflow shows - its steps with their packages' frames, the notes under
 // its steps, its free notes - from its left, with room above them for their own notes on top, as Tidy up puts the
-// packages under the flow. Gives the middle of their box, the place graph.pasteSteps centres them on.
+// packages under the flow. Gives the middle of their box, the place pasting.putIn centres them on.
 import { PACKAGE_ENDS, STEP_SIZE, stepHeight } from "./graph.js";
 import { NOTE_GAP, NOTE_HEIGHT, NOTE_ID } from "./canvas/notesLayout.js";
 import { PAD } from "./packages.js";

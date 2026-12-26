@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* Look C "Calm": the overview of workflows, the project pages and the page of one workflow (and
+/* The overview of workflows, the project pages and the page of one workflow (and
    the projects in the side panel). Linked after app.css, whose shell, cards, buttons and fields it
    builds on; every colour from tokens.css, but the colours of projects: any colour, which the
    class pc-<rrggbb> of /project-colors.css sets as --pc-fg (the square, the icon) and --pc-bg (the
@@ -122,8 +122,8 @@
 .workflow-row:hover { background: var(--raised); }
 .workflow-row:hover .workflow-name { text-decoration: underline; }
 .workflow-name::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
-/* Positioned without a z-index: later in the row than the name, so above its reach, and the open menu
-   (z-index 10) above the next rows (review of plan 17, I-2). */
+/* Positioned without a z-index: later in the row than the name, so above its reach (review of plan 17, I-2); the row
+   whose menu is open lies over the next ones (glass.css). */
 .workflow-row a.project-chip, .workflow-row .more { position: relative; }
 .workflow-meta {
   display: flex;
@@ -185,7 +185,7 @@
 .env-production.env-off .env-dot { box-shadow: inset 0 0 0 1.5px var(--ok); }
 .env-pill.env-none { border-style: dashed; border-color: var(--line-strong); color: var(--text-muted); font-weight: 500; }
 
-/* The menu of a row: a button with a small floating list (overview.js); without JavaScript a
+/* The menu of a row: a button with a small floating list (app.js); without JavaScript a
    link to the workflow's page in its place. */
 .more { position: relative; flex: none; }
 .more-button { color: var(--text-muted); }
@@ -204,7 +204,6 @@
   background: var(--surface);
   box-shadow: var(--shadow-float);
 }
-.more-menu form { margin: 0; }
 .menu-item {
   display: block;
   width: 100%;
@@ -290,7 +289,6 @@ html[data-js] .pager-size-show { display: none; }
 /* --- the page of a workflow ----------------------------------------------------------------- */
 .workflow-title { overflow-wrap: anywhere; }
 .page-head .workflow-where { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
-.page-actions form { margin: 0; }
 .workflow-cards > .card { max-width: none; }
 .canvas-card { padding-bottom: 20px; }
 .canvas {
@@ -312,7 +310,7 @@ html[data-js] .pager-size-show { display: none; }
 /* --- phone ---------------------------------------------------------------------------------- */
 @media (max-width: 860px) {
   .menu-group, .menu-gap { margin-top: 8px; }
-  .filter-search { flex-basis: 100%; max-width: none; }
+  .filter-search { max-width: none; }
   /* Two selects a row, the order sharing its row with the button. */
   .filters select { flex: 1 1 200px; max-width: 100%; }
   .filter-button { flex: 0 0 auto; }
@@ -320,13 +318,11 @@ html[data-js] .pager-size-show { display: none; }
   .workflow-main { flex-basis: calc(100% - 100px); }
   .workflow-row > .env-pills { order: 3; flex-basis: 100%; padding-left: 50px; }
   .more-menu { width: min(230px, calc(100vw - 48px)); }
-  .project-row { padding: 12px 14px; }
+  .project-row { flex-wrap: wrap; gap: 8px 14px; padding: 12px 14px; }
 }
 
 /* --- runs (design of runs, B7): the list on a workflow's page and the page of a run ---------------- */
 .runs-card { margin-top: 18px; }
-.runs-hint { margin: -4px 0 12px; }
-.run-start { margin: 0; }
 .run-start .btn svg.icon { margin-right: 6px; }
 .runs-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 0 0 12px; }
 .runs-filters label { color: var(--text-muted); font-size: 14px; }
@@ -340,7 +336,6 @@ html[data-js] .pager-size-show { display: none; }
 .runs-empty { margin: 8px 0 0; color: var(--text-muted); font-size: 14px; }
 .run-row-error { display: block; margin-top: 4px; color: var(--text-muted); font-size: 13px; }
 .run-facts { flex-direction: row; flex-wrap: wrap; gap: 10px 28px; margin: 0 0 18px; }
-.run-error { border-color: var(--danger); background: var(--danger-bg); color: var(--text); }
 .run-steps { display: flex; flex-direction: column; gap: 12px; margin: 0; padding: 0; list-style: none; }
 .run-step { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--surface); }
 .run-step-error { border-color: var(--danger); }
@@ -397,9 +392,10 @@ html[data-js] .pager-size-show { display: none; }
 
 /* The phone's Filters (the review of the GUI, 4. 12.): on a wide page all filters show and the toggle is gone; on a
    phone the search shows, the rest after Filters is chosen. */
-.filters-more { display: none; }
+.filters-more, .filters-toggle { display: none; }
 @media (max-width: 860px) {
   .filters-more { display: inline-flex; flex: 0 0 auto; gap: 6px; cursor: pointer; }
+  .filters-toggle { display: inline-block; }
   .filters-more[data-chosen] { border-color: var(--line-strong); font-weight: 650; }
   .filters-toggle:focus-visible + .filters-more { outline: 2px solid var(--focus); outline-offset: 2px; }
   .filters-toggle:not(:checked) ~ select, .filters-toggle:not(:checked) ~ .filter-button { display: none; }

@@ -4,9 +4,10 @@
      params and json, giving the next answer. -->
 <script setup>
 import { ref } from "vue";
+import { ticked } from "../settings/ticked.js";
 import { t } from "../texts.js";
 import BlockForm from "./BlockForm.vue";
-import { NAME, addBlock, addOperation, addScript, blockKey, moveItem, removeOperation, renameScript } from "./draft.js";
+import { NAME, addBlock, addOperation, addScript, itemKey, moveItem, removeOperation, renameScript } from "./draft.js";
 
 const props = defineProps({ data: { type: Object, required: true } });
 // The kinds of block, what each is called and does (plan 61: the protocols and paginate)
@@ -22,10 +23,6 @@ const USES = [["http", "HTTP request", "Calls an address on the web."],
 const useOf = (use) => USES.find((one) => one[0] === use);
 const adding = ref({});
 const badScript = ref("");
-
-function toggleField(operation, name, on) {
-  operation.fields = on ? [...operation.fields, name] : operation.fields.filter((one) => one !== name);
-}
 
 function rename(from, to) {
   const name = to.trim();
@@ -69,12 +66,12 @@ function used(name) {
       </div>
       <fieldset v-if="data.fields.length" class="settings-choices">
         <legend>{{ t("Fields it shows") }}</legend>
-        <label v-for="field in data.fields" :key="field.name" class="check-line">
+        <label v-for="field in data.fields" :key="itemKey(field)" class="check-line">
           <input type="checkbox" :checked="operation.fields.includes(field.name)"
-                 @change="toggleField(operation, field.name, $event.target.checked)">{{ field.label || field.name }}</label>
+                 @change="operation.fields = ticked(operation.fields, [field.name], $event.target.checked)">{{ field.label || field.name }}</label>
       </fieldset>
       <ol class="maker-blocks">
-        <li v-for="(block, index) in operation.blocks" :key="blockKey(block)" class="maker-block" :data-maker-block="block.use">
+        <li v-for="(block, index) in operation.blocks" :key="itemKey(block)" class="maker-block" :data-maker-block="block.use">
           <div class="maker-item-head">
             <span class="maker-block-number">{{ index + 1 }}</span>
             <strong>{{ t(useOf(block.use)?.[1] || block.use) }}</strong>
@@ -106,7 +103,7 @@ function used(name) {
       <button type="button" class="btn" data-maker-add-operation @click="addOperation(data)">{{ t("Add an operation") }}</button>
     </div>
     <section class="maker-scripts" aria-labelledby="maker-scripts-title">
-      <h2 id="maker-scripts-title" class="card-title-text">{{ t("Scripts") }}</h2>
+      <h2 id="maker-scripts-title">{{ t("Scripts") }}</h2>
       <p class="hint">{{ t("JavaScript in a sandbox: it gets answer, params and json and returns the next answer. No network, no files.") }}</p>
       <article v-for="(code, name) in data.scripts" :key="name" class="maker-item" :data-maker-script="name">
         <div class="maker-two">

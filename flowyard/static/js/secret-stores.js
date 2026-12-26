@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Settings → Secret stores (plan 24): the fields of the chosen kind (Infisical or Vault) and, for Vault, of
-// the chosen sign-in (token or AppRole); the hidden ones are not sent. Without JavaScript every field shows
-// and the server takes those of the kind.
+// Settings → Secret stores (plan 24): the fields of the chosen kind and, for Vault, of the chosen sign-in (token or
+// AppRole); the hidden ones are not sent. Without JavaScript every field shows and the server takes those of the kind.
 (() => {
   for (const form of document.querySelectorAll("[data-store-form]")) {
     const kind = form.querySelector("[data-store-kind]");

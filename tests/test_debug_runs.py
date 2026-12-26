@@ -3,20 +3,13 @@
 workflow and person, listed nowhere among the runs, counted nowhere; a run up to a step without it."""
 from __future__ import annotations
 
-import pytest
 from sqlalchemy import func, select
 
 from flowyard import instance_settings
 from flowyard.models import AuditEvent, Execution, InsightsRollup, utcnow
 from flowyard.runs import upkeep
-from tests._world import build, sign_in
+from tests._world import sign_in
 from tests.test_run_to_a_step import FLOW, run_now, start
-
-
-@pytest.fixture
-def world(client):
-    people, ids = build(client.app.state.database)
-    return client, people, ids
 
 
 def debug_of(client, run_id):
@@ -278,8 +271,8 @@ def test_the_preview_of_a_step_not_run_reads_its_input_before(world):
     run_now(client, run_id)
     sign_in(client, people["mia"])
     answer = client.post(f"/api/v1/workflows/{ids['Invoices']}/expression-preview", headers={"X-Flowyard": "1"},
-                         json={"expression": "{{ json.x }}", "run": run_id, "node": "b"})
+                         json={"value": "{{ json.x }}", "run": run_id, "node": "b"})
     assert answer.json() == {"ran": True, "result": "1", "error": None}
     nothing = client.post(f"/api/v1/workflows/{ids['Invoices']}/expression-preview", headers={"X-Flowyard": "1"},
-                          json={"expression": "{{ json.x }}", "run": run_id, "node": "c"})  # Side: its start ran
+                          json={"value": "{{ json.x }}", "run": run_id, "node": "c"})  # Side: its start ran
     assert nothing.json()["ran"] is True

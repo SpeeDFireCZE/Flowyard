@@ -3,11 +3,11 @@
 project, so its users get the group's role there at once, and it decides whether its users may
 have API keys of their own (may_have_api_keys).
 
-Only an admin of the instance (not a disabled one) creates, changes and deletes groups
-and chooses their members: roles.Forbidden with GROUPS_FORBIDDEN for anybody else, before any
-lookup. Anybody else, a service key included, reads only the ids and names of the groups, which
-choosing the members of a project needs; their details and members only the admins
-read (MEMBERS_HIDDEN).
+Only an admin of the instance (not a disabled one) creates, changes and deletes groups:
+roles.Forbidden with GROUPS_FORBIDDEN for anybody else, before any lookup. The members an admin of
+the instance chooses, or a group admin: a member of the group marked so (plan 28d), who reads names
+only and to whom a disabled account does not exist. Anybody else, a service key included, reads only
+the ids and names of the groups, which choosing the members of a project needs (MEMBERS_HIDDEN).
 
 A group's name is unique regardless of case and accents: groups.name_key holds text_keys.fold(name)
 under a unique key, which also decides between two requests at once. Deleting a group takes its
@@ -22,30 +22,30 @@ Every change records its audit event in the caller's transaction, target "group"
 "api_access" is may_have_api_keys: an audit detail may not have "key" in its name. A change to
 the same records nothing. A refused change is Invalid at its field: "name", "description" or
 "user_id"."""
-# Adapted from the prototype (spike/flowyard_spike/groups.py, same author): the checks of a group's
-# name and description, and the members added and removed with their audit events.
+# Adapted from Flowyard's prototype (same author): the checks of a group's name and description, and the members added and
+# removed with their audit events.
 from __future__ import annotations
 
 import builtins
 import dataclasses
-from collections.abc import Iterable
 from datetime import datetime
 from typing import Any
 
 from sqlalchemy import exists, func, select
 from sqlalchemy import delete as delete_rows
+from sqlalchemy import update as update_rows
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from . import audit, projects
-from .db import savepoint
+from .db import added, removed
 from .i18n_keys import N_
-from .models import ADMIN_ROLES, Group, GroupMember, ProjectMember, User, utcnow
+from .models import Group, GroupMember, ProjectMember, User, utcnow
 from .models.groups import MANUAL_MEMBERSHIP, MAX_GROUP_DESCRIPTION, MAX_GROUP_NAME, MAX_GROUP_NAME_KEY
 from .principals import Viewer
 from .projects import FieldProblem, Invalid, NotFound
-from .roles import Forbidden
-from .text_keys import fold, one_line_break
+from .roles import Forbidden, is_active_admin, require_admin
+from .text_keys import by_name, fold, one_line_break
 
 GROUPS_FORBIDDEN = N_("You can't change groups.")
 DIRECTORY_FILLS = N_("The directory puts you in this group: it can't be left here.")
@@ -82,11 +82,11 @@ class GroupName:
 
 @dataclasses.dataclass(frozen=True)
 class MemberRow:
-    """A user in a group, as the admins and its group admins see them."""
+    """A user in a group, as the admins and its group admins see them (`email`: for an admin of the instance)."""
 
     id: int
     name: str
-    email: str
+    email: str | None
     group_admin: bool = False
     source: str = MANUAL_MEMBERSHIP
 
@@ -103,16 +103,6 @@ class MyGroup:
     may_leave: bool = False  # in it by hand (one the directory fills stays the sync's)
 
 
-def _is_admin(viewer: Viewer) -> bool:
-    """An active admin of the instance (a service key is none)."""
-    return isinstance(viewer, User) and viewer.instance_role in ADMIN_ROLES and not viewer.disabled
-
-
-def _require_admin(viewer: Viewer, message: str = GROUPS_FORBIDDEN) -> None:
-    if not _is_admin(viewer):
-        raise Forbidden(message)
-
-
 def _is_group_admin(db: Session, viewer: Viewer, group_id: int) -> bool:
     """A group admin of this group now (an active person; read at every change, so a flag or membership taken away
     ends it at once)."""
@@ -122,17 +112,12 @@ def _is_group_admin(db: Session, viewer: Viewer, group_id: int) -> bool:
 
 def may_manage_members(db: Session, viewer: Viewer, group_id: int) -> bool:
     """Whether `viewer` adds and removes people in the group: an instance admin, or one of its group admins."""
-    return _is_admin(viewer) or _is_group_admin(db, viewer, group_id)
+    return is_active_admin(viewer) or _is_group_admin(db, viewer, group_id)
 
 
 def _require_members(db: Session, viewer: Viewer, group_id: int, message: str = GROUPS_FORBIDDEN) -> None:
     if not may_manage_members(db, viewer, group_id):
         raise Forbidden(message)
-
-
-def _by_name(entries: Iterable[Any]) -> builtins.list[Any]:
-    """By the folded name (in Python: the names sort differently on the two databases)."""
-    return sorted(entries, key=lambda entry: (fold(entry.name), entry.name, entry.id))
 
 
 def _group(db: Session, group_id: int) -> Group:
@@ -150,7 +135,7 @@ def _member_counts(db: Session, group_ids: builtins.list[int] | None = None) -> 
     query = select(GroupMember.group_id, func.count()).group_by(GroupMember.group_id)
     if group_ids is not None:
         query = query.where(GroupMember.group_id.in_(group_ids))
-    return {group_id: number for group_id, number in db.execute(query)}
+    return dict(db.execute(query).all())
 
 
 def _member_count(db: Session, group_id: int) -> int:
@@ -172,16 +157,16 @@ def list(db: Session, viewer: Viewer) -> builtins.list[GroupRow] | builtins.list
     """Every group by the folded name: every detail for an admin, the names for anybody
     else (R16)."""
     found = db.scalars(select(Group)).all()
-    if not _is_admin(viewer):
-        return _by_name(GroupName(group.id, group.name) for group in found)
+    if not is_active_admin(viewer):
+        return by_name(GroupName(group.id, group.name) for group in found)
     counts = _member_counts(db)
-    return _by_name(_group_row(group, counts.get(group.id, 0)) for group in found)
+    return by_name(_group_row(group, counts.get(group.id, 0)) for group in found)
 
 
 def get(db: Session, viewer: Viewer, group_id: int) -> GroupRow | GroupName:
     """One group, as list() shows it to the viewer; NotFound for an unknown id."""
     group = _group(db, group_id)
-    return _row(db, group) if _is_admin(viewer) else GroupName(group.id, group.name)
+    return _row(db, group) if is_active_admin(viewer) else GroupName(group.id, group.name)
 
 
 def members(db: Session, actor: Viewer, group_id: int) -> builtins.list[MemberRow]:
@@ -190,7 +175,8 @@ def members(db: Session, actor: Viewer, group_id: int) -> builtins.list[MemberRo
     _require_members(db, actor, group.id, MEMBERS_HIDDEN)
     users = db.execute(select(User.id, User.name, User.email, GroupMember.is_admin, GroupMember.source)
                        .join(GroupMember, GroupMember.user_id == User.id).where(GroupMember.group_id == group.id))
-    return _by_name(MemberRow(*user) for user in users)
+    admin = is_active_admin(actor)
+    return by_name(MemberRow(user_id, name, email if admin else None, *more) for user_id, name, email, *more in users)
 
 
 def mine(db: Session, viewer: Viewer) -> builtins.list[MyGroup]:
@@ -201,10 +187,10 @@ def mine(db: Session, viewer: Viewer) -> builtins.list[MyGroup]:
                       .where(GroupMember.user_id == viewer.id)).all()
     managed = {row.group_id: row.is_admin for row in rows}
     leavable = {row.group_id for row in rows if row.source == MANUAL_MEMBERSHIP}
-    admin = _is_admin(viewer)
+    admin = is_active_admin(viewer)
     found = db.scalars(select(Group) if admin else select(Group).where(Group.id.in_(builtins.list(managed)))).all()
     counts = _member_counts(db, [group.id for group in found])
-    return _by_name(MyGroup(group.id, group.name, group.description, counts.get(group.id, 0),
+    return by_name(MyGroup(group.id, group.name, group.description, counts.get(group.id, 0),
                             admin or bool(managed.get(group.id)), group.id in leavable) for group in found)
 
 
@@ -228,7 +214,7 @@ def _problems(db: Session, *, name: str, description: str, group_id: int | None)
 def create(db: Session, actor: User, *, name: str, description: str, may_have_api_keys: bool,
            ip: str | None = None) -> GroupRow:
     """A new group without members."""
-    _require_admin(actor)
+    require_admin(actor, GROUPS_FORBIDDEN)
     name, description = name.strip(), one_line_break(description).strip()
     problems = _problems(db, name=name, description=description, group_id=None)
     if problems:
@@ -236,12 +222,8 @@ def create(db: Session, actor: User, *, name: str, description: str, may_have_ap
     now = utcnow()
     group = Group(name=name, name_key=fold(name), description=description, may_have_api_keys=may_have_api_keys,
                   created_at=now, updated_at=now)
-    try:
-        with savepoint(db):  # another request may have taken the name meanwhile: the unique key says so
-            db.add(group)
-            db.flush()
-    except IntegrityError:
-        raise Invalid([FieldProblem("name", NAME_TAKEN)]) from None
+    if not added(db, group):  # another request took the name meanwhile
+        raise Invalid([FieldProblem("name", NAME_TAKEN)])
     audit.record(db, "group.created", actor=actor, target_type="group", target_id=group.id,
                  details={"name": name, "api_access": may_have_api_keys}, ip=ip)
     return _row(db, group)
@@ -251,7 +233,7 @@ def update(db: Session, actor: User, group_id: int, *, name: str | None = None, 
            may_have_api_keys: bool | None = None, ip: str | None = None) -> GroupRow:
     """Change what is given (None keeps the value): the name, the description, whether the
     group's users may have API keys of their own (R8, read at every request of a key)."""
-    _require_admin(actor)
+    require_admin(actor, GROUPS_FORBIDDEN)
     group = _group(db, group_id)
     name = group.name if name is None else name.strip()
     description = group.description if description is None else one_line_break(description).strip()
@@ -284,13 +266,13 @@ def update(db: Session, actor: User, group_id: int, *, name: str | None = None, 
 
 def delete(db: Session, actor: User, group_id: int, *, ip: str | None = None) -> None:
     """Delete a group; its members and its memberships of projects go with it."""
-    _require_admin(actor)
+    require_admin(actor, GROUPS_FORBIDDEN)
     group = _group(db, group_id)
     name, member_count = group.name, _member_count(db, group.id)
     project_count = db.scalar(select(func.count()).select_from(ProjectMember).where(ProjectMember.group_id == group.id))
     from .runs import approvals  # it reads the workflows
 
-    approvals.forget(db, group_id=group.id)  # no new group with its number approves for it (SQLite; audit of 12. 12.)
+    approvals.forget(db, group_id=group.id)
     # A statement, not db.delete(): the database removes what refers to the group (ON DELETE), and a
     # group another request deleted meanwhile is no row here.
     if not db.execute(delete_rows(Group).where(Group.id == group.id)).rowcount:
@@ -301,12 +283,16 @@ def delete(db: Session, actor: User, group_id: int, *, ip: str | None = None) ->
 
 # --- members --------------------------------------------------------------------------------------
 
-def _name_and_email(db: Session, user_id: int) -> tuple[str, str] | None:
-    """The user's name and e-mail, read afresh; None when there is no such user."""
+def _name_and_email(db: Session, actor: User, user_id: int) -> tuple[str, str | None] | None:
+    """The user's name and e-mail, read afresh; None when there is no such user. A group admin is a member of the
+    instance: a disabled account does not exist for them, and an address is not theirs to read (R16; audit of 24. 12.:
+    number after number put into a group gave everybody's)."""
     if not projects.known_id(user_id):
         return None
-    found = db.execute(select(User.name, User.email).where(User.id == user_id)).first()
-    return None if found is None else (found.name, found.email)
+    found = db.execute(select(User.name, User.email, User.disabled).where(User.id == user_id)).first()
+    if found is None or found.disabled and not is_active_admin(actor):
+        return None
+    return found.name, found.email if is_active_admin(actor) else None
 
 
 def _in_group(db: Session, group_id: int, user_id: int) -> bool:
@@ -317,7 +303,7 @@ def add_member(db: Session, actor: User, group_id: int, user_id: int, *, ip: str
     """Put a user into the group: they get its roles in projects at once. An instance admin or a group admin."""
     group = _group(db, group_id)
     _require_members(db, actor, group.id)
-    found = _name_and_email(db, user_id)
+    found = _name_and_email(db, actor, user_id)
     if found is None:
         raise Invalid([FieldProblem("user_id", USER_UNKNOWN)])
     if _in_group(db, group.id, user_id):
@@ -338,7 +324,7 @@ def add_member(db: Session, actor: User, group_id: int, user_id: int, *, ip: str
 def may_remove(actor: User, member_is_group_admin: bool, source: str) -> bool:
     """Whether `actor`, who manages the group's members, may take this member out: an instance admin anybody; a
     group admin neither another group admin (themselves included) nor a member the directory fills (plan 28d)."""
-    return _is_admin(actor) or (not member_is_group_admin and source == MANUAL_MEMBERSHIP)
+    return is_active_admin(actor) or (not member_is_group_admin and source == MANUAL_MEMBERSHIP)
 
 
 def remove_member(db: Session, actor: User, group_id: int, user_id: int, *, ip: str | None = None) -> None:
@@ -347,8 +333,7 @@ def remove_member(db: Session, actor: User, group_id: int, user_id: int, *, ip: 
     included) nor a member the directory fills: those are an instance admin's (plan 28d)."""
     group = _group(db, group_id)
     _require_members(db, actor, group.id)
-    found = _name_and_email(db, user_id)
-    membership = db.get(GroupMember, (group.id, user_id)) if found is not None else None
+    membership = db.get(GroupMember, (group.id, user_id)) if projects.known_id(user_id) else None
     if membership is None:
         raise NotFound()
     if not may_remove(actor, membership.is_admin, membership.source):
@@ -357,19 +342,20 @@ def remove_member(db: Session, actor: User, group_id: int, user_id: int, *, ip: 
                                                      GroupMember.user_id == user_id)).rowcount:
         raise NotFound()
     audit.record(db, "group.member_removed", actor=actor, target_type="group", target_id=group.id,
-                 details={"user_id": user_id, "name": found[0]}, ip=ip)
+                 details={"user_id": user_id, "name": db.scalar(select(User.name).where(User.id == user_id))}, ip=ip)
 
 
 def set_admin(db: Session, actor: User, group_id: int, user_id: int, on: bool, *, ip: str | None = None) -> None:
     """Mark a member of the group as its group admin, or not (an instance admin only; plan 28d)."""
-    _require_admin(actor)
+    require_admin(actor, GROUPS_FORBIDDEN)
     group = _group(db, group_id)
     membership = db.get(GroupMember, (group.id, user_id)) if projects.known_id(user_id) else None
     if membership is None:
         raise NotFound()
     if membership.is_admin != on:
-        membership.is_admin = on
-        db.flush()
+        if not db.execute(update_rows(GroupMember).where(GroupMember.group_id == group.id, GroupMember.user_id == user_id)
+                          .values(is_admin=on)).rowcount:  # taken out meanwhile
+            raise NotFound()
         audit.record(db, "group.admin_set", actor=actor, target_type="group", target_id=group.id,
                      details={"user_id": user_id, "group_admin": on}, ip=ip)
 
@@ -383,7 +369,7 @@ def leave(db: Session, actor: User, group_id: int, *, ip: str | None = None) -> 
         raise NotFound()
     if membership.source != MANUAL_MEMBERSHIP:
         raise Forbidden(DIRECTORY_FILLS)
-    db.delete(membership)
-    db.flush()
+    if not removed(db, membership):
+        raise NotFound()
     audit.record(db, "group.member_left", actor=actor, target_type="group", target_id=group.id,
                  details={"user_id": actor.id}, ip=ip)

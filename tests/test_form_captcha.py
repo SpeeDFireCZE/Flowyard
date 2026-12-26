@@ -26,7 +26,6 @@ FIELDS = [{"kind": "text", "label": "Name", "name": "name", "required": True, "h
 @pytest.fixture
 def world(client, monkeypatch):
     monkeypatch.setattr(form_checks, "POW_BITS", 8)  # the tests solve it in a moment
-    form_checks.forget()
     people, ids = build(client.app.state.database)
     return client, people, ids
 
@@ -103,7 +102,7 @@ def test_turnstile_shows_its_widget_and_checks_its_answer(world, monkeypatch):
         asked.append((url, dict(given["data"])))
         return Answer(200, {}, {"success": given["data"]["response"] == "good-token"})
 
-    monkeypatch.setattr(form_checks, "_send", fake)
+    monkeypatch.setattr(form_checks.http, "send", fake)
     sent = client.post("/form/contact", data={"csrf_token": token(client, "/form/contact"), "name": "Ada",
                                               "cf-turnstile-response": "bad-token"})
     assert sent.status_code == 422 and runs(client) == []

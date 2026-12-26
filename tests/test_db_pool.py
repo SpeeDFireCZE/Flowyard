@@ -135,7 +135,8 @@ def test_the_pool_s_state_says_in_use_open_and_the_most(monkeypatch):
 
     states = {}
     for pooled in (True, False):
-        database = Database("postgresql+psycopg://flowyard@db.example.com:5432/flowyard", pool_size=7, pooled=pooled)
+        database = Database("postgresql+psycopg://flowyard@db.example.com:5432/flowyard")
+        database.reconfigure(pool_size=7, pooled=pooled)
         states[pooled] = database.pool_status()
         database.dispose()
     assert states == {True: {"pooled": True, "in_use": 0, "open": 0, "size": 7}, False: {"pooled": False}}
@@ -179,7 +180,7 @@ def postgres_only(client):
     from flowyard import db_pool
 
     with client.app.state.database.session() as db:  # the default again, for the tests after
-        db_pool.reset(db)
+        db_pool.reset(db, None)
     db_pool.apply_saved(client.app.state.database, client.app.state.settings.workers)
 
 
@@ -208,6 +209,15 @@ def test_a_wrong_size_is_refused_at_its_field(client, owner, postgres_only, type
     refused = _save(client, pool="1", pool_size=typed)
     assert refused.status_code == 422 and 'id="field-pool_size"' in refused.text and 'aria-invalid="true"' in refused.text
     assert client.app.state.database.engine.pool.size() == before
+
+
+@pytest.mark.parametrize("sent,ticked", [({}, False), ({"pool": "1"}, True)])
+def test_a_refused_size_leaves_the_box_as_it_was_sent(client, owner, postgres_only, sent, ticked):
+    from tests.test_forms import Page
+
+    _signed_in(client)
+    refused = _save(client, pool_size="none", **sent)
+    assert refused.status_code == 422 and ("checked" in Page(refused.text).field_named("pool").attrs) is ticked
 
 
 def test_the_saved_pool_is_taken_at_the_start(client, owner, postgres_only):

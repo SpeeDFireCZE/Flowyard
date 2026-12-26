@@ -15,16 +15,16 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import Depends, Request
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
-from ... import project_members, workflow_members
+from ... import membership, project_members, workflow_members
 from ...models import User
-from ..base import client_ip, get_db, require_user
-from . import Body, listing
+from ..base import DB, client_ip, require_user
+from . import Body, listing, routes
 
-router = APIRouter(prefix="/api/v1")
+router = routes()
 
 
 class NewMember(Body):
@@ -37,7 +37,7 @@ class MemberChanges(Body):
     role: str
 
 
-def member_json(member: project_members.Member) -> dict[str, Any]:
+def member_json(member: membership.Member) -> dict[str, Any]:
     """A member as the API shows it: the id of its row (for PATCH and DELETE), "user" or "group",
     the user's or group's id, its name and the role; for an admin of the instance a person
     also says whether the account is `disabled` (R16: nobody else sees a disabled one)."""
@@ -49,13 +49,13 @@ def member_json(member: project_members.Member) -> dict[str, Any]:
 
 
 @router.get("/projects/{project_id}/members")
-def list_members(project_id: int, user: User = Depends(require_user), db: Session = Depends(get_db)) -> dict[str, Any]:
+def list_members(project_id: int, user: User = Depends(require_user), db: Session = DB) -> dict[str, Any]:
     return listing([member_json(member) for member in project_members.list(db, user, project_id)])
 
 
 @router.post("/projects/{project_id}/members", status_code=201)
 def add_member(request: Request, project_id: int, body: NewMember, user: User = Depends(require_user),
-               db: Session = Depends(get_db)) -> dict[str, Any]:
+               db: Session = DB) -> dict[str, Any]:
     member = project_members.add(db, user, project_id, user_id=body.user_id, group_id=body.group_id, role=body.role,
                                  ip=client_ip(request))
     db.commit()
@@ -64,7 +64,7 @@ def add_member(request: Request, project_id: int, body: NewMember, user: User = 
 
 @router.patch("/projects/{project_id}/members/{member_id}")
 def change_member(request: Request, project_id: int, member_id: int, body: MemberChanges,
-                  user: User = Depends(require_user), db: Session = Depends(get_db)) -> dict[str, Any]:
+                  user: User = Depends(require_user), db: Session = DB) -> dict[str, Any]:
     member = project_members.change_role(db, user, project_id, member_id, body.role, ip=client_ip(request))
     db.commit()
     return member_json(member)
@@ -72,7 +72,7 @@ def change_member(request: Request, project_id: int, member_id: int, body: Membe
 
 @router.delete("/projects/{project_id}/members/{member_id}", status_code=204)
 def remove_member(request: Request, project_id: int, member_id: int, user: User = Depends(require_user),
-                  db: Session = Depends(get_db)) -> Response:
+                  db: Session = DB) -> Response:
     project_members.remove(db, user, project_id, member_id, ip=client_ip(request))
     db.commit()
     return Response(status_code=204)
@@ -80,13 +80,13 @@ def remove_member(request: Request, project_id: int, member_id: int, user: User 
 
 @router.get("/workflows/{workflow_id}/members")
 def list_workflow_members(workflow_id: int, user: User = Depends(require_user),
-                          db: Session = Depends(get_db)) -> dict[str, Any]:
+                          db: Session = DB) -> dict[str, Any]:
     return listing([member_json(member) for member in workflow_members.list(db, user, workflow_id)])
 
 
 @router.post("/workflows/{workflow_id}/members", status_code=201)
 def add_workflow_member(request: Request, workflow_id: int, body: NewMember, user: User = Depends(require_user),
-                        db: Session = Depends(get_db)) -> dict[str, Any]:
+                        db: Session = DB) -> dict[str, Any]:
     member = workflow_members.add(db, user, workflow_id, user_id=body.user_id, group_id=body.group_id,
                                   role=body.role, ip=client_ip(request))
     db.commit()
@@ -95,7 +95,7 @@ def add_workflow_member(request: Request, workflow_id: int, body: NewMember, use
 
 @router.patch("/workflows/{workflow_id}/members/{member_id}")
 def change_workflow_member(request: Request, workflow_id: int, member_id: int, body: MemberChanges,
-                           user: User = Depends(require_user), db: Session = Depends(get_db)) -> dict[str, Any]:
+                           user: User = Depends(require_user), db: Session = DB) -> dict[str, Any]:
     member = workflow_members.change_role(db, user, workflow_id, member_id, body.role, ip=client_ip(request))
     db.commit()
     return member_json(member)
@@ -103,7 +103,7 @@ def change_workflow_member(request: Request, workflow_id: int, member_id: int, b
 
 @router.delete("/workflows/{workflow_id}/members/{member_id}", status_code=204)
 def remove_workflow_member(request: Request, workflow_id: int, member_id: int, user: User = Depends(require_user),
-                           db: Session = Depends(get_db)) -> Response:
+                           db: Session = DB) -> Response:
     workflow_members.remove(db, user, workflow_id, member_id, ip=client_ip(request))
     db.commit()
     return Response(status_code=204)

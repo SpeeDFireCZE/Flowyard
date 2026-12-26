@@ -12,20 +12,13 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from .i18n_keys import N_
+from .projects import FieldProblem
+from .whole_numbers import WHOLE_NUMBER, whole
 
 EVERY = ("hours", "day", "days", "week")
 HOURS_RANGE, DAYS_RANGE = (1, 24), (2, 365)
 BAD_TIME = N_("Enter a time as HH:MM.")
 BAD_EVERY = N_("Choose how often.")
-BAD_NUMBER = N_("Enter a whole number from {low} to {high}.")
-
-Problems = dict[str, tuple[str, dict[str, Any]]]
-
-
-class ScheduleInvalid(Exception):
-    def __init__(self, problems: Problems) -> None:
-        super().__init__(", ".join(problems))
-        self.problems = problems
 
 
 @dataclass(frozen=True)
@@ -41,24 +34,21 @@ class Schedule:
     hours: int = 1
 
 
-def number(text: str, field: str, limits: tuple[int, int], problems: Problems) -> int:
-    try:
-        value = int(str(text).strip())
-    except ValueError:
-        value = limits[0] - 1
-    if not limits[0] <= value <= limits[1]:
-        problems[field] = (BAD_NUMBER, {"low": limits[0], "high": limits[1]})
-    return value
+def number(text: str, field: str, limits: tuple[int, int], problems: list[FieldProblem]) -> int:
+    value = whole(text, *limits)
+    if value is None:
+        problems.append(FieldProblem(field, WHOLE_NUMBER, {"low": limits[0], "high": limits[1]}))
+    return value or 0
 
 
-def parse(values: dict[str, str], problems: Problems) -> dict[str, Any]:
-    """The fields every task's schedule has, from a form; each one wrong into `problems` by its name."""
+def parse(values: dict[str, str], problems: list[FieldProblem]) -> dict[str, Any]:
+    """The fields every task's schedule has, from a form; what is wrong with one goes into `problems`."""
     at = str(values.get("at", "")).strip()
     if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", at):
-        problems["at"] = (BAD_TIME, {})
+        problems.append(FieldProblem("at", BAD_TIME))
     every = values.get("every", "")
     if every not in EVERY:
-        problems["every"] = (BAD_EVERY, {})
+        problems.append(FieldProblem("every", BAD_EVERY))
     return {"on": values.get("on") == "1", "at": at, "every": every,
             "hours": number(values.get("hours", "1") or "1", "hours", HOURS_RANGE, problems),
             "days": number(values.get("days", "2") or "2", "days", DAYS_RANGE, problems),

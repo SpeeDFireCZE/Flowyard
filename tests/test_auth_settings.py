@@ -21,13 +21,14 @@ from cryptography.fernet import Fernet
 from sqlalchemy import delete, func, select, update
 
 from flowyard import accounts, instance_settings, projects, users_admin, web_sessions
-from flowyard.auth import checks, settings
+from flowyard.auth import settings
 from flowyard.models import AuditEvent, Group, OidcProvider, Setting, User, UserSession
 from flowyard.projects import FieldProblem, Invalid, NotFound
 from flowyard.roles import Forbidden
 from flowyard.secret_box import SecretBox
+from tests._world import sessions_of
 
-BOX = SecretBox([Fernet.generate_key().decode()])
+BOX = SecretBox(Fernet.generate_key().decode())
 PUBLIC = "https://flowyard.example.com"
 BIND_PASSWORD = "bind-password-1"
 CLIENT_SECRET = "client-secret-1"
@@ -102,13 +103,7 @@ def people(database):
 def _sign_in(database, *users: User) -> None:
     with database.session() as db:
         for user in users:
-            web_sessions.create_session(db, db.get(User, user.id), max_age=timedelta(hours=1), ip=None,
-                                        user_agent=None)
-
-
-def _sessions(database, user: User) -> int:
-    with database.session() as db:
-        return db.scalar(select(func.count()).select_from(UserSession).where(UserSession.user_id == user.id))
+            web_sessions.create_session(db, db.get(User, user.id), max_age=timedelta(hours=1))
 
 
 def _events(database) -> list[tuple]:
@@ -322,7 +317,6 @@ def test_mappings_and_the_required_group_are_kept_by_normalized_dn(database, peo
     assert config.required_group == "cn=staff,ou=groups,dc=example"
     assert config.mappings == [{"group": "cn=ops,dc=example", "group_id": ops},
                                {"group": "cn=admins,dc=example", "role": "admin"}]
-    assert checks.normalize_dn(" UID=Lena , OU=People,DC=Example ") == "uid=lena,ou=people,dc=example"
 
 
 def test_a_mapping_to_a_deleted_group_is_left_out(database, people):
@@ -582,10 +576,10 @@ def test_turning_ldap_off_ends_the_sessions_of_directory_accounts(database, peop
     with database.session() as db:
         assert settings.sessions_to_end(db, ldap=True) == 2
     _save_ldap(database, people["olivia"], {"base_dn": "dc=example,dc=com", "bind_password": ""})  # still on
-    assert _sessions(database, people["lena"]) == 1
+    assert sessions_of(database, people["lena"]) == 1
     _save_ldap(database, people["olivia"], {"enabled": False})
-    assert [_sessions(database, people[key]) for key in ("lena", "leo")] == [0, 0]
-    assert [_sessions(database, people[key]) for key in ("olivia", "adam", "mia", "ivy", "uma")] == [1] * 5
+    assert [sessions_of(database, people[key]) for key in ("lena", "leo")] == [0, 0]
+    assert [sessions_of(database, people[key]) for key in ("olivia", "adam", "mia", "ivy", "uma")] == [1] * 5
     *_, (action, *_rest, details, _ip) = _events(database)
     assert action == "auth.settings_changed"
     assert details == {"changed": ["enabled"], "from": {"enabled": True}, "to": {"enabled": False},
@@ -599,8 +593,8 @@ def test_turning_a_provider_off_ends_the_sessions_of_its_accounts(database, peop
         assert settings.sessions_to_end(db, provider_id=second) == 1
         assert settings.sessions_to_end(db, provider_id=2**40) == 0
     _save_provider(database, people["olivia"], first, {"enabled": False})
-    assert [_sessions(database, people[key]) for key in ("ivy", "ian")] == [0, 0]
-    assert [_sessions(database, people[key]) for key in ("uma", "eve", "lena", "mia", "olivia")] == [1] * 5
+    assert [sessions_of(database, people[key]) for key in ("ivy", "ian")] == [0, 0]
+    assert [sessions_of(database, people[key]) for key in ("uma", "eve", "lena", "mia", "olivia")] == [1] * 5
     *_, (action, *_rest, details, _ip) = _events(database)
     assert (action, details) == ("oidc.provider_updated", {"changed": ["enabled"], "from": {"enabled": True},
                                                            "to": {"enabled": False}, "sessions_ended": 2})
@@ -610,8 +604,8 @@ def test_deleting_a_provider_ends_the_sessions_and_keeps_the_accounts(database, 
     first, _second = sso_people
     with database.session() as db:
         settings.delete_provider(db, people["olivia"], first, ip="10.0.0.1")
-    assert [_sessions(database, people[key]) for key in ("ivy", "ian")] == [0, 0]
-    assert [_sessions(database, people[key]) for key in ("uma", "eve")] == [1, 1]
+    assert [sessions_of(database, people[key]) for key in ("ivy", "ian")] == [0, 0]
+    assert [sessions_of(database, people[key]) for key in ("uma", "eve")] == [1, 1]
     with database.session() as db:
         assert db.get(OidcProvider, first) is None
         ivy, ian = db.get(User, people["ivy"].id), db.get(User, people["ian"].id)
@@ -631,8 +625,8 @@ def test_turning_local_sign_in_off_ends_the_sessions_of_local_accounts_but_the_a
     with database.session() as db:
         assert settings.set_local_enabled(db, people["olivia"], False, ip="10.0.0.1") is True
         assert instance_settings.local_sign_in_enabled(db) is False
-    assert [_sessions(database, people[key]) for key in ("mia",)] == [0]
-    assert [_sessions(database, people[key]) for key in ("olivia", "adam", "lena", "ivy")] == [1, 1, 1, 1]
+    assert [sessions_of(database, people[key]) for key in ("mia",)] == [0]
+    assert [sessions_of(database, people[key]) for key in ("olivia", "adam", "lena", "ivy")] == [1, 1, 1, 1]
     *_, (action, actor_id, _email, target_type, target_id, details, ip) = _events(database)
     assert (action, actor_id, target_type, target_id, ip) == \
         ("auth.settings_changed", people["olivia"].id, "settings", "auth.local_enabled", "10.0.0.1")

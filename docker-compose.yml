@@ -25,6 +25,8 @@ services:
     image: flowyard
     container_name: flowyard
     restart: unless-stopped
+    # A stop waits for the runs at work up to 30 seconds; after Docker's own 10 it would cut them off.
+    stop_grace_period: 1m
 
     ports:
       # BIND=127.0.0.1 (the default) means "only through a reverse proxy on this server". Without a proxy put
@@ -43,6 +45,7 @@ services:
       FLOWYARD_DATABASE_URL: "${FLOWYARD_DATABASE_URL:-}"
       # Runs at once on this server (1-256); empty: Settings → Runs says, and changes it while running.
       FLOWYARD_WORKERS: "${FLOWYARD_WORKERS:-}"
+      # Any other variable of the README's table is added here in the same way (one only in .env goes nowhere).
 
     volumes:
       # Everything Flowyard keeps: the database choice, its keys (without them stored secrets cannot be read), the

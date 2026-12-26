@@ -15,15 +15,15 @@ project_members.list answers nothing for it), and takes nobody else."""
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Set
 from typing import Any
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import groups, i18n, project_members, projects, roles, users_admin, workflow_members
 from ..i18n_keys import N_
-from ..models import Project, ProjectMember, User, Workflow, WorkflowMember
+from ..membership import Member
+from ..models import Project, User, Workflow
 
 ROLE_NAMES = {"viewer": N_("Viewer#role in a project"), "runner": N_("Runner#role in a project"),
               "editor": N_("Editor#role in a project"), "owner": N_("Owner#role in a project")}
@@ -33,6 +33,8 @@ YOU = N_("(you)")
 CHOICE = re.compile(r"(user|group)-([0-9]{1,10})")
 # Chosen by default for a new member: the least role.
 NEW_ROLE = "viewer"
+# The domain's fields of a new member -> the fields of the form Add a member (one choice for both).
+NEW_MEMBER_FIELDS = {"user_id": "member", "group_id": "member", "role": "new-role"}
 
 
 def chosen_member(value: str) -> dict[str, int]:
@@ -64,11 +66,12 @@ def _entry(member_id: int | None, kind: str, name: str, role: str, *, you: bool,
             "role_name": i18n.translate(known) if known else role, "last_owner": last_owner, "disabled": disabled}
 
 
-def last_owner(db: Session, project_id: int) -> int | None:
-    """The member row of a team project's only active owner (R6), whose row offers neither another
-    role nor Remove, as Settings → Users hides what R2 forbids; None when it has more than one."""
-    owners = project_members.active_owners(db, project_id)
-    return next(iter(owners)) if len(owners) == 1 else None
+def _entries(viewer: User, found: list[Member], owners: Set[int] = frozenset()) -> list[dict[str, Any]]:
+    """The rows of a list; `owners`: the project's active owners, for who manages it: the only one's row offers neither
+    another role nor Remove (R6), as Settings → Users hides what R2 forbids."""
+    return [_entry(member.id, member.kind, member.name, member.role, disabled=bool(member.disabled),
+                   you=member.kind == "user" and member.principal_id == viewer.id, last_owner=owners == {member.id})
+            for member in found]
 
 
 def _choices(db: Session, viewer: User, taken: set[tuple[str, int]]) -> tuple[list, list]:
@@ -88,26 +91,19 @@ def members_context(db: Session, viewer: User, project: Project, role: str | Non
     """The dialog Members of `project` for a viewer with `role` there; `typed`: what New member
     sent, after a refusal ({"member", "role"}). The choice of every account and group of New member
     is drawn only after a refusal or when `choices_address` is None (the page asked for it,
-    ?members=1); else the dialog links to that address (left in TODO.md: a large directory)."""
+    ?members=1); else the dialog links to that address (a directory may be large)."""
     personal = project.kind != "team"
     manage = not personal and role == "owner"
-    if personal:
-        entries = _project_entries(db, viewer, project)
-    else:
-        found = project_members.list(db, viewer, project.id)
-        kept = last_owner(db, project.id) if manage else None
-        entries = [_entry(member.id, member.kind, member.name, member.role,
-                          you=member.kind == "user" and member.principal_id == viewer.id,
-                          last_owner=member.id == kept, disabled=bool(member.disabled)) for member in found]
+    found = project_members.list(db, viewer, project.id)
+    owners = project_members.active_owners(db, project.id) if manage else set()
+    entries = _owner_alone(viewer, project) if personal else _entries(viewer, found, owners)
     # An owner of the project directly or through a group manages it as its owner (as Mine counts).
-    owns = not personal and "owner" in db.scalars(select(ProjectMember.role).where(
-        ProjectMember.project_id == project.id, roles.memberships_of(viewer.id))).all()
+    as_admin = manage and projects.is_admin(viewer) and roles.own_role(db, viewer, project) != "owner"
     context = {"entries": entries, "count": len(entries), "manage": manage, "personal": personal,
                "orphaned": personal and project.owner is None, "roles": role_options(),
                # P2: a team project whose last owner left; P3: an admin of the instance who
                # is no owner of the project manages it as such, without being one of its members.
-               "ownerless": manage and not project_members.active_owners(db, project.id),
-               "managed_as": viewer.instance_role if manage and projects.is_admin(viewer) and not owns else None}
+               "ownerless": manage and not owners, "managed_as": viewer.instance_role if as_admin else None}
     if manage:
         _add_choices(context, db, viewer, found, typed, choices_address)
     return context
@@ -126,27 +122,10 @@ def _add_choices(context: dict[str, Any], db: Session, viewer: User, found: list
                    new={"member": typed.get("member", ""), "role": typed.get("role", NEW_ROLE)})
 
 
-def _project_entries(db: Session, viewer: User, project: Project) -> list[dict[str, Any]]:
-    """The members of a project as the dialogs list them (read only)."""
-    if project.kind != "team":
-        owner = project.owner
-        return [_entry(None, "user", owner.name, "owner", you=owner.id == viewer.id)] if owner is not None else []
-    return [_entry(member.id, member.kind, member.name, member.role,
-                   you=member.kind == "user" and member.principal_id == viewer.id, disabled=bool(member.disabled))
-            for member in project_members.list(db, viewer, project.id)]
-
-
-def _owns_without_admin(db: Session, viewer: User, workflow: Workflow) -> bool:
-    """Whether the viewer owns the workflow by a role of their own, not as an admin of the instance:
-    their personal project, an owner of the team project, or a grant (directly or by a group)."""
-    project = workflow.project
-    if project.kind != "team":
-        return project.owner_user_id == viewer.id
-    in_project = db.scalars(select(ProjectMember.role).where(ProjectMember.project_id == project.id,
-                                                             roles.memberships_of(viewer.id))).all()
-    granted = db.scalars(select(WorkflowMember.role).where(WorkflowMember.workflow_id == workflow.id,
-                                                           roles.memberships_of(viewer.id, WorkflowMember))).all()
-    return "owner" in [*in_project, *granted]
+def _owner_alone(viewer: User, project: Project) -> list[dict[str, Any]]:
+    """A personal project's one row: its owner."""
+    owner = project.owner
+    return [_entry(None, "user", owner.name, "owner", you=owner.id == viewer.id)] if owner is not None else []
 
 
 def workflow_members_context(db: Session, viewer: User, workflow: Workflow, *,
@@ -159,17 +138,19 @@ def workflow_members_context(db: Session, viewer: User, workflow: Workflow, *,
     of the workflow changes (with Add: people and groups not granted it yet)."""
     project = workflow.project
     in_project = roles.effective_role(db, viewer, project)
+    from_project = None
+    if in_project is not None:
+        from_project = _owner_alone(viewer, project) if project.kind != "team" else \
+            _entries(viewer, project_members.list(db, viewer, project.id))
     manage = roles.at_least(roles.workflow_role(db, viewer, workflow), "owner")
     found = workflow_members.list(db, viewer, workflow.id)
     context = {
-        "from_project": _project_entries(db, viewer, project) if in_project is not None else None,
+        "from_project": from_project,
         "project_link": f"/projects/{project.id}#members" if project.kind == "team" and in_project == "owner" else None,
-        "entries": [_entry(member.id, member.kind, member.name, member.role,
-                           you=member.kind == "user" and member.principal_id == viewer.id,
-                           disabled=bool(member.disabled)) for member in found],
-        "manage": manage, "roles": role_options(),
+        "entries": _entries(viewer, found), "manage": manage, "roles": role_options(),
         # W1: an admin of the instance who owns nothing of it manages it as an admin, and is told so.
-        "managed_as_admin": manage and projects.is_admin(viewer) and not _owns_without_admin(db, viewer, workflow)}
+        "managed_as_admin": manage and projects.is_admin(viewer)
+        and roles.own_workflow_role(db, viewer, workflow) != "owner"}
     if manage:
         _add_choices(context, db, viewer, found, typed, choices_address)
     return context

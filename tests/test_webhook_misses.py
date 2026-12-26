@@ -7,20 +7,12 @@ from __future__ import annotations
 
 import logging
 
-import pytest
-
+from flowyard import applog
 from flowyard.web import webhook_misses
-from tests._world import build
 from tests.test_webhooks import deploy
 
 
 LOGGER = "flowyard.web.webhooks"
-
-
-@pytest.fixture
-def world(client):
-    people, ids = build(client.app.state.database)
-    return client, people, ids
 
 
 def lines(caplog):
@@ -102,7 +94,7 @@ def test_a_scan_of_unknown_paths_never_hides_a_known_address(caplog):
     for number in range(200):
         misses.note("production", f"scan/{number}", "POST", 404, "why", "10.0.0.9", 5, known=False)
     assert len(lines(caplog)) == webhook_misses.UNKNOWN_A_MINUTE
-    assert misses.note("production", "orders/new", "POST", 401, "the caller did not prove itself", "10.0.0.2", 6)
+    misses.note("production", "orders/new", "POST", 401, "the caller did not prove itself", "10.0.0.2", 6)
     assert "orders/new -> 401" in lines(caplog)[-1]
 
 
@@ -110,7 +102,7 @@ def test_the_key_is_the_cut_path_and_odd_characters_are_escaped(caplog):
     caplog.set_level(logging.INFO, logger=LOGGER)
     misses = webhook_misses.Misses()
     misses.note("production", "x" * 10_000, "POST", 404, "why", "10.0.0.1", 0)
-    assert all(len(key[1]) <= webhook_misses.PATH_MOST + 1 for key in misses.seen)
+    assert all(len(key[1]) <= applog.SHOWN + 1 for key in misses.seen)
     misses.note("production", "evil‮name\x9bx", "POST", 404, "why", "10.0.0.1", 0)
     said = lines(caplog)[-1]
     assert "‮" not in said and "\x9b" not in said and "\\u202e" in said and "\\x9b" in said

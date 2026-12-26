@@ -1,13 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Declarative base, naming convention, the UTC datetime column type and text that sorts
+"""Declarative base, naming convention, the column types of UTC datetimes and JSON, and text that sorts
 the same on both databases."""
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Any
 
-from sqlalchemy import DateTime, MetaData, String
+from sqlalchemy import DateTime, MetaData, String, types
 from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy.types import TypeDecorator
+
+from .. import strict_json
 
 # Deterministic constraint names: migrations (and SQLite batch rebuilds) depend on them.
 NAMING_CONVENTION = {
@@ -58,6 +61,13 @@ class UTCDateTime(TypeDecorator):
         if value.tzinfo is None:
             return value.replace(tzinfo=UTC)
         return value.astimezone(UTC)
+
+
+class JSON(types.JSON):
+    """JSON whose 1 made true is written (strict_json.same)."""
+
+    def compare_values(self, x: Any, y: Any) -> bool:
+        return strict_json.same(x, y)
 
 
 class Base(DeclarativeBase):

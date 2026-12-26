@@ -16,10 +16,11 @@ import httpx
 
 from flowyard.net import guard
 from flowyard.nodes.services import jira_api
+from tests.fakes.http import transport
 
 SITE = "https://acme.atlassian.net"
 EMAIL = "olivia@example.com"
-API_TOKEN = "ATATT3xFfGF0-made-up-token-of-a-test"
+API_TOKEN = "atatt3xffgf0-made-up-token-of-a-test"
 ADDRESS = "https://jira.example.com/jira"
 PAT = "NjE2-made-up-personal-access-token"
 PAGE = 2
@@ -47,7 +48,7 @@ class FakeJira:
         # and a registration Jira refuses as bad (400: its JQL)
         self.lose_created_answer = False
         self.empty_created = False
-        self.bad_webhook = False
+        self.bad_webhook, self.bad_webhook_status = False, 400
         self.nameless_content = False  # the content served without its name (Cloud's media host after its 303)
         self.down = False
         self.next = 10000
@@ -117,7 +118,7 @@ class FakeJira:
             if self.refuse_webhooks:
                 return httpx.Response(403, json={"errorMessages": ["You do not have permission."], "errors": {}})
             if self.bad_webhook:
-                return httpx.Response(400, json={"errorMessages": [f"The JQL is not valid: {body['url']}"],
+                return httpx.Response(self.bad_webhook_status, json={"errorMessages": [f"The JQL is not valid: {body['url']}"],
                                                  "errors": {}})
             self.next += 1
             self.webhooks[str(self.next)] = body
@@ -259,7 +260,7 @@ class FakeJira:
         return httpx.Response(204)
 
     def transport(self) -> httpx.MockTransport:
-        return httpx.MockTransport(self.handle)
+        return transport(self.handle)
 
 
 def installed(monkeypatch: Any, kind: str = "jira_cloud") -> FakeJira:

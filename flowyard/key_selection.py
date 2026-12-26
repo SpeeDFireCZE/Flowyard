@@ -17,7 +17,7 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Iterable
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from . import projects
@@ -42,7 +42,6 @@ class SelectableProject:
 
     id: int
     label: str
-    kind: str
     workflows: list[SelectableWorkflow]
 
 
@@ -60,23 +59,15 @@ def selectable(db: Session, actor: User, kind: str) -> list[SelectableProject]:
             select(Project).join(Workflow, Workflow.project_id == Project.id)
             .where(projects.shared_condition(actor), projects.LIVE_WORKFLOW, Project.deleted_at.is_(None))
             .distinct().order_by(Project.name_key, Project.id)) if project.id not in seen]
-    ids = [project.id for project in found]
-    workflows: dict[int, list[SelectableWorkflow]] = {project.id: [] for project in [*found, *shared]}
-    if ids:
-        for workflow_id, project_id, name in db.execute(
-                select(Workflow.id, Workflow.project_id, Workflow.name).where(Workflow.project_id.in_(ids),
-                                                                             projects.LIVE_WORKFLOW)
-                .order_by(Workflow.name_key, Workflow.id)):
-            workflows[project_id].append(SelectableWorkflow(workflow_id, name))
-    if shared:
-        for workflow_id, project_id, name in db.execute(
-                select(Workflow.id, Workflow.project_id, Workflow.name).where(
-                    Workflow.project_id.in_([project.id for project in shared]), projects.LIVE_WORKFLOW,
-                    projects.shared_condition(actor)).order_by(Workflow.name_key, Workflow.id)):
-            workflows[project_id].append(SelectableWorkflow(workflow_id, name))
-    found = [*found, *shared]
-    return [SelectableProject(project.id, projects.label(project, actor), project.kind, workflows[project.id])
-            for project in found]
+    whole = Workflow.project_id.in_([project.id for project in found])
+    offered = [*found, *shared]
+    workflows: dict[int, list[SelectableWorkflow]] = {project.id: [] for project in offered}
+    for workflow_id, project_id, name in db.execute(
+            select(Workflow.id, Workflow.project_id, Workflow.name).where(
+                Workflow.project_id.in_(list(workflows)), or_(whole, projects.shared_condition(actor)), projects.LIVE_WORKFLOW)
+            .order_by(Workflow.name_key, Workflow.id)):
+        workflows[project_id].append(SelectableWorkflow(workflow_id, name))
+    return [SelectableProject(project.id, projects.label(project, actor), workflows[project.id]) for project in offered]
 
 
 def _offered(db: Session, actor: User, kind: str) -> tuple[set[int], set[int]]:
@@ -90,7 +81,7 @@ def _ids(values: Iterable[object]) -> list[int] | None:
     """Whole numbers, each once, in their order; None when any is something else."""
     found: list[int] = []
     for value in values:
-        if isinstance(value, bool) or not isinstance(value, int) or not projects.known_id(value):
+        if not projects.known_id(value):
             return None
         if value not in found:
             found.append(value)
@@ -133,13 +124,14 @@ def chosen(db: Session, key_id: int) -> tuple[list[int], list[int]]:
                             .order_by(ApiKeyWorkflow.workflow_id))))
 
 
-def store(db: Session, key: ApiKey, project_ids: list[int], workflow_ids: list[int]) -> None:
-    """Limit the key to these (both empty: not limited)."""
+def store(db: Session, key: ApiKey, project_ids: list[int], workflow_ids: list[int], *, empty: bool = False) -> None:
+    """Limit the key to these; with none it is not limited, but for one whose choices are gone (`empty`: it reads
+    nothing)."""
     db.execute(delete(ApiKeyProject).where(ApiKeyProject.key_id == key.id))
     db.execute(delete(ApiKeyWorkflow).where(ApiKeyWorkflow.key_id == key.id))
     db.add_all([ApiKeyProject(key_id=key.id, project_id=project_id) for project_id in project_ids])
     db.add_all([ApiKeyWorkflow(key_id=key.id, workflow_id=workflow_id) for workflow_id in workflow_ids])
-    key.limited = bool(project_ids or workflow_ids)
+    key.limited = bool(project_ids or workflow_ids) or empty
     db.flush()
 
 

@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import select
 
 from flowyard import project_members, roles, workflow_members, workflows
-from flowyard.credentials import access, service
+from flowyard.credentials import access, service, sharing
 from flowyard.models import Credential, ProjectMember, User, WebhookPath
 from flowyard.principals import KeyLimit
 from flowyard.projects import Invalid
@@ -63,16 +63,16 @@ def test_a_maker_who_left_the_project_no_longer_reads_uses_or_manages(world):
         assert [access.may_read(db, otto, credential), access.may_use(db, otto, credential),
                 access.may_manage(db, otto, credential)] == [False, False, False]
         assert db.scalar(select(Credential.id).where(Credential.id == made, access.visible_condition(otto))) is None
-        assert service.members(db, db.get(User, people["mia"].id), made) == []  # the list shows no grant that is none
+        assert sharing.members(db, db.get(User, people["mia"].id), made) == []  # the list shows no grant that is none
         with pytest.raises(Exception):
             service.update(db, otto, box, made, production_hosts="evil.example.net")
         db.rollback()
     with database.session() as db:  # shared again by an owner: a grant like any other
-        service.share(db, db.get(User, people["mia"].id), made, user_id=people["otto"].id, role="user")
+        sharing.share(db, db.get(User, people["mia"].id), made, user_id=people["otto"].id, role="user")
     with database.session() as db:
         otto, credential = db.get(User, people["otto"].id), db.get(Credential, made)
         assert access.may_use(db, otto, credential) and not access.may_manage(db, otto, credential)
-        assert len(service.members(db, db.get(User, people["mia"].id), made)) == 1
+        assert len(sharing.members(db, db.get(User, people["mia"].id), made)) == 1
 
 
 def test_a_viewer_s_own_grant_made_as_an_editor_stops_too(world):
@@ -148,7 +148,7 @@ def test_a_maker_who_left_keeps_nothing_through_a_group_they_shared_with_themsel
         groups.add_member(db, owner, group, nina)
     with database.session() as db:
         made = _credential(db, box, db.get(User, people["otto"].id), ids["finance"])
-        service.share(db, db.get(User, people["otto"].id), made, group_id=group, role="owner")
+        sharing.share(db, db.get(User, people["otto"].id), made, group_id=group, role="owner")
     with database.session() as db:
         row = db.scalar(select(ProjectMember).where(ProjectMember.project_id == ids["finance"],
                                                     ProjectMember.user_id == people["otto"].id))
@@ -160,4 +160,4 @@ def test_a_maker_who_left_keeps_nothing_through_a_group_they_shared_with_themsel
         assert db.scalar(select(Credential.id).where(Credential.id == made, access.visible_condition(otto))) is None
         assert access.may_use(db, nina, credential)  # the others of the group keep what they were given
         assert db.scalar(select(Credential.id).where(Credential.id == made, access.visible_condition(nina))) == made
-        assert len(service.members(db, db.get(User, people["mia"].id), made)) == 1  # the group's grant is listed
+        assert len(sharing.members(db, db.get(User, people["mia"].id), made)) == 1  # the group's grant is listed

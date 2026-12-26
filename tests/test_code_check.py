@@ -3,12 +3,15 @@
 only compiled (never run); the step is unfinished while it does not compile; a run's error carries its line."""
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from flowyard import definitions
 from flowyard.nodes import code
+from flowyard.web.asking import EACH
 from tests._engine import definition, edge, node
-from tests._world import API, build, sign_in
+from tests._world import API, sign_in
 
 BROKEN = "const a = 1;\nreturn items.map(x => (x;\n"
 
@@ -23,6 +26,9 @@ def test_a_syntax_error_is_found_at_the_code_s_own_line_and_column():  # Review 
     assert code.syntax("return items.map(x => ({ ...x, ok: true }));", "all") is None
     assert code.syntax("return { ...item, n: index };", "each") is None
     assert code.syntax("return items\n  .filter(x =>\n    x.a > 1))", "all")[:2] == (3, 13)
+    # counted in letters: the engine counts bytes, so the mark stood one off for every accent before it
+    assert code.syntax('const a = "příliš žluťoučký"; let let = 1;', "all")[:2] == (1, 35)
+    assert code.syntax('const a = "😀"; let let = 1;', "all")[:2] == (1, 20)
 
 
 def test_the_check_only_compiles_never_runs(tmp_path):  # Review Focus 1
@@ -46,6 +52,44 @@ def test_the_same_code_is_checked_once(monkeypatch):
     assert len(started) == 1
 
 
+ENDLESS = "}}; while (true) {{}}; var q{0} = function() {{"  # closes the function early, so that it runs
+
+
+def test_code_that_never_ends_holds_no_check(monkeypatch):
+    """A viewer's request with some hundred such steps held one of the server's forty threads for twenty minutes, and a
+    process beside it: forty requests of 60 KB and nobody got a page (last review of the audit)."""
+    began = time.monotonic()
+    assert code.syntax(ENDLESS.format("a"), "all") is None and time.monotonic() - began < code.CHECK_SECONDS - 1
+    monkeypatch.setattr(code, "CHECKS_SECONDS", 1.5)
+    flow = definition([node(f"c{number}", "code", f"C{number}", {"code": ENDLESS.format(number)}) for number in range(40)], [])
+    began = time.monotonic()
+    for _again in range(2):  # and what could not be told is remembered for a while
+        assert definitions.check(flow, full=True)[0]
+    assert time.monotonic() - began < 5
+    began = time.monotonic()
+    assert code.syntax(ENDLESS.format("a"), "all") is None and time.monotonic() - began < 0.2
+    monkeypatch.setattr(code.time, "monotonic", lambda later=time.monotonic() + code.UNTOLD_SECONDS + 1: later)
+    asked = []
+    monkeypatch.setattr(code, "_compiled", lambda *given: asked.append(given) or ["ready"])
+    assert code.syntax(ENDLESS.format("a"), "all") is None and len(asked) == 1
+
+
+def test_a_person_has_a_few_checks_at_once(world):
+    client, people, ids = world
+    sign_in(client, people["mia"])
+    page, checking = f"/api/v1/workflows/{ids['Invoices']}", client.app.state.checking
+    asked = (("/api/v1/code/check", {"code": "return 1;"}), (f"{page}/check", {"definition": {}}),
+             (f"{page}/save", {"target": "uat", "base_version": 1, "definition": {}}))
+    for _one in range(EACH):
+        checking.begin(people["mia"].id)
+    for address, body in asked:
+        refused = client.post(address, headers=API, json=body)
+        assert refused.status_code == 429 and refused.json()["problems"][0]["message"] == "Too many checks at once. Try again in a moment."
+    checking.end(people["mia"].id)
+    assert [client.post(address, headers=API, json=body).status_code for address, body in asked] == [200, 200, 422]
+    assert checking._by[people["mia"].id] == EACH - 1  # each gave its turn back
+
+
 def test_a_step_that_does_not_compile_is_unfinished_with_its_line():
     flow = definition([node("m", "manualTrigger", "Start"), node("c", "code", "Shape", {"code": BROKEN})],
                       [edge("m", "c")])
@@ -58,12 +102,6 @@ def test_a_step_that_does_not_compile_is_unfinished_with_its_line():
         ("code", code.SYNTAX, {"line": 2, "column": 25, "detail": "SyntaxError: Unexpected token ';'"})]
     flow["nodes"][1]["settings"] = {"disabled": True}  # a step turned off needs nothing
     assert not [problem for problem in definitions.check(flow, full=True)[0] if problem.node_id == "c"]
-
-
-@pytest.fixture
-def world(client):
-    people, ids = build(client.app.state.database)
-    return client, people, ids
 
 
 def test_the_editor_asks_while_it_is_written_and_the_check_says_the_line(world):
@@ -86,13 +124,14 @@ def test_the_editor_asks_while_it_is_written_and_the_check_says_the_line(world):
 def test_a_run_s_error_carries_its_line():
     from types import SimpleNamespace
 
+    from flowyard.runs.service import Errors
     from flowyard.web.api.runs import step_json
 
     step = SimpleNamespace(position=1, node_id="c", node_name="Shape", node_type="code", status="error", reused=False,
                            times=1, started_at=None, finished_at=None, duration_ms=1, input_count=1, input_shown=1,
                            output_counts={}, outputs_shown={},
                            error={"message": code.FAILED, "values": {"line": 4, "detail": "ReferenceError: x"}})
-    assert step_json(step)["error"]["line"] == 4
+    assert step_json(Errors(None, None), step)["error"]["line"] == 4
 
 
 def test_the_editor_knows_quickjs_s_own_globals():

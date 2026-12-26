@@ -24,10 +24,10 @@ from .. import i18n, instance_settings, nodes, roles
 from ..i18n_keys import N_
 from ..models import Execution, ExecutionStep, User, Workflow
 from ..projects import Invalid, NotFound
-from ..runs import service
+from ..runs import approvals, service
 from . import editor
 from .api.runs import PREVIEW_TYPES, file_response, waiting_step
-from .base import client_ip, get_db, render, require_csrf, require_user
+from .base import DB, client_ip, render, require_csrf, require_user
 from .forms import problems_of
 from .overview import number, relative_time
 
@@ -50,7 +50,7 @@ def duration(milliseconds: int | None) -> str:
         return i18n.translate_with(N_("{ms} ms"), None, ms=milliseconds)
     seconds = milliseconds / 1000
     if seconds < 60:
-        return i18n.translate_with(N_("{seconds} s"), None, seconds=f"{seconds:.1f}")
+        return i18n.translate_with(N_("{seconds} s"), None, seconds=i18n.decimal(seconds))
     return i18n.translate_with(N_("{minutes} min {seconds} s"), None, minutes=int(seconds // 60),
                                seconds=int(seconds % 60))
 
@@ -69,7 +69,8 @@ def moment_text(moment: Any, zone: Any) -> str:
     return f"{local:%m/%d/%Y, %I:%M:%S %p}"
 
 
-def run_row(execution: Execution, workflow_id: int, starter: str | None = None, *, zone: Any = UTC) -> dict[str, Any]:
+def run_row(errors: service.Errors, execution: Execution, workflow_id: int, starter: str | None = None, *,
+            zone: Any = UTC) -> dict[str, Any]:
     """A run as a row of the list and the head of its page, named by the date and time it started
     (the owner asked for its date and time, not its number); `starter`: who started it by hand."""
     return {"id": execution.id, "href": f"/workflows/{workflow_id}/runs/{execution.id}",
@@ -82,9 +83,8 @@ def run_row(execution: Execution, workflow_id: int, starter: str | None = None, 
             "trigger": trigger_label(execution.trigger_type) + (f", {starter}" if starter else ""),
             "version": (i18n.translate_with(N_("Version {number}"), None, number=execution.version_number)
                         if execution.version_number is not None else i18n.translate(N_("The editor's content"))),
-            "queued": relative_time(execution.queued_at), "duration": duration(execution.duration_ms),
-            "error": (i18n.translate_with(execution.error_message, None, **(execution.error_values or {}))
-                      if execution.error_message else None)}
+            "queued": relative_time(execution.queued_at, zone), "duration": duration(execution.duration_ms),
+            "error": errors.text(execution.error_message, execution.error_values)}
 
 
 def runs_context(request: Request, db: Session, viewer: User, workflow: Workflow) -> dict[str, Any]:
@@ -98,13 +98,12 @@ def runs_context(request: Request, db: Session, viewer: User, workflow: Workflow
         User.id.in_({execution.triggered_by for execution in found.items if execution.triggered_by})))}
     base = f"/workflows/{workflow.id}?" + "".join(
         f"{name}={value}&" for name, value in (("runs_status", status), ("runs_environment", environment)) if value)
-    zone = instance_settings.time_zone(db)
-    return {"rows": [run_row(execution, workflow.id, starters.get(execution.triggered_by), zone=zone)
-                     for execution in found.items], "total": found.total,
+    zone, errors = instance_settings.time_zone(db), service.Errors(db, viewer)
+    return {"rows": [run_row(errors, execution, workflow.id, starters.get(execution.triggered_by), zone=zone)
+                     for execution in found.items],
             "page": found.page, "pages": found.pages, "status": status or "", "environment": environment or "",
             "previous": f"{base}runs_page={found.page - 1}#runs" if found.page > 1 else None,
             "next": f"{base}runs_page={found.page + 1}#runs" if found.page < found.pages else None,
-            "live": any(execution.status in LIVE for execution in found.items),
             "statuses": [(key, i18n.translate(label)) for key, label in STATUS_LABELS.items()],
             "environments": [(key, i18n.translate(label)) for key, label in ENVIRONMENT_LABELS.items()],
             "may_run": roles.at_least(roles.workflow_role(db, viewer, workflow), "runner")}
@@ -131,7 +130,7 @@ def _cut(shown: int, count: int) -> str | None:
     return i18n.translate_with(N_("{shown} of {count} shown"), None, shown=shown, count=count)
 
 
-def step_view(step: ExecutionStep, base: str, *, with_data: bool) -> dict[str, Any]:
+def step_view(errors: service.Errors, step: ExecutionStep, base: str, *, with_data: bool) -> dict[str, Any]:
     """A step of the run's page; its data only when `with_data` (review of plan 12, I3: every step's
     data made a page of megabytes, fetched again every 2 s while the run went on)."""
     error = step.error
@@ -142,14 +141,13 @@ def step_view(step: ExecutionStep, base: str, *, with_data: bool) -> dict[str, A
         "status": step.status, "status_text": i18n.translate(STEP_LABELS.get(step.status, step.status)),
         "status_kind": {"success": "ok", "error": "danger"}.get(step.status, "neutral"),
         "duration": duration(step.duration_ms), "input": _items(step.input, base) if with_data else [],
-        "log": (step.log or []) if with_data else [],  # Code's console lines (plan 39)
+        "log": errors.console(step.log) if with_data else [],  # plan 39
         "input_count": step.input_count, "input_cut": _cut(step.input_shown, step.input_count),
-        "outputs": [{"name": name, "entries": _items(items, base) if with_data else [],
-                     "count": step.output_counts.get(name, 0),
-                     "cut": _cut(step.outputs_shown.get(name, 0), step.output_counts.get(name, 0))}
-                    for name, items in step.outputs.items()],
+        "outputs": [{"name": name, "entries": _items(step.outputs.get(name, []), base) if with_data else [],
+                     "count": count, "cut": _cut(step.outputs_shown.get(name, 0), count)}
+                    for name, count in step.output_counts.items()],
         "error": None if error is None else {
-            "message": i18n.translate_with(error.get("message") or "", None, **(error.get("values") or {})),
+            "message": errors.text(error.get("message"), error.get("values")),
             "item": None if error.get("item") is None else error["item"] + 1, "attempt": error.get("attempt")}}
 
 
@@ -162,27 +160,22 @@ def _visible_run(db: Session, user: User, workflow_id: int, run_id: int) -> tupl
 
 def _waiting_at(db: Session, execution: Execution) -> str | None:
     """The name of the step a waiting run waits at (plan 35), or None."""
-    from ..runs import approvals
-
     waiting = approvals.waiting_of(db, execution.id) if execution.status == "waiting" else None
-    if waiting is None:
-        return None
-    return waiting_step(execution, waiting)
+    return waiting_step(execution, waiting) if waiting is not None else None
 
 
 @router.get("/workflows/{workflow_id}/runs/{run_id}")
 def run_page(request: Request, workflow_id: int, run_id: int, user: User = Depends(require_user),
-             db: Session = Depends(get_db)) -> Response:
+             db: Session = DB) -> Response:
     """A run's address is the editor on its tab Runs with this run (plan 16, Task 5); without
     JavaScript, or without a built editor, the breakdown of the run (with the data of one step: the
     one asked for by ?step=, else the one that failed)."""
     execution, workflow = _visible_run(db, user, workflow_id, run_id)
-    if request.query_params.get("fragment"):  # the live part of the old page: the editor reads the run itself
-        raise NotFound()
+    errors = service.Errors(db, user)
     base = f"/workflows/{workflow.id}/runs/{execution.id}"
     chosen = request.query_params.get("step") or execution.error_node_id
-    breakdown = {"run": run_row(execution, workflow.id, zone=instance_settings.time_zone(db)),
-                 "steps": [step_view(step, base, with_data=step.node_id == chosen)
+    breakdown = {"run": run_row(errors, execution, workflow.id, zone=instance_settings.time_zone(db)),
+                 "steps": [step_view(errors, step, base, with_data=step.node_id == chosen)
                            for step in service.steps(db, execution.id)],
                  "triggered_by": db.get(User, execution.triggered_by) if execution.triggered_by else None,
                  "waiting_at": _waiting_at(db, execution), "here": base}
@@ -191,7 +184,7 @@ def run_page(request: Request, workflow_id: int, run_id: int, user: User = Depen
 
 @router.post("/workflows/{workflow_id}/runs", dependencies=[Depends(require_csrf)])
 def start_run(request: Request, workflow_id: int, environment: str = Form("uat"), user: User = Depends(require_user),
-              db: Session = Depends(get_db)) -> Response:
+              db: Session = DB) -> Response:
     from .workflows import workflow_page  # the page of the workflow answers a refusal
 
     try:  # UAT or production, as Run's menu chose (plan 28)
@@ -208,7 +201,7 @@ def start_run(request: Request, workflow_id: int, environment: str = Form("uat")
 
 @router.post("/workflows/{workflow_id}/runs/{run_id}/cancel", dependencies=[Depends(require_csrf)])
 def cancel_run(request: Request, workflow_id: int, run_id: int, user: User = Depends(require_user),
-               db: Session = Depends(get_db)) -> Response:
+               db: Session = DB) -> Response:
     _visible_run(db, user, workflow_id, run_id)
     try:
         service.cancel(db, user, run_id, ip=client_ip(request))
@@ -220,6 +213,6 @@ def cancel_run(request: Request, workflow_id: int, run_id: int, user: User = Dep
 
 @router.get("/workflows/{workflow_id}/runs/{run_id}/files/{file_id}")
 def run_file(request: Request, workflow_id: int, run_id: int, file_id: str, inline: str = "",
-             user: User = Depends(require_user), db: Session = Depends(get_db)) -> Response:
+             user: User = Depends(require_user), db: Session = DB) -> Response:
     _visible_run(db, user, workflow_id, run_id)
     return file_response(request, service.file(db, user, run_id, file_id), inline=inline == "1")

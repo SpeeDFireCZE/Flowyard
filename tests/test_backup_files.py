@@ -5,6 +5,7 @@ backup of the files that were there; Download gives them too; old backups withou
 from __future__ import annotations
 
 import io
+import os
 import stat
 import tarfile
 
@@ -53,6 +54,25 @@ def test_the_switch_puts_the_files_beside_the_backup(client, owner):
     assert not list(made.path.parent.glob("*.partial"))
 
 
+def test_a_file_gone_while_it_is_packed_leaves_the_backup_whole(client, owner, monkeypatch):
+    """A run working at night downloads into .part files and the upkeep deletes old ones: the whole backup failed."""
+    root = client.app.state.settings.data_dir / "files" / "7"
+    root.mkdir(parents=True)
+    for name in ("a", "b", "c", ".d.part"):
+        (root / name).write_text(name)
+    real = backups.tarfile.TarFile.gettarinfo
+
+    def gone(self, name=None, *more, **named):
+        if str(name).endswith("/b"):
+            (root / "b").unlink()
+        return real(self, name, *more, **named)
+
+    monkeypatch.setattr(backups.tarfile.TarFile, "gettarinfo", gone)
+    made = backups.make(client.app.state.settings, client.app.state.database, kind="manual", files=True)
+    with backups.tarfile.open(backups.files_path(made.path)) as packed:
+        assert packed.getnames() == ["7", "7/a", "7/c"]
+
+
 def test_a_restore_puts_the_files_back(client, owner, make_client):
     with_files(client)
     put(client, "7/a.bin", "first")
@@ -67,6 +87,20 @@ def test_a_restore_puts_the_files_back(client, owner, make_client):
     assert before.meta.get("files") is True  # what was there is in the backup made before the restore
     with tarfile.open(backups.files_path(before.path)) as archive:
         assert {"7/a.bin", "8/b.bin"} <= set(archive.getnames())
+
+
+def test_a_file_two_runs_share_is_restored_to_both(client, owner, make_client):
+    """A file given to a sub-workflow is a second name of the same bytes (files.give): the tar held it as a link, and the
+    restore refused the whole backup (review of the audit's changes)."""
+    put(client, "7/a.bin", "shared")
+    root = files_dir(client)
+    (root / "8").mkdir()
+    os.link(root / "7" / "a.bin", root / "8" / "b.bin")
+    settings = client.app.state.settings
+    made = backups.make(settings, client.app.state.database, kind="manual", files=True)
+    client.app.state.database.dispose()
+    backups.restore(settings, made.path)
+    assert tree(make_client()) == {"7/a.bin": "shared", "8/b.bin": "shared"}
 
 
 def test_a_backup_without_files_leaves_the_files(client, owner, make_client):

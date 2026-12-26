@@ -4,12 +4,13 @@
 // old and new value, and the credentials of its slots; a moved step is no change; steps are matched by id) and
 // connections added and removed. merge(theirs, mine, found, suffix): their version as it is, and beside it (right of its
 // steps, in the same layout as mine) copies of my added and changed steps with the connections
-// between them; a copy whose name their version has gets the suffix. My removals are not copied.
-import { MAX_NOTES, PACKAGE_ENDS, edgeKey, freeNoteId } from "./graph.js";
+// between them; a copy whose name their version has gets the suffix. What is not copied, notTaken() names.
+import { copyOf } from "./exact.js";
+import { MAX_NOTES, PACKAGE_ENDS, STEP_SIZE, edgeKey, freeName, freeNoteId, newId } from "./graph.js";
 import { sameNote } from "./notes.js";
+import { paramsRenamed } from "./stepNames.js";
 
 const SAME = (one, other) => JSON.stringify(one) === JSON.stringify(other);
-const STEP_WIDTH = 200;
 // A step's settings as the editor makes them: who chose the workflow of an Action on failure is the
 // server's (it adds set_by on a save), so it is no change (review of plan 17, minor 1).
 function asMade(settings) {
@@ -67,6 +68,11 @@ export function diff(mine, theirs) {
   };
 }
 
+// Whether a comparison found nothing (a moved step, a folded package are no change).
+export function nothingIn(found) {
+  return Object.values(found).every((list) => !list.length);
+}
+
 // The sticky notes added, changed (their text or place) and removed (plan 62).
 function noteChanges(mine, theirs) {
   const before = new Map((theirs.notes || []).map((one) => [one.id, one]));
@@ -84,7 +90,7 @@ function withNotes(result, found, ids) {
   const steps = new Set(result.nodes.map((node) => node.id));
   for (const note of [...(found.notesAdded || []), ...(found.notesChanged || [])]) {
     if ((result.notes || []).length >= MAX_NOTES) break;  // the server's limit (review of plan 62)
-    const copy = { ...JSON.parse(JSON.stringify(note)), id: freeNoteId(result) };
+    const copy = { ...copyOf(note), id: freeNoteId(result) };
     if (note.step) {
       copy.step = ids.get(note.step) || note.step;  // a copy of my step is among the result's steps too
       if (!steps.has(copy.step)) continue;
@@ -107,48 +113,64 @@ function packageChanges(mine, theirs) {
   ];
 }
 
-function freeName(taken, name, suffix) {
-  if (!taken.has(name.toLowerCase())) return name;
-  const marked = `${name}${suffix}`;
-  if (!taken.has(marked.toLowerCase())) return marked;
-  for (let number = 2; ; number += 1) {
-    const numbered = `${marked} ${number}`;
-    if (!taken.has(numbered.toLowerCase())) return numbered;
-  }
+// My steps a merge copies: added and changed ones; a package's ends never come over alone (review of plan 38, I6): its
+// steps come as steps of no package.
+function pickedOf(found) {
+  return [...found.added, ...found.changed.map((change) => change.node)].filter((node) => !PACKAGE_ENDS.includes(node.type));
+}
+
+// What of my changes a merge does not take over, for me to make again (design E6; audit of 24. 12. 2026: connections,
+// packages and notes went without a word): the steps, notes and packages of `found`, and the connections by the names
+// of their steps, {removed, edgesAdded, edgesRemoved, edgesOff, edgesOn: [{key, from, to}], packages, notes}.
+export function notTaken(found, mine, theirs) {
+  const copied = new Set(pickedOf(found).map((node) => node.id));
+  const gone = new Set(found.removed.map((node) => node.id));
+  const names = new Map([...theirs.nodes, ...mine.nodes].map((node) => [node.id, node.name]));
+  const left = (edges) => edges.filter((edge) => !(copied.has(edge.from) && copied.has(edge.to)))
+    .map((edge) => ({ key: edgeKey(edge), from: names.get(edge.from) ?? "?", to: names.get(edge.to) ?? "?" }));
+  const stays = new Set([...copied, ...theirs.nodes.map((node) => node.id)]);
+  return {
+    removed: found.removed, packages: found.packages,
+    edgesAdded: left(found.edgesAdded),
+    edgesRemoved: left(found.edgesRemoved.filter((edge) => !gone.has(edge.from) && !gone.has(edge.to))),
+    edgesOff: left(found.edgesOff), edgesOn: left(found.edgesOn),
+    notesRemoved: found.notesRemoved,
+    notesLost: [...found.notesAdded, ...found.notesChanged].filter((note) => note.step && !stays.has(note.step)),
+  };
 }
 
 export function merge(theirs, mine, found, suffix) {
-  const result = JSON.parse(JSON.stringify(theirs));
-  // a package's ends never come over alone (review of plan 38, I6): its steps come as steps of no package
-  const picked = [...found.added, ...found.changed.map((change) => change.node)]
-    .filter((node) => !PACKAGE_ENDS.includes(node.type));
+  const result = copyOf(theirs);
+  const picked = pickedOf(found);
   if (!picked.length) return withNotes(result, found, new Map());
-  const right = theirs.nodes.length ? Math.max(...theirs.nodes.map((node) => node.position[0])) + STEP_WIDTH + GAP : 0;
+  const right = theirs.nodes.length ? Math.max(...theirs.nodes.map((node) => node.position[0])) + STEP_SIZE.width + GAP : 0;
   const top = theirs.nodes.length ? Math.min(...theirs.nodes.map((node) => node.position[1])) : 0;
   const left = Math.min(...picked.map((node) => node.position[0]));
   const high = Math.min(...picked.map((node) => node.position[1]));
   const taken = new Set(result.nodes.map((node) => node.name.toLowerCase()));
   const ids = new Map();
-  for (const node of picked) {
-    const id = globalThis.crypto.randomUUID();
+  const names = new Map();
+  const copies = picked.map((node) => {
+    const id = newId();
     ids.set(node.id, id);
     const name = freeName(taken, node.name, suffix);
+    names.set(node.name, name);
     taken.add(name.toLowerCase());
-    const copy = { ...JSON.parse(JSON.stringify(node)), id, name,
+    const copy = { ...copyOf(node), id, name,
       position: [right + (node.position[0] - left), top + (node.position[1] - high)] };
     delete copy.package;
     if (copy.type === "runPackage" && !(theirs.packages || []).some((one) => one.id === copy.params?.package)) {
       copy.params = { ...copy.params, package: "" };  // their version has no such package: chosen again
     }
-    result.nodes.push(copy);
+    return copy;
+  });
+  for (const copy of copies) {
+    copy.params = paramsRenamed(copy, names);  // a copy reads the copies of the steps it names
+    // A copied start step runs the copy of a copied step On error (review of plan 17, minor 2).
+    const action = copy.settings?.on_failure;
+    if (action?.run === "step" && ids.has(action.node)) action.node = ids.get(action.node);
   }
-  // A copied start step runs the copy of a copied step On error (review of plan 17, minor 2).
-  for (const node of result.nodes) {
-    const action = node.settings?.on_failure;
-    if (action?.run === "step" && [...ids.values()].includes(node.id) && ids.has(action.node)) {
-      node.settings = { ...node.settings, on_failure: { ...action, node: ids.get(action.node) } };
-    }
-  }
+  result.nodes.push(...copies);
   for (const edge of mine.edges) {
     if (ids.has(edge.from) && ids.has(edge.to)) {
       result.edges.push({ ...edge, from: ids.get(edge.from), to: ids.get(edge.to) });

@@ -88,16 +88,12 @@ def batch_for(table: Table) -> int:
     return WIDE_BATCH if table.name in WIDE else BATCH
 
 
-def _json_columns(table: Table) -> list[str]:
-    return [column.name for column in table.columns if isinstance(column.type, sqltypes.JSON)]
-
-
 def _copy_table(source: Connection, target: Connection, table: Table, later: list[str],
-                kept: list[tuple[Table, dict[str, Any]]], wrote: Callable[[int], None] = lambda _rows: None) -> int:
+                kept: list[tuple[Table, dict[str, Any]]], wrote: Callable[[int], None]) -> int:
     keys = _primary(table)
     # an SQL NULL of a JSON column read as None would be written as JSON null: which ones were NULL is read too,
     # and they are NULL again after (review of plans 48 and 49, M1)
-    nullable_json = [name for name in _json_columns(table) if table.c[name].nullable]
+    nullable_json = [column.name for column in table.columns if isinstance(column.type, sqltypes.JSON) and column.nullable]
     marks = [table.c[name].is_(None).label(f"__null_{name}") for name in nullable_json]
     query = select(table, *marks)
     query = query.order_by(*[table.c[name] for name in keys]) if keys else query
@@ -141,19 +137,31 @@ def _set_later(target: Connection, kept: list[tuple[Table, dict[str, Any]]]) -> 
         target.execute(table.update().where(*where).values(**values), {f"key_{name}": row[name] for name in keys})
 
 
-def _sequences(target: Connection) -> None:
-    """PostgreSQL: each integer primary key's sequence past the largest id (a new row never takes a copied id)."""
+def _last_number(source: Connection, table: Table, column: str) -> int:
+    """The last number the source gave in the table, also to a row deleted since; 0 for none (or an SQLite table that
+    gives its numbers again)."""
+    asked = "SELECT seq FROM sqlite_sequence WHERE name = :table" if source.dialect.name == "sqlite" else \
+        "SELECT pg_sequence_last_value(pg_get_serial_sequence(:table, :column))"  # null for a column without a sequence
+    return source.scalar(text(asked), {"table": table.name, "column": column}) or 0
+
+
+def _sequences(source: Connection, target: Connection) -> None:
+    """Numbers go on in the target where they were: past the largest id, and past those of rows deleted since, which steps
+    of a version or a waiting run may still name (the credential of a step was another one after a move)."""
     for table in _tables():
         keys = list(table.primary_key.columns)
         if len(keys) != 1 or keys[0].type.python_type is not int or not keys[0].autoincrement:
             continue
         name = keys[0].name
-        sequence = target.scalar(text("SELECT pg_get_serial_sequence(:table, :column)"),
-                                 {"table": table.name, "column": name})
-        if sequence:
-            highest = target.scalar(select(func.max(table.c[name])))
-            if highest is not None:
-                target.execute(text("SELECT setval(:sequence, :value)"), {"sequence": sequence, "value": highest})
+        last = max(target.scalar(select(func.max(table.c[name]))) or 0, _last_number(source, table, name))
+        if not last:
+            continue
+        told = {"table": table.name, "column": name, "last": last}
+        if target.dialect.name != "sqlite":
+            target.execute(text("SELECT setval(pg_get_serial_sequence(:table, :column), :last)"), told)
+        elif table.dialect_options["sqlite"]["autoincrement"]:
+            if not target.execute(text("UPDATE sqlite_sequence SET seq = :last WHERE name = :table"), told).rowcount:
+                target.execute(text("INSERT INTO sqlite_sequence (name, seq) VALUES (:table, :last)"), told)
 
 
 @contextlib.contextmanager
@@ -173,38 +181,34 @@ def _snapshot(source: Engine) -> Any:
                 reading.exec_driver_sql("ROLLBACK")
 
 
-def copy(source: Engine, target_url: str, *, progress: Callable[[str, int, int], None] | None = None) -> MoveReport:
+def copy(source: Engine, target_url: str, *,
+         progress: Callable[[str, int, int], None] = lambda _table, _written, _every: None) -> MoveReport:
     """Every row of `source` into the target at `target_url` (prepared, empty), whole or not at all. `progress(table,
     rows written, rows of every table)` at each table's start and after each of its batches (plan 55: the move live;
     the rows of all are counted in the snapshot first)."""
     tables = _tables()
     engine = make_engine(target_url)
-    total, current = 0, None
+    written, current = 0, None
     try:
         with _snapshot(source) as reading, engine.begin() as writing:
             kept: list[tuple[Table, dict[str, Any]]] = []
             every = sum(reading.scalar(select(func.count()).select_from(table)) or 0 for table in tables)
-            written = 0
 
             def wrote(rows: int) -> None:
                 nonlocal written
                 written += rows
-                if progress is not None:
-                    progress(current, written, every)
+                progress(current, written, every)
 
             for table in tables:
                 current = table.name
-                if progress is not None:
-                    progress(table.name, written, every)
+                progress(current, written, every)
                 copied = _copy_table(reading, writing, table, _later(table), kept, wrote)
                 there = writing.scalar(select(func.count()).select_from(table))
                 if there != copied:
                     raise MoveFailed(table.name, f"{copied} rows read, {there} written")
-                total += copied
             current = None
             _set_later(writing, kept)
-            if engine.dialect.name == "postgresql":
-                _sequences(writing)
+            _sequences(reading, writing)
     except MoveFailed:
         raise
     except Exception as error:  # noqa: BLE001 - the transaction rolled back: said with the table it stopped at
@@ -212,7 +216,7 @@ def copy(source: Engine, target_url: str, *, progress: Callable[[str, int, int],
         raise MoveFailed(current, f"{type(error).__name__}: {first_line}") from None
     finally:
         engine.dispose()
-    return MoveReport(len(tables), total)
+    return MoveReport(len(tables), written)
 
 
 def empty(target_url: str) -> None:

@@ -60,7 +60,7 @@ function up() {
 </script>
 
 <template>
-  <div class="flow-minimap vue-flow__minimap flow-map nopan nodrag" :class="{ 'flow-map-held': held }" role="img"
+  <div class="flow-minimap vue-flow__minimap nopan nodrag" :class="{ 'flow-minimap-held': held }" role="img"
        :aria-label="label" data-minimap @pointerdown="down" @pointermove="move" @pointerup="up" @pointercancel="up"
        @wheel.prevent="(event) => emit('zoom', event.deltaY < 0 ? 1 : -1)">
     <svg :width="WIDTH" :height="HEIGHT" :viewBox="viewBox" aria-hidden="true">

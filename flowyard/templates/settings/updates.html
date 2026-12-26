@@ -24,6 +24,9 @@
   {%- if state.is_newer %}
   <p class="card-text">{{ dialog_button("update-dialog", _("What is new in {version}", version=state.latest)) }}</p>
   {%- endif %}
+  {%- if update.old_editor %}
+  <div class="notice notice-danger" role="alert"><p>{{ _("The workflow editor was built for another version of Flowyard and may not understand this one. Whoever runs the server builds it again, then the page is to be reloaded:") }} <code>npm --prefix frontend run build</code></p></div>
+  {%- endif %}
   <p class="hint">{{ _("Flowyard asks GitHub for the releases of the repository below only when you check, or once a day when the daily check is on. It installs nothing by itself.") }}</p>
   {%- if update.reason %}
   <p class="hint">{{ _(update.reason) }}</p>
@@ -41,7 +44,7 @@
   </form>
   <form method="post" action="/settings/updates/daily" class="form daily-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    {{- check_cards("check_daily", _("Daily check"), [("1", _("Check once a day"), _("Asks GitHub at the time Settings → Tasks sets (once a day unless changed) and shows a new release here and at the foot of the side panel."))],
+    {{- check_cards("check_daily", _("Daily check"), [("1", _("Check once a day"), _("Asks GitHub at the time Settings → Tasks and backups sets (once a day unless changed) and shows a new release here and at the foot of the side panel."))],
                     ["1"] if state.check_daily else [], problems=problems) }}
     <div class="form-actions"><button type="submit" class="btn">{{ _("Save") }}</button></div>
   </form>

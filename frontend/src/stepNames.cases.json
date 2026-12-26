@@ -1,0 +1,27 @@
+{
+  "about": "How expressions and the Code step read another step by its name (flowyard/step_names.py, stepNames.js): [text, whether it is JavaScript, the names it reads, the text once the step Order is called New \"name\"]; both test suites read these cases.",
+  "from": "Order",
+  "to": "New \"name\"",
+  "cases": [
+    ["https://shop.example/{{ steps[\"Order\"][0].id }}", false, ["Order"], "https://shop.example/{{ steps[\"New \\\"name\\\"\"][0].id }}"],
+    ["{{ steps['Order'][0].id }} and {{ steps[ \"Order\" ][1].id }}", false, ["Order", "Order"], "{{ steps[\"New \\\"name\\\"\"][0].id }} and {{ steps[ \"New \\\"name\\\"\" ][1].id }}"],
+    ["{{ steps.Order[0].id }}", false, ["Order"], "{{ steps[\"New \\\"name\\\"\"][0].id }}"],
+    ["{{ steps.get(\"Order\", []) }}", false, ["Order"], "{{ steps.get(\"New \\\"name\\\"\", []) }}"],
+    ["{{ steps.items() | list | length }}", false, [], "{{ steps.items() | list | length }}"],
+    ["{{ steps[\"Order 2\"][0].id }} {{ steps[\"order\"] }}", false, ["Order 2", "order"], "{{ steps[\"Order 2\"][0].id }} {{ steps[\"order\"] }}"],
+    ["{{ json.steps[\"Order\"] }} {{ json[\"steps\"][\"Order\"] }} {{ mysteps[\"Order\"] }}", false, [], "{{ json.steps[\"Order\"] }} {{ json[\"steps\"][\"Order\"] }} {{ mysteps[\"Order\"] }}"],
+    ["the words steps[\"Order\"] are no expression", false, [], "the words steps[\"Order\"] are no expression"],
+    ["{{ steps[\"It's \\\"Pay\\\"\"][0].x ~ steps['a\\'b'] }}", false, ["It's \"Pay\"", "a'b"], "{{ steps[\"It's \\\"Pay\\\"\"][0].x ~ steps['a\\'b'] }}"],
+    ["const id = steps[\"Order\"][0].id;\nreturn steps.Order.map((one) => one.x + id);", true, ["Order", "Order"], "const id = steps[\"New \\\"name\\\"\"][0].id;\nreturn steps[\"New \\\"name\\\"\"].map((one) => one.x + id);"],
+    ["{{ steps[json.name] }}", false, [], "{{ steps[json.name] }}"],
+    ["{{ steps.Objednávka.id }} {{ kroksteps.Order }} {{ $steps.Order }}", false, ["Objednávka"], "{{ steps.Objednávka.id }} {{ kroksteps.Order }} {{ $steps.Order }}"],
+    ["return items.map((one) => ({ ...one, ...steps[\"Order\"][0], again: steps[\"Order\"][0].id }));", true, ["Order", "Order"], "return items.map((one) => ({ ...one, ...steps[\"New \\\"name\\\"\"][0], again: steps[\"New \\\"name\\\"\"][0].id }));"],
+    ["return [...steps.Order, one.steps[\"Order\"], one..steps.Order];", true, ["Order"], "return [...steps[\"New \\\"name\\\"\"], one.steps[\"Order\"], one..steps.Order];"],
+    ["const id = steps?.[\"Order\"]?.[0]?.id ?? steps?.Order?.[0] ?? steps ?. [ \"Order\" ];", true, ["Order", "Order", "Order"], "const id = steps?.[\"New \\\"name\\\"\"]?.[0]?.id ?? steps?.[\"New \\\"name\\\"\"]?.[0] ?? steps ?. [ \"New \\\"name\\\"\" ];"],
+    ["steps[`Order`][0].id + steps[`Order ${n}`] + `${steps[`It\\`s`]}`", true, ["Order", "It`s"], "steps[\"New \\\"name\\\"\"][0].id + steps[`Order ${n}`] + `${steps[`It\\`s`]}`"],
+    ["steps.Order;steps.Order,steps[\"Order\"]", true, ["Order", "Order", "Order"], "steps[\"New \\\"name\\\"\"];steps[\"New \\\"name\\\"\"],steps[\"New \\\"name\\\"\"]"],
+    ["{{ {\"a\": {\"b\": 1}}[\"a\"][\"b\"] ~ steps[\"Order\"][0].id }} steps[\"Order\"]", false, ["Order"], "{{ {\"a\": {\"b\": 1}}[\"a\"][\"b\"] ~ steps[\"New \\\"name\\\"\"][0].id }} steps[\"Order\"]"],
+    ["{{ \"}}\" ~ steps.Order[0].id }} and {{ '}} {{' ~ steps[\"Order\"] }}", false, ["Order", "Order"], "{{ \"}}\" ~ steps[\"New \\\"name\\\"\"][0].id }} and {{ '}} {{' ~ steps[\"New \\\"name\\\"\"] }}"],
+    ["{{ it's }} steps.Order {{ steps.Order }} {{ (steps.Order }}", false, ["Order", "Order"], "{{ it's }} steps.Order {{ steps[\"New \\\"name\\\"\"] }} {{ (steps[\"New \\\"name\\\"\"] }}"]
+  ]
+}

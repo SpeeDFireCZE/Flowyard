@@ -6,11 +6,12 @@ import { ref } from "vue";
 import { runs } from "../api.js";
 import { t } from "../texts.js";
 import ItemsView from "./ItemsView.vue";
+import { readByName } from "./inputBefore.js";
 
 const props = defineProps({
   run: { type: [String, Number], required: true },
   choices: { type: Array, default: () => [] }, // [{id, name}]: the steps it offers, in the run's order, named as now
-  files: { type: String, required: true },
+  files: { type: Function, required: true }, // the address of a run's file by its id
   insertable: { type: Boolean, default: false },
 });
 // `chosen`: the step chosen, "" for the step's own input (which its pane then shows again)
@@ -25,16 +26,11 @@ async function choose(nodeId) {
   failed.value = false;
   emit("chosen", nodeId);
   if (!nodeId) return;
-  try {
-    const found = await runs.step(props.run, nodeId);
-    if (chosen.value !== nodeId) return;  // another chosen meanwhile
-    other.value = { name: props.choices.find((one) => one.id === nodeId)?.name || found.node_name,
-      items: Object.values(found.outputs).flat(),
-      count: Object.values(found.output_counts).reduce((sum, one) => sum + one, 0),
-      shown: Object.values(found.outputs_shown).reduce((sum, one) => sum + one, 0) };
-  } catch {
-    failed.value = true;
-  }
+  const found = await runs.step(props.run, nodeId).catch(() => null);
+  if (chosen.value !== nodeId) return;  // another chosen meanwhile
+  failed.value = !found;
+  if (!found) return;
+  other.value = { name: props.choices.find((one) => one.id === nodeId)?.name || found.node_name, ...readByName(found) };
 }
 </script>
 

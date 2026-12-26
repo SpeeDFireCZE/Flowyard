@@ -14,18 +14,12 @@ from flowyard.models import AuditEvent, Execution, WebhookToken, Workflow
 from flowyard.roles import Forbidden
 from flowyard.runs import webhook_tests, webhook_tokens
 from tests._engine import definition, edge, fields, node
-from tests._world import API, build, set_role, sign_in
+from tests._world import API, set_role, sign_in
 from tests.test_webhooks import deploy, runs
 
 GUARDED = definition([node("w", "webhookTrigger", "Hook", {"path": "orders/new", "method": "POST",
-                                                           "respond": "immediately", "require_token": True}),
+                                                           "respond": "immediately", "auth": "token"}),
                       node("s", "set", "Set", fields(("seen", "1")), 200)], [edge("w", "s")])
-
-
-@pytest.fixture
-def world(client):
-    people, ids = build(client.app.state.database)
-    return client, people, ids
 
 
 def made(client, people, ids, person="mia"):
@@ -149,7 +143,6 @@ def test_a_copy_of_the_workflow_has_no_tokens(world):
         assert webhook_tokens.tokens(db, client.app.state.secret_box, people["mia"], copy, "w") == {}
 
 
-
 def test_missing_tokens_are_made_once_whoever_asks_at_once(world, monkeypatch):
     """Review of plan 28, I4: two windows (or two editors) making a step's missing tokens at once keep one pair, and
     each is told the pair kept; a row made meanwhile by another is no error."""
@@ -255,3 +248,17 @@ def test_the_tokens_of_a_step_removed_go_once_no_version_in_uat_or_production_ho
     made(client, people, ids)  # a step being added in the editor and tried: newer than the version it starts from
     save("uat", without)
     assert kept() == ["production", "uat"]
+
+
+def test_the_token_of_a_workflow_deleted_meanwhile_is_refused_once(world, monkeypatch):
+    """The insert failed for the workflow that was gone, and token_for asked itself again without end."""
+    from flowyard.projects import NotFound
+
+    client, _people, ids = world
+    asked = []
+    row_of = webhook_tokens._row
+    monkeypatch.setattr(webhook_tokens, "_row", lambda *given: asked.append(given) or row_of(*given))
+    monkeypatch.setattr(webhook_tokens, "added", lambda _db, _row: False)
+    with client.app.state.database.session() as db, pytest.raises(NotFound):
+        webhook_tokens.token_for(db, client.app.state.secret_box, ids["Invoices"], "w", "uat")
+    assert len(asked) == 2

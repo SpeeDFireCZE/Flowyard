@@ -12,9 +12,8 @@ from sqlalchemy import func, select
 from flowyard import workflow_versions, workflows
 from flowyard.models import Execution, RunFile, WorkflowVersion
 from flowyard.runs import start
-from flowyard.web import webhooks
+from flowyard.web import call_bodies, webhooks
 from tests._engine import definition, edge, fields, node
-from tests._world import build
 
 HOOK = node("w", "webhookTrigger", "Hook", {"path": "orders/new", "method": "POST", "respond": "immediately"})
 FLOW = definition([HOOK, node("s", "set", "Set", fields(("seen", "{{ json.body.n }}")), 200)], [edge("w", "s")])
@@ -24,12 +23,6 @@ def flow(respond="immediately", second=None):
     hook = {**HOOK, "params": {**HOOK["params"], "respond": respond}}
     nodes = [hook, second or node("s", "set", "Set", fields(("seen", "{{ json.body.n }}")), 200)]
     return definition(nodes, [edge("w", nodes[1]["id"])])
-
-
-@pytest.fixture
-def world(client):
-    people, ids = build(client.app.state.database)
-    return client, people, ids
 
 
 def deploy(client, people, ids, definition_=FLOW, *, uat=True, production=True):
@@ -102,7 +95,7 @@ def test_a_body_over_its_cap_is_refused_and_leaves_nothing(world, monkeypatch):
     """Review Focus 3: a chunked body over the cap and a file over the file cap."""
     client, people, ids = world
     deploy(client, people, ids)
-    monkeypatch.setattr(webhooks, "MAX_BODY", 1000)
+    monkeypatch.setattr(call_bodies, "MAX_BODY", 1000)
 
     def chunks():
         for _ in range(20):
@@ -174,11 +167,11 @@ def test_a_form_is_capped_by_a_file_and_its_text_fields_by_the_body_cap(world, m
         from flowyard import instance_settings
 
         instance_settings.set(db, "runs.file_max_mb", "1")
-    caps, original = [], webhooks._limited
-    monkeypatch.setattr(webhooks, "_limited", lambda receive, cap: caps.append(cap) or original(receive, cap))
+    caps, original = [], call_bodies._limited
+    monkeypatch.setattr(call_bodies, "_limited", lambda request, cap: caps.append(cap) or original(request, cap))
     assert client.post("/webhook/orders/new", files={"f": ("a.txt", b"a", "text/plain")}).status_code == 202
-    assert caps == [2**20 + webhooks.MAX_BODY]
-    monkeypatch.setattr(webhooks, "MAX_BODY", 1000)
+    assert caps == [2**20 + call_bodies.MAX_BODY]
+    monkeypatch.setattr(call_bodies, "MAX_BODY", 1000)
     answer = client.post("/webhook/orders/new", data={"a": "x" * 600, "b": "y" * 600},
                          files={"f": ("a.txt", b"a", "text/plain")})
     assert (answer.status_code, len(runs(client))) == (413, 1)
@@ -189,22 +182,41 @@ def test_a_call_whose_workflow_went_to_the_trash_or_off_meanwhile_runs_nothing(w
     its environment is switched off; the call answers 404 and queues nothing."""
     client, people, ids = world
     deploy(client, people, ids)
-    original = webhooks._body
-
-    def meanwhile(change):
-        async def slow_body(request, found):
-            result = await original(request, found)
-            with client.app.state.database.session() as db:
-                change(db)
-            return result
-        return slow_body
-
-    monkeypatch.setattr(webhooks, "_body", meanwhile(lambda db: workflows.switch(db, people["mia"], ids["Invoices"],
-                                                                                 production=False)))
+    meanwhile(client, monkeypatch, lambda db: workflows.switch(db, people["mia"], ids["Invoices"], production=False))
     assert client.post("/webhook/orders/new", json={"n": 1}).status_code == 404
-    monkeypatch.setattr(webhooks, "_body", meanwhile(lambda db: workflows.delete(db, people["mia"], ids["Invoices"])))
+    meanwhile(client, monkeypatch, lambda db: workflows.delete(db, people["mia"], ids["Invoices"]))
     assert client.post("/webhook-uat/orders/new", json={"n": 1}).status_code == 404
     assert runs(client) == []
+
+
+def meanwhile(client, monkeypatch, change):
+    """`change(db)` happens once the body of the next call was read."""
+    original = call_bodies.read
+
+    async def slow(request, file_max):
+        result = await original(request, file_max)
+        monkeypatch.setattr(call_bodies, "read", original)
+        with client.app.state.database.session() as db:
+            change(db)
+        return result
+
+    monkeypatch.setattr(call_bodies, "read", slow)
+
+
+@pytest.mark.parametrize("auth", ["none", "token"])
+def test_a_call_that_comes_while_a_version_is_saved_runs_the_new_one(world, monkeypatch, auth):
+    """Audit of 24. 12.: it got 404 and was lost, though the address was on all the time."""
+    client, people, ids = world
+    deploy(client, people, ids)
+    newer = flow(second=node("s", "set", "Set", fields(("seen", "by the new one")), 200))
+    newer["nodes"][0]["params"]["auth"] = auth
+    meanwhile(client, monkeypatch, lambda db: workflow_versions.save(
+        db, people["mia"], ids["Invoices"], target="production", base_version=2, definition=newer))
+    answer = client.post("/webhook/orders/new", json={"n": 1})
+    if auth == "none":
+        assert answer.status_code == 202 and [run.version_number for run in runs(client)] == [3]
+    else:  # the new version wants a proof the call has not
+        assert answer.status_code == 404 and runs(client) == []
 
 
 def test_a_refused_second_file_leaves_no_file_behind(world):
@@ -263,12 +275,12 @@ def test_the_wait_for_the_last_step_is_timed(world, monkeypatch):
     deploy(client, people, ids, flow("after_last"))
     looks = []
 
-    def slow_look(database, execution_id):
+    def slow_look(database, execution_id, give_up):
         looks.append(1)
         time.sleep(0.3)
         return None
 
-    monkeypatch.setattr(webhooks, "_ended", slow_look)
+    monkeypatch.setattr(webhooks, "_answered", slow_look)
     monkeypatch.setattr(webhooks, "WAIT_SECONDS", 1.0)
     began = time.monotonic()
     assert client.post("/webhook/orders/new", json={"n": 1}).status_code == 202

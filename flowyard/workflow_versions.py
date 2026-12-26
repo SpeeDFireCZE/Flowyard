@@ -8,8 +8,8 @@ points to. A save carries the number of the version the editor started from: whe
 was saved meanwhile, Conflict says which, by whom and when, and nothing is stored (the editor shows
 the changes and offers a merge, E6). A webhook's path is unique in its environment (the table
 webhook_paths): a path another workflow holds there, in the trash too, is refused, naming that
-workflow only to who sees it; a workflow holds a path once. An editor or owner of the workflow saves (W2); the workflow's row is locked while the
-newest number is compared, so two saves at once are one after the other."""
+workflow only to who sees it; a workflow holds a path once. An editor or owner of the workflow saves (W2); the workflow's
+row is locked while the newest number is compared, so two saves at once are one after the other."""
 from __future__ import annotations
 
 import copy
@@ -19,24 +19,23 @@ from typing import Any, Literal
 
 from sqlalchemy import delete as delete_rows
 from sqlalchemy import select
-from sqlalchemy import update as update_rows
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import audit, authors, definitions, roles, step_versions, workflows
-from .i18n_keys import N_
+from . import audit, authors, definitions, step_versions, strict_json, workflow_drafts, workflows
+from .credentials import service as credentials
 from .db import savepoint
-from .models import User, WebhookPath, Workflow, WorkflowDraft, WorkflowVersion, WorkflowVersionNote, utcnow
-from .models.workflows import MAX_VERSION_NOTE, MAX_VERSION_TITLE
+from .i18n_keys import N_
+from .models import User, WebhookPath, Workflow, WorkflowVersion, WorkflowVersionNote, utcnow
+from .models.workflows import MAX_VERSION_NOTE, MAX_VERSION_TITLE, PATH_KINDS
 from .principals import Viewer
 from .projects import NotFound
-from .runs import failure_actions
-from .text_keys import LINE_BREAKS, one_line_break, without_control_characters
+from .runs import failure_actions, form_logins, pins, webhook_tokens
+from .text_keys import LINE_BREAKS, folded_path, one_line_break, without_control_characters
 
 PATH_TAKEN = N_("The workflow “{name}” has this path in this environment already.")
 PATH_TAKEN_HIDDEN = N_("Another workflow has this path in this environment already.")
 PATH_TWICE = N_("Another webhook step of this workflow has this path.")
-TARGETS = ("uat", "production")
 
 
 class Conflict(Exception):
@@ -53,6 +52,10 @@ class DefinitionRefused(Exception):
     def __init__(self, problems: list[definitions.Problem]) -> None:
         super().__init__("; ".join(problem.message for problem in problems))
         self.problems = problems
+
+
+class CredentialsRefused(DefinitionRefused):
+    """Its steps name credentials the saver may not use: the editor asks whether to save it without them."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -97,19 +100,11 @@ def version(db: Session, viewer: Viewer, workflow_id: int, number: int) -> Workf
     return found
 
 
-def _path(value: Any) -> str:
-    return value.strip().strip("/").lower() if isinstance(value, str) else ""
-
-
-PATH_KINDS = {"webhookTrigger": "webhook", "formTrigger": "form",  # a form's path beside a webhook's (plan 29)
-              "jiraTrigger": "webhook"}  # Jira calls a webhook's address (plan 70)
-
-
 def _hooks(definition: dict[str, Any]) -> list[tuple[str, str, str]]:
     """(step id, folded path, kind) of the definition's webhooks and forms with a path."""
-    return [(node["id"], _path(node.get("params", {}).get("path")), PATH_KINDS[node.get("type")])
+    return [(node["id"], folded_path(node.get("params", {}).get("path")), PATH_KINDS[node.get("type")])
             for node in definition.get("nodes", [])
-            if node.get("type") in PATH_KINDS and _path(node.get("params", {}).get("path"))]
+            if node.get("type") in PATH_KINDS and folded_path(node.get("params", {}).get("path"))]
 
 
 def _taken_problem(db: Session, actor: User, node_id: str, holder: int) -> definitions.Problem:
@@ -151,18 +146,6 @@ def _hold_paths(db: Session, actor: User, workflow: Workflow, target: str, defin
             from None
 
 
-def _lock_workflow(db: Session, workflow_id: int) -> None:
-    """Lock the workflow's row until the transaction ends and read it again: NotFound when it went
-    to the trash meanwhile. A plain SELECT ... FOR UPDATE of the row (PostgreSQL refuses FOR UPDATE
-    on the outer joins the workflow is loaded with); on SQLite a no-op UPDATE takes the write lock."""
-    if db.get_bind().dialect.name == "sqlite":
-        db.execute(update_rows(Workflow).where(Workflow.id == workflow_id).values(name=Workflow.name)
-                   .execution_options(synchronize_session=False))
-    live = db.scalar(select(Workflow.deleted_at.is_(None)).where(Workflow.id == workflow_id).with_for_update())
-    if not live:
-        raise NotFound()
-
-
 def _note(db: Session, version_id: int, title: str | None, note: str | None) -> None:
     """A version's name and notes, kept beside it (none: no row)."""
     found = db.get(WorkflowVersionNote, version_id)
@@ -176,12 +159,6 @@ def _note(db: Session, version_id: int, title: str | None, note: str | None) -> 
         found.title, found.note = title, note
 
 
-def _end_draft(db: Session, workflow_id: int, user_id: int) -> None:
-    """Saved: the saver's draft of the workflow ends (workflow_drafts)."""
-    db.execute(delete_rows(WorkflowDraft).where(WorkflowDraft.workflow_id == workflow_id,
-                                                WorkflowDraft.user_id == user_id))
-
-
 def _words(value: Any, longest: int, allowed: frozenset[str] = frozenset()) -> str | None:
     """A version's name or notes as kept: without control characters (security review of 7. 12.: a NUL was a server
     error on PostgreSQL; `allowed`: the notes' line breaks), trimmed, at most `longest` characters, None when empty."""
@@ -190,20 +167,25 @@ def _words(value: Any, longest: int, allowed: frozenset[str] = frozenset()) -> s
 
 
 def save(db: Session, actor: User, workflow_id: int, *, target: Literal["uat", "production"], base_version: int,
-         definition: Any, ip: str | None = None, title: str | None = None, note: str | None = None) -> SaveResult:
+         definition: Any, ip: str | None = None, title: str | None = None, note: str | None = None,
+         page: workflow_drafts.Page | None = None) -> SaveResult:
     """Save the editor's content to UAT or production (see the module). `title` and `note`: the version's name and
     notes given at the save (the owner, 7. 12.); a save of the same content gives them to the version it stays on
     only when it has none.
-    The saver's draft of the workflow ends with it (workflow_drafts)."""
-    if target not in TARGETS:
-        raise ValueError(f"unknown environment {target!r}")
+    The saver's draft of the workflow ends with it; one that another page of theirs keeps (`page`: the one that saves)
+    stays (workflow_drafts). To production what the session holds is committed first: the check compiles code, and nothing
+    of the database is held meanwhile."""
     definition = step_versions.upgrade(definition)  # steps of an older version kept as they are now (plan 66)
-    workflow = workflows.get_visible(db, actor, workflow_id)
-    roles.require_workflow(db, actor, workflow, "editor")
+    workflow = workflows.get_as(db, actor, workflow_id, "editor")
+    if target == "production":
+        db.commit()
     errors, warnings = definitions.check(definition, full=target == "production")
     if errors:
         raise DefinitionRefused(errors)
-    _lock_workflow(db, workflow.id)
+    workflows.hold(db, workflow.id)
+    if target == "production":  # what was read before the check may have changed during it
+        db.expire(workflow)
+        workflow = workflows.get_as(db, actor, workflow_id, "editor")
     newest = _newest(db, workflow.id)
     if newest.number != base_version:
         saver = db.get(User, newest.saved_by) if newest.saved_by is not None else None
@@ -211,20 +193,21 @@ def save(db: Session, actor: User, workflow_id: int, *, target: Literal["uat", "
     # the same content over an author who is gone (turned off or deleted, or an action on failure nobody chose) is
     # the saver's from now on (plan 82: the workflow asked to be saved again): a version of its own, every credential
     # and every action on failure of it chosen anew, by the saver
-    takes_over = newest.definition == definition and authors.gone(db, newest)
+    there = step_versions.upgrade(newest.definition)
+    takes_over = strict_json.same_after_a_browser(there, definition) and authors.gone(db, newest)
     definition, refused = failure_actions.hold(db, actor, workflow, definition,
                                                None if takes_over else newest.definition)
     if refused:
         raise DefinitionRefused(refused)
-    from .credentials.service import saved_problems  # credentials read the workflows' versions
-
-    same = newest.definition == definition
-    refused, cautions = saved_problems(db, actor, definition, {} if takes_over else newest.definition, workflow.id)
-    if refused:
-        raise DefinitionRefused(refused)
+    # no new version: its author stays who it was, and its credentials with them; not one whose author may not use them (any
+    # more), which would only fail: that is the saver's from now on too
+    stays = not takes_over and strict_json.same_after_a_browser(there, definition) \
+        and not credentials.unusable(db, db.get(User, newest.saved_by), definition, workflow.id)
+    if not stays and (others := credentials.unusable(db, actor, definition, workflow.id)):
+        raise CredentialsRefused(others)
     _hold_paths(db, actor, workflow, target, definition)
-    if same and not takes_over:
-        chosen, cautions = newest, []  # no new version: its author stays who it was
+    if stays:
+        chosen = newest
     else:
         chosen = WorkflowVersion(workflow_id=workflow.id, number=newest.number + 1, definition=copy.deepcopy(definition),
                                  saved_by=actor.id, saved_at=utcnow())
@@ -245,20 +228,14 @@ def save(db: Session, actor: User, workflow_id: int, *, target: Literal["uat", "
     db.expire(workflow, ["uat_version", "production_version"])  # read again from the ids just set
     audit.record(db, f"workflow.saved_to_{target}", actor=actor, target_type="workflow", target_id=workflow.id,
                  details={"version": chosen.number, **({"title": named} if named else {})}, ip=ip)
-    _end_draft(db, workflow.id, actor.id)
-    from .runs import webhook_tokens  # the tokens read the workflows
-
+    workflow_drafts.end(db, workflow.id, actor.id, page)
     webhook_tokens.tidy(db, actor, workflow, newest.saved_at, ip=ip)
-    from .runs import form_logins  # a form step's login, as its tokens (review of plan 29, 10)
-
     form_logins.tidy(db, workflow, newest.saved_at)
-    from .runs import pins  # the editor's pins: for trying out, gone at a save (the owner, 11. 12. 2026)
-
-    pins.drop_all(db, actor, workflow.id, ip=ip)
+    pins.drop_all(db, actor, workflow.id, ip=ip)  # for trying out: gone at a save (the owner, 11. 12. 2026)
     changed_actions = failure_actions.changes(newest.definition, definition)
     if changed_actions:
         audit.record(db, "workflow.failure_action_set", actor=actor, target_type="workflow", target_id=workflow.id,
                      details=changed_actions, ip=ip)
-    return SaveResult(chosen.number, warnings + cautions)
+    return SaveResult(chosen.number, warnings)
 
 

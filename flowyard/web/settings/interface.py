@@ -8,13 +8,13 @@ from typing import Any
 from zoneinfo import available_timezones
 
 from fastapi import APIRouter, Depends, Form, Request
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from ... import instance_settings
 from ...i18n_keys import N_
 from ...models import User
-from ..base import client_ip, get_db, require_csrf, require_instance_admin
+from ..base import DB, client_ip, require_csrf, require_instance_admin
 from ..forms import Problem
 from . import page
 
@@ -33,39 +33,37 @@ def interface_context(_request: Request, db: Session, _user: User) -> dict[str, 
 
 @router.post("/settings/interface")
 def save_interface(request: Request, _csrf: None = Depends(require_csrf), default_language: str = Form(""),
-                   user: User = Depends(require_instance_admin), db: Session = Depends(get_db)) -> Response:
+                   user: User = Depends(require_instance_admin), db: Session = DB) -> Response:
     try:
         instance_settings.set_default_language(db, default_language, actor=user, ip=client_ip(request))
     except ValueError:
-        return page.settings_page(request, db, user, "interface", status_code=422,
-                                  problems=[Problem(N_("Unknown language."), field="default_language")])
+        return page.refused(request, db, user, "interface", [Problem(N_("Unknown language."), field="default_language")])
     db.commit()
-    return RedirectResponse("/settings?saved=interface", status_code=303)
+    return page.back("interface", "interface")
 
 
 @router.post("/settings/interface/sidebar")
 def save_sidebar(request: Request, _csrf: None = Depends(require_csrf), sidebar: str = Form(""),
-                 user: User = Depends(require_instance_admin), db: Session = Depends(get_db)) -> Response:
+                 user: User = Depends(require_instance_admin), db: Session = DB) -> Response:
     """The side panel of everybody without a choice of their own (plan 51)."""
     try:
         instance_settings.set_sidebar_default(db, sidebar, actor=user, ip=client_ip(request))
     except ValueError:
-        return page.settings_page(request, db, user, "interface", status_code=422,
-                                  problems=[Problem(N_("Choose how the side panel looks."), field="sidebar")])
+        return page.refused(request, db, user, "interface",
+                            [Problem(N_("Choose how the side panel looks."), field="sidebar")])
     db.commit()
-    return RedirectResponse("/settings?section=interface&saved=sidebar", status_code=303)
+    return page.back("interface", "sidebar")
 
 
 @router.post("/settings/interface/time-zone")
 def save_time_zone(request: Request, _csrf: None = Depends(require_csrf), time_zone: str = Form(""),
-                   user: User = Depends(require_instance_admin), db: Session = Depends(get_db)) -> Response:
+                   user: User = Depends(require_instance_admin), db: Session = DB) -> Response:
     """The instance's time zone (design of runs, B9): the times of the step Schedule and the days of
     insights."""
     try:
         instance_settings.set_time_zone(db, time_zone, actor=user, ip=client_ip(request))
     except ValueError:
-        return page.settings_page(request, db, user, "interface", status_code=422,
-                                  problems=[Problem(UNKNOWN_TIME_ZONE, field="time_zone")],
-                                  form={"time_zone": time_zone})  # what was typed (review of plan 13, M8)
+        return page.refused(request, db, user, "interface", [Problem(UNKNOWN_TIME_ZONE, field="time_zone")],
+                            form={"time_zone": time_zone})
     db.commit()
-    return RedirectResponse("/settings?section=interface&saved=time_zone_saved", status_code=303)
+    return page.back("interface", "time_zone_saved")

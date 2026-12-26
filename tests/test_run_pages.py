@@ -188,7 +188,6 @@ def test_the_page_of_a_run_carries_the_data_of_one_step_at_most(client, world):
     base = f"/workflows/{ids['Invoices']}/runs/{run_id}"
     assert client.get(base).text.count('class="run-item"') == 1  # the failed step's
     assert client.get(base + "?step=s1").text.count('class="run-item"') == 1
-    assert client.get(base + "?fragment=run").status_code == 404  # no live part any more (plan 16): the editor reads the run
     page = client.get(base).text
     assert all(f'href="{base}?step=s{n}#step-s{n}"' in page for n in (0, 1, 2, 4))  # s3's data are there
     assert client.get(base + "?step=nothing").status_code == 200

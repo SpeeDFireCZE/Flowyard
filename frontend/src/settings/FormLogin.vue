@@ -1,14 +1,17 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- The name and password a Form start asks for (plan 29): an editor sets them here (kept hashed on the server,
-     outside the definition); once set, "Password set" with Change; one who only reads sees that it asks for them. -->
+     outside the definition); once set, "Password set" with Change; one who only reads sees that it asks for them. A
+     password that is not taken says why and stays typed (audit of 24. 12. 2026: it was thrown away without a word, and
+     the old one went on opening the form). -->
 <script setup>
-import { ref, watch } from "vue";
+import { onMounted, ref } from "vue";
+import { whyRefused } from "../saving.js";
 import { t } from "../texts.js";
 import { api } from "../api.js";
 
 const props = defineProps({
   node: { type: Object, required: true },
-  workflow: { type: [Number, String], default: null },
+  workflow: { type: String, required: true },
   locked: { type: Boolean, default: false },
 });
 const username = ref("");
@@ -18,37 +21,36 @@ const changing = ref(false);
 const problem = ref("");
 const saved = ref(false);
 
-async function load() {
-  problem.value = "";
-  if (!props.workflow || props.locked) return;
+onMounted(async () => {
+  if (props.locked) return;
   try {
     const found = await api.formLogin(props.workflow, props.node.id);
-    username.value = found.username;
+    username.value ||= found.username; // not over a name typed meanwhile
     passwordSet.value = found.password_set;
-  } catch (error) {
-    problem.value = error.message || t("The name and password could not be read.");
+  } catch {
+    problem.value = t("The name and password could not be read.");
   }
-}
-watch(() => props.node.id, load, { immediate: true });
+});
 
 async function save() {
   problem.value = "";
   saved.value = false;
-  try {
-    const found = await api.saveFormLogin(props.workflow, props.node.id, { username: username.value, password: password.value });
-    username.value = found.username;
-    passwordSet.value = found.password_set;
-    password.value = "";
-    changing.value = false;
-    saved.value = true;
-  } catch (error) {
-    problem.value = error.message;
+  const { status, body } = await api.saveFormLogin(props.workflow, props.node.id,
+    { username: username.value, password: password.value });
+  if (status !== 200) {
+    problem.value = whyRefused(status, body);
+    return;
   }
+  username.value = body.username;
+  passwordSet.value = body.password_set;
+  password.value = "";
+  changing.value = false;
+  saved.value = true;
 }
 </script>
 
 <template>
-  <section v-if="workflow" class="settings-addresses" data-form-login>
+  <section class="settings-addresses" data-form-login>
     <h3 class="settings-addresses-title">{{ t("Name and password of the form") }}</h3>
     <p v-if="locked" class="settings-note">{{ t("Asks for a name and password.") }}</p>
     <template v-else-if="passwordSet && !changing">

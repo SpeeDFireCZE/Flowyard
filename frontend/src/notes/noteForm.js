@@ -3,9 +3,9 @@
 // with the message to show there (English; the window translates it).
 import { MAX_NOTE_TEXT, noteText } from "../graph.js";
 
-export const NO_TEXT = "Write the note.";
-export const TOO_LONG = "A note has at most 1000 characters.";
-export const NO_STEP = "Choose the step the note sticks to.";
+const NO_TEXT = "Write the note.";
+const TOO_LONG = "A note has at most 1000 characters.";
+const NO_STEP = "Choose the step the note sticks to.";
 
 // `form`: {text, where: "step" | "free", step, side}; `at`: the place of a free note ([x, y]).
 export function noteFrom(form, at) {

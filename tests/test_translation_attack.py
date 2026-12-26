@@ -34,7 +34,7 @@ ALLOWED: set[tuple[str, str]] = {
     ("web/navigation.py", "Markup("),
     # The {{ }} expressions of steps (design of runs, B2): they make data for the next step, never
     # HTML; a page shows a run's data through its own escaped templates.
-    ("engine/expressions.py", "autoescape=False"),
+    ("engine/sandbox.py", "autoescape=False"),
 }
 
 
@@ -62,8 +62,7 @@ def test_hostile_translation_is_escaped_on_every_page(client, monkeypatch):
         instance_settings.set(session, instance_settings.DEFAULT_LANGUAGE_KEY, "cs")
     assert_escaped(client.get("/setup"), "/setup")
     with client.app.state.database.session() as session:
-        owner = accounts.create_first_admin(session, email=OWNER_EMAIL, name="Olivia", password=OWNER_PASSWORD,
-                                            language="cs")
+        owner = accounts.create_first_admin(session, email=OWNER_EMAIL, name="Olivia", password=OWNER_PASSWORD)
     assert_escaped(client.get("/login"), "/login")
     sign_in_cookie(client, owner.id)
     for path in ("/", "/projects", "/account", "/settings", "/settings?section=log", "/settings?section=updates",
@@ -80,8 +79,7 @@ def test_hostile_translation_stays_out_of_the_waiting_page_script(client, monkey
     monkeypatch.setattr(updates, "update", lambda db, settings, **kw: updates.UpdateResult(True, updates.UPDATED))
     with client.app.state.database.session() as session:
         instance_settings.set(session, instance_settings.DEFAULT_LANGUAGE_KEY, "cs")
-        owner = accounts.create_first_admin(session, email=OWNER_EMAIL, name="Olivia", password=OWNER_PASSWORD,
-                                            language="cs")
+        owner = accounts.create_first_admin(session, email=OWNER_EMAIL, name="Olivia", password=OWNER_PASSWORD)
     sign_in_cookie(client, owner.id)
     token = re.search(r'name="csrf_token" value="([^"]+)"', client.get("/settings?section=updates").text)[1]
     for path in ("/settings/update", "/settings/restart"):

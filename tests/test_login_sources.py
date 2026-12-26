@@ -31,7 +31,7 @@ def site(make_client):
     and Partner SSO off."""
     client = make_client(ldap_demo_file=DEMO)
     with client.app.state.database.session() as db:
-        accounts.create_first_admin(db, email=OWNER_EMAIL, name="Olivia", password=OWNER_PASSWORD, language=None)
+        accounts.create_first_admin(db, email=OWNER_EMAIL, name="Olivia", password=OWNER_PASSWORD)
         sign_in.save_ldap(db, SYSTEM, {"enabled": True, "base_dn": "dc=demo,dc=flowyard"}, box=client.app.state.secret_box,
                           ip=None, demo=True)
         staff = OidcProvider(name="Staff SSO", issuer="https://idp.example.test/staff", client_id="flowyard", enabled=True)
@@ -162,7 +162,7 @@ def test_a_way_that_is_off_counts_on_the_brake_too(make_client):
     /login?local=1 only admins met it, which told who they are."""
     client = make_client(ldap_demo_file=DEMO)
     with client.app.state.database.session() as db:
-        admin = accounts.create_first_admin(db, email=OWNER_EMAIL, name="Olivia", password=OWNER_PASSWORD, language=None)
+        admin = accounts.create_first_admin(db, email=OWNER_EMAIL, name="Olivia", password=OWNER_PASSWORD)
         users_admin.create(db, admin, email="mia@example.com", name="Mia", password="password-of-mia-1", role="member",
                            ip=None)
     answers = [post(client, "anybody", "whatever-1", source="ldap").status_code for _ in range(7)]

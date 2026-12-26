@@ -39,51 +39,60 @@
     show();
   }
   // Values kept in a vault (plan 24): a secret field may take a secret of the project or of its workflow; the
-  // list (names only) comes from /credentials/secrets for the vault, project and workflow chosen.
+  // list (names only) comes from /credentials/secrets for the vault, project and workflow chosen, once the
+  // form's dialog opens: a page that is only read asks no vault.
   for (const form of document.querySelectorAll("[data-credential-form]")) {
     const store = form.querySelector("[data-credential-store]");
     if (!store) continue;
     const status = form.querySelector("[data-secret-status]");
     const picks = [...form.querySelectorAll("[data-secret-pick]")];
+    const say = (words) => { if (status) { status.textContent = words; status.hidden = !words; } };
     let asked = 0;
     const fill = (lists) => {
       for (const pick of picks) {
         const select = pick.querySelector("select");
-        const wanted = select.dataset.current || select.value;
+        // the stored one the first time only: chosen anew, it went back to the old one without a word
+        const wanted = select.options.length > 1 ? select.value : select.dataset.current || "";
         const refs = (lists && lists[select.dataset.secretChoice]) || [];
-        while (select.options.length > 1) select.remove(1);
-        for (const ref of refs) select.add(new Option(ref, ref, false, ref === wanted));
-        pick.hidden = !lists;  // inside a field of another kind it stays out of sight with that field
-        select.disabled = !lists;
+        if (lists) {
+          while (select.options.length > 1) select.remove(1);
+          for (const ref of refs) select.add(new Option(ref, ref, false, ref === wanted));
+        }
+        pick.hidden = !lists;
+        select.disabled = !lists || Boolean(pick.closest("[data-value-of][hidden]"));  // another kind's is never sent
       }
     };
     const load = async () => {
       const project = (form.querySelector("[data-credential-project]") || {}).value || form.dataset.project;
       const whole = form.querySelector("[data-whole-project]");
       const workflow = whole && !whole.checked ? (form.querySelector("select[name=workflow]") || {}).value || "" : "";
-      if (status) status.hidden = true;
+      say("");
       const mine = ++asked;  // Flowyard too: an older vault's answer arriving later is dropped (review of plan 25)
       if (!store.value || !project) return fill(null);
       try {
         const answer = await fetch(`/credentials/secrets?store=${encodeURIComponent(store.value)}` +
           `&project=${encodeURIComponent(project)}&workflow=${encodeURIComponent(workflow)}`,
           { credentials: "same-origin", headers: { Accept: "application/json" } });
-        const lists = answer.ok ? await answer.json() : { error: answer.statusText };
+        const lists = answer.ok && !answer.redirected ? await answer.json() : { error: form.dataset.unread };
         if (mine !== asked) return;
-        if (lists.error) {
-          fill(null);
-          if (status) { status.textContent = lists.error; status.hidden = false; }
-          return;
-        }
-        fill(lists);
+        say(lists.error || lists.note || "");  // a note: not all of them
+        fill(lists.error ? null : lists);
       } catch (error) {
-        if (mine === asked) fill(null);
+        if (mine === asked) { say(form.dataset.unread); fill(null); }
       }
     };
     for (const control of form.querySelectorAll("[data-credential-store], [data-credential-project], " +
                                                 "[data-whole-project], select[name=workflow], [data-credential-type]")) {
       control.addEventListener("change", load);
     }
-    load();
+    const dialog = form.closest("dialog");
+    if (!dialog || dialog.open) load();
+    else {
+      new MutationObserver((_changes, watching) => {
+        if (!dialog.open) return;
+        watching.disconnect();
+        load();
+      }).observe(dialog, { attributeFilter: ["open"] });
+    }
   }
 })();

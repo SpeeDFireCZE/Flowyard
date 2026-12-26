@@ -1,13 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The versions of the steps (plan 66): Sort, Summarize, Switch and the SQL steps took fixed boxes in version 1 and
-take rows in version 2. `upgrade` turns a definition's steps of version 1 into version 2 (a copy; anything else as it
-is); every way a definition comes in calls it: the migration, the import, the API (a save, a check, a preview, a run by
-hand, a run's copy given out) and the engine's walk (a run queued or waiting from before)."""
+take rows in version 2. `upgrade` turns a definition's steps of version 1 into version 2, and gives {} to a step whose
+parameters somebody left out (a copy; anything else as it is); every way a definition comes in calls it: the migration, the
+import, the API (a save, a check, a preview, a run by hand, a run's copy given out) and the engine's walk (a run queued or
+waiting from before)."""
 from __future__ import annotations
 
 import copy
 import json
 from typing import Any
+
+from .whole_numbers import whole
 
 CASES = 10  # version 1's Switch: up to ten cases, four by default
 
@@ -43,7 +46,7 @@ def _switch(params: dict[str, Any]) -> dict[str, Any]:
     rest = {key: value for key, value in params.items() if key != "cases" and not key.startswith("case")}
     if _rows(count):  # already its cases as rows
         return {**rest, "cases": count}
-    count = int(count) if isinstance(count, str) and count.isdigit() and 1 <= int(count) <= CASES else 4
+    count = whole(count, 1, CASES) or 4
     # each case keeps its output ("1"-"10"): every connection stays
     return {**rest, "cases": [{"id": str(index), "value": str(params.get(f"case{index}") or "")}
                               for index in range(1, count + 1)]}
@@ -92,14 +95,27 @@ def _outdated(node: Any) -> bool:
     return isinstance(version, int) and not isinstance(version, bool) and 1 <= version < latest(node["type"])
 
 
+def _bare(node: Any) -> bool:
+    return isinstance(node, dict) and node.get("params") is None
+
+
 def upgrade(definition: Any) -> Any:
-    """The definition with its steps in their types' latest version (a copy when anything changes)."""
+    """The definition with its steps in their types' latest version, each with parameters (a copy when anything changes)."""
     if not isinstance(definition, dict) or not isinstance(definition.get("nodes"), list):
         return definition
-    if not any(_outdated(node) for node in definition["nodes"]):
+    if not any(_outdated(node) or _bare(node) for node in definition["nodes"]):
         return definition
+    try:
+        return _converted(definition)
+    except RecursionError:  # nested so deep that it is no definition: the check says it in words
+        return definition
+
+
+def _converted(definition: dict[str, Any]) -> dict[str, Any]:
     made = copy.deepcopy(definition)
     for node in made["nodes"]:
+        if _bare(node):
+            node["params"] = {}
         if _outdated(node):
             params = node.get("params") if isinstance(node.get("params"), dict) else {}
             for convert in STEPS[node["type"]][node.get("type_version", 1) - 1:]:

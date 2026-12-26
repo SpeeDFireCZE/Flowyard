@@ -20,14 +20,15 @@ import secrets
 from typing import Any
 
 from fastapi import APIRouter, Depends, Form, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, Response
 from sqlalchemy.orm import Session
 
-from ... import audit, i18n, restart, updates
+from ... import audit, i18n, instance_settings, restart, updates
 from ...i18n_keys import N_
 from ...models import User
 from ...projects import Invalid
-from ..base import client_ip, get_db, require_csrf, require_instance_admin
+from .. import editor
+from ..base import DB, client_ip, require_csrf, require_instance_admin
 from ..forms import NOTHING_CHANGED, Problem, problems_of
 from ..overview import relative_time
 from ..status import STARTED_AT
@@ -68,40 +69,36 @@ def _result(state: updates.UpdateState) -> tuple[str, dict[str, str]] | None:
 def _updates(request: Request, db: Session, user: User) -> dict[str, Any]:
     state = updates.state(db)
     return {"update": {"state": state, "result": _result(state),
-                       "last_check": relative_time(state.last_check) if state.last_check else None,
-                       "reason": updates.why_no_update(request.app.state.settings)}}
-
-
-def _back(code: str) -> Response:
-    return RedirectResponse(f"/settings?section=updates&saved={code}", status_code=303)
+                       "last_check": relative_time(state.last_check, instance_settings.time_zone(db)) if state.last_check else None,
+                       "reason": updates.why_no_update(request.app.state.settings),
+                       "old_editor": editor.of_another_version()}}
 
 
 @router.post("/settings/updates/check")
 def check_now(request: Request, _csrf: None = Depends(require_csrf), user: User = Depends(require_instance_admin),
-              db: Session = Depends(get_db)) -> Response:
+              db: Session = DB) -> Response:
     updates.check(db, actor=user, ip=client_ip(request))
     db.commit()
-    return _back("update_checked")
+    return page.back("updates", "update_checked")
 
 
 @router.post("/settings/updates/repository")
 def save_repository(request: Request, _csrf: None = Depends(require_csrf), repository: str = Form(""),
-                    user: User = Depends(require_instance_admin), db: Session = Depends(get_db)) -> Response:
+                    user: User = Depends(require_instance_admin), db: Session = DB) -> Response:
     try:
         changed = updates.set_repository(db, user, repository[:300], ip=client_ip(request))
-    except Invalid as error:
-        return page.settings_page(request, db, user, "updates", problems=problems_of(error), status_code=422,
-                                  form={"repository": repository[:300]})
+    except Invalid as refused:
+        return page.refused(request, db, user, "updates", problems_of(refused), form={"repository": repository[:300]})
     db.commit()
-    return _back("update_repository_saved" if changed else NOTHING_CHANGED)
+    return page.back("updates", "update_repository_saved" if changed else NOTHING_CHANGED)
 
 
 @router.post("/settings/updates/daily")
 def save_daily(request: Request, _csrf: None = Depends(require_csrf), check_daily: str = Form(""),
-               user: User = Depends(require_instance_admin), db: Session = Depends(get_db)) -> Response:
+               user: User = Depends(require_instance_admin), db: Session = DB) -> Response:
     changed = updates.set_daily(db, user, check_daily == "1", ip=client_ip(request))
     db.commit()
-    return _back("update_daily_saved" if changed else NOTHING_CHANGED)
+    return page.back("updates", "update_daily_saved" if changed else NOTHING_CHANGED)
 
 
 def _script_json(value: Any) -> str:
@@ -217,8 +214,7 @@ def waiting_page(title_key: str, text_key: str, then: str, progress: str | None 
             f'<body><main><div class="dot" aria-hidden="true"></div><h1>{title}</h1><p>{text}</p>\n'
             f'{MOVE_BLOCK if progress else ""}\n<p id="slow" role="status"></p></main>\n'
             f'<script nonce="{nonce}">{script}</script></body></html>')
-    return HTMLResponse(body, headers={"Content-Security-Policy": WAIT_POLICY.format(nonce=nonce),
-                                       "Cache-Control": "no-store"})
+    return HTMLResponse(body, headers={"Content-Security-Policy": WAIT_POLICY.format(nonce=nonce)})
 
 
 def _restarting(request: Request) -> HTMLResponse:
@@ -227,16 +223,15 @@ def _restarting(request: Request) -> HTMLResponse:
 
 @router.post("/settings/update")
 def run_update(request: Request, _csrf: None = Depends(require_csrf), user: User = Depends(require_instance_admin),
-               db: Session = Depends(get_db)) -> Response:
-    if getattr(request.app.state, "restarting", False):  # a second click: the first one restarts it already
+               db: Session = DB) -> Response:
+    if request.app.state.restarting:  # a second click: the first one restarts it already
         return waiting_page(WAIT_TITLE, WAIT_TEXT, "/")
     result = updates.update(db, request.app.state.settings, actor=user, ip=client_ip(request))
     db.commit()
     if result.message == updates.RUNNING:  # a second click while the first one runs: wait with it
         return waiting_page(WAIT_TITLE, WAIT_TEXT, "/")
     if not result.ok:
-        return page.settings_page(request, db, user, "updates",
-                                  problems=[Problem(result.message, values=result.values)], status_code=422)
+        return page.refused(request, db, user, "updates", [Problem(result.message, values=result.values)])
     request.app.state.restarting = True
     restart.schedule(request.app)
     return waiting_page(WAIT_TITLE, WAIT_TEXT, "/")
@@ -244,11 +239,11 @@ def run_update(request: Request, _csrf: None = Depends(require_csrf), user: User
 
 @router.post("/settings/restart")
 def restart_now(request: Request, _csrf: None = Depends(require_csrf), user: User = Depends(require_instance_admin),
-                db: Session = Depends(get_db)) -> Response:
-    if getattr(request.app.state, "restarting", False):
+                db: Session = DB) -> Response:
+    if request.app.state.restarting:
         return _restarting(request)
     if updates.UPDATE_LOCK.locked():  # the restart would cut the update off halfway
-        return page.settings_page(request, db, user, "updates", problems=[Problem(updates.RUNNING)], status_code=422)
+        return page.refused(request, db, user, "updates", [Problem(updates.RUNNING)])
     audit.record(db, "server.restarted", actor=user, target_type="instance", target_id="server",
                  ip=client_ip(request))
     db.commit()

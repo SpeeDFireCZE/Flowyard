@@ -4,30 +4,40 @@ database cannot be used (describe_database_error)."""
 from __future__ import annotations
 
 import getpass
+import logging
 import os
 import re
 import threading
-from collections.abc import Iterator, Mapping
+import time
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 from urllib.parse import parse_qsl, unquote
 
-from sqlalchemy import create_engine, event, inspect, text, update
+from sqlalchemy import create_engine, delete, event, func, inspect, select, text
 from sqlalchemy.engine import URL, Engine, make_url
-from sqlalchemy.exc import ArgumentError
+from sqlalchemy.exc import ArgumentError, DBAPIError, IntegrityError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import NullPool
 from sqlalchemy.util import asbool
 
 from .config import redact_url
 from .i18n_keys import N_
+from .models import utcnow
 
 SQLITE_BUSY_TIMEOUT_MS = 5000
+QUICK_WAIT_MS = 200  # for a write that may be skipped (Database.quick_session)
 # A PostgreSQL server that does not answer fails the connection after this many seconds, not
 # after the operating system's TCP timeout (minutes). A connect_timeout in the URL wins.
 PG_CONNECT_TIMEOUT_SECONDS = 10
 PG_DEFAULT_PORT = 5432
+INSIST_SECONDS = 45.0  # what a run writes is tried again so long; less than a lease (runs/queue.LEASE)
+SAY_EVERY = 60.0  # seconds between two lines of the log on a database that stays away
+Given = TypeVar("Given")
+log = logging.getLogger("flowyard.database")
 
 
 def normalize_database_url(url: str) -> str:
@@ -68,17 +78,18 @@ DEFAULT_POOL_SIZE = 12
 KEEPALIVES = {"keepalives": 1, "keepalives_idle": 30, "keepalives_interval": 10, "keepalives_count": 3}
 
 
-def make_engine(url: str, *, pool_size: int | None = None, pooled: bool = True) -> Engine:
-    """An engine for `url`. PostgreSQL: a pool of at most `pool_size` connections (DEFAULT_POOL_SIZE), or none
-    (`pooled` False: a connection for each use, PgBouncer in front); what the URL sets of the connection wins."""
+def make_engine(url: str, *, pool_size: int = DEFAULT_POOL_SIZE, pooled: bool = True) -> Engine:
+    """An engine for `url`. PostgreSQL: a pool of at most `pool_size` connections, or none (`pooled` False: a connection
+    for each use, PgBouncer in front); what the URL sets of the connection wins. An error never says a statement's values
+    (hide_parameters): they are people's data, and the log would keep them."""
     url = normalize_database_url(url)
     backend = make_url(url).get_backend_name()
     if backend == "sqlite":
         # a file lends a connection to every run at once and the pages (up to 256 runs: review of plans 74-75, M6);
         # SQLite's own lock orders the writes. A database in memory keeps SQLAlchemy's pool of its own.
         lend = {"pool_size": DEFAULT_POOL_SIZE, "max_overflow": -1} if sqlite_filename(make_url(url)) else {}
-        engine = create_engine(url, connect_args={"check_same_thread": False,
-                                                  "timeout": SQLITE_BUSY_TIMEOUT_MS / 1000}, **lend)
+        engine = create_engine(url, connect_args={"check_same_thread": False, "timeout": SQLITE_BUSY_TIMEOUT_MS / 1000},
+                               hide_parameters=True, **lend)
         _configure_sqlite(engine)
         return engine
     if backend == "postgresql":
@@ -86,9 +97,9 @@ def make_engine(url: str, *, pool_size: int | None = None, pooled: bool = True) 
         connection = {key: value for key, value in {"connect_timeout": PG_CONNECT_TIMEOUT_SECONDS, **KEEPALIVES}.items()
                       if key not in given}
         if not pooled:
-            return create_engine(url, poolclass=NullPool, connect_args=connection)
-        return create_engine(url, pool_pre_ping=True, pool_size=pool_size or DEFAULT_POOL_SIZE, max_overflow=0,
-                             pool_timeout=POOL_TIMEOUT_SECONDS, pool_recycle=POOL_RECYCLE_SECONDS,
+            return create_engine(url, poolclass=NullPool, connect_args=connection, hide_parameters=True)
+        return create_engine(url, hide_parameters=True, pool_pre_ping=True, pool_size=pool_size,
+                             max_overflow=0, pool_timeout=POOL_TIMEOUT_SECONDS, pool_recycle=POOL_RECYCLE_SECONDS,
                              pool_use_lifo=True, connect_args=connection)
     raise ValueError(f"Unsupported database backend: {backend}")
 
@@ -335,6 +346,16 @@ def _postgres_problem(url: URL, error: BaseException) -> DatabaseUnavailable | N
     return None
 
 
+def comes_back(error: BaseException) -> bool:
+    """Whether the same work may do in a while: no connection was free, SQLite is locked by another writer, PostgreSQL
+    restarts or the network blinked, two transactions waited for each other."""
+    if isinstance(error, PoolTimeout):
+        return True
+    return isinstance(error, DBAPIError) and (
+        _sqlite_busy(error) or _transient(error) or getattr(error.orig, "sqlstate", None) in ("40001", "40P01")
+        or any(words in database_error_text(error).lower() for words in _UNREACHABLE))
+
+
 def _role(url: URL) -> str:
     """The role the client signs in as (the URL's, else PGUSER, else the operating system's
     user, as libpq does), quoted for SQL when it needs to be."""
@@ -345,12 +366,52 @@ def _role(url: URL) -> str:
     return name if _PLAIN_ROLE.fullmatch(name) else '"' + name.replace('"', '""') + '"'
 
 
+def is_there(kind: Any, **more: Any) -> Callable[[Session, Any], bool]:
+    """For Database.insist: whether the row of `kind` it made, by the number it gave, is kept, with these values too (SQLite
+    gives the number of a row that was rolled back again)."""
+    return lambda db, number: number is not None and db.scalar(select(kind.id).filter_by(id=number, **more)) is not None
+
+
+class Away:
+    """What the threads that ask the database every second say while it is away: one line when it goes, one a minute, one
+    when it is back (audit of 24. 12.: 30 MB of tracebacks in ten minutes, and what the log held before was gone)."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.since: float | None = None
+        self.said = 0.0
+
+    def tells(self, error: Exception) -> bool:
+        """Whether the error is a database that is away, told here; any other the caller logs itself."""
+        if not comes_back(error):
+            return False
+        now = time.monotonic()
+        with self.lock:
+            due = self.since is None or now - self.said >= SAY_EVERY
+            if due:
+                self.since, self.said = self.since or now, now
+        if due:
+            log.warning("The database cannot be used now: %s", database_error_text(error))
+        return True
+
+    def works(self) -> None:
+        """Told by who has just asked it. Within a second of the first failure that began before it, on a connection there
+        was: the next one tells."""
+        if self.since is None or time.monotonic() - self.since < 1:
+            return
+        with self.lock:
+            since, self.since = self.since, None
+        if since is not None:
+            log.warning("The database can be used again, after %d s", time.monotonic() - since)
+
+
 class Database:
     """Owns the engine and the session factory. One instance per app."""
 
-    def __init__(self, url: str, *, pool_size: int | None = None, pooled: bool = True) -> None:
+    def __init__(self, url: str) -> None:
         self.url = url
-        self._use_engine(pool_size or DEFAULT_POOL_SIZE, pooled)
+        self.away = Away()
+        self._use_engine(DEFAULT_POOL_SIZE, True)
         self.backend: Literal["sqlite", "postgresql"] = self.engine.dialect.name  # type: ignore[assignment]
         self._swapping = threading.Lock()
 
@@ -385,24 +446,43 @@ class Database:
         finally:
             session.close()
 
+    def insist(self, work: Callable[[Session], Given], seconds: float = INSIST_SECONDS, *,
+               kept: Callable[[Session, Given], bool] | None = None) -> Given:
+        """What `work` gives in a session of its own, tried again while the database is away (comes_back): what a run has
+        to write (audit of 24. 12.: a second without the database broke every run that went on). `kept(db, given)`: for
+        what must not be done twice, whether what the try before gave is there after all: a connection may be lost between
+        a commit and its answer."""
+        end, wait, tried = time.monotonic() + seconds, 0.2, []
+        while True:
+            try:
+                with self.session() as db:
+                    if tried and kept is not None and kept(db, tried[0]):
+                        return tried[0]
+                    tried[:] = [work(db)]
+                return tried[0]
+            except Exception as error:
+                if not comes_back(error) or time.monotonic() + wait > end:
+                    raise
+            time.sleep(wait)
+            wait = min(2.0, wait * 1.5)
+
     @contextmanager
-    def quick_session(self, wait_ms: int = 200) -> Iterator[Session]:
-        """A session that waits for a lock at most wait_ms milliseconds, for a write that may be
-        skipped when the database is busy. Commits when the block ends; errors (also "locked")
-        pass through to the caller, which drops them.
+    def quick_session(self) -> Iterator[Session]:
+        """A session that waits for a lock at most QUICK_WAIT_MS, for a write that may be skipped
+        when the database is busy. Commits when the block ends; errors (also "locked") pass
+        through to the caller, which drops them.
 
         SQLite: the busy timeout belongs to the connection, which goes back to the pool and is
         handed out again, so it is set on the driver connection and put back before the
         connection is returned. PostgreSQL: SET LOCAL ends with the transaction by itself."""
-        wait_ms = int(wait_ms)
         with self.engine.connect() as connection:
             driver = connection.connection.dbapi_connection if self.backend == "sqlite" else None
             if driver is not None:
-                driver.execute(f"PRAGMA busy_timeout={wait_ms}")
+                driver.execute(f"PRAGMA busy_timeout={QUICK_WAIT_MS}")
             try:
                 with self._sessions(bind=connection) as session:
                     if driver is None:
-                        session.execute(text(f"SET LOCAL lock_timeout = '{wait_ms}ms'"))
+                        session.execute(text(f"SET LOCAL lock_timeout = '{QUICK_WAIT_MS}ms'"))
                     yield session
                     session.commit()
             finally:
@@ -423,6 +503,29 @@ class Database:
     def dispose(self) -> None:
         self.engine.dispose()
 
+    def __enter__(self) -> Database:
+        return self
+
+    def __exit__(self, *_error: object) -> None:
+        self.dispose()
+
+
+def clock(session: Session) -> datetime:
+    """Now, by the clock every server of the database shares: PostgreSQL's; SQLite's servers are one machine."""
+    return session.scalar(select(func.clock_timestamp())) if session.get_bind().dialect.name == "postgresql" else utcnow()
+
+
+def begin_writing(session: Session) -> bool:
+    """SQLite, whose SELECT ... FOR UPDATE locks nothing: begin the session's transaction as one that writes, if it is not
+    yet. Whoever else writes waits for its end, and what is read after it is still so when it writes (else "database is
+    locked" at once, when somebody else wrote in between). Whether it is SQLite."""
+    if session.get_bind().dialect.name != "sqlite":
+        return False
+    connection = session.connection()
+    if not connection.connection.dbapi_connection.in_transaction:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")  # not past SQLAlchemy: comes_back() knows its errors
+    return True
+
 
 @contextmanager
 def savepoint(session: Session) -> Iterator[None]:
@@ -432,22 +535,44 @@ def savepoint(session: Session) -> Iterator[None]:
     SQLite: pysqlite opens its transaction only before a write, and a SAVEPOINT outside a
     transaction is a transaction of its own that RELEASE commits - also when the session's
     transaction is rolled back afterwards - so the transaction is begun first."""
-    if session.get_bind().dialect.name == "sqlite":
-        driver = session.connection().connection.dbapi_connection
-        if not driver.in_transaction:
-            driver.execute("BEGIN")
+    begin_writing(session)
     with session.begin_nested():
         yield
 
 
-def lock_row(session: Session, obj) -> None:
-    """Serialize concurrent read-check-write sequences on one row, then re-read it.
+def added(session: Session, row: Any) -> bool:
+    """The row added; False when another request made one like it meanwhile (a unique key): the session goes on, and the
+    caller reads that one."""
+    try:
+        with savepoint(session):
+            session.add(row)
+            session.flush()
+    except IntegrityError:
+        return False
+    return True
 
-    PostgreSQL: SELECT ... FOR UPDATE. SQLite: pysqlite runs SELECTs outside a transaction,
-    so FOR UPDATE alone isolates nothing; a no-op UPDATE of the row first takes the database
-    write lock (other writers wait for it, up to the busy timeout)."""
-    if session.get_bind().dialect.name == "sqlite":
-        (key,) = inspect(type(obj)).primary_key
-        session.execute(update(type(obj)).where(key == getattr(obj, key.key)).values({key.key: key})
-                        .execution_options(synchronize_session=False))
+
+def removed(session: Session, row: Any) -> bool:
+    """The row deleted; False when another request deleted it meanwhile (a double click): nobody is told of it twice."""
+    kind = type(row)
+    return bool(session.execute(delete(kind).where(*(column == getattr(row, column.key) for column in inspect(kind).primary_key))).rowcount)
+
+
+WAYS_OF_SIGNING_IN = 704_118_210  # what hold() may hold: any number, none of them twice (dbmigrate has one too)
+
+
+def hold(session: Session, number: int, *, shared: bool = False) -> None:
+    """Hold what `number` stands for until the transaction ends, together with others (`shared`) or alone: who changes
+    it waits for those under way, and they for the change. What the session knows is read again after it. PostgreSQL: an
+    advisory lock; SQLite: its one write lock."""
+    session.flush()
+    if not begin_writing(session):
+        take = func.pg_advisory_xact_lock_shared if shared else func.pg_advisory_xact_lock
+        session.execute(select(take(number)))
+    session.expire_all()
+
+
+def lock_row(session: Session, obj) -> None:
+    """Serialize concurrent read-check-write sequences on one row, then re-read it."""
+    begin_writing(session)
     session.refresh(obj, with_for_update=True)

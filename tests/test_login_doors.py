@@ -27,7 +27,7 @@ def site(make_client):
     with the e-mail the directory gives its lena too; no provider on."""
     client = make_client(ldap_demo_file=DEMO)
     with client.app.state.database.session() as db:
-        accounts.create_first_admin(db, email=OWNER_EMAIL, name="Olivia", password=OWNER_PASSWORD, language=None)
+        accounts.create_first_admin(db, email=OWNER_EMAIL, name="Olivia", password=OWNER_PASSWORD)
         db.add(User(email="lena@demo.flowyard", name="Lena Local", instance_role="member",
                     password_hash=accounts.hash_password("lena-local-password")))
         sign_in.save_ldap(db, SYSTEM, {"enabled": True, "base_dn": "dc=demo,dc=flowyard"},

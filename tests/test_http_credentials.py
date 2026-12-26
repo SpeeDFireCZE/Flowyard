@@ -8,9 +8,6 @@ import base64
 import copy
 import hashlib
 import hmac
-import json
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -18,50 +15,31 @@ from flowyard import definitions, nodes
 from flowyard.credentials.runtime import Values
 from flowyard.engine import walk
 from tests._engine import context, definition, edge, node
+from tests.fakes.http import Handler, serving
 
 SEEN: list[dict] = []
 
 
-class _Echo(BaseHTTPRequestHandler):
+class _Echo(Handler):
     other = ""  # the address of the echo on another host (127.0.0.2)
 
     def do_GET(self):  # noqa: N802 - the name http.server calls
-        SEEN.append({"path": self.path, "headers": {key.lower(): value for key, value in self.headers.items()}})
+        SEEN.append({"path": self.path, "headers": self.lowered()})
         if self.path.startswith("/refuse"):  # an answer that tells the token back, after a long text
             body = (self.path.split("pad=")[1] + " " + SEEN[-1]["headers"].get("authorization", "")).encode()
-            self.send_response(401)
-            self.send_header("Content-Type", "text/plain")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            self.answer(401, body, "text/plain")
             return
         if self.path.startswith("/hop"):
-            self.send_response(302)
-            self.send_header("Location", f"{_Echo.other}/echo")
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+            self.answer(302, Location=f"{_Echo.other}/echo")
             return
-        body = json.dumps(SEEN[-1]).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, *_args):
-        return
+        self.answer(200, SEEN[-1])
 
 
 @pytest.fixture(scope="module")
 def server():
-    servers = [ThreadingHTTPServer((host, 0), _Echo) for host in ("127.0.0.1", "127.0.0.2")]
-    for httpd in servers:
-        threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    _Echo.other = f"http://127.0.0.2:{servers[1].server_address[1]}"
-    yield servers[0].server_address[1]
-    for httpd in servers:
-        httpd.shutdown()
-        httpd.server_close()
+    with serving(_Echo) as address, serving(_Echo, "127.0.0.2") as other:
+        _Echo.other = f"http://{other}"
+        yield int(address.rsplit(":", 1)[1])
 
 
 def call(url, kind, values, hosts=("127.0.0.1",), environment="uat"):

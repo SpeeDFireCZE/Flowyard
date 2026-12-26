@@ -16,8 +16,8 @@
         list show only with "Only selected" (elements.css).
     Use: {% from "_api_keys.html" import new_key_card, revoke_dialog, key_rights %} -#}
 {%- from "_icons.html" import icon -%}
-{%- from "_macros.html" import check_cards, dialog, radio_cards -%}
-{%- from "_list_parts.html" import cancel -%}
+{%- from "_macros.html" import check_cards, radio_cards -%}
+{%- from "_list_parts.html" import question -%}
 
 {%- macro new_key_card(new_key) -%}
 {%- if new_key and new_key.token %}
@@ -37,16 +37,11 @@
 {%- endmacro %}
 
 {%- macro revoke_dialog(id, name, action, csrf_token, return_to=None) -%}
-{% call dialog(id, _("Revoke the key “{name}”?", name=slot), name=name, return_to=return_to,
-               text=_("Whatever uses it stops working at once. Its usage log keeps its name. This cannot be undone.")) %}
-  <form method="post" action="{{ action }}" class="dialog-form">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn danger">{{ _("Revoke key") }}</button></div>
-  </form>
-{% endcall %}
+{{ question(id, _("Revoke the key “{name}”?", name=slot), action, _("Revoke key"), csrf_token, name=name, return_to=return_to,
+            text=_("Whatever uses it stops working at once. Its usage log keeps its name. This cannot be undone.")) }}
 {%- endmacro %}
 
-{%- macro key_selection(selectable, chosen_projects, chosen_workflows, suffix, problems, values_hidden=0) -%}
+{%- macro key_selection(selectable, chosen_projects, chosen_workflows, suffix, problems, values_hidden, nothing_left) -%}
 {%- set id = "selection" ~ suffix %}
 {%- set by_field = problems_by_field(problems) %}
 {%- set messages = by_field.get("projects" ~ suffix, []) + by_field.get("workflows" ~ suffix, []) %}
@@ -55,6 +50,9 @@
   <p class="hint">{{ _("Nothing ticked: every project the key may read. A ticked project is all its workflows, later ones too.") }}</p>
   {%- if values_hidden %}
   <p class="notice" role="note">{{ icon("info", 18) }}<span>{{ _n("It also reads {count} choice not shown here (in the trash, or out of your reach); it stays.", values_hidden) }}</span></p>
+  {%- endif %}
+  {%- if nothing_left %}
+  <p class="notice" role="note">{{ icon("info", 18) }}<span>{{ _("Nothing is left of its selection: it reads nothing. Choose again, or Everything.") }}</span></p>
   {%- endif %}
   {%- if messages %}
   <div class="field-error" id="{{ id }}-error">{{ icon("alert", 16) }}<div>{% for problem in messages %}<p id="field-{{ problem.field }}-error">{{ problem_text(problem.message, problem.values) }}</p>{% endfor %}</div></div>
@@ -88,6 +86,6 @@
 <div class="key-scopes">
   {{- check_cards("scopes", _("Areas"), areas, values.scopes or [], problems=problems, key="scopes" ~ suffix,
                   hint=_("Only with “Only selected”.")) }}
-  {{- key_selection(selectable, values.projects or [], values.workflows or [], suffix, problems, values.hidden or 0) }}
+  {{- key_selection(selectable, values.projects or [], values.workflows or [], suffix, problems, values.hidden or 0, values.nothing_left) }}
 </div>
 {%- endmacro %}

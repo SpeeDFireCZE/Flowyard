@@ -1,27 +1,117 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""What expressions (expressions.py) and their regular expressions (patterns.py) share, apart from both
-so that neither imports the other at its start: the error of an expression and the size budget of the
-evaluation that runs in this context (review of plan 18, I1)."""
+"""What one evaluation of an expression may take, for the sandbox, its filters and its regular expressions: the bytes it
+makes, its own time, the time of its regular expressions. Whatever makes a text, a list or an object counts it (own());
+what can make many times what it was given asks first (room()). A budget by letters let 98 characters take gigabytes
+(review of the audit's changes, 25. 12. 2026)."""
 from __future__ import annotations
 
+import contextlib
 import contextvars
+import dataclasses
+import sys
+import time
+from collections.abc import Iterator, Mapping
+from typing import Any
 
 from jinja2.sandbox import SecurityError
+
+# In bytes of memory: room for an answer of 10 MiB (HTTP Request's cap) taken apart, put into another and written as text.
+MAX_EVALUATION_SIZE = 128_000_000
+EVALUATION_SECONDS = 5.0  # of the processor
+PATTERNS_SECONDS = 2.0  # its regular expressions together: a preview holds a thread (review of plan 18, I2)
+MAX_SEQUENCE_RESULT = 1_000_000  # characters and elements one operation (*, replace, join, indent, wordwrap) makes
+CONTAINER = 16  # letters a list or an object counts beside what it holds, in estimated_size
+NEW = 64  # bytes a small object takes, its place in a list with it: a piece of a text, a number of a range, a pair
 
 
 class ExpressionError(Exception):
     """An expression could not be parsed or evaluated (including sandbox violations)."""
 
 
-# Remaining budget of the evaluation running in this context (None outside evaluate_string).
-_budget: contextvars.ContextVar[list[int] | None] = contextvars.ContextVar("flowyard_expr_budget",
-                                                                         default=None)
+@dataclasses.dataclass
+class Budget:
+    """What is left of an evaluation: the bytes it may still make, when (time.thread_time(): to wait for the database or
+    for other threads is no work of its) it must have ended, and the seconds of its regular expressions."""
+
+    size: int
+    end: float
+    patterns: float
 
 
-def _charge(size: int) -> None:
-    budget = _budget.get()
-    if budget is None:
-        return
-    budget[0] -= max(size, 0)
-    if budget[0] < 0:
+# Of the evaluation running in this context (None outside one)
+budget: contextvars.ContextVar[Budget | None] = contextvars.ContextVar("flowyard_expr_budget", default=None)
+
+
+@contextlib.contextmanager
+def evaluation_budget() -> Iterator[None]:
+    """The budget of one evaluation."""
+    token = budget.set(Budget(MAX_EVALUATION_SIZE, time.thread_time() + EVALUATION_SECONDS, PATTERNS_SECONDS))
+    try:
+        yield
+    finally:
+        budget.reset(token)
+
+
+@contextlib.contextmanager
+def out_of_time() -> Iterator[None]:
+    """The time of the block is not the evaluation's: a text is compiled once, for all the evaluations after."""
+    began = time.thread_time()
+    try:
+        yield
+    finally:
+        left = budget.get()
+        if left is not None:
+            left.end += time.thread_time() - began
+
+
+def room(size: int) -> None:
+    """Refuse what would take `size` bytes when so many are not left; nothing is counted."""
+    left = budget.get()
+    if left is not None and size > left.size:
         raise SecurityError("the expression produces too much data")
+
+
+def charge(size: int) -> None:
+    """Count `size` bytes made, and look at the time."""
+    left = budget.get()
+    if left is None:
+        return
+    room(size)
+    left.size -= size
+    if time.thread_time() > left.end:
+        raise SecurityError(f"the expression takes longer than {EVALUATION_SECONDS:.0f} s")
+
+
+def give_back(size: int) -> None:
+    """What was counted and is gone again."""
+    left = budget.get()
+    if left is not None:
+        left.size += size
+
+
+def own(made: Any) -> Any:
+    """What an operation just made, counted: the bytes a text, a list or an object takes itself, not what it holds."""
+    if isinstance(made, (str, bytes, list, tuple, dict)):
+        charge(sys.getsizeof(made))
+    return made
+
+
+def estimated_size(value: Any, most: int = 3_000_000) -> int:
+    """About the letters of a value written out, every reference counted; it stops counting past `most`, so it is cheap
+    even for a list of one large thing many times."""
+    total, stack = 0, [value]
+    while stack and total <= most:
+        current = stack.pop()
+        if isinstance(current, (str, bytes)):
+            total += len(current)
+        elif isinstance(current, (list, tuple)):
+            total += len(current) + CONTAINER
+            stack.extend(current if total <= most else ())
+        elif isinstance(current, Mapping):
+            total += len(current) + CONTAINER
+            if total <= most:
+                stack.extend(current.keys())
+                stack.extend(current.values())
+        else:
+            total += 1 + (current.bit_length() // 3 if type(current) is int else 0)
+    return total

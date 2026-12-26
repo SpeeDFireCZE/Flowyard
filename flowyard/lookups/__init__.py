@@ -14,19 +14,23 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from .. import instance_settings, nodes, roles, workflows
+from .. import instance_settings, nodes, projects, workflows
 from ..credentials import access, runtime
 from ..engine import StepFailed
 from ..i18n_keys import N_
 from ..models import Credential
 
-TIMEOUT = 10.0
+TIMEOUT = 10.0  # for all of a loader's calls together
 NOTHING_TO_LOAD = N_("This field loads nothing from a service.")
 NOT_ITS_KIND = N_("The step takes no credential of this kind.")
 CHOOSE_FIRST = N_("Choose {field_label} first.")  # the label translated (i18n: *_label)
 
 Loader = Callable[[runtime.Values, dict[str, Any], list[str], float], list[dict[str, str]]]
 LOADERS: dict[tuple[str, str], Loader] = {}
+
+
+class Cut(list):
+    """The choices a loader read of more that there are."""
 
 
 def loader(step_type: str, *params: str) -> Callable[[Loader], Loader]:
@@ -44,23 +48,22 @@ def choices(db: Session, box: Any, user: Any, workflow_id: int, step_type: str, 
     edit it; StepFailed in words for anything else (a credential not theirs, a service that refuses)."""
     from . import ai, akamai, discord, jira, mail  # noqa: F401 - each registers its loaders
 
-    workflow = workflows.get_visible(db, user, workflow_id)
-    roles.require_workflow(db, user, workflow, "editor")
+    workflow = workflows.get_as(db, user, workflow_id, "editor")
     step = nodes.REGISTRY.get(step_type)
     param = next((one for one in step.params if one["name"] == param_name and "load" in one), None) if step else None
     if param is None or (step_type, param_name) not in LOADERS:
         raise StepFailed(NOTHING_TO_LOAD)
     # one they may use, of a kind the step takes, before its values are read (a vault asked: review of plans 64-67)
-    credential = db.get(Credential, credential_id) if isinstance(credential_id, int) and 0 < credential_id < 2**63 \
-        else None
+    credential = projects.by_id(db, Credential, credential_id)
     if credential is None or not access.may_use(db, user, credential):
         raise StepFailed(runtime.NOT_THERE)
     if not any(credential.type in slot["types"] for slot in step.credential_slots):
         raise StepFailed(NOT_ITS_KIND)
-    values = runtime.values_for(db, box, user, "uat", credential_id, workflow.id)  # as Run reads it, or refused
+    read = runtime.reader(db, box, user, "uat", credential_id, workflow.id)  # as Run reads it, or refused
     labels = {one["name"]: one["label"] for one in step.params}
     for needed in param["load"].get("needs", []):
         if not str(params.get(needed) or "").strip():
             raise StepFailed(CHOOSE_FIRST, field_label=labels.get(needed, needed))
     allowed = instance_settings.http_allowed_hosts(db)
-    return LOADERS[(step_type, param_name)](values, params, allowed, TIMEOUT)
+    db.commit()  # nothing of the database is held while the vault and the service are asked
+    return LOADERS[(step_type, param_name)](read(), params, allowed, TIMEOUT)

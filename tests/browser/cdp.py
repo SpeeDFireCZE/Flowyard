@@ -3,7 +3,7 @@
 part of the app): a minimal WebSocket client (RFC 6455, client side) plus helpers to
 evaluate JavaScript, send mouse/keyboard input and take screenshots.
 
-Taken over from the spike (spike/tools/cdp.py). Used by tests/browser/walkthrough.py.
+Taken over from Flowyard's prototype. Used by tests/browser/walkthrough.py.
 No third-party WebSocket package needed.
 """
 
@@ -122,6 +122,8 @@ class Browser:
         self.process = subprocess.Popen(
             ["chromium", "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars",
              "--no-first-run", "--no-default-browser-check", f"--remote-debugging-port={port}",
+             # an address over http:// that is no localhost: the browser gives such a page less (walkthrough.PLAIN_HOST)
+             "--host-resolver-rules=MAP flowyard.test 127.0.0.1",
              f"--user-data-dir={self.profile}", f"--window-size={width},{height}", "about:blank"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)  # close() ends the group
         target = None
@@ -140,7 +142,6 @@ class Browser:
         self.exceptions: list[str] = []
         self.console_errors: list[str] = []
         self.dialogs: list[str] = []
-        self.paused: list[dict[str, Any]] = []  # requests held by intercept()
         self.drags: list[dict[str, Any]] = []  # drags handed over by drag_and_drop()
         for domain in ("Page.enable", "Runtime.enable", "Log.enable", "Network.enable"):
             self.command(domain)
@@ -173,8 +174,6 @@ class Browser:
             self.exceptions.append(details.get("exception", {}).get("description") or details.get("text", "?"))
         elif method == "Runtime.consoleAPICalled" and params.get("type") == "error":
             self.console_errors.append(" ".join(str(a.get("value", a.get("description", ""))) for a in params.get("args", [])))
-        elif method == "Fetch.requestPaused":
-            self.paused.append(params)
         elif method == "Input.dragIntercepted":
             self.drags.append(params.get("data", {}))
         elif method == "Page.javascriptDialogOpening":
@@ -322,40 +321,18 @@ class Browser:
             self.command("Input.dispatchKeyEvent", type=kind, key=key, code=code, windowsVirtualKeyCode=key_code,
                          nativeVirtualKeyCode=key_code, modifiers=modifiers)
 
+    def enter(self) -> None:
+        """Press Enter as a person does: with its character, so a field in a form sends the form."""
+        for kind, more in (("keyDown", {"text": "\r"}), ("keyUp", {})):
+            self.command("Input.dispatchKeyEvent", type=kind, key="Enter", code="Enter", windowsVirtualKeyCode=13,
+                         nativeVirtualKeyCode=13, **more)
+
     def tab(self) -> None:
         """Press Tab: the keyboard focus moves to the next element."""
         self.key("Tab", "Tab", 9)
 
     def type_text(self, text: str) -> None:
         self.command("Input.insertText", text=text)
-
-    # --- holding requests (to look at the page while a request is in flight) -----------
-
-    def intercept(self, url_pattern: str) -> None:
-        self.paused.clear()
-        self.command("Fetch.enable", patterns=[{"urlPattern": url_pattern, "requestStage": "Request"}])
-
-    def stop_intercepting(self) -> None:
-        for held in self.paused:
-            self.command("Fetch.continueRequest", requestId=held["requestId"])
-        self.paused.clear()
-        self.command("Fetch.disable")
-
-    def held(self, method: str, timeout: float = 10) -> dict[str, Any] | None:
-        """Wait for a held request with this HTTP method (others are let through)."""
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            self.command("Runtime.evaluate", expression="0")  # pumps pending events
-            for request in list(self.paused):
-                self.paused.remove(request)
-                if request["request"]["method"] == method:
-                    return request
-                self.command("Fetch.continueRequest", requestId=request["requestId"])
-            time.sleep(0.05)
-        return None
-
-    def release(self, request: dict[str, Any]) -> None:
-        self.command("Fetch.continueRequest", requestId=request["requestId"])
 
     def screenshot(self, path: str, full_page: bool = False) -> None:
         params: dict[str, Any] = {"format": "png"}

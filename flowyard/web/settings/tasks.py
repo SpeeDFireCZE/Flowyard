@@ -5,7 +5,9 @@ backups with Download and Restore (confirmed; the restore is done by the restart
 opens)."""
 from __future__ import annotations
 
+import contextlib
 import json
+import secrets
 import shutil
 import tempfile
 from datetime import datetime
@@ -13,20 +15,22 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
-from fastapi.responses import FileResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, Response
 from starlette.background import BackgroundTask
+from starlette.datastructures import FormData
 from sqlalchemy.orm import Session
 
 from ... import audit, backup_remote, backups, instance_settings, restart, tasks
 from ...backup_places import PlaceFailed
 from ...i18n_keys import N_
 from ...models import User, utcnow
+from ...projects import Invalid
 from ...task_jobs import Tools
-from ...task_schedule import ScheduleInvalid, next_slot
-from ..base import client_ip, get_db, require_csrf, require_instance_admin
-from ..forms import Problem
+from ...task_schedule import next_slot
+from ..base import DB, client_ip, posted, posted_texts, require_csrf, require_instance_admin
+from ..forms import Problem, problems_of
+from ..overview import exact_time
 from . import page
-from .runs import size_text
 from .updates import waiting_page
 
 router = APIRouter()
@@ -43,17 +47,14 @@ def _folder(request: Request, db: Session) -> Any:
 def _folders_here(request: Request, db: Session) -> list[Path]:
     """Where backups lie in the data folder: the schedule's folder, and the one a backup to a place is made in (one
     that could not be sent stays there; code review of 1.2.0, I4)."""
-    found = [_folder(request, db), request.app.state.settings.data_dir / "backups"]
-    return [one for at, one in enumerate(found) if one not in found[:at]]
+    return list(dict.fromkeys([_folder(request, db), request.app.state.settings.data_dir / "backups"]))
 
 
-def _here(request: Request, db: Session, name: str) -> tuple[Path, Any] | None:
-    """(its folder, the backup) of a backup in the data folder, or None."""
+def _here(request: Request, db: Session, name: str) -> backups.Backup | None:
+    """The backup in the data folder, or None."""
     for folder in _folders_here(request, db):
-        try:
-            return folder, backups.find(folder, name)
-        except backups.RestoreRefused:
-            continue
+        with contextlib.suppress(backups.RestoreRefused):
+            return backups.find(folder, name)
     return None
 
 
@@ -64,7 +65,7 @@ def _when(moment: Any, zone: Any) -> str:
             moment = datetime.fromisoformat(moment)
         except ValueError:
             return ""
-    return moment.astimezone(zone).strftime("%Y-%m-%d %H:%M") if moment else ""
+    return exact_time(moment, zone)
 
 
 @page.section("tasks")
@@ -73,14 +74,14 @@ def tasks_context(request: Request, db: Session, _user: User) -> dict[str, Any]:
     folder = _folder(request, db)
     place, problem = backup_remote.place_of(db, request.app.state.secret_box), None
     here = [{"name": one.name, "made_at": _when(one.meta.get("made_at"), zone), "kind": one.meta.get("kind"),
-             "size": size_text(int(one.meta.get("size") or 0)), "here": place is not None, "at": one.meta.get("made_at")}
+             "size": page.size_text(int(one.meta.get("size") or 0)), "here": place is not None}
             for folder_here in _folders_here(request, db) for one in backups.listing(folder_here)]
     found = here
     if place is not None:  # the place's (plan 77), and those the data folder keeps (code review of 1.2.0, I4)
         try:
             names = {one["name"] for one in here}
             found = here + [{"name": one["name"], "made_at": _when(one["modified"], zone), "kind": None,
-                             "size": size_text(one["size"]), "here": False, "at": str(one["modified"] or "")}
+                             "size": page.size_text(one["size"]), "here": False}
                             for one in backup_remote.listing(place) if one["name"] not in names]
         except PlaceFailed as failed:
             problem = {"message": failed.message, "values": failed.values}
@@ -104,106 +105,89 @@ def tasks_context(request: Request, db: Session, _user: User) -> dict[str, Any]:
     }}
 
 
-def _back(saved: str) -> RedirectResponse:
-    return RedirectResponse(f"/settings?section=tasks&saved={saved}", status_code=303)
-
-
 @router.post("/settings/tasks/{name}")
-def save_schedule(request: Request, name: str, _csrf: None = Depends(require_csrf), on: str = Form(""),
-                  at: str = Form(""), every: str = Form(""), hours: str = Form(""), days: str = Form(""),
-                  weekday: str = Form(""), keep: str = Form(""), folder: str = Form(""), files: str = Form(""),
-                  user: User = Depends(require_instance_admin), db: Session = Depends(get_db)) -> Response:
+def save_schedule(request: Request, name: str, _csrf: None = Depends(require_csrf),
+                  user: User = Depends(require_instance_admin), db: Session = DB,
+                  typed: dict[str, str] = Depends(posted_texts)) -> Response:
     """A task's schedule (plan 31: each its own; Backup's with how many and where). A field's problem is under the
     field of that task's card (field-<task>-<field>)."""
     if name not in tasks.TASKS:
         raise HTTPException(404)
-    typed = {"on": on, "at": at, "every": every, "hours": hours, "days": days, "weekday": weekday, "keep": keep,
-             "folder": folder, "files": files}
     try:
         tasks.save_schedule(db, name, typed, actor=user, ip=client_ip(request))
-    except ScheduleInvalid as refused:
-        db.rollback()
-        return page.settings_page(request, db, user, "tasks", status_code=422,
-                                  problems=[Problem(message, field=f"{name}-{field}", values=values)
-                                            for field, (message, values) in refused.problems.items()],
-                                  form={"task": name, **typed})
+    except Invalid as refused:
+        return page.refused(request, db, user, "tasks", problems_of(refused, prefix=f"{name}-"), form={**typed, "task": name})
     db.commit()
-    return _back("backups_saved" if name == "backup" else "task_saved")
+    return page.back("tasks", "backups_saved" if name == "backup" else "task_saved")
 
 
 @router.post("/settings/tasks/{name}/run")
 def run_now(request: Request, name: str, _csrf: None = Depends(require_csrf),
-            user: User = Depends(require_instance_admin), db: Session = Depends(get_db)) -> Response:
+            user: User = Depends(require_instance_admin), db: Session = DB) -> Response:
     if name not in tasks.TASKS:
         raise HTTPException(404)
     audit.record(db, "tasks.run_now", actor=user, ip=client_ip(request), details={"task": name})
     db.commit()
     started = tasks.start_now(request.app.state.database, request.app.state.settings, name,
                               Tools(request.app.state.files, request.app.state.secret_box))
-    return _back("task_started" if started else "task_busy")
+    return page.back("tasks", "task_started" if started else "task_busy")
 
 
 @router.get("/settings/backups/{name}")
 def download(request: Request, name: str, user: User = Depends(require_instance_admin),
-             db: Session = Depends(get_db)) -> Response:
+             db: Session = DB) -> Response:
     box = request.app.state.secret_box
     place = backup_remote.place_of(db, box)
-    work, kept_here = None, _here(request, db, name)
-    try:
-        if kept_here is not None:  # in the data folder first (code review of 1.2.0, I4)
-            found = kept_here[1]
-        elif place is None:
-            raise backups.RestoreRefused(backups.NOT_A_BACKUP)
-        else:  # fetched from the place, decrypted (plan 77), then packed as one from the folder
-            work = tempfile.mkdtemp(prefix="flowyard-fetched-", dir=request.app.state.settings.data_dir)
-            found = backup_remote.fetch(place, name, Path(work), backup_remote.password(db, box))
-    except backups.RestoreRefused:
-        _gone(work)
-        raise HTTPException(404) from None
-    except PlaceFailed as failed:
-        _gone(work)
-        return page.settings_page(request, db, user, "tasks", status_code=502,
-                                  problems=[Problem(failed.message, values=failed.values)])
-    audit.record(db, "backups.downloaded", actor=user, ip=client_ip(request), details={"backup": name})
-    db.commit()
-    packed = backups.archive(found)  # the backup with its .json: what a restore elsewhere needs (review I1)
-    _gone(work)
+    kept_here = _here(request, db, name)
+    with tempfile.TemporaryDirectory(prefix="flowyard-fetched-", dir=request.app.state.settings.data_dir) as work:
+        try:
+            if kept_here is not None:  # in the data folder first (code review of 1.2.0, I4)
+                found = kept_here
+            elif place is None:
+                raise HTTPException(404)
+            else:  # fetched from the place, decrypted (plan 77), then packed as one from the folder
+                found = backup_remote.fetch(place, name, Path(work), backup_remote.password(db, box))
+        except backups.RestoreRefused:
+            raise HTTPException(404) from None
+        except PlaceFailed as failed:
+            return page.refused(request, db, user, "tasks", [Problem(failed.message, values=failed.values)], status_code=502)
+        audit.record(db, "backups.downloaded", actor=user, ip=client_ip(request), details={"backup": name})
+        db.commit()
+        packed = backups.archive(found)  # the backup with its .json: what a restore elsewhere needs (review I1)
     return FileResponse(packed, filename=f"{found.name}.tar", media_type="application/x-tar",
                         background=BackgroundTask(packed.unlink, missing_ok=True))
 
 
-def _gone(work: str | None) -> None:
-    if work is not None:
-        shutil.rmtree(work, ignore_errors=True)
-
-
 @router.post("/settings/backups/{name}/restore")
 def restore(request: Request, name: str, _csrf: None = Depends(require_csrf), confirm: str = Form(""),
-            user: User = Depends(require_instance_admin), db: Session = Depends(get_db)) -> Response:
-    folder = _folder(request, db)
+            user: User = Depends(require_instance_admin), db: Session = DB) -> Response:
+    folder, waits = _folder(request, db), False
     if confirm != "1":
-        return page.settings_page(request, db, user, "tasks", status_code=422,
-                                  problems=[Problem(CONFIRM, field=f"confirm-{name}")], open_form=f"restore-{name}")
+        return page.refused(request, db, user, "tasks", [Problem(CONFIRM, field=f"confirm-{name}")], dialog=f"restore-{name}")
+    # a folder of its own: of two asked at once one took the other's backup away
+    fetched = request.app.state.settings.data_dir / backups.FETCHED / secrets.token_hex(8)
     try:
         place = backup_remote.place_of(db, request.app.state.secret_box)
         kept_here = _here(request, db, name)
         if kept_here is not None:  # in the data folder first (code review of 1.2.0, I4)
-            folder = kept_here[0]
+            folder = kept_here.path.parent
         elif place is not None:  # fetched from the place into the data folder, decrypted (plan 77), then as before
-            folder = request.app.state.settings.data_dir / "backups-fetched"
-            shutil.rmtree(folder, ignore_errors=True)
+            folder = fetched
             backup_remote.fetch(place, name, folder, backup_remote.password(db, request.app.state.secret_box))
-        backups.ask_restore(request.app.state.settings, request.app.state.database, folder, name)
+        backup = backups.restorable(request.app.state.settings, request.app.state.database, folder, name)
+        audit.record(db, "backups.restore_asked", actor=user, ip=client_ip(request), details={"backup": name})
+        db.commit()
+        backups.ask_restore(request.app.state.settings, backup)
+        waits = True
     except PlaceFailed as failed:
-        return page.settings_page(request, db, user, "tasks", status_code=502,
-                                  problems=[Problem(failed.message, values=failed.values)])
+        return page.refused(request, db, user, "tasks", [Problem(failed.message, values=failed.values)], status_code=502)
     except backups.RestoreRefused as refused:
         if refused.key == backups.NOT_A_BACKUP:
             raise HTTPException(404) from None
-        return page.settings_page(request, db, user, "tasks", status_code=422,
-                                  problems=[Problem(refused.key, values=refused.values)])
-    audit.record(db, "backups.restore_asked", actor=user, ip=client_ip(request), details={"backup": name})
-    db.commit()
+        return page.refused(request, db, user, "tasks", [Problem(refused.key, values=refused.values)])
+    finally:
+        if not waits:  # decrypted, and nobody would take it away before the next restore
+            shutil.rmtree(fetched, ignore_errors=True)
     restart.schedule(request.app)
     return waiting_page(RESTORING_TITLE, RESTORING_TEXT, "/settings?section=tasks")
 
@@ -212,50 +196,41 @@ PLACE_FIELDS = ("kind", *(name for names in backup_remote.FIELDS.values() for na
                 *backup_remote.ALL_SECRETS, *(f"clear_{name}" for name in backup_remote.ALL_SECRETS))
 
 
-async def _typed_place(request: Request) -> dict[str, str]:
-    form = await request.form()
+def _typed_place(form: FormData = Depends(posted)) -> dict[str, str]:
     return {name: str(form.get(name) or "") for name in PLACE_FIELDS}
-
-
-def _field_problems(invalid: backup_remote.PlaceInvalid) -> list[Problem]:
-    return [Problem(message, field=f"place-{field}") for field, message in invalid.problems.items()]
 
 
 def _place_refused(request: Request, db: Session, user: User, typed: dict[str, str], problems: list[Problem],
                    status: int = 422) -> Response:
     shown = {name: value for name, value in typed.items() if name not in backup_remote.ALL_SECRETS}
-    return page.settings_page(request, db, user, "tasks", status_code=status, problems=problems,
-                              form={"task": "place", **shown})
+    return page.refused(request, db, user, "tasks", problems, form={"task": "place", **shown}, status_code=status)
 
 
 @router.post("/settings/backups/place")
-async def save_place(request: Request, _csrf: None = Depends(require_csrf),
-                     user: User = Depends(require_instance_admin), db: Session = Depends(get_db)) -> Response:
+def save_place(request: Request, _csrf: None = Depends(require_csrf),
+               user: User = Depends(require_instance_admin), db: Session = DB,
+               typed: dict[str, str] = Depends(_typed_place)) -> Response:
     """Where the backups go (plan 77): the folder, S3, Azure Blob or WebDAV; a secret left empty keeps the one kept."""
-    typed = await _typed_place(request)
     try:
         backup_remote.save(db, request.app.state.secret_box, typed, actor=user, ip=client_ip(request))
-    except backup_remote.PlaceInvalid as refused:
-        db.rollback()
-        return _place_refused(request, db, user, typed, _field_problems(refused))
+    except Invalid as refused:
+        return _place_refused(request, db, user, typed, problems_of(refused, prefix="place-"))
     db.commit()
-    return _back("backups_place_saved")
+    return page.back("tasks", "backups_place_saved")
 
 
 @router.post("/settings/backups/place/test")
-async def test_place(request: Request, _csrf: None = Depends(require_csrf),
-                     user: User = Depends(require_instance_admin), db: Session = Depends(get_db)) -> Response:
+def test_place(request: Request, _csrf: None = Depends(require_csrf),
+               user: User = Depends(require_instance_admin), db: Session = DB,
+               typed: dict[str, str] = Depends(_typed_place)) -> Response:
     """Test and save: the typed place takes, lists and deletes a small file; when it does, it is saved."""
-    typed = await _typed_place(request)
     box = request.app.state.secret_box
     try:
         backup_remote.try_typed(db, box, typed)
         backup_remote.save(db, box, typed, actor=user, ip=client_ip(request))
-    except backup_remote.PlaceInvalid as refused:
-        db.rollback()
-        return _place_refused(request, db, user, typed, _field_problems(refused))
+    except Invalid as refused:
+        return _place_refused(request, db, user, typed, problems_of(refused, prefix="place-"))
     except PlaceFailed as failed:
-        db.rollback()
         return _place_refused(request, db, user, typed, [Problem(failed.message, values=failed.values)], 502)
     db.commit()
-    return _back("backups_place_works")
+    return page.back("tasks", "backups_place_works")

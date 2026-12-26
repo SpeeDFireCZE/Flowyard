@@ -41,7 +41,7 @@ class S3:
     def _headers(self, method: str, path: str, query: str, payload: str) -> dict[str, str]:
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         signed = {"host": self.host, "x-amz-content-sha256": payload, "x-amz-date": stamp}
-        return {**signed, "authorization": aws.sign(method, self.host, path, query, signed, b"", region=self.region,
+        return {**signed, "authorization": aws.sign(method, path, query, signed, b"", region=self.region,
                                                     service="s3", access_key=self.access, secret_key=self.secret,
                                                     amz_date=stamp, payload_hash=payload)}
 
@@ -64,7 +64,7 @@ class S3:
         for _page in range(MOST_PAGES):
             pairs = {"list-type": "2", "prefix": self.prefix, **({"continuation-token": token} if token else {})}
             query = "&".join(f"{quote(name, safe='')}={quote(value, safe='')}" for name, value in sorted(pairs.items()))
-            tree = listed(LABEL, self._ask("GET", "", query).content)
+            tree = listed(LABEL, self._ask("GET", "", query))
             for one in tree.iter(f"{XMLNS}Contents"):
                 key = one.findtext(f"{XMLNS}Key") or ""
                 name = key[len(self.prefix):]

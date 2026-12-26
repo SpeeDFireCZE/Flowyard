@@ -5,12 +5,12 @@ what is missing (Cloud: signed by the step's token), removes what is changed or 
 to try again, and marks a step whose credential may not register "set up by hand"."""
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
+import time
 
 import pytest
 from sqlalchemy import select, update
+from sqlalchemy.exc import OperationalError
 
 from flowyard import workflow_versions, workflows
 from flowyard.credentials import service
@@ -19,6 +19,8 @@ from flowyard.runs import jira_hooks
 from tests._engine import definition, edge, fields, node
 from tests._world import build, sign_in
 from tests.fake_jira import CLOUD, installed
+from tests.fakes.http import transport
+from tests.test_jira_event import signed
 
 ORIGIN = "https://flowyard.example.com"
 
@@ -67,7 +69,8 @@ def reconcile(app):
 
 def rows(app):
     with app.session() as db:
-        return [(row.environment, row.state, row.jira_id, row.signed) for row in db.scalars(select(JiraWebhook))]
+        return [(row.environment, row.state, row.jira_id, bool(row.signing_secret))
+                for row in db.scalars(select(JiraWebhook))]
 
 
 def test_switching_on_registers_one_webhook_with_the_step_s_events_and_address(world):
@@ -101,9 +104,7 @@ def test_a_changed_step_is_registered_anew(world):
     reconcile(app)
     first = set(fake.webhooks)
     deploy(app, people, ids, flow(credential, events="jira:issue_created, comment_created"))
-    reconcile(app)  # the old one removed
-    assert fake.webhooks == {}
-    reconcile(app)  # the new one registered by the next pass (a row a step: review of plans 69-73)
+    reconcile(app)  # the old one removed, the new one registered at once: no half a minute without any
     assert set(fake.webhooks).isdisjoint(first) and len(fake.webhooks) == 1
     assert next(iter(fake.webhooks.values()))["events"] == ["jira:issue_created", "comment_created"]
 
@@ -149,11 +150,6 @@ def test_a_workflow_in_the_trash_takes_its_webhook_with_it(world):
     assert fake.webhooks == {}
 
 
-def _signed(body: bytes, secret: str) -> dict[str, str]:
-    return {"X-Hub-Signature": "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest(),
-            "Content-Type": "application/json"}
-
-
 def test_signatures_are_required_once_jira_signed_a_call(world):  # Review Focus 3; review of plans 69-73, I4
     """Jira Cloud signs with the registration's own secret (not the address's token): until a signed call came the
     token alone lets one in (a Cloud that does not sign still works); after it, an unsigned call is refused, and a
@@ -166,10 +162,10 @@ def test_signatures_are_required_once_jira_signed_a_call(world):  # Review Focus
     body = json.dumps({"webhookEvent": "jira:issue_created", "issue": {"key": "ACME-1"}}).encode()
     plain = {"Content-Type": "application/json"}
     first = app.client.post(address, content=body, headers=plain).status_code
-    by_token = app.client.post(address, content=body, headers=_signed(body, token)).status_code
-    signed = app.client.post(address, content=body, headers=_signed(body, secret)).status_code
+    by_token = app.client.post(address, content=body, headers=signed(body, token)).status_code
+    by_secret = app.client.post(address, content=body, headers=signed(body, secret)).status_code
     after = app.client.post(address, content=body, headers=plain).status_code
-    assert (first, by_token, signed, after) == (202, 401, 202, 401)
+    assert (first, by_token, by_secret, after) == (202, 401, 202, 401)
 
 
 def _states(client, ids, person):
@@ -223,7 +219,6 @@ def test_a_jira_on_an_internal_address_is_never_called(client, monkeypatch):  # 
         assert row.jira_id is None and "loopback" in str(row.problem)
 
 
-
 def test_a_registration_whose_answer_was_lost_is_never_made_twice(world):  # review of plans 69-73, I2
     app, people, ids, fake, credential = world
     fake.lose_created_answer = True  # Jira makes it, its answer is lost (a timeout)
@@ -250,16 +245,144 @@ def test_an_empty_answer_to_a_registration_is_recorded_by_the_webhook_s_address(
 def test_a_step_another_server_holds_is_left_to_it(world):  # review, I2: two servers
     app, people, ids, fake, credential = world
     deploy(app, people, ids, flow(credential))
-    with app.session() as db:
-        first = jira_hooks._plan(db, app.box, ORIGIN)
-        db.commit()
-    with app.session() as db:
-        second = jira_hooks._plan(db, app.box, ORIGIN)
-        db.commit()
-    assert len(first) == 1 and second == []
-    for job in first:
-        jira_hooks._record(app.database, job, jira_hooks._outcome(job, app.box, app.database))
+    (job,) = _planned(app)
+    assert jira_hooks._claimed(app.database, job)
+    reconcile(app)  # another server's pass
+    assert fake.webhooks == {}
+    _done(app, job)
     assert len(fake.webhooks) == 1 and [state for _e, state, _i, _s in rows(app)] == ["registered"]
+
+
+def _planned(app):
+    with app.session() as db:
+        return jira_hooks._plan(db, app.box, ORIGIN)
+
+
+def _done(app, job):
+    jira_hooks._record(app.database, job, jira_hooks._outcome(job, app.box, app.database, ORIGIN))
+
+
+# --- the audit of 24. 12. 2026 ---------------------------------------------------------------------------------------
+
+def test_a_step_changed_while_another_server_registers_it_is_put_right(world):
+    """The step stayed registered with its old events, the window said "registered", and nothing looked again."""
+    app, people, ids, fake, credential = world
+    deploy(app, people, ids, flow(credential, events="jira:issue_created"))
+    (job,) = _planned(app)
+    assert jira_hooks._claimed(app.database, job)
+    deploy(app, people, ids, flow(credential, events="comment_created"))
+    reconcile(app)  # another server: the row is held
+    _done(app, job)
+    reconcile(app)
+    assert [hook["events"] for hook in fake.webhooks.values()] == [["comment_created"]]
+    assert [state for _e, state, _i, _s in rows(app)] == ["registered"]
+
+
+def test_a_credential_that_names_another_jira_since_is_registered_there(world, monkeypatch):
+    """Webhooks are numbered in each Jira alike: the number of ours was somebody else's in the new one, and went."""
+
+    from flowyard.net import guard
+    from flowyard.nodes.services import jira_api
+    from tests.fake_jira import FakeJira
+
+    app, people, ids, old, credential = world
+    deploy(app, people, ids, flow(credential))
+    reconcile(app)
+    [ours] = old.webhooks
+    new = FakeJira("jira_cloud")
+    theirs = {"name": "Payroll's own webhook", "url": "https://payroll.example.com/jira", "events": ["jira:issue_created"]}
+    new.webhooks[ours], new.next = theirs, 20000
+    both = {"acme.atlassian.net": old, "acme-new.atlassian.net": new}
+    monkeypatch.setattr(jira_api, "TRANSPORT", transport(
+        lambda request: both[request.headers["host"].split(":")[0]].handle(request)))
+    monkeypatch.setattr(guard.GuardScope, "check_url", lambda *_args, **_kwargs: None)
+    with app.session() as db:
+        service.update(db, people["mia"], app.box, credential, production={"site": "https://acme-new.atlassian.net"})
+    reconcile(app)
+    assert len(new.webhooks) == 2 and new.webhooks[ours] == theirs
+    _status, found = _states(app.client, ids, people["mia"])
+    assert found["production"]["state"] == "registered" and "https://acme.atlassian.net" in found["production"]["problem"]
+    deploy(app, people, ids, flow(credential, events="comment_created"))
+    reconcile(app)
+    assert new.webhooks[ours] == theirs and [one["events"] for number, one in new.webhooks.items() if number != ours] == \
+        [["comment_created"]]
+
+
+def test_a_copy_of_flowyard_at_another_address_leaves_the_webhook_of_the_first(world, caplog):
+    """A backup restored on a second server took the first one's webhook out of Jira within a minute. After a change of
+    FLOWYARD_PUBLIC_URL it stays too, and starts the workflow twice: said in the log, with no token."""
+    app, people, ids, fake, credential = world
+    deploy(app, people, ids, flow(credential))
+    reconcile(app)
+    copy = "https://test-copy.example.com"
+    for _pass in range(2):
+        jira_hooks.reconcile(app.database, box=app.box, public_origin=copy)
+    assert sorted(hook["url"].split("/webhook/")[0] for hook in fake.webhooks.values()) == [ORIGIN, copy]
+    _status, found = _states(app.client, ids, people["mia"])
+    assert found["production"]["state"] == "registered" and ORIGIN in found["production"]["problem"]
+    [said] = [one.getMessage() for one in caplog.records if "stays in Jira" in one.getMessage()]
+    assert f"{ORIGIN}/webhook/" in said and "token" not in said
+
+
+def test_a_database_that_is_away_is_said_without_a_traceback(world, monkeypatch, caplog):
+    app, *_rest = world
+    database = app.database
+    monkeypatch.setattr(database, "_sessions", lambda **_more: (_ for _ in ()).throw(
+        OperationalError("SELECT 1", None, Exception("connection refused"))))
+    hooks = jira_hooks.JiraHooks(database, app.box, ORIGIN, poll=0.05)
+    hooks.start()
+    time.sleep(0.5)
+    hooks.stop()
+    assert [(one.getMessage(), bool(one.exc_info)) for one in caplog.records if one.name.startswith("flowyard")] == [
+        ("The database cannot be used now: connection refused", False)]
+
+
+def test_a_refused_step_is_tried_again_once_its_credential_was_saved(world):
+    """An API token of last year was replaced, and the step stayed "set up by hand" for good."""
+    from tests.fake_jira import API_TOKEN
+
+    app, people, ids, fake, credential = world
+    with app.session() as db:
+        service.update(db, people["mia"], app.box, credential, production={"api_token": "expired-token-of-last-year"})
+    deploy(app, people, ids, flow(credential))
+    reconcile(app)
+    asked = len(fake.requests)
+    reconcile(app)
+    assert [state for _e, state, _i, _s in rows(app)] == ["manual"] and len(fake.requests) == asked  # not each pass
+    with app.session() as db:
+        service.update(db, people["mia"], app.box, credential, production={"api_token": API_TOKEN})
+    reconcile(app)
+    assert [state for _e, state, _i, _s in rows(app)] == ["registered"] and len(fake.webhooks) == 1
+
+
+def test_a_webhook_being_removed_still_wants_its_signature(world):
+    app, people, ids, fake, credential = world
+    deploy(app, people, ids, flow(credential))
+    reconcile(app)
+    [hook] = fake.webhooks.values()
+    address, body = hook["url"].replace(ORIGIN, ""), b'{"webhookEvent": "jira:issue_created"}'
+    assert app.client.post(address, content=body, headers=signed(body, hook["secret"])).status_code == 202
+    fake.down = True  # the step changes, and Jira does not take the removal
+    deploy(app, people, ids, flow(credential, events="comment_created"))
+    reconcile(app)
+    assert [state for _e, state, _i, _s in rows(app)] == ["removing"]
+    for headers in ({"Content-Type": "application/json"}, signed(body, "made-up")):
+        assert app.client.post(address, content=body, headers=headers).status_code == 401
+    assert app.client.post(address, content=body, headers=signed(body, hook["secret"])).status_code == 202
+
+
+def test_a_webhook_of_before_the_audit_is_removed_only_when_it_is_flowyard_s(world):
+    """Rows of 1.2.2 name no address: the webhook is looked up in Jira's list."""
+    app, people, ids, fake, credential = world
+    deploy(app, people, ids, flow(credential))
+    reconcile(app)
+    [ours] = fake.webhooks
+    with app.session() as db:
+        db.execute(update(JiraWebhook).values(site=None, address=None))
+        workflows.switch(db, people["mia"], ids["Invoices"], production=False)
+    fake.webhooks[ours]["url"] = "https://payroll.example.com/jira"
+    reconcile(app)
+    assert list(fake.webhooks) == [ours] and rows(app) == []
 
 
 def test_the_database_is_free_while_jira_is_called(world):  # review, I3 (SQLite's lock)
@@ -277,9 +400,8 @@ def test_the_database_is_free_while_jira_is_called(world):  # review, I3 (SQLite
         return handle(request)
 
     fake.handle = meanwhile
-    import httpx
     from flowyard.nodes.services import jira_api
-    jira_api.TRANSPORT = httpx.MockTransport(meanwhile)
+    jira_api.TRANSPORT = transport(meanwhile)
     try:
         reconcile(app)
     finally:
@@ -297,6 +419,19 @@ def test_a_registration_jira_refuses_as_wrong_waits_for_the_step_to_change(world
     assert fake.requests.count("POST /rest/webhooks/1.0/webhook") == 1
     fake.bad_webhook = False
     deploy(app, people, ids, flow(credential, jql="project = BETA"))
+    reconcile(app)
+    assert [state for _e, state, _i, _s in rows(app)] == ["registered"]
+
+
+@pytest.mark.parametrize("status", [408, 429])
+def test_a_registration_jira_has_no_time_for_is_tried_again(world, status):
+    """Many are made at once after an update: Jira's 429 counted as "it is wrong", and the step waited for a save."""
+    app, people, ids, fake, credential = world
+    fake.bad_webhook, fake.bad_webhook_status = True, status
+    deploy(app, people, ids, flow(credential))
+    reconcile(app)
+    assert [state for _e, state, _i, _s in rows(app)] == ["pending"]
+    fake.bad_webhook = False
     reconcile(app)
     assert [state for _e, state, _i, _s in rows(app)] == ["registered"]
 

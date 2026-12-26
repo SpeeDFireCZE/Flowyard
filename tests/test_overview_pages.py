@@ -21,9 +21,9 @@ import flowyard
 from flowyard import i18n, projects, roles, workflows
 from flowyard.web import overview
 from flowyard.models import Project, ProjectMember, User
-from tests._world import build, events_after, last_event, set_role, sign_in
+from tests._world import build, events_after, last_event, set_role, sign_in, use_language
 from tests.conftest import form_token
-from tests.test_forms import Page
+from tests.test_forms import Page, page_of, texts
 from tests.test_no_inline_js import inline_problems
 from tests.test_project_colors import smallest_distance
 from tests.test_shell import sidebar
@@ -34,16 +34,6 @@ API = {"X-Flowyard": "1"}
 @pytest.fixture
 def world(client):
     return build(client.app.state.database)
-
-
-def page_of(client, path: str, status: int = 200) -> Page:
-    response = client.get(path)
-    assert response.status_code == status, (path, response.status_code)
-    return Page(response.text)
-
-
-def texts(elements) -> list[str]:
-    return [" ".join(element.text.split()) for element in elements]
 
 
 def row_names(page: Page) -> list[str]:
@@ -59,10 +49,6 @@ def add_workflows(client, user, project_id: int, *names: str, tags: tuple[str, .
                 workflows.update(db, user, workflow.id, name=name, description="", tags=list(tags))
             found.append(workflow.id)
     return found
-
-
-def use_language(client, language: str) -> None:
-    assert client.put("/api/v1/me/language", json={"language": language}, headers=API).status_code == 200
 
 
 def select_of(page: Page, name: str, field_id: str | None = None):
@@ -1205,7 +1191,7 @@ def test_when_something_happened(ago, english, czech):
 
     for language, expected in (("en", english), ("cs", czech)):
         with i18n.language(language):
-            assert relative_time(NOW - ago, NOW) == expected, language
+            assert relative_time(NOW - ago, UTC, NOW) == expected, language
 
 
 # --- overview.js --------------------------------------------------------------------------------
@@ -1306,3 +1292,28 @@ def test_a_project_s_vault_key_is_a_dialog_of_its_own(client):
     page = client.get(f"/projects/{ids['finance']}").text
     assert 'id="secret-key"' in page and 'data-dialog="secret-key"' in page
     assert 'class="project-secret-key"' not in page
+
+
+def test_the_list_asks_as_many_questions_for_forty_workflows_as_for_ten(client, world):
+    """Audit of 24. 12. 2026: whether a version's author is gone read the whole content of every workflow of the page, with a
+    question each; a page of a hundred large workflows was two hundred of them."""
+    from sqlalchemy import event
+
+    people, ids = world
+    sign_in(client, people["mia"])
+    database = client.app.state.database
+
+    def asked():
+        statements = []
+        hook = lambda *given: statements.append(given[2])  # noqa: E731
+        event.listen(database.engine, "before_cursor_execute", hook)
+        try:
+            assert client.get("/?per=100").status_code == 200
+        finally:
+            event.remove(database.engine, "before_cursor_execute", hook)
+        return len(statements)
+
+    add_workflows(client, people["mia"], ids["mia"], *(f"W{number}" for number in range(10)))
+    before = asked()
+    add_workflows(client, people["mia"], ids["mia"], *(f"V{number}" for number in range(30)))
+    assert asked() == before

@@ -4,7 +4,6 @@ where the database comes from, the stored choice, the check of a database and th
 from __future__ import annotations
 
 import json
-import os
 import secrets
 import stat
 from pathlib import Path
@@ -12,9 +11,9 @@ from pathlib import Path
 import pytest
 import sqlalchemy
 
-from flowyard import dbchoice
+from flowyard import dbchoice, dbchoice_page
 from flowyard.config import ConfigError, load_settings
-from tests.conftest import _pg_host, _pg_user, pg_admin_url
+from tests.conftest import _pg_host, _pg_user, needs_pg, pg_admin_url
 
 WEIRD = "p@ss:w/o%rd #1"
 
@@ -50,13 +49,15 @@ def test_a_choice_is_written_whole_and_for_flowyard_only(tmp_path):
     assert dbchoice.url_of({"kind": "sqlite"}, data) == f"sqlite:///{data / 'flowyard.db'}"
 
 
-def test_a_password_with_any_characters_connects(tmp_path):
-    """Review Focus 1: the URL keeps the password whole, an IPv6 host too."""
+def test_a_url_keeps_a_password_with_any_characters_whole(tmp_path):
+    """Review Focus 1: an IPv6 host too."""
     choice = {"kind": "postgresql", "host": "::1", "port": 5432, "database": "fy db", "user": "us@er", "password": WEIRD}
     url = sqlalchemy.make_url(dbchoice.url_of(choice, tmp_path))
     assert (url.password, url.username, url.host, url.database, url.port) == (WEIRD, "us@er", "::1", "fy db", 5432)
-    if not os.environ.get("PGPASSFILE"):
-        return
+
+
+@needs_pg
+def test_a_password_with_any_characters_connects(tmp_path):
     role = f"flowyard_test_choice_{secrets.token_hex(4)}"
     admin = sqlalchemy.create_engine(pg_admin_url(),
                                      isolation_level="AUTOCOMMIT")
@@ -104,7 +105,7 @@ PG = {"kind": "postgresql", "host": _pg_host(), "port": "5432", "database": "pos
 def page(tmp_path):
     chosen = []
     settings = load_settings(env_for(tmp_path))
-    app = dbchoice.choice_app(settings, chosen.append)
+    app = dbchoice_page.choice_app(settings, chosen.append)
     client = TestClient(app, base_url=LOCAL)
     return client, chosen, tmp_path / "data"
 
@@ -150,8 +151,11 @@ def test_test_says_what_to_do(page):
     assert 'class="problems"' in closed.text  # shown as a problem, not a note
     assert "FLOWYARD_DATABASE_URL" not in closed.text  # here the form chooses, not the variable
     assert "Check that the database server runs at that address" in closed.text
-    if not os.environ.get("PGPASSFILE"):
-        return
+
+
+@needs_pg
+def test_test_says_what_a_postgresql_refuses(page):
+    client, chosen, _data = page
     wrong = post(client, **PG, password="certainly-not-it", action="test")
     assert "password" in wrong.text.lower()
     role = f"flowyard_test_choice_{secrets.token_hex(4)}"
@@ -214,7 +218,7 @@ def saving_page(tmp_path, monkeypatch, url_seen=None, **more):
     seen = [] if url_seen is None else url_seen
     monkeypatch.setattr(dbchoice, "check", lambda url: seen.append(url))
     chosen = []
-    app = dbchoice.choice_app(load_settings(env_for(tmp_path, **more)), chosen.append)
+    app = dbchoice_page.choice_app(load_settings(env_for(tmp_path, **more)), chosen.append)
     return app, chosen, seen
 
 
@@ -356,7 +360,7 @@ def test_sqlite_s_file_by_its_path(tmp_path):
     away = tmp_path / "elsewhere" / "flow.db"
     choice, problem = dbchoice.choice_of({"kind": "sqlite", "path": str(away)}, "", data, anywhere=True)
     assert problem is None and dbchoice.url_of(choice, data) == f"sqlite:///{away}"
-    assert str(away) in dbchoice.described(choice, data)
+    assert str(away) in dbchoice.described_url(dbchoice.url_of(choice, data))
 
 
 def test_a_sqlite_path_of_no_database_name_or_no_folder_is_refused(tmp_path):  # Review Focus 5

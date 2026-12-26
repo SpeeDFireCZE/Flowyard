@@ -3,8 +3,8 @@
 the problems, the limits of the fields and how a change is read. Each field gets at most one
 problem (FieldProblem at its name); None in a change keeps the field, and a value of the wrong kind
 is a programming error (TypeError, ValueError)."""
-# Adapted from the prototype (spike/flowyard_spike/ldap_auth.py, same author): the checks of the
-# address, the DNs, the filters and the attributes of the LDAP settings.
+# Adapted from Flowyard's prototype (same author): the checks of the address, the DNs, the filters and the attributes of
+# the LDAP settings.
 from __future__ import annotations
 
 import re
@@ -12,8 +12,6 @@ from collections.abc import Callable, Iterable
 from typing import Any
 from urllib.parse import SplitResult, urlsplit
 
-from ldap3.core.exceptions import LDAPException
-from ldap3.utils.dn import parse_dn
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -23,8 +21,10 @@ from ..instance_settings import LDAP_DEFAULTS
 from ..models import Group, OidcProvider
 from ..models.oidc import DEFAULT_GROUPS_CLAIM, DEFAULT_SCOPES, MAX_CLAIM, MAX_CLIENT_ID, MAX_ISSUER, MAX_PROVIDER_NAME, \
     MAX_SCOPES
+from ..net.guard import DEFAULT_PORTS
 from ..projects import FieldProblem
 from ..text_keys import has_control_characters
+from . import dn
 
 OPTION_UNKNOWN = N_("Choose one of the options.")
 TOO_LONG = N_("This can have at most {max} characters.")
@@ -39,6 +39,7 @@ LDAPS_SECURITY = N_("An ldaps:// address needs the security LDAPS.")
 DN_INVALID = N_("Enter a DN such as {example}.")
 BASE_DN_MISSING = N_("Enter the base DN before you turn LDAP on.")
 USER_FILTER_MISSING = N_("Enter the user filter.")
+GROUP_FILTER_MISSING = N_("The mappings and the required group need the group filter.")
 FILTER_FORM = N_("Enter one LDAP filter in parentheses, such as {example}.")
 # The placeholders of the filters are values of these texts, so a translation keeps them as they are.
 USER_FILTER_PLACEHOLDER = N_("The filter must contain {username}.")
@@ -94,7 +95,6 @@ DOMAIN = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a
 # An issuer on the instance's own machine may use http (a provider for tests and trials).
 LOOPBACK = ("localhost", "127.0.0.1", "::1")
 PLACEHOLDER = re.compile(r"\{(username|dn)\}")
-
 
 
 # --- reading a change ------------------------------------------------------------------------------------
@@ -171,30 +171,19 @@ def mapping_rows(db: Session, rows: list[Any], key: str,
 
 # --- LDAP ------------------------------------------------------------------------------------------------
 
-def normalize_dn(text: str) -> str:
-    """The comparable form of a DN: names and values in lower case, no spaces around them
-    (mappings and the required group are kept so, S18). ValueError for text that is no DN."""
-    try:
-        parts = parse_dn(text.strip(), escape=False, strip=True)
-    except (LDAPException, ValueError, IndexError):
-        raise ValueError(f"not a DN: {text[:200]!r}") from None
-    return "".join(f"{name.strip().lower()}={value.strip().lower()}{separator}" for name, value, separator in parts)
-
-
 def ldap_address(url: str) -> tuple[str, str, int | None] | None:
     """(scheme, host, port or None) of ldap://host[:port] or ldaps://host[:port]; None for
-    anything else (a path, a user, a query)."""
-    if any(ch.isspace() for ch in url):
+    anything else (a path, a user, a query, a host no socket takes: "dc..example.com", a zone in brackets)."""
+    parts = split(url)
+    if parts is None or any(ch.isspace() for ch in url) or parts.scheme not in ("ldap", "ldaps") or not parts.hostname \
+            or "%" in parts.hostname or parts.username is not None or parts.path not in ("", "/") or "?" in url \
+            or "#" in url:
         return None
-    parts = urlsplit(url)
     try:
-        port = parts.port
-    except ValueError:
+        parts.hostname.encode("idna")
+    except UnicodeError:
         return None
-    if parts.scheme not in ("ldap", "ldaps") or not parts.hostname or parts.username is not None \
-            or parts.path not in ("", "/") or "?" in url or "#" in url:
-        return None
-    return parts.scheme, parts.hostname, port
+    return parts.scheme, parts.hostname, parts.port
 
 
 def _address_problems(values: dict[str, Any], *, demo: bool) -> list[FieldProblem | None]:
@@ -219,7 +208,7 @@ def _dn_problem(field: str, text: str, example: str = DN_EXAMPLE) -> FieldProble
     if problem is not None:
         return problem
     try:
-        normalize_dn(text)
+        dn.normalize(text)
     except ValueError:
         return FieldProblem(field, DN_INVALID, {"example": example})
     return None
@@ -263,7 +252,7 @@ def _group_dn(text: Any) -> tuple[str | None, FieldProblem | None]:
     if not isinstance(text, str):
         raise TypeError("a mapping's group is text")
     problem = _dn_problem("mappings", text.strip() or "?", GROUP_DN_EXAMPLE)
-    return (None, problem) if problem is not None else (normalize_dn(text), None)
+    return (None, problem) if problem is not None else (dn.normalize(text), None)
 
 
 def ldap_values(db: Session, before: dict[str, Any], changes: dict[str, Any], *,
@@ -276,7 +265,7 @@ def ldap_values(db: Session, before: dict[str, Any], changes: dict[str, Any], *,
         found.append(FieldProblem("base_dn", BASE_DN_MISSING))
     found.append(_dn_problem("required_group", values["required_group"], GROUP_DN_EXAMPLE))
     if values["required_group"] and found[-1] is None:
-        values["required_group"] = normalize_dn(values["required_group"])
+        values["required_group"] = dn.normalize(values["required_group"])
     found.append(_filter_problem("user_filter", values["user_filter"], ("username",)))
     found.append(_filter_problem("group_filter", values["group_filter"], ("dn", "username")))
     for field, example in (("email_attribute", "mail"), ("name_attribute", "cn")):
@@ -285,25 +274,35 @@ def ldap_values(db: Session, before: dict[str, Any], changes: dict[str, Any], *,
     if changes.get("mappings") is not None:
         values["mappings"], problem = mapping_rows(db, values["mappings"], "group", _group_dn)
         found.append(problem)
+    if values["enabled"] and not values["group_filter"] and (values["mappings"] or values["required_group"]):
+        found.append(FieldProblem("group_filter", GROUP_FILTER_MISSING))  # nobody would be asked for their groups
     return values, found
 
 
 # --- OpenID Connect providers -------------------------------------------------------------------------
 
-def _secure(parts: SplitResult) -> bool:
-    return parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in LOOPBACK)
+def split(url: str) -> SplitResult | None:
+    """The parts of an address, None for text that is none ("https://[idp" raises)."""
+    try:
+        parts = urlsplit(url)
+        parts.port  # noqa: B018 - checks the port
+        return parts
+    except ValueError:
+        return None
+
+
+def secure(url: str) -> bool:
+    """https, or http to this computer (a provider for tests and trials)."""
+    parts = split(url)
+    return parts is not None and (parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in LOOPBACK))
 
 
 def _issuer_problem(db: Session, issuer: str, provider: OidcProvider | None) -> FieldProblem | None:
     if len(issuer) > MAX_ISSUER:
         return FieldProblem("issuer", TOO_LONG, {"max": MAX_ISSUER})
-    parts = urlsplit(issuer)
-    try:
-        parts.port  # noqa: B018 - checks the port
-    except ValueError:
-        return FieldProblem("issuer", ISSUER_FORM)
+    parts = split(issuer)
     # "|" separates the issuer from the subject in an account's external_id.
-    if not _secure(parts) or not parts.hostname or parts.username is not None or any(char in issuer for char in "?#|") \
+    if parts is None or not secure(issuer) or not parts.hostname or parts.username is not None or any(char in issuer for char in "?#|") \
             or any(char.isspace() for char in issuer) or has_control_characters(issuer):
         return FieldProblem("issuer", ISSUER_FORM)
     other = select(OidcProvider.id).where(OidcProvider.issuer == issuer)
@@ -359,13 +358,9 @@ def _internal_problem(values: dict[str, Any]) -> FieldProblem | None:
     values["internal_url"] = text
     if not text:
         return None
-    parts = urlsplit(text)
-    try:
-        parts.port  # noqa: B018 - checks the port
-    except ValueError:
-        return FieldProblem("internal_url", INTERNAL_FORM)
-    if len(text) > MAX_ISSUER or parts.scheme not in ("http", "https") or not parts.hostname \
-            or parts.query or parts.fragment or "?" in text or "#" in text or parts.username is not None \
+    parts = split(text)
+    if parts is None or len(text) > MAX_ISSUER or parts.scheme not in ("http", "https") or not parts.hostname \
+            or "?" in text or "#" in text or parts.username is not None \
             or any(char.isspace() for char in text) or has_control_characters(text):
         return FieldProblem("internal_url", INTERNAL_FORM)
     values["internal_url"] = f"{parts.scheme}://{parts.netloc.lower()}"
@@ -374,7 +369,6 @@ def _internal_problem(values: dict[str, Any]) -> FieldProblem | None:
 
 # names only a network's inside resolves (a cluster, a home or an office network), never people's browsers
 INSIDE_SUFFIXES = (".svc", ".cluster.local", ".local", ".internal", ".lan", ".localdomain", ".home.arpa")
-DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
 def _of_the_inside(found: SplitResult, internal: SplitResult) -> bool:
@@ -393,7 +387,7 @@ def _found_issuer_problem(values: dict[str, Any], typed_internal: str) -> FieldP
     """With the issuer empty, the one the provider names at the internal address as typed, with its path, becomes it;
     refused when there is no such path, the provider does not say, or it names an address of the inside (the owner,
     8. 12.: the internal address as the only thing to fill in)."""
-    from . import oidc  # oidc reads LOOPBACK from here
+    from . import oidc  # it imports this module
 
     if not urlsplit(typed_internal).path.strip("/"):
         return FieldProblem("issuer", ISSUER_OR_INTERNAL)
@@ -401,7 +395,8 @@ def _found_issuer_problem(values: dict[str, Any], typed_internal: str) -> FieldP
         issuer = oidc.issuer_at(typed_internal)
     except (oidc.Unavailable, oidc.Invalid) as error:
         return FieldProblem("issuer", ISSUER_NOT_FOUND, {"reason": str(error)[:300]})
-    if _of_the_inside(urlsplit(issuer), urlsplit(values["internal_url"])) or not _secure(urlsplit(issuer)):
+    parts = split(issuer)
+    if parts is None or _of_the_inside(parts, urlsplit(values["internal_url"])) or not secure(issuer):
         return FieldProblem("issuer", ISSUER_FOUND_INTERNAL, {"issuer": issuer[:MAX_ISSUER]})
     values["issuer"] = issuer
     return None

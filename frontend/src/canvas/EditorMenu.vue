@@ -33,7 +33,7 @@ function onKey(event) {
   buttons()[next]?.focus();
 }
 function outside(event) {
-  if (!box.value?.contains(event.target)) emit("close");
+  if (!box.value?.contains(event.target)) emit("close", event);
 }
 onMounted(async () => {
   await nextTick();

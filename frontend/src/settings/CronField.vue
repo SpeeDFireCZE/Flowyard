@@ -10,6 +10,7 @@ import { t, language } from "../texts.js";
 import { api } from "../api.js";
 import { ROWS, range, readCron, restricted, writeCron } from "../cron.js";
 
+defineOptions({ inheritAttrs: false });  // its hint and what the server says of it are told with the field, not the box
 const props = defineProps({
   id: { type: String, required: true },
   value: { type: String, default: "" },
@@ -130,12 +131,7 @@ function format(stamp, zone) {
 }
 async function ask(cron) {
   const mine = ++asked;
-  let answer;
-  try {
-    answer = await api.nextRuns(cron);
-  } catch {
-    answer = { error: "" };
-  }
+  const answer = await api.nextRuns(cron);
   if (mine !== asked) return;  // a newer text is being asked
   says.value = answer.says || "";
   runs.value = (answer.runs || []).map((stamp) => format(stamp, answer.zone));
@@ -156,8 +152,8 @@ onBeforeUnmount(() => clearTimeout(timer));
 <template>
   <div class="cron-field" data-cron>
     <input :id="id" class="cron-text" data-cron-text type="text" spellcheck="false" autocomplete="off"
-           :value="text" :readonly="locked" :aria-invalid="error ? 'true' : null"
-           :aria-describedby="`${id}-says`"
+           :value="text" :readonly="locked" :required="$attrs.required" :aria-invalid="error ? 'true' : $attrs['aria-invalid']"
+           :aria-describedby="[`${id}-says`, $attrs['aria-describedby']].filter(Boolean).join(' ')"
            @input="text = $event.target.value" @change="commit">
     <p :id="`${id}-says`" class="cron-says" data-cron-says aria-live="polite">{{ says }}</p>
     <p v-if="error" class="settings-problem" data-cron-error>{{ error }}</p>

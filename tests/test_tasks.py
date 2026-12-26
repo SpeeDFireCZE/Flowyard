@@ -5,8 +5,9 @@ from __future__ import annotations
 
 import re
 from datetime import timedelta
+from types import SimpleNamespace
 
-from flowyard import backups, tasks
+from flowyard import backups, task_schedule, tasks
 from flowyard.models import utcnow
 from tests.conftest import OWNER_EMAIL, OWNER_PASSWORD, form_token, login
 
@@ -19,6 +20,25 @@ def test_a_task_runs_once_at_a_time(client, owner):
     assert tasks.claim(database, "backup", "two", now)
     # a lease left by a process that died ends by itself
     assert tasks.claim(database, "backup", "three", now + tasks.LEASE + timedelta(seconds=1))
+
+
+def test_a_task_that_cannot_write_its_end_at_once_tries_again(client, owner, monkeypatch):
+    """The database away for a moment as a task ended left its lease: the task ran nowhere for six hours."""
+    from sqlalchemy.exc import OperationalError
+
+    database, waits, real = client.app.state.database, [], tasks._write_end
+    monkeypatch.setattr(tasks, "time", SimpleNamespace(sleep=waits.append))  # not everybody's: threads of others sleep too
+
+    def away_twice(*given):
+        if len(waits) < 2:
+            raise OperationalError("UPDATE", {}, Exception("the server closed the connection"))
+        real(*given)
+
+    monkeypatch.setattr(tasks, "_write_end", away_twice)
+    assert tasks.run(database, client.app.state.settings, "log_rotation")
+    with database.session() as db:
+        assert tasks.state(db, "log_rotation")["running"] is False and tasks.state(db, "log_rotation")["outcome"] == "ok"
+    assert len(waits) == 2
 
 
 def test_the_backup_task_makes_a_backup_prunes_and_says_so(client, owner):
@@ -86,12 +106,11 @@ def test_a_restore_and_a_start_release_the_leases_and_sweep_partial_files(client
 # Plan 31, Task 1: every maintenance job a task.
 
 def test_every_maintenance_job_is_a_task_with_its_default_schedule(client):
-    assert list(tasks.TASKS) == ["backup", "runs_upkeep", "trash", "api_log", "log_rotation", "update_check",
-                                 "ldap_accounts"]
+    assert list(tasks.TASKS) == ["backup", "runs_upkeep", "trash", "log_rotation", "update_check", "ldap_accounts"]
     with client.app.state.database.session() as db:
         upkeep_schedule = tasks.schedule(db, "runs_upkeep")
         assert (upkeep_schedule.on, upkeep_schedule.every, upkeep_schedule.hours) == (True, "hours", 1)
-        assert not tasks.schedule(db, "log_rotation").on  # a new file at a time: off until wanted
+        assert tasks.schedule(db, "log_rotation") == upkeep_schedule
         assert tasks.schedule(db, "backup") == backups.schedule(db)
 
 
@@ -100,10 +119,10 @@ def test_every_few_hours_counts_from_midnight():
     from zoneinfo import ZoneInfo
 
     zone = ZoneInfo("Europe/Prague")
-    every_six = backups.Schedule(on=True, at="00:00", every="hours", keep=7, folder="", hours=6)
+    every_six = task_schedule.Schedule(on=True, at="00:00", every="hours", keep=7, folder="", hours=6)
     now = datetime(2026, 12, 4, 13, 20, tzinfo=zone).astimezone(UTC)
-    assert backups.last_slot(every_six, now, zone) == datetime(2026, 12, 4, 12, 0, tzinfo=zone).astimezone(UTC)
-    assert backups.next_slot(every_six, now, zone) == datetime(2026, 12, 4, 18, 0, tzinfo=zone).astimezone(UTC)
+    assert task_schedule.last_slot(every_six, now, zone) == datetime(2026, 12, 4, 12, 0, tzinfo=zone).astimezone(UTC)
+    assert task_schedule.next_slot(every_six, now, zone) == datetime(2026, 12, 4, 18, 0, tzinfo=zone).astimezone(UTC)
 
 
 def test_each_job_runs_as_a_task_and_says_how_it_ended(client, owner):
@@ -115,7 +134,7 @@ def test_each_job_runs_as_a_task_and_says_how_it_ended(client, owner):
     with database.session() as db:
         db.add(ApiRequest(at=utcnow() - days_apart(days=400), key_name="old", method="GET", path="/x", status=200,
                           duration_ms=1))
-    for name in ("runs_upkeep", "trash", "api_log", "log_rotation"):
+    for name in ("runs_upkeep", "trash", "log_rotation"):
         assert tasks.run(database, settings, name, owner_id=f"test-{name}")
         with database.session() as db:
             assert tasks.state(db, name)["outcome"] == "ok", name

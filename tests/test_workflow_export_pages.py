@@ -49,6 +49,16 @@ def test_an_export_is_a_file_without_anything_internal(client, world):
     assert said == [{"structure_only": True}, {"structure_only": False}]
 
 
+def test_an_import_says_which_step_does_not_fit(client, world):
+    people, ids = world
+    sign_in(client, people["mia"])
+    file = _export(client, ids["Invoices"], "false").json()
+    file["definition"]["nodes"][0]["params"]["auth"] = "magic"
+    answer = client.post("/api/v1/workflows/import", json={"project_id": ids["finance"], "file": file}, headers=API)
+    assert answer.status_code == 422
+    assert [one["message"] for one in answer.json()["problems"]] == ["Step “Hook”: Caller proves itself: This value does not fit here."]
+
+
 def test_an_import_makes_a_workflow_in_uat_and_the_reader_of_the_project_may_not(client, world):
     people, ids = world
     sign_in(client, people["mia"])

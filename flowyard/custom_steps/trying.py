@@ -13,11 +13,13 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from .. import audit, i18n, instance_settings
+from ..credentials import oauth2
 from ..credentials import runtime as credentials_runtime
 from ..engine import StepFailed
-from ..engine.walk import RunContext
+from ..engine.items import to_data
+from ..engine.walk import UNEXPECTED, RunContext, unexpected
 from ..i18n_keys import N_
-from ..models import Credential, User
+from ..models import User
 from ..nodes.base import WRONG_KIND, StepContext
 from ..projects import FieldProblem, Invalid
 from ..secret_box import SecretBox
@@ -25,29 +27,23 @@ from . import format as step_format
 from . import registry, runtime
 
 TRY_SECONDS = 60  # at most, and never more than a run may take
-NO_FILES = N_("Try keeps no files.")
 NOT_AN_ITEM = N_("The item is a JSON object.")
 
 
-def _values(db: Session, box: SecretBox, actor: User, data: dict[str, Any], credential_id: int) -> Any:
+def _values(db: Session, database: Any, box: SecretBox, actor: User, data: dict[str, Any], credential_id: int) -> Any:
     """The credential's UAT values for `actor`, or Invalid with the reason (another kind, a workflow's own, one not
-    to be used)."""
+    to be used). The session is let go before a vault or a provider is asked."""
     try:
-        values = credentials_runtime.values_for(db, box, actor, "uat", credential_id, None)
+        read = credentials_runtime.reader(db, box, actor, "uat", credential_id, None)
+        db.commit()
+        values = read()
         if values.kind != (data.get("credential") or {}).get("kind"):
             raise Invalid([FieldProblem("credential_id", WRONG_KIND, {"name": values.name})])
         if values.kind == "oauth2":  # its access token, as a run reads it (workers.credential)
-            from ..credentials import oauth2
-
-            values["access_token"] = oauth2.access_token(db, box, db.get(Credential, credential_id), values,
-                                                         values.environment)
+            values["access_token"] = oauth2.access_token(database, box, credential_id, values)
     except StepFailed as refused:  # a failed renewal too (review of plan 60, M4: said, not a 500)
         raise Invalid([FieldProblem("credential_id", refused.message, refused.values)]) from None
     return values
-
-
-def _refuse_file(*_args: Any, **_kwargs: Any) -> Any:
-    raise StepFailed(NO_FILES)
 
 
 def _context(db: Session, credential: Any, trace: list[Any], secrets: list[str]) -> RunContext:
@@ -56,7 +52,7 @@ def _context(db: Session, credential: Any, trace: list[Any], secrets: list[str])
         execution_id=0, workflow_id=0, workflow_name="", environment="uat", started_at=datetime.now(UTC),
         deadline=time.monotonic() + seconds, max_minutes=max(1, seconds // 60), cancelled=lambda: False,
         store_bytes=instance_settings.run_data_store_bytes(db), allowed_hosts=instance_settings.http_allowed_hosts(db),
-        save_file=_refuse_file, open_file=_refuse_file, credential=credential,
+        save_file=None, open_file=None, credential=credential,  # no block keeps a file (runtime._file, protocols)
         shared={"trace": trace, "trace_secrets": secrets})  # each value masked whole before it is cut
 
 
@@ -66,8 +62,8 @@ def _items(found: Any) -> list[Any]:
     return [found]
 
 
-def try_operation(db: Session, box: SecretBox, actor: User, data: Any, operation: str, params: dict[str, Any],
-                  item: Any, credential_id: int | None) -> dict[str, Any]:
+def try_operation(db: Session, database: Any, box: SecretBox, actor: User, data: Any, operation: str,
+                  params: dict[str, Any], item: Any, credential_id: int | None) -> dict[str, Any]:
     """{"blocks": [what each block sent and got], "items": [...], "error": a sentence or None}; Invalid for a draft
     that is no step yet, an operation it does not have, an item that is no object or a credential refused."""
     checked = step_format.check(data)
@@ -76,7 +72,7 @@ def try_operation(db: Session, box: SecretBox, actor: User, data: Any, operation
     if not isinstance(item, dict):
         raise Invalid([FieldProblem("item", NOT_AN_ITEM)])
     step = registry.node_type(checked)
-    values = _values(db, box, actor, checked, credential_id) if credential_id is not None else None
+    values = _values(db, database, box, actor, checked, credential_id) if credential_id is not None else None
     secrets = credentials_runtime.secrets_of(values) if values is not None else []
     node = {"id": "try", "name": checked["name"], "type": step.type, "type_version": 1, "position": [0, 0],
             "params": {**{param["name"]: param.get("default") for param in step.params}, **(params or {}),
@@ -85,22 +81,21 @@ def try_operation(db: Session, box: SecretBox, actor: User, data: Any, operation
     trace: list[Any] = []
     ctx = StepContext(node=node, step=step, items=[{"json": item}], run=_context(db, lambda _id: values, trace, secrets),
                       steps={})
+    db.commit()  # the operation may take a minute: nothing of the database is held
     error = None
     found: Any = []
     try:
-        found = runtime.run_item(step, ctx, 0, {"json": item})
+        found = runtime.run_item(step, ctx, 0)
     except StepFailed as failed:
-        error = i18n.translate_with(failed.message, None, **failed.values) if failed.values \
-            else i18n.translate(failed.message)
+        error = i18n.translate_with(failed.message, None, **failed.values)
+    except Exception as broken:  # noqa: BLE001 - as in a run (walk.attempt): the page said "server error" of it
+        error = i18n.translate_with(UNEXPECTED, None, detail=unexpected(broken))
     finally:
-        for kept in ctx.kept.values():  # the sandboxes of its scripts end now, not when collected
-            ended = getattr(kept, "ended", None)
-            if callable(ended):
-                ended()
+        ctx.close()
     for entry in trace:
         if entry["error"]:
             entry["error"] = i18n.translate_with(entry["error"]["message"], None, **entry["error"]["values"])
     audit.record(db, "custom_step.tried", actor=actor, target_type="custom_step", target_id=None,
                  details={"id": checked["id"], "version": checked["version"], "operation": operation})
-    return credentials_runtime.mask({"blocks": trace, "items": [] if error else _items(found), "error": error},
+    return credentials_runtime.mask(to_data({"blocks": trace, "items": [] if error else _items(found), "error": error}),
                                     secrets)

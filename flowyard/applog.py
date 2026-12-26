@@ -3,8 +3,8 @@
 download.
 
 Taken over from the owner's Jellyscope (jellyscope/applog.py, same author) and cut to what
-Flowyard needs: one file of its own, rotated by size (Flowyard has no task scheduler yet), read
-from the end, secrets hidden when reading.
+Flowyard needs: one file of its own, rotated at a size or after so many days, read from the end,
+secrets hidden when reading.
 
 - The file is {FLOWYARD_DATA_DIR}/logs/flowyard.log, UTF-8, the folder 700 and the files 600. It
   takes what the root logger gets (Flowyard's own messages at INFO, any library's warnings) and
@@ -22,20 +22,21 @@ from the end, secrets hidden when reading.
 from __future__ import annotations
 
 import dataclasses
-import json
 import datetime as dt
 import logging
 import os
 import re
 import sys
-from collections.abc import Iterator, Sequence
+import threading
+import time
+from collections.abc import Callable, Iterator, Sequence
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
 from sqlalchemy.engine import make_url
 
+from . import masking, strict_json
 from .config import Settings
 
 OWN_NAME = "flowyard.log"
@@ -51,7 +52,11 @@ _BREAKERS = {ord(char): char.encode("unicode_escape").decode("ascii")
 
 class OneLine(logging.Formatter):
     """A record's message on one line (audit of 5. 12., operations I1): a line break in what somebody sent (a path,
-    a name, a provider's answer) never starts a line that reads as another record. A traceback keeps its lines."""
+    a name, a provider's answer) never starts a line that reads as another record. A traceback keeps its lines. What no
+    file can hold (half of an emoji, a file's name that is no UTF-8) is the sign for it: the line was lost."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        return strict_json.whole(super().format(record))
 
     def formatMessage(self, record: logging.LogRecord) -> str:  # noqa: N802 - logging's name
         return super().formatMessage(record).translate(_BREAKERS)
@@ -62,7 +67,10 @@ LEVELS = ("ERROR", "WARNING", "INFO")
 DEFAULT_MAX_MB = 10
 DEFAULT_BACKUPS = 5
 MASK = "***"
-QUIET_LOGGERS = ("httpx", "httpcore")
+# How much the libraries say: httpx names every address it asks, and paramiko and smbprotocol write a traceback for each server
+# that hung up (23 lines a run; audit of 24. 12. 2026), which the run's step says in one sentence
+QUIET_LOGGERS = {"httpx": logging.WARNING, "httpcore": logging.WARNING, "paramiko": logging.CRITICAL,
+                 "smbprotocol": logging.CRITICAL}
 SERVER_LOGGER = "uvicorn.error"
 
 _NAME = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*\.log$")
@@ -83,11 +91,30 @@ class LogLine:
 
 
 class _PrivateFileHandler(RotatingFileHandler):
-    """A rotating file that only its owner may read, whatever the umask. With no older files to
-    keep it starts the file anew at its size (the standard handler would never rotate then and
+    """A rotating file that only its owner may read, whatever the umask. It rotates at its size, and with the first line
+    `days` after the day of the one it begins with (None: not by days). With no older files to
+    keep it starts the file anew (the standard handler would never rotate then and
     the file would grow without end), and after a rotation no older file beyond the count stays."""
 
+    days: int | None = None
+    began: dt.date | None = None  # the day of the file's first line, once somebody asked
+
+    def shouldRollover(self, record: logging.LogRecord) -> bool:  # noqa: N802 - logging's name
+        if super().shouldRollover(record):
+            return True
+        if self.days is None:
+            return False
+        today = dt.date.fromtimestamp(record.created)
+        self.began = self.began or _first_day(self.baseFilename) or today
+        return (today - self.began).days >= self.days
+
+    def close_stream(self) -> None:
+        if self.stream:
+            self.stream.close()
+            self.stream = None  # type: ignore[assignment]
+
     def _open(self) -> Any:
+        self.began = None
         descriptor = os.open(self.baseFilename, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         os.chmod(self.baseFilename, 0o600)
         return os.fdopen(descriptor, "a", encoding=self.encoding)
@@ -96,9 +123,7 @@ class _PrivateFileHandler(RotatingFileHandler):
         if self.backupCount > 0:
             super().doRollover()
         else:
-            if self.stream:
-                self.stream.close()
-                self.stream = None  # type: ignore[assignment]
+            self.close_stream()
             os.truncate(self.baseFilename, 0)
             self.stream = self._open()
         _delete_backups_beyond(Path(self.baseFilename), self.backupCount)
@@ -114,6 +139,15 @@ class _ConsoleHandler(logging.StreamHandler):  # type: ignore[type-arg]
     @stream.setter
     def stream(self, _value: Any) -> None:
         pass
+
+
+def _first_day(path: str) -> dt.date | None:
+    """The day of the first line of a log (FORMAT); None of an empty one."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as file:
+            return dt.date.fromisoformat(file.read(10))
+    except (OSError, ValueError):
+        return None
 
 
 def _delete_backups_beyond(path: Path, keep: int) -> None:
@@ -136,15 +170,11 @@ def log_dir(settings: Settings) -> Path:
     return settings.data_dir / "logs"
 
 
-def current_handler() -> RotatingFileHandler | None:
-    return _handler
-
-
 def setup(settings: Settings) -> Path | None:
     """Write the log to {data}/logs/flowyard.log from now on; the file, or None when it cannot be
     made (said on stderr). A second call for the same file changes nothing; for another file
     (another instance in the same process, as the tests make) the log moves there."""
-    global _handler
+    global _handler, _console
     path = log_dir(settings) / OWN_NAME
     if _handler is not None:
         if Path(_handler.baseFilename) == path:
@@ -153,15 +183,14 @@ def setup(settings: Settings) -> Path | None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         os.chmod(path.parent, 0o700)
-        handler = _PrivateFileHandler(path, maxBytes=DEFAULT_MAX_MB * 1024 * 1024, backupCount=DEFAULT_BACKUPS,
-                                      encoding="utf-8")
+        # it rotates once it is known how (apply_rotation): by the defaults a start deleted older files that were to stay
+        handler = _PrivateFileHandler(path, encoding="utf-8")
     except OSError as error:
         print(f"Flowyard could not create its log file {path}: {error}. It runs on without it.", file=sys.stderr)
         return None
     handler.setFormatter(OneLine(FORMAT))
     handler.setLevel(logging.INFO)
     logging.getLogger().addHandler(handler)
-    global _console
     _console = _ConsoleHandler()
     _console.addFilter(lambda record: getattr(record, "console", True))  # extra={"console": False}: the file only
     _console.setFormatter(OneLine(FORMAT))
@@ -170,20 +199,63 @@ def setup(settings: Settings) -> Path | None:
     # Only Flowyard's own logger speaks at INFO: the root stays at WARNING, else every library's
     # chatter would fill the file.
     logging.getLogger("flowyard").setLevel(logging.INFO)
-    for name in QUIET_LOGGERS:
-        logging.getLogger(name).setLevel(logging.WARNING)
+    for name, level in QUIET_LOGGERS.items():
+        logging.getLogger(name).setLevel(level)
     _handler = handler
     return path
 
 
 class _NoQuery(logging.Filter):
     """uvicorn's access line without the address's query: a Jira webhook's token is there (?token=), and the console
-    goes to docker logs and the like (review of plans 69-73)."""
+    goes to docker logs and the like (review of plans 69-73); nor the key of a link."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.args, tuple) and len(record.args) >= 3 and isinstance(record.args[2], str):
-            record.args = (*record.args[:2], record.args[2].split("?", 1)[0], *record.args[3:])
+            record.args = (*record.args[:2], _LINK.sub(_NO_KEY, record.args[2].split("?", 1)[0]), *record.args[3:])
         return True
+
+
+# --- lines that anybody who finds the server can cause ------------------------------------------------------------------
+
+_LINK = re.compile(r"(/(?:approval|fill)/).+", re.DOTALL)  # who has the rest of such an address answers in another's name
+_NO_KEY = rf"\1{MASK}"
+SHOWN = 120  # characters of what a stranger wrote
+A_MINUTE = 10
+
+
+def shown(text: str) -> str:
+    """What a stranger wrote as a line has it: cut, and a character that is not printable (a control or a direction mark) as
+    its escape, so that it never fakes a line or turns the log's text around (security review of 1.1.2, M7)."""
+    text = text if len(text) <= SHOWN else text[:SHOWN] + "…"
+    return "".join(one if one.isprintable() else one.encode("unicode_escape").decode("ascii") for one in text)
+
+
+def shown_path(path: str) -> str:
+    """The path of a request, without the key of a link to an approval or a form."""
+    return shown(_LINK.sub(_NO_KEY, path))
+
+
+class Sparing:
+    """At most so many lines a minute of each kind, how many were held back said with the next one: a thousand requests with
+    long addresses pushed everything else out of the log in nine seconds (last review of the audit)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._kinds: dict[str, tuple[float, int, int]] = {}  # its minute's start, the lines said in it, those held back
+
+    def more(self, kind: str, most: int = A_MINUTE, now: float | None = None) -> str | None:
+        """What a line of this kind ends with, nothing mostly; None: it is one too many and is not written. The kinds are as
+        many as the code has: never what a stranger wrote."""
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            start, said, held = self._kinds.get(kind, (now, 0, 0))
+            if now - start >= 60:
+                start, said = now, 0
+            if said >= most:
+                self._kinds[kind] = start, said, held + 1
+                return None
+            self._kinds[kind] = start, said + 1, 0
+        return f" ({held} lines held back before)" if held else ""
 
 
 def attach_server_logs() -> None:
@@ -196,6 +268,15 @@ def attach_server_logs() -> None:
     access = logging.getLogger("uvicorn.access")
     if not any(isinstance(one, _NoQuery) for one in access.filters):
         access.addFilter(_NoQuery())
+
+
+def written_loggers() -> list[logging.Logger]:
+    """The loggers whose lines the file gets: the root, and uvicorn's own where it keeps them from the root."""
+    server = one = logging.getLogger(SERVER_LOGGER)
+    while one.parent is not None and one.propagate:
+        one = one.parent
+    root = logging.getLogger()
+    return [root] if one is root else [root, server]
 
 
 def shutdown() -> None:
@@ -212,14 +293,27 @@ def shutdown() -> None:
     _handler = None
 
 
-def apply_rotation(max_mb: int, backups: int) -> None:
-    """Rotate at `max_mb` megabytes and keep `backups` older files, from the next line on."""
+def apply_rotation(max_mb: int, backups: int, days: int | None = None) -> None:
+    """Rotate at `max_mb` megabytes, or after so many days, and keep `backups` older files, from the next line on."""
     if _handler is None:
         return
     with _handler.lock:  # the rotation itself runs under this lock, in whichever thread writes
         _handler.maxBytes = max_mb * 1024 * 1024
-        _handler.backupCount = backups
+        _handler.backupCount, _handler.days = backups, days
         _delete_backups_beyond(Path(_handler.baseFilename), backups)
+
+
+def rotate() -> bool:
+    """A new file now; whether the one before was put aside: an empty one would take the place of the oldest."""
+    if _handler is None:
+        return False
+    path = Path(_handler.baseFilename)
+    with _handler.lock:  # a line written meanwhile goes to the old file or the new one, never to a closed one
+        if path.exists() and path.stat().st_size:
+            _handler.doRollover()
+            return True
+        _handler.close_stream()  # somebody may have deleted it: the next line makes it again
+    return False
 
 
 def available_files(settings: Settings) -> list[LogFile]:
@@ -258,7 +352,7 @@ def backups(settings: Settings, name: str) -> list[LogFile]:
 def safe_path(settings: Settings, name: str, *, with_backups: bool) -> Path | None:
     """The log file called `name` in the folder, or None: only a bare name of a log (or, with
     `with_backups`, of its backup) that exists there - never a path."""
-    if not isinstance(name, str) or not (_NAME.match(name) or (with_backups and _BACKUP.match(name))):
+    if not (_NAME.match(name) or (with_backups and _BACKUP.match(name))):
         return None
     folder = log_dir(settings)
     path = folder / name
@@ -310,67 +404,39 @@ def _tail(path: Path, limit: int) -> list[str]:
 
 def read_lines(path: Path, *, limit: int, level: str | None, secrets: Sequence[str]) -> list[LogLine]:
     """The last `limit` lines of `path` (then those of `level` among them), secrets hidden."""
-    lines, keeping = [], False
+    lines, keeping, mask = [], False, masker(secrets)
     for raw in _tail(path, max(1, limit)):
         line_level = _level(raw)
         if line_level:
             keeping = not level or line_level == level
         if keeping or not level:  # a line without a level (a traceback) goes with the line before it
-            lines.append(LogLine(mask(raw, secrets), line_level))
+            lines.append(LogLine(mask(raw), line_level))
     return lines
 
 
 def masked_chunks(path: Path, secrets: Sequence[str]) -> Iterator[bytes]:
     """The whole file line by line, secrets hidden (the download)."""
+    mask = masker(secrets)
     with path.open("rb") as file:
         for raw in file:
-            yield mask(raw.decode("utf-8", errors="replace"), secrets).encode("utf-8")
-
-
-def _setting_secrets(db: Any, box: Any) -> list[str]:
-    """Every stored secret that can be read, one by one (one that cannot leaves the others), read
-    in a savepoint so a failed query does not spoil the page's transaction (PostgreSQL)."""
-    from .models.oidc import OidcProvider
-    from .models.settings import Setting
-
-    from .models.credentials import Credential
-
-    with db.begin_nested():
-        stored = list(db.scalars(select(Setting.value).where(Setting.is_secret.is_(True))))
-        stored += list(db.scalars(select(OidcProvider.client_secret).where(OidcProvider.client_secret.is_not(None))))
-        # the values of credentials too (review of plan 21): a traceback of a run may hold one
-        credentials = [value for pair in db.execute(select(Credential.production_values, Credential.uat_values))
-                       for value in pair if value is not None]
-    values = []
-    for value in stored:
-        try:
-            values.append(box.decrypt(value))
-        except Exception:  # noqa: BLE001 - a secret of another key, or damaged: the others are still hidden
-            continue
-    from .credentials.runtime import SECRET_FIELDS
-
-    for stored_values in credentials:  # each is a JSON object of the values
-        try:
-            found = json.loads(box.decrypt(stored_values))
-        except Exception:  # noqa: BLE001 - one that cannot be read leaves the others
-            continue
-        values += [value for name, value in found.items() if name in SECRET_FIELDS and isinstance(value, str) and value]
-    return values
+            yield mask(raw.decode("utf-8", errors="replace")).encode("utf-8")
 
 
 def known_secrets(db: Any, settings: Settings, box: Any) -> list[str]:
     """The secret values Flowyard knows, to hide wherever they stand: the instance's keys, the
-    database password and every stored secret (the directory's bind password, the providers'
-    client secrets). Read anew for every view, since a secret may change at any time. A database
-    that cannot be read leaves the stored ones out: the log is where people look when it is down."""
+    database password and every stored secret (encrypted.PLACES). Read anew for every view, since a secret may change at
+    any time. A database that cannot be read leaves the stored ones out: the log is where people look when it is down."""
     values = [settings.secret_key, settings.encryption_key]
     try:
         values.append(make_url(settings.database_url).password or "")
     except Exception:  # noqa: BLE001 - a URL SQLAlchemy cannot parse has no password to hide here
         pass
     if db is not None and box is not None:
+        from . import encrypted
+
         try:
-            values += _setting_secrets(db, box)
+            with db.begin_nested():  # a query that fails does not spoil the page's transaction (PostgreSQL)
+                values += encrypted.secrets_of(db, box)
         except Exception:  # noqa: BLE001 - see the docstring
             pass
     return sorted({value for value in values if value and len(value) >= 4}, key=len, reverse=True)
@@ -391,13 +457,17 @@ _PATTERNS = [
 ]
 
 
-def mask(text: str, secrets: Sequence[str]) -> str:
-    """`text` with every known secret and whatever looks like one replaced by ***."""
-    for value in secrets:
-        text = text.replace(value, MASK)
-    for pattern in _PATTERNS:
-        if pattern.groups >= 3:
-            text = pattern.sub(lambda match: match[1] + MASK + match[3] if match[3] else match[0], text)
-        else:
-            text = pattern.sub(lambda match: match[1] + MASK, text)
-    return text
+def masker(secrets: Sequence[str]) -> Callable[[str], str]:
+    """What replaces every known secret and whatever looks like one in a text by ***."""
+    hide = masking.hider(secrets, MASK)
+
+    def mask(text: str) -> str:
+        text = hide(text)
+        for pattern in _PATTERNS:
+            if pattern.groups >= 3:
+                text = pattern.sub(lambda match: match[1] + MASK + match[3] if match[3] else match[0], text)
+            else:
+                text = pattern.sub(lambda match: match[1] + MASK, text)
+        return text
+
+    return mask

@@ -55,7 +55,7 @@ onMounted(() => (touchFirst() ? store.value?.focus() : search.value?.focus()));
            :placeholder="t('Search steps')" autocomplete="off">
     <p class="store-hint">{{ t("Drag to the canvas, or click to add") }}</p>
     <!-- a package of steps (plan 38): a frame with its two ends, called by Run package -->
-    <button type="button" class="btn small store-package" data-new-package @click="emit('new-package')">
+    <button type="button" class="btn small" data-new-package @click="emit('new-package')">
       + {{ t("New package") }}</button>
     <template v-for="section in shown" :key="section.key">
       <p v-if="section.caption" class="store-caption">{{ t("Services#a caption of the store") }}</p>
@@ -67,7 +67,7 @@ onMounted(() => (touchFirst() ? store.value?.focus() : search.value?.focus()));
           <span class="section-tile" :class="`svc-${section.key}`" aria-hidden="true"><Icon
                 :path="sectionIcon(section.key)" :size="16" /></span>
           <span class="store-toggle-name">{{ section.label }}</span>
-          <span class="store-count">{{ section.count }}</span></button></h3>
+          <span class="store-count">{{ section.steps.length }}</span></button></h3>
         <div v-show="section.open" :id="`store-section-${section.key}`" class="store-steps">
           <template v-for="part in section.parts" :key="part.key">
             <!-- Flowyard's own steps under the bigger headings of their groups (plan 72; the owner, 8. 12.): its

@@ -5,6 +5,7 @@ key's id and the schema's revision beside them; a real restore into the live dat
 backup of what is there; a backup of another key, another database or a newer Flowyard refused."""
 from __future__ import annotations
 
+import contextlib
 import json
 import stat
 from datetime import UTC, datetime, timedelta
@@ -12,12 +13,16 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
+from starlette.testclient import TestClient
 
-from flowyard import backups, instance_settings
+from flowyard import backups, instance_settings, task_schedule
 from flowyard.dbmigrate import head_revision
-from flowyard.models import Workflow
+from flowyard.models import AuditEvent, Workflow
+from flowyard.projects import Invalid
 from flowyard.secret_box import SecretBox
 from tests.conftest import OWNER_EMAIL, OWNER_PASSWORD, form_token, login
+from tests.test_dbmove import throwaway_pg
 
 
 def names(client):
@@ -98,8 +103,8 @@ def at(text):
     ("days", {"days": 3}, "2026-12-03 12:00", None),                       # a day whose number divides by 3
 ])
 def test_the_last_moment_a_backup_was_due(every, extra, now, slot):
-    schedule = backups.Schedule(on=True, at="03:00", every=every, keep=7, folder="", **extra)
-    found = backups.last_slot(schedule, at(now), ZONE)
+    schedule = task_schedule.Schedule(on=True, at="03:00", every=every, keep=7, folder="", **extra)
+    found = task_schedule.last_slot(schedule, at(now), ZONE)
     if slot is None:
         day = found.astimezone(ZONE).date()
         assert day.toordinal() % 3 == 0 and found <= at(now) and at(now) - found < timedelta(days=3)
@@ -116,7 +121,7 @@ def test_the_schedule_is_saved_within_its_ranges(client, owner):
                                                           **good})
     assert answer.status_code == 303
     with client.app.state.database.session() as db:
-        assert backups.schedule(db) == backups.Schedule(on=True, at="02:30", every="week", days=2, weekday=6, keep=10,
+        assert backups.schedule(db) == task_schedule.Schedule(on=True, at="02:30", every="week", days=2, weekday=6, keep=10,
                                                         folder="")
     bad = {**good, "at": "25:00", "keep": "0", "folder": "relative/path"}
     refused = client.post("/settings/tasks/backup", data={"csrf_token": form_token(client, "/settings?section=tasks"),
@@ -155,6 +160,23 @@ def test_restore_from_settings_waits_for_the_restart(client, owner, make_client,
     assert "data-last-restore" in shown and made.name in shown and "badge-ok" in shown
 
 
+def test_a_restore_that_could_not_be_recorded_is_not_done_later(client, owner, monkeypatch):
+    """The person read "Try again in a moment", and weeks later an update's restart put the old backup over everything."""
+    from flowyard import audit
+
+    made = backups.make(client.app.state.settings, client.app.state.database, kind="manual")
+    login(client, OWNER_EMAIL, OWNER_PASSWORD)
+    token = form_token(client, "/settings?section=tasks")
+
+    def busy(*_given, **_more):
+        raise OperationalError("INSERT", {}, Exception("database is locked"))
+
+    monkeypatch.setattr(audit, "record", busy)
+    quiet = TestClient(client.app, raise_server_exceptions=False, cookies=dict(client.cookies))
+    assert quiet.post(f"/settings/backups/{made.name}/restore", data={"csrf_token": token, "confirm": "1"}).status_code == 503
+    assert not (client.app.state.settings.data_dir / backups.PENDING_FILE).exists()
+
+
 def test_a_backup_downloads_for_an_admin_only(client, owner):
     made = backups.make(client.app.state.settings, client.app.state.database, kind="manual")
     assert client.get(f"/settings/backups/{made.name}").status_code in (303, 401, 403)
@@ -188,6 +210,27 @@ def test_manage_py_backs_up_and_restores(client, owner, monkeypatch, capsys):
     assert manage.main(["restore", str(made.path)]) == 1  # asks for --yes
     assert manage.main(["restore", str(made.path), "--yes"]) == 0
     assert names(client) == ["Before"]
+    with client.app.state.database.session() as db:  # said in Settings and audited, as a restore from there
+        assert json.loads(instance_settings.get(db, backups.LAST_RESTORE_KEY))["name"] == made.name
+        assert db.scalar(select(AuditEvent.action).where(AuditEvent.action == "backups.restored"))
+
+
+def test_manage_py_restores_into_a_new_server_s_empty_database(client, owner, monkeypatch, capsys, tmp_path):
+    """Whose first server is just gone read that the empty database is damaged."""
+    import manage
+
+    settings, new = client.app.state.settings, tmp_path / "new"
+    add_workflow(client, owner, "Before")
+    made = backups.make(settings, client.app.state.database, kind="manual")
+    here = contextlib.nullcontext(f"sqlite:///{new / 'flowyard.db'}") if settings.database_url.startswith("sqlite") else throwaway_pg()
+    with here as empty:
+        monkeypatch.setenv("FLOWYARD_DATA_DIR", str(new))
+        monkeypatch.setenv("FLOWYARD_DATABASE_URL", empty)
+        monkeypatch.setenv("FLOWYARD_ENCRYPTION_KEY", settings.encryption_key)
+        assert manage.main(["restore", str(made.path), "--yes"]) == 0
+        assert "Nothing was backed up before it" in capsys.readouterr().out
+        with backups.Database(empty) as database, database.session() as db:
+            assert db.scalars(select(Workflow.name)).all() == ["Before"]
 
 
 def test_a_restore_that_fails_leaves_the_database_as_it_was(client, owner, monkeypatch):
@@ -254,7 +297,7 @@ def test_a_pending_restore_waits_while_the_database_does_not_answer(client, owne
 
     settings = client.app.state.settings
     made = backups.make(settings, client.app.state.database, kind="manual")
-    backups.ask_restore(settings, client.app.state.database, made.path.parent, made.name)
+    backups.ask_restore(settings, backups.restorable(settings, client.app.state.database, made.path.parent, made.name))
     monkeypatch.setattr(dbmigrate, "connection_error", lambda url: OSError("down"))
     assert backups.apply_pending(settings) is None
     assert (settings.data_dir / backups.PENDING_FILE).exists()
@@ -262,7 +305,7 @@ def test_a_pending_restore_waits_while_the_database_does_not_answer(client, owne
     client.app.state.database.dispose()
     ended = backups.apply_pending(settings)
     assert ended["outcome"] == "ok" and (settings.data_dir / backups.RESULT_FILE).exists()
-    backups.record_restore(client.app.state.database, data_dir=settings.data_dir)
+    backups.record_applied(client.app.state.database, settings.data_dir)
     assert not (settings.data_dir / backups.RESULT_FILE).exists()
     with client.app.state.database.session() as db:
         assert json.loads(instance_settings.get(db, backups.LAST_RESTORE_KEY))["name"] == made.name
@@ -314,15 +357,15 @@ def test_the_folder_is_checked_last_and_never_inside_flowyard(client, owner, tmp
 
     with client.app.state.database.session() as db:
         wanted = tmp_path / "not-made"
-        with pytest.raises(backups.ScheduleInvalid) as refused:
+        with pytest.raises(Invalid) as refused:
             backups.save_schedule(db, {"on": "1", "at": "99:00", "every": "day", "days": "2", "weekday": "0",
                                        "keep": "7", "folder": str(wanted)}, actor=None, ip=None)
-        assert set(refused.value.problems) == {"at"} and not wanted.exists()
+        assert [one.field for one in refused.value.problems] == ["at"] and not wanted.exists()
         inside = Path(flowyard.__file__).resolve().parent / "static" / "backups"
-        with pytest.raises(backups.ScheduleInvalid) as refused:
+        with pytest.raises(Invalid) as refused:
             backups.save_schedule(db, {"on": "1", "at": "03:00", "every": "day", "days": "2", "weekday": "0",
                                        "keep": "7", "folder": str(inside)}, actor=None, ip=None)
-        assert set(refused.value.problems) == {"folder"} and not inside.exists()
+        assert [one.field for one in refused.value.problems] == ["folder"] and not inside.exists()
 
 
 # Plan 31, Task 2: a backup before a migration and before an update.

@@ -17,11 +17,6 @@ import math
 import re
 from collections.abc import Iterable
 
-from .models.projects import PERSONAL_COLOR
-
-# The colour of every personal project (and the default of the column): the muted grey of the
-# dark theme.
-PERSONAL = PERSONAL_COLOR
 HEX = re.compile(r"#(?:[0-9a-f]{3}|[0-9a-f]{6})", re.ASCII | re.IGNORECASE)
 # Below this OKLCH chroma a colour is a grey (the personal projects' one has 0.02): its hue is
 # noise, so it keeps nothing apart.
@@ -59,7 +54,8 @@ def from_channels(red: float, green: float, blue: float) -> str:
     return "#" + "".join(f"{round(min(1.0, max(0.0, value)) * 255):02x}" for value in (red, green, blue))
 
 
-def _linear(value: float) -> float:
+def linear(value: float) -> float:
+    """A channel 0-1 of the screen as light."""
     return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
 
 
@@ -69,7 +65,7 @@ def _encoded(value: float) -> float:
 
 def oklch(color: str) -> tuple[float, float, float]:
     """Lightness (0-1), chroma and hue (degrees) of a stored colour in OKLCH."""
-    red, green, blue = (_linear(value) for value in channels(color))
+    red, green, blue = (linear(value) for value in channels(color))
     long, middle, short = (math.cbrt(value) for value in (
         0.4122214708 * red + 0.5363325363 * green + 0.0514459929 * blue,
         0.2119034982 * red + 0.6806995451 * green + 0.1073969566 * blue,

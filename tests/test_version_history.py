@@ -80,5 +80,5 @@ def test_a_failing_version_upkeep_leaves_the_rest_of_the_round(client, monkeypat
     cleared = []
     monkeypatch.setattr(upkeep, "delete_old_versions", broken)
     monkeypatch.setattr(webhook_tests, "clear_expired", lambda db, now: cleared.append(now))
-    upkeep.Upkeep(client.app.state.database, None)._round(utcnow())
+    upkeep.tidy(client.app.state.database, None, utcnow())
     assert cleared

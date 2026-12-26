@@ -1,8 +1,7 @@
 {# SPDX-License-Identifier: AGPL-3.0-or-later #}
 {#- Insights (web/insights.py; design of runs, B8): the filters (a GET form), the summary, the chart
     drawn on the server with its numbers as a table, and the table per workflow with sorting.
-    Every run counts in its environment, chosen in the filters (plan 30); Other runs only while sums from before that
-    are in the period. -#}
+    Every run counts in its environment, chosen in the filters (plan 30). -#}
 {%- extends "base.html" %}
 {%- from "_macros.html" import field, select_field %}
 {% block title %}{{ _("Insights") }}{% endblock %}
@@ -21,7 +20,7 @@
   {{- select_field("project", _("Project"), [("", _("Every project"))] + project_options, typed.project) }}
   {#- the owner, 30. 11.: a filter by workflow too (the workflow's page's Insights opens with it chosen) #}
   {{- select_field("workflow", _("Workflow"), [("", _("Every workflow"))] + workflow_options, typed.workflow) }}
-  {{- select_field("environment", _("Environment"), [("production", _("Production")), ("uat", _("UAT")), ("all", _("Production and UAT"))],
+  {{- select_field("environment", _("Environment"), [("production", _("Production")), ("uat", _("UAT")), ("all", _("UAT and production"))],
                    typed.environment) }}
   <div class="form-actions"><button type="submit" class="btn">{{ _("Show") }}</button></div>
   {%- if dates_ignored %}
@@ -39,19 +38,13 @@
     <div><dt>{{ _("Failure rate") }}</dt><dd>{{ summary.failure_rate }}</dd></div>
     <div><dt>{{ _("Average time") }}</dt><dd>{{ summary.average }}</dd></div>
     <div><dt>{{ _("Time saved") }}</dt><dd>{{ summary.time_saved }}</dd></div>
-    {%- if older %}
-    <div><dt>{{ _("Other runs") }}</dt><dd>{{ summary.other_runs }}</dd></div>
-    {%- endif %}
   </dl>
-  {%- if older %}
-  <p class="hint">{{ _("Other runs: in UAT and by hand, counted before Insights had environments.") }}</p>
-  {%- endif %}
 </section>
 
 <section class="card" aria-labelledby="insights-chart-title">
   <div class="card-head"><h2 id="insights-chart-title">{{ _("Runs by hour") if kind == "hour" else _("Runs by day") }}</h2></div>
-  {%- if not found.summary.runs %}
-  <p class="insights-empty">{{ _(no_runs) }}</p>
+  {%- if not summary.runs %}
+  <p class="insights-empty">{{ _("No runs in this period.") }}</p>
   {%- else %}
   <ul class="insights-legend">
     {%- for series in chart.series %}
@@ -116,7 +109,6 @@
         <td data-label="{{ _('Failure rate') }}">{{ row.failure_rate }}</td>
         <td data-label="{{ _('Average time') }}">{{ row.average }}</td>
         <td data-label="{{ _('Time saved') }}">{{ row.time_saved }}</td>
-        {%- if older %}<td data-label="{{ _('Other runs') }}">{{ row.other_runs }}</td>{% endif %}
       </tr>
       {%- endfor %}
     </tbody>

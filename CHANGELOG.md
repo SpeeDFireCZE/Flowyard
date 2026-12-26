@@ -6,6 +6,113 @@ Versions: a new feature raises the minor version, an improvement of an existing 
 
 ## Unreleased
 
+## 1.3.0
+
+An audit log, and all three logs rotate and can be sent on. And a review of the whole code: no single request, mail or file
+can stop the server any more, secrets and other people's data stay where they belong, a run does what the canvas shows, and
+nothing typed is lost without a word.
+
+**Before you upgrade:** Of several servers on one database stop all before the first new one starts. After *Update and
+restart* of 1.2.2 run `npm --prefix frontend run build` as the user Flowyard runs as (a new image needs nothing). Then look
+at the credentials whose user is somebody's sign-in to Flowyard: a browser that had it saved could put it there. Enter the
+right values again and change that password. Files downloaded over FTP so far may be damaged unless they are text: download
+them again.
+
+**Stricter now:** A credential that took another one's own secret from a vault stops working: choose a secret of the vault,
+or write the value. *Merge* and *Compare* pair only the same texts (`007` is not `7`), *Summarize* fails on what it cannot
+read as a number (`10 EUR`, `1,250`), and a custom step that signs in names the kind of its credential. A list or an
+object in a text is JSON (`{"a": 1}`, was `{'a': 1}`), and a column of a CSV without a name, or with another's, gets its
+own (`column1`, `name_1`).
+A version never has a credential its author may not use: the editor asks, and saves without it.
+The API log is put aside into a file after half of the days it was kept (after 15 at first), with one older log to download.
+The application log rotates at so many MB or after so many days: where the task *Rotate the log* was on, after its days now.
+`FLOWYARD_AUTO_MIGRATE`, `FLOWYARD_COOKIE_SECURE` and `FLOWYARD_DOCKER` take only a yes or a no, and `/api/v1/insights` has no
+`other_runs` any more (it was always 0).
+
+### ✨ Features
+
+- Add the audit log to Settings → Log: who did what, when and from where
+- Add sending each of the three logs on: a webhook, e-mail, Telegram, Discord and ntfy beside OpenSearch and Elasticsearch
+- Add the rotation of each of the three logs: at so many MB or days or at once, the older ones to download
+- Add the list of where you are signed in to My account, with signing out a single one
+- Ask before a save takes credentials you may not use off the steps (a save kept them, and the run failed)
+- Change the encryption key without losing a secret (`manage.py change-encryption-key`)
+
+### 🐛 Fixes
+
+- Security: Stop one form, mail, file or expression from halting the server
+- Security: Bound the memory and time of bodies, archives, pages and answers
+- Security: Keep a browser's saved sign-in out of credentials
+- Security: Keep a credential's secret in a vault from other credentials
+- Security: Let no address written as a name pass a list of hosts
+- Security: Follow no redirect with a secret, and send none unencrypted
+- Security: Mask secrets in errors and logs however they are written
+- Security: Keep the password of an address out of the audit log
+- Security: End sign-ins under way when an account or password changes
+- Security: Tell a namesake in LDAP from the account at the same place
+- Security: Take groups back when a provider leaves the claim out
+- Security: Hide a project's credentials and chats from who left it
+- Security: Keep an API key limited when its projects are gone
+- Security: Show the emails of others to admins only
+- Security: Refuse `..` in the names put into an address
+- Security: Write out hidden signs that turn a text round
+- Security: Sign everybody out after a restore
+- Run what the canvas shows: loops, pins, packages and the output Error
+- Let the editor add steps on a page over plain `http://`
+- Keep unsaved work when a session ends, and in two windows
+- Rename a step also in the expressions that name it
+- Keep a custom step's settings when it is updated
+- Keep the ticks and lists of a refused form
+- Stay with a form's result when *Back* is pressed before it is ready
+- Ask before a variable, a draft or a custom step is deleted
+- Fix *Connect* of OAuth2 credentials in Chrome and Edge
+- Keep credentials' values when a move between vaults fails
+- Read back a workflow file whose webhook or form has *Auth* set
+- Turn a second click into an answer, not into an error
+- Renew Vault tokens, and tell admins when one ended
+- Keep pages, runs and sign-ins through a slow vault or database
+- Let a local admin in when the LDAP address is wrong
+- Run schedules of a workflow that is saved often
+- Keep attachments of Apple Mail, signed mails and scanners
+- Download files over FTP byte for byte, and keep whole SSH outputs
+- Take back the part of a file whose upload was canceled
+- Send a delivered mail once when the server's goodbye fails
+- End a step when its run is canceled, also with a silent server
+- Read fields whose names have dots, and compare long numbers exactly
+- Sum, compare and sort numbers as people write them (`12,50`, `1 250,50`, `1.250,50`, `1,250.50`)
+- Keep a run going when a service cuts an emoji in two
+- Keep every file of two joined items and of a zip
+- Let the log's lines wait while OpenSearch is away (they were left out after three tries)
+- Import workflows with quoted names, spaces and long expressions
+- Restore at the restart asked for, never at a later one
+- Restore with `manage.py` into a new server's empty database
+- Turn off a whole package without its input and output
+- Name steps and connections of the canvas for a screen reader
+- Keep the older application logs that are to stay when Flowyard starts (all but five could go)
+
+### 🔧 Changes
+
+- Add a *Timeout* to PostgreSQL and MySQL (a minute, as before)
+- Give runs an area of their own in API keys (`executions:read`), which present keys get
+- Try a notification channel with what is typed (*Test and save*)
+- Sign in through providers with the system's certificate authorities too
+- Say in the audit whose password was guessed at
+- Show days by the calendar and the instance's time zone
+- List thousands of credentials at once
+- Remove code nothing used
+- Update FastAPI, uvicorn, python-multipart, markdown-it-py, soupsieve and regex (#12 by @dependabot)
+
+### 📚 Documentation
+
+- Describe how to install and update on a server without Docker, and behind Caddy or nginx
+- Describe project variables, and correct what the README promised
+
+### 🌍 Translations
+
+- Call one thing by one name in Czech
+
+**Full Changelog**: https://github.com/SpeeDFireCZE/Flowyard/compare/1.2.2...1.3.0
+
 ## 1.2.2
 
 Security fixes from an audit of 1.2.1, and workflows that go on running after the account that saved them is turned

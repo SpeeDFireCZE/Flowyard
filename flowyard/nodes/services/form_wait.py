@@ -6,12 +6,13 @@ Form start's: a title, a description, fields with pages and conditions, the labe
 on with `form` (the values by name) and `filled_by`; expired, the run fails in words."""
 from __future__ import annotations
 
-import json
 from typing import Any
 
+from ... import strict_json
 from ...engine import StepFailed
 from ...i18n_keys import N_
 from ..base import NodeType, StepContext
+from ..values import as_dict
 from . import approval, notify
 
 NOBODY_FILLED = N_("Nobody filled the form in time.")
@@ -38,13 +39,13 @@ class FormWait(NodeType):
     @staticmethod
     def run_batch(ctx: StepContext) -> Any:
         params = ctx.node.get("params") or {}
-        wake = ctx.wake
-        if wake is None and getattr(ctx.run, "debug", False):  # step by step: pretend, send nothing
+        if ctx.wake is None and ctx.run.debug:  # step by step: pretend, send nothing
             return _go_on(ctx, _debug_values(params), "debugging")
-        if wake is not None and wake.get("reason") == "answered":
-            return _go_on(ctx, wake.get("values") or {}, wake.get("by"))
-        if wake is not None and wake.get("reason") == "expired":
+        ended = approval.how_it_ended(ctx)
+        if ended and ended["reason"] == "expired":
             raise StepFailed(NOBODY_FILLED)
+        if ended:
+            return _go_on(ctx, ended.get("values") or {}, ended.get("by"))
         form = {"title": str(params.get("form_title") or ""), "description": str(params.get("form_description") or ""),
                 "fields": params.get("fields") or [], "send_label": str(params.get("send_label") or "")}
         return approval.send_and_wait(ctx, params, {"kind": "form", "form": form})
@@ -55,7 +56,7 @@ def _debug_values(params: dict[str, Any]) -> dict[str, Any]:
     if isinstance(given, dict):
         return given
     try:
-        found = json.loads(given) if isinstance(given, str) and given.strip() else {}
+        found = strict_json.loads(given) if isinstance(given, str) and given.strip() else {}
     except ValueError:
         raise StepFailed(BAD_DEBUG_VALUES) from None
     if not isinstance(found, dict):
@@ -65,7 +66,7 @@ def _debug_values(params: dict[str, Any]) -> dict[str, Any]:
 
 def _go_on(ctx: StepContext, values: dict[str, Any], by: Any) -> dict[str, list[Any]]:
     """Every item with the values and who filled them; the files sent become the items' files (plan 49)."""
-    files = values.get("_files") if isinstance(values.get("_files"), dict) else {}
+    files = as_dict(values.get("_files"))
     answers = {name: value for name, value in values.items() if name != "_files"}
     return {"main": [{**item, "json": {**item.get("json", {}), "form": answers, "filled_by": by},
                       **({"binary": {**(item.get("binary") or {}), **files}} if files else {})} for item in ctx.items]}

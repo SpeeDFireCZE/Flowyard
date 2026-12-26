@@ -36,7 +36,7 @@ from sqlalchemy.orm import Session, aliased, joinedload
 from sqlalchemy.orm.exc import StaleDataError
 
 from . import audit, i18n, project_colors, roles
-from .db import savepoint
+from .db import added, begin_writing, savepoint
 from .i18n_keys import N_
 from .models import ADMIN_ROLES, PERSONAL_COLOR, Project, ProjectMember, User, Workflow, WorkflowMember, utcnow
 from .models.projects import MAX_PROJECT_DESCRIPTION, MAX_PROJECT_NAME, MAX_PROJECT_NAME_KEY
@@ -91,13 +91,18 @@ class Invalid(ValueError):
 
 
 def is_admin(viewer: Viewer) -> bool:
-    """An admin of the instance (a service key is neither)."""
+    """An admin of the instance (a service key is none)."""
     return isinstance(viewer, User) and viewer.instance_role in ADMIN_ROLES
 
 
-def known_id(value: int) -> bool:
-    """False for a number no row can have."""
-    return 0 < value <= MAX_ID
+def known_id(value: Any) -> bool:
+    """False for anything no row can have as its id: no whole number, or one the column does not hold."""
+    return isinstance(value, int) and not isinstance(value, bool) and 0 < value <= MAX_ID
+
+
+def by_id(db: Session, model: Any, row_id: Any) -> Any:
+    """The row of a table by an id from outside; None where there is none."""
+    return db.get(model, row_id) if known_id(row_id) else None
 
 
 # --- checks shared with flowyard.workflows ------------------------------------------------------
@@ -280,11 +285,10 @@ def label(project: Project, viewer: Viewer) -> str:
 
 def counts(db: Session, viewer: Viewer) -> dict[int, int]:
     """{project id: how many workflows it has} for every project the viewer may see (0 included)."""
-    rows = db.execute(select(Project.id, func.count(Workflow.id))
-                      .outerjoin(Workflow, and_(Workflow.project_id == Project.id, workflow_condition(viewer)))
-                      .where(visible_condition(viewer, include_others_personal=True))
-                      .group_by(Project.id))
-    return {project_id: number for project_id, number in rows}
+    return dict(db.execute(select(Project.id, func.count(Workflow.id))
+                           .outerjoin(Workflow, and_(Workflow.project_id == Project.id, workflow_condition(viewer)))
+                           .where(visible_condition(viewer, include_others_personal=True))
+                           .group_by(Project.id)).all())
 
 
 def workflow_count(db: Session, project_id: int, viewer: Viewer | None = None) -> int:
@@ -331,7 +335,7 @@ def ensure_personal_project(db: Session, user: User) -> Project:
 
 # --- team projects ------------------------------------------------------------------------------
 
-def _team_name_taken(db: Session, name_key: str, *, except_id: int | None) -> bool:
+def team_name_taken(db: Session, name_key: str, *, except_id: int | None) -> bool:
     """Team names are unique in the whole instance. That "the name exists" tells a member of a project they cannot
     see is accepted (the owner, 3. 12.: keep it as it is, it is no defect)."""
     found = select(Project.id).where(Project.kind == "team", Project.name_key == name_key, Project.deleted_at.is_(None))
@@ -345,7 +349,7 @@ def _team_problems(db: Session, *, name: str, color: str | None, description: st
     """The problems of a team project's fields; `color` as project_colors.normalize() stores it
     (None: it was no colour)."""
     problems = name_problems(name, max_length=MAX_PROJECT_NAME, max_key_length=MAX_PROJECT_NAME_KEY)
-    if not problems and _team_name_taken(db, fold(name), except_id=project_id):
+    if not problems and team_name_taken(db, fold(name), except_id=project_id):
         problems.append(FieldProblem("name", NAME_TAKEN))
     if color is None:
         problems.append(FieldProblem("color", COLOR_INVALID))
@@ -377,12 +381,8 @@ def create_team(db: Session, actor: User, *, name: str, color: str | None, descr
     now = utcnow()
     project = Project(kind="team", owner_user_id=actor.id, name=name, name_key=fold(name), color=color,
                       description=description, created_at=now, updated_at=now)
-    try:
-        with savepoint(db):  # another admin may have taken the name meanwhile: the unique key says so
-            db.add(project)
-            db.flush()
-    except IntegrityError:
-        raise Invalid([FieldProblem("name", NAME_TAKEN)]) from None
+    if not added(db, project):  # another admin took the name meanwhile
+        raise Invalid([FieldProblem("name", NAME_TAKEN)])
     db.add(ProjectMember(project_id=project.id, user_id=actor.id, role="owner", added_at=now))
     audit.record(db, "project.created", actor=actor, target_type="project", target_id=project.id,
                  details={"kind": "team", "name": name}, ip=ip)
@@ -426,11 +426,8 @@ def lock_live(db: Session, project_id: int) -> Project:
     """Lock the project against going to the trash until the transaction ends, and read it again:
     NotFound when it is in the trash (or gone). A workflow that comes into a project (made, copied,
     moved, restored) takes this first (design of the trash; review I2). PostgreSQL: FOR SHARE, which
-    delete()'s UPDATE waits for (and the other way round, the row read again after it). SQLite:
-    its SELECTs lock nothing, so a no-op UPDATE takes the database's write lock first."""
-    if db.get_bind().dialect.name == "sqlite":
-        db.execute(update_rows(Project).where(Project.id == project_id).values(kind=Project.kind)
-                   .execution_options(synchronize_session=False))
+    delete()'s UPDATE waits for (and the other way round, the row read again after it)."""
+    begin_writing(db)
     project = db.scalar(select(Project).where(Project.id == project_id).with_for_update(read=True)
                         .execution_options(populate_existing=True))
     if project is None or project.deleted_at is not None:
@@ -446,20 +443,35 @@ def _has_workflows(db: Session, project_id: int) -> bool:
 def trash_if_left_empty(db: Session, project_id: int, actor_id: int | None, *, ip: str | None = None) -> bool:
     """A deleted user's personal project (owner_user_id NULL) that holds no live workflow goes to the trash, as an
     empty team project may (the owner, 11. 12. 2026: the empty ones stayed under All projects → Personal for good,
-    and a personal project cannot be deleted); one that holds a workflow stays, for it to be moved. Whether it went."""
+    and a personal project cannot be deleted); one that holds a workflow stays, for it to be moved, and one with a
+    credential that others were given: their runs use it. Whether it went."""
+    from .credentials import access  # it imports this module
+
     project = db.get(Project, project_id, populate_existing=True)  # its owner may have gone by ON DELETE just now
     if project is None or project.kind != "personal" or project.owner_user_id is not None \
-            or project.deleted_at is not None or _has_workflows(db, project_id):
+            or project.deleted_at is not None or _has_workflows(db, project_id) \
+            or access.lent(db, None, Project.id == project_id):
         return False
-    moved = db.execute(update_rows(Project).where(Project.id == project_id, Project.deleted_at.is_(None),
-                                                  Project.owner_user_id.is_(None))
-                       .values(deleted_at=utcnow(), deleted_by=actor_id)
-                       .execution_options(synchronize_session="fetch")).rowcount
-    if moved:
-        audit.record(db, "project.trashed", actor=None if actor_id is None else db.get(User, actor_id),
-                     target_type="project", target_id=project_id,
-                     details={"name": project.name, "why": "the personal project of a deleted user, empty"}, ip=ip)
-    return bool(moved)
+    try:
+        _to_the_trash(db, project_id, actor_id)
+    except (NotFound, Invalid):  # gone already, or a workflow came into it meanwhile
+        return False
+    audit.record(db, "project.trashed", actor=None if actor_id is None else db.get(User, actor_id),
+                 target_type="project", target_id=project_id,
+                 details={"name": project.name, "why": "the personal project of a deleted user, empty"}, ip=ip)
+    return True
+
+
+def _to_the_trash(db: Session, project_id: int, actor_id: int | None) -> None:
+    """Mark a project deleted; NotFound when it is already, Invalid when a live workflow is in it: also one put in by a
+    request that read the project just before (it waits for this row, or this one for it: lock_live)."""
+    with savepoint(db):  # a refusal undoes the move, and the session goes on
+        if not db.execute(update_rows(Project).where(Project.id == project_id, Project.deleted_at.is_(None))
+                          .values(deleted_at=utcnow(), deleted_by=actor_id)
+                          .execution_options(synchronize_session="fetch")).rowcount:
+            raise NotFound()
+        if _has_workflows(db, project_id):
+            raise Invalid([FieldProblem(None, HAS_WORKFLOWS)])
 
 
 def delete(db: Session, actor: User, project_id: int, *, ip: str | None = None) -> None:
@@ -467,16 +479,7 @@ def delete(db: Session, actor: User, project_id: int, *, ip: str | None = None) 
     T3): nobody sees it any more and its name is free; its members stay for a restore. A workflow
     in the trash does not hold the project; flowyard.trash deletes them with it for good."""
     project = _team_for_owner(db, actor, project_id, PERSONAL_NOT_DELETED)
-    if _has_workflows(db, project.id):
-        raise Invalid([FieldProblem(None, HAS_WORKFLOWS)])
-    with savepoint(db):  # a refusal below undoes the move, and the session goes on
-        moved = db.execute(update_rows(Project).where(Project.id == project.id, Project.deleted_at.is_(None))
-                           .values(deleted_at=utcnow(), deleted_by=actor.id)
-                           .execution_options(synchronize_session="fetch")).rowcount
-        if not moved:
-            raise NotFound()
-        if _has_workflows(db, project.id):  # one put in by a request that read the project just before
-            raise Invalid([FieldProblem(None, HAS_WORKFLOWS)])
+    _to_the_trash(db, project.id, actor.id)
     audit.record(db, "project.trashed", actor=actor, target_type="project", target_id=project_id,
                  details={"name": project.name}, ip=ip)
 

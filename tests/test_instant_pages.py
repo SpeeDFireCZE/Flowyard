@@ -50,7 +50,7 @@ def test_only_pages_that_only_read_are_prerendered(rules):
     assert [path for path in NEVER if _chosen(prerender, path)] == []
     refused = next(part["not"]["selector_matches"] for part in prerender["where"]["and"]
                    if "selector_matches" in part.get("not", {}))
-    assert all(selector in refused for selector in ("[download]", "[target]", "[data-no-prerender]"))
+    assert all(selector in refused for selector in ("[download]", "[target]"))
 
 
 def test_the_editor_is_fetched_ahead_not_run(rules):

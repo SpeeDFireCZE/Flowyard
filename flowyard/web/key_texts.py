@@ -13,12 +13,12 @@ NOTHING_LEFT = N_("nothing left of its selection")
 SCOPE_NAMES = {"workflows:read": N_("workflows#area"), "executions:read": N_("runs#area"),
                "insights:read": N_("insights#area"), "projects:read": N_("projects#area"),
                "users:read": N_("users and groups#area"), "credentials:read": N_("credentials#area")}
-SCOPE_CHOICES = (("workflows:read", N_("Workflows"), N_("The workflows of the team projects and their tags.")),
-                 ("executions:read", N_("Runs"), N_("The runs of the workflows. Available once runs exist.")),
+SCOPE_CHOICES = (("workflows:read", N_("Workflows"), N_("The workflows of the team projects, what their steps do, and their tags.")),
+                 ("executions:read", N_("Runs"), N_("The runs of the workflows, with the data and files that went through them.")),
                  ("insights:read", N_("Insights"), N_("The numbers of insights of the workflows of the team projects.")),
                  ("projects:read", N_("Projects"), N_("The team projects.")),
                  ("users:read", N_("Users and groups"), N_("Their names, for choosing members.")),
-                 ("credentials:read", N_("Credentials"), N_("The names of the team projects' credentials, never their values.")))
+                 ("credentials:read", N_("Credentials"), N_("The names of the team projects' credentials, their kinds and hosts, never their values.")))
 
 
 def selection_text(counts: tuple[int, int] | None) -> str:
@@ -34,3 +34,11 @@ def chosen_ids(values: list[str]) -> list[int | str]:
     """The ids a form ticked: numbers where they are numbers (anything else stays, for the domain
     to refuse at its field)."""
     return [number(value) if number(value) is not None else value for value in values]
+
+
+def chosen_rights(mode: str, scopes: list[str], projects: list[str], workflows: list[str],
+                  everything: list[str] | None) -> tuple[list[str] | None, list[int | str], list[int | str]]:
+    """The scopes and the selection a form chose (K1): `everything` with that card, whatever is ticked under the other."""
+    if mode == "all":
+        return everything, [], []
+    return scopes, chosen_ids(projects), chosen_ids(workflows)

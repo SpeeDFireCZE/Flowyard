@@ -159,8 +159,8 @@ def test_what_stayed_longer_than_the_days_goes(world):
         workflows.delete(db, olivia, ids["Plan"])
         db.get(Workflow, ids["Plan"]).deleted_at = utcnow() - timedelta(days=8)
         db.commit()
-        assert trash.purge_expired(db, utcnow()) == 1
-        db.commit()
+    assert trash.empty(client.app.state.database, None, client.app.state.secret_box) == (1, [])
+    with session(client) as db:
         assert db.get(Workflow, ids["Plan"]) is None and db.get(Workflow, ids["Invoices"]) is not None
     with pytest.raises(ValueError):
         with session(client) as db:
@@ -204,8 +204,8 @@ def test_a_live_workflow_keeps_its_project_from_going_for_good(world):
         db.commit()
         with pytest.raises(projects.Invalid):
             trash.purge(db, olivia, "project", ids["finance"])
-        assert trash.purge_expired(db, utcnow()) == 0
-        db.commit()
+    assert trash.empty(client.app.state.database, None, client.app.state.secret_box) == (0, [])
+    with session(client) as db:
         assert db.get(Workflow, ids["Invoices"]) is not None and db.get(Project, ids["finance"]) is not None
 
 
@@ -233,7 +233,8 @@ def test_a_purge_records_once(world, monkeypatch):
         db.commit()
         workflow = db.get(Workflow, ids["Notes"])
         db.execute(delete(Workflow).where(Workflow.id == ids["Notes"]))  # gone meanwhile
-        trash._purge_workflow(db, olivia, workflow, None)
+        with pytest.raises(projects.NotFound):
+            trash._purge(db, olivia, workflow, None, None)
         assert db.scalar(select(func.count()).select_from(AuditEvent).where(AuditEvent.action == "workflow.purged")) == 0
 
 
@@ -246,7 +247,7 @@ def test_a_restore_that_meets_a_new_name_is_refused(world, monkeypatch):
         workflows.delete(db, olivia, ids["Invoices"])
         projects.delete(db, olivia, ids["finance"])
         projects.create_team(db, olivia, name="Finance", color="#7db2ff", description="")
-        monkeypatch.setattr(trash, "_name_taken", lambda *args: False)  # the check passed before the new one came
+        monkeypatch.setattr(projects, "team_name_taken", lambda *_args, **_more: False)  # the check passed before the new one came
         with pytest.raises(projects.Invalid) as refused:
             trash.restore(db, olivia, "project", ids["finance"])
         assert refused.value.problems[0].message == trash.NAME_TAKEN

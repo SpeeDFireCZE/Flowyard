@@ -12,7 +12,7 @@ whole key is returned once, by the call that makes it.
 Who may do what:
 - a key of one's own: a local account that may have keys (may_own_keys: an admin of the
   instance always, else the account's exception "allow" or "deny", else one of its groups), up to
-  own_limit() active ones; the owner revokes it;
+  instance_settings.api_own_key_limit() active ones; the owner revokes it;
 - the admins of the instance make service keys, list every key, disable, enable and
   revoke any key and choose the scopes of service keys (R1; W1: of any account).
 Every change records its audit event; a change to the same records nothing.
@@ -30,16 +30,16 @@ import secrets
 from collections.abc import Iterable
 from datetime import datetime, timedelta
 
-from sqlalchemy import exists, func, or_, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
-from . import audit, instance_settings, key_selection
+from . import accounts, audit, instance_settings, key_selection, web_sessions
 from .i18n_keys import N_
 from .models import (ADMIN_ROLES, ALL_SCOPES, API_SCOPES, MAX_API_KEY_NAME, ApiKey, Group, GroupMember, User,
                      utcnow)
-from .principals import KeyLimit
-from .projects import FieldProblem, Invalid, NotFound, known_id
-from .roles import Forbidden
+from .db import removed
+from .projects import FieldProblem, Invalid, NotFound, by_id
+from .roles import Forbidden, require_admin
 from .text_keys import has_control_characters
 
 PREFIX = "fy_"
@@ -53,7 +53,6 @@ NAME_TOO_LONG = N_("The name can have at most {max} characters.#of an API key")
 NAME_NOT_ALLOWED = N_("The name contains characters that are not allowed.#of an API key")
 SCOPES_MISSING = N_("Choose at least one area.")
 SCOPES_UNKNOWN = N_("Choose everything, or areas from the list.")
-PERSONAL_HAS_NO_SCOPES = N_("A key of one's own reads what its owner may; it has no areas of its own.")
 OWN_KEY_LIMIT = N_("You have as many API keys of your own as an account may have (limit: {max}). Revoke one "
                    "first.")
 OWN_KEYS_FORBIDDEN = N_("Your account may not have API keys of its own.")
@@ -74,7 +73,6 @@ class KeyRow:
     scopes: tuple[str, ...] | None
     owner_id: int | None
     owner_name: str | None
-    created_by: int | None
     disabled: bool
     created_at: datetime
     last_used_at: datetime | None
@@ -136,35 +134,26 @@ def _name_problems(name: str) -> list[FieldProblem]:
 
 # --- who may --------------------------------------------------------------------------------------
 
-def _is_admin(actor: User) -> bool:
-    return actor.instance_role in ADMIN_ROLES and not actor.disabled
-
-
-def _require_admin(actor: User) -> None:
-    if not _is_admin(actor):
-        raise Forbidden(KEYS_FORBIDDEN)
-
-
 def may_own_keys(db: Session, user: User) -> bool:
-    """R8: whether the account may have API keys of its own, read again at every request (R13). A
+    return user.id in who_may_own_keys(db, [user])
+
+
+def who_may_own_keys(db: Session, users: Iterable[User]) -> set[int]:
+    """R8: which of the accounts may have API keys of their own, read again at every request (R13). A
     disabled account may not, nor (for now) one from LDAP or OIDC: its key would outlive its removal
     from the directory until a periodic sync exists. An admin always may; anybody else by
     their exception, else when one of their groups may."""
-    if user.disabled or user.auth_source != "local":
-        return False
-    if user.instance_role in ADMIN_ROLES:
-        return True
-    if not instance_settings.local_sign_in_enabled(db):  # a local member cannot sign in: nor does its key (audit of
-        return False                                      # 5. 12., I1); the admins still sign in at /login?local=1
-    if user.api_keys_override is not None:
-        return user.api_keys_override == "allow"
-    return bool(db.scalar(select(exists().where(GroupMember.user_id == user.id, GroupMember.group_id == Group.id,
-                                                Group.may_have_api_keys.is_(True)))))
-
-
-def own_limit(db: Session) -> int:
-    """At most this many active keys of one's own per account; 0: no limit."""
-    return instance_settings.api_own_key_limit(db)
+    local = [user for user in users if not user.disabled and user.auth_source == "local"]
+    may = {user.id for user in local if user.instance_role in ADMIN_ROLES}
+    others = [user for user in local if user.id not in may]
+    # a local member who cannot sign in: nor does its key (audit of 5. 12., I1); the admins still sign in at
+    # /login?local=1
+    if not others or not instance_settings.local_sign_in_enabled(db):
+        return may
+    may |= {user.id for user in others if user.api_keys_override == "allow"}
+    asked = [user.id for user in others if user.api_keys_override is None]
+    return may | set(db.scalars(select(GroupMember.user_id).join(Group, Group.id == GroupMember.group_id).where(
+        GroupMember.user_id.in_(asked), Group.may_have_api_keys.is_(True)))) if asked else may
 
 
 # --- reading -----------------------------------------------------------------------------------------
@@ -174,7 +163,7 @@ def _row(key: ApiKey, owner: User | None) -> KeyRow:
     return KeyRow(id=key.id, kind=key.kind, name=key.name, preview=PREFIX + key.preview,
                   scopes=(stored or None) if key.kind == "personal" else stored,
                   owner_id=key.user_id, owner_name=owner.name if owner is not None else None,
-                  created_by=key.created_by, disabled=key.disabled_at is not None, created_at=key.created_at,
+                  disabled=key.disabled_at is not None, created_at=key.created_at,
                   last_used_at=key.last_used_at, limited=bool(key.limited))
 
 
@@ -188,7 +177,7 @@ def _rows(db: Session, *conditions) -> list[KeyRow]:
 def list_all(db: Session, actor: User) -> list[KeyRow]:
     """Every key, service and personal, for the admins (also those that stopped working
     because their owner may not have keys any more, R13)."""
-    _require_admin(actor)
+    require_admin(actor, KEYS_FORBIDDEN)
     return _rows(db)
 
 
@@ -207,7 +196,7 @@ def describe(db: Session, key: ApiKey) -> KeyRow:
 
 
 def _find(db: Session, key_id: int) -> tuple[ApiKey, User | None]:
-    key = db.get(ApiKey, key_id) if known_id(key_id) else None
+    key = by_id(db, ApiKey, key_id)
     if key is None:
         raise NotFound()
     return key, _owner_of(db, key)
@@ -215,16 +204,20 @@ def _find(db: Session, key_id: int) -> tuple[ApiKey, User | None]:
 
 def get(db: Session, actor: User, key_id: int) -> KeyRow:
     """One key, for an admin (checked before the key is looked up)."""
-    _require_admin(actor)
+    require_admin(actor, KEYS_FORBIDDEN)
     return _row(*_find(db, key_id))
+
+
+def _find_own(db: Session, user: User, key_id: int) -> tuple[ApiKey, User | None]:
+    key, owner = _find(db, key_id)
+    if key.kind != "personal" or key.user_id != user.id:
+        raise NotFound()
+    return key, owner
 
 
 def get_own(db: Session, user: User, key_id: int) -> KeyRow:
     """One key of the user's own; NotFound for any other (another one's key is no key of theirs)."""
-    key, owner = _find(db, key_id)
-    if key.kind != "personal" or key.user_id != user.id:
-        raise NotFound()
-    return _row(key, owner)
+    return _row(*_find_own(db, user, key_id))
 
 
 # --- making keys ---------------------------------------------------------------------------------
@@ -257,18 +250,6 @@ def _rights(db: Session, actor: User, kind: str, scopes: list[str] | None, proje
     return stored, (chosen_projects, chosen_workflows), problems + selection_problems
 
 
-def _lock_owner(db: Session, user_id: int) -> User | None:
-    """Lock the account until the transaction ends and read it again, so two requests count its keys
-    one after the other. PostgreSQL: SELECT ... FOR NO KEY UPDATE (the new key's foreign key takes
-    only KEY SHARE). SQLite: its SELECTs lock nothing (see db.lock_row), so a no-op UPDATE first
-    takes the database's write lock."""
-    if db.get_bind().dialect.name == "sqlite":
-        db.execute(update(User).where(User.id == user_id).values(instance_role=User.instance_role)
-                   .execution_options(synchronize_session=False))
-    return db.scalar(select(User).where(User.id == user_id).with_for_update(key_share=True)
-                     .execution_options(populate_existing=True))
-
-
 def _active_own_keys(db: Session, user_id: int) -> int:
     return db.scalar(select(func.count()).select_from(ApiKey).where(
         ApiKey.kind == "personal", ApiKey.user_id == user_id, ApiKey.disabled_at.is_(None)))
@@ -283,14 +264,14 @@ def create_personal(db: Session, user: User, *, name: str, scopes: list[str] | N
     not have keys, Invalid for its name, its rights, or when it holds the limit of active keys
     already (counted under the account's lock, so two requests at once keep it)."""
     name = name.strip()
-    fresh = _lock_owner(db, user.id)
+    fresh = accounts.locked(db, user.id)  # two requests count its keys one after the other
     if fresh is None or not may_own_keys(db, fresh):
         raise Forbidden(OWN_KEYS_FORBIDDEN)
     stored, selection, problems = _rights(db, fresh, "personal", scopes, project_ids, workflow_ids)
     problems = _name_problems(name) + problems
     if problems:
         raise Invalid(problems)
-    limit = own_limit(db)
+    limit = instance_settings.api_own_key_limit(db)
     if limit and _active_own_keys(db, fresh.id) >= limit:
         raise Invalid([FieldProblem(None, OWN_KEY_LIMIT, {"max": limit})])
     return _insert(db, fresh, kind="personal", owner_id=fresh.id, name=name, scopes=stored, selection=selection,
@@ -302,7 +283,7 @@ def create_service(db: Session, actor: User, *, name: str, scopes: list[str], pr
     """A key of the instance (an admin makes it) that reads `scopes`: ["*"] for everything,
     those added later included, or some of API_SCOPES; and, when any is chosen, only the chosen team
     projects and workflows (K1, K4). Returns it with the whole key."""
-    _require_admin(actor)
+    require_admin(actor, KEYS_FORBIDDEN)
     name = name.strip()
     stored, selection, problems = _rights(db, actor, "service", scopes, project_ids, workflow_ids)
     problems = _name_problems(name) + problems
@@ -320,7 +301,7 @@ def _record(db: Session, action: str, actor: User, key: ApiKey, ip: str | None,
 
 
 def _set_disabled(db: Session, actor: User, key_id: int, disabled: bool, ip: str | None) -> KeyRow:
-    _require_admin(actor)
+    require_admin(actor, KEYS_FORBIDDEN)
     key, owner = _find(db, key_id)
     if (key.disabled_at is not None) != disabled:
         key.disabled_at = utcnow() if disabled else None
@@ -349,28 +330,32 @@ def revoke_own_keys(db: Session, user_id: int) -> int:
     return len(found)
 
 
+def end_access(db: Session, user_id: int) -> dict[str, int]:
+    """Sign the account out everywhere and take the keys of its own (revoke_own_keys): how many, as the audit names them."""
+    ended, keys = web_sessions.revoke_user_sessions(db, user_id), revoke_own_keys(db, user_id)
+    return {"sessions_ended": ended, **({"api_access_ended": keys} if keys else {})}
+
+
 def revoke(db: Session, actor: User, key_id: int, *, own: bool = False, ip: str | None = None) -> None:
     """Delete the key; the log of its requests keeps its name. own=True: one of the actor's own keys
     (My account; any other is NotFound), else any key, for an admin."""
     if own:
-        key = db.get(ApiKey, key_id) if known_id(key_id) else None
-        if key is None or key.kind != "personal" or key.user_id != actor.id:
-            raise NotFound()
+        key, _owner = _find_own(db, actor, key_id)
     else:
-        _require_admin(actor)
+        require_admin(actor, KEYS_FORBIDDEN)
         key, _owner = _find(db, key_id)
+    if not removed(db, key):
+        raise NotFound()
     _record(db, "api_key.revoked", actor, key, ip)
-    db.delete(key)
-    db.flush()
 
 
 def set_scopes(db: Session, actor: User, key_id: int, scopes: list[str], *, ip: str | None = None) -> KeyRow:
-    """Choose what a service key reads (as create_service); a personal key has no scopes of its own.
+    """Choose what a service key reads (as create_service); of a personal key only its owner does (set_rights).
     It holds from the next request."""
-    _require_admin(actor)
+    require_admin(actor, KEYS_FORBIDDEN)
     key, owner = _find(db, key_id)
     if key.kind != "service":
-        raise Invalid([FieldProblem("scopes", PERSONAL_HAS_NO_SCOPES)])
+        raise Invalid([FieldProblem("scopes", KEY_OF_ANOTHER)])
     stored, problems = _scopes_problems(scopes)
     if problems:
         raise Invalid(problems)
@@ -382,16 +367,11 @@ def set_scopes(db: Session, actor: User, key_id: int, scopes: list[str], *, ip: 
     return _row(key, owner)
 
 
-def limit_of(db: Session, key: ApiKey) -> KeyLimit | None:
-    """What a request with the key reads within; None for a key not limited (key_selection)."""
-    return key_selection.limit_of(db, key)
-
-
 def selectable(db: Session, actor: User, kind: str) -> list[key_selection.SelectableProject]:
     """What a key of `kind` that `actor` makes or changes may be limited to (K4): a service key's
     choices are for the admins of the instance only."""
     if kind == "service":
-        _require_admin(actor)
+        require_admin(actor, KEYS_FORBIDDEN)
     return key_selection.selectable(db, actor, kind)
 
 
@@ -402,7 +382,7 @@ def set_rights(db: Session, actor: User, key_id: int, *, scopes: list[str] | Non
     anything changed (K7). It holds from the next request."""
     key, owner = _find(db, key_id)
     if key.kind == "service":
-        _require_admin(actor)
+        require_admin(actor, KEYS_FORBIDDEN)
     elif key.user_id != actor.id:
         raise Forbidden(KEY_OF_ANOTHER)
     stored, (chosen_projects, chosen_workflows), problems = _rights(db, actor, key.kind, scopes, project_ids,
@@ -410,16 +390,19 @@ def set_rights(db: Session, actor: User, key_id: int, *, scopes: list[str] | Non
     if problems:
         raise Invalid(problems)
     explicitly_everything = scopes in (None, [ALL_SCOPES]) and not chosen_projects and not chosen_workflows
+    before = (list(key.scopes or []), *key_selection.chosen(db, key.id), key.limited)
+    empty = False  # limited to what is gone for good: it reads nothing
     if key.limited and not explicitly_everything:
-        # The choices the dialog cannot show stay: the key never opens up by a save (I1).
+        # The choices the dialog cannot show stay: the key never opens up by a save (I1), nor when nothing is left of
+        # them (audit of 24. 12.: Save with nothing changed gave it every team project).
         kept_projects, kept_workflows = key_selection.kept(db, actor, key)
         chosen_projects += [project_id for project_id in kept_projects if project_id not in chosen_projects]
         chosen_workflows += [workflow_id for workflow_id in kept_workflows if workflow_id not in chosen_workflows]
-    before = (list(key.scopes or []), *key_selection.chosen(db, key.id), key.limited)
-    after = (stored, sorted(chosen_projects), sorted(chosen_workflows), bool(chosen_projects or chosen_workflows))
+        empty = not before[1] and not before[2]
+    after = (stored, sorted(chosen_projects), sorted(chosen_workflows), bool(chosen_projects or chosen_workflows) or empty)
     if before != after:
         key.scopes = stored
-        key_selection.store(db, key, chosen_projects, chosen_workflows)
+        key_selection.store(db, key, chosen_projects, chosen_workflows, empty=empty)
         _record(db, "api_key.rights_changed", actor, key, ip,
                 {"name": key.name, "from": {"scopes": before[0], "projects": before[1], "workflows": before[2]},
                  "to": {"scopes": after[0], "projects": after[1], "workflows": after[2]}})

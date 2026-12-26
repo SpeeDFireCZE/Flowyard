@@ -6,14 +6,14 @@ The service's answer goes on with the item; a refusal is said in the service's w
 from __future__ import annotations
 
 from typing import Any
-from urllib.parse import urlsplit
 
-from ...credentials.runtime import mask
+from ...credentials.runtime import secrets_of
 from ...engine import StepFailed
 from ...i18n_keys import N_
-from ...net import client as http
+from ...net.hosts import host_of
 from ..base import NodeType, StepContext
-from ..steps import REQUEST_MESSAGES, _timeout
+from ..values import text as as_text
+from . import refusal
 
 TELEGRAM_API = "https://api.telegram.org"  # the tests point it at a server of their own
 NO_TEXT = N_("Fill in the text.")
@@ -23,25 +23,29 @@ NOT_ITS_HOST = N_("The credential “{name}” goes only to {service}.")
 FORMATS = {"markdown": "MarkdownV2", "html": "HTML"}
 
 
-def _send(ctx: StepContext, index: int, service: str, url: str, body: dict[str, Any], secrets: list[str],
-          slot: str = "chat") -> Any:
-    """POST `body` to `url` (a host of the credential's own in `slot`), the answer's JSON; StepFailed in words without
-    secrets."""
-    values = ctx.credential(slot)
-    host = (urlsplit(url).hostname or "").lower()
-    if host not in [one.lower() for one in values.hosts]:
+def _send(ctx: StepContext, values: Any, service: str, url: str, body: dict[str, Any], seconds: Any, taken: str) -> Any:
+    """POST `body` to `url` (a host of the credential's own), the answer's JSON; StepFailed in the service's words. `taken`:
+    the field only the service's own answer has: a proxy's "200 OK" page is no message sent."""
+    if host_of(url) not in [one.lower() for one in values.hosts]:
         raise StepFailed(NOT_ITS_HOST, name=values.name, service=service)
-    try:
-        answer = http.send("POST", url, params=[], headers=[], json_body=body,
-                           timeout=_timeout(ctx.param("timeout_seconds", index), ctx.run.deadline),
-                           allowed=ctx.run.allowed_hosts, form="json", to_file=ctx.run.save_file, fail_status=False)
-    except http.RequestFailed as failed:
-        raise StepFailed(REQUEST_MESSAGES[failed.kind], **mask(failed.values, secrets)) from None
-    found = answer.body if isinstance(answer.body, dict) else {}
-    if answer.status >= 400 or found.get("ok") is False:
-        detail = found.get("description") or found.get("message") or f"HTTP {answer.status}"
-        raise StepFailed(REFUSED, service=service, detail=mask(str(detail), secrets)[:500])
-    return found
+    answer = ctx.call("POST", url, seconds=seconds, hidden=secrets_of(values), json_body=body, form="json")
+    if answer.status >= 400 or not answer.fields.get(taken):
+        raise StepFailed(REFUSED, service=service, detail=refusal(answer, values, "description", "message"))
+    return answer.body
+
+
+def telegram(ctx: StepContext, slot: str, body: dict[str, Any], seconds: Any = 30) -> dict[str, Any]:
+    """The message a bot sent, as Telegram gives it."""
+    values = ctx.credential(slot)
+    url = f"{TELEGRAM_API}/bot{values.get('token', '')}/sendMessage"
+    return _send(ctx, values, "Telegram", url, body, seconds, "ok").get("result") or {}
+
+
+def discord(ctx: StepContext, slot: str, body: dict[str, Any], seconds: Any = 30) -> dict[str, Any]:
+    """The message a channel's webhook sent, as Discord gives it (with ?wait=true)."""
+    values = ctx.credential(slot)
+    address = str(values.get("webhook_url", ""))
+    return _send(ctx, values, "Discord", address + ("&" if "?" in address else "?") + "wait=true", body, seconds, "id")
 
 
 class TelegramSend(NodeType):
@@ -56,30 +60,29 @@ class TelegramSend(NodeType):
          "hint": N_("A chat's or channel's number (a group's starts with -100), or @channelname.")},
         {"name": "text", "label": N_("Text"), "kind": "text", "default": "", "required": True, "lines": 4},
         {"name": "format", "label": N_("Formatting"), "kind": "choice", "choices": ["none", "markdown", "html"],
-         "choice_labels": {"none": N_("Plain text"), "markdown": N_("Markdown"), "html": N_("HTML")}, "default": "none"},
+         "choice_labels": {"none": N_("Plain text"), "markdown": N_("Markdown"), "html": N_("HTML")}, "default": "none",
+         "hint": N_("A value from an item goes into HTML as it is: put a stranger's through the filter e.")},
         {"name": "silent", "label": N_("Without a sound"), "kind": "switch", "default": False},
         {"name": "timeout_seconds", "label": N_("Timeout (seconds)"), "kind": "number", "default": 30},
     ]
 
     @classmethod
     def run_item(cls, ctx: StepContext, index: int, item: dict[str, Any]) -> Any:
-        text = str(ctx.param("text", index) or "")
-        chat = str(ctx.param("chat_id", index) or "").strip()
+        text = as_text(ctx.param("text", index))
+        chat = ctx.text("chat_id", index)
         if not text.strip():
             raise StepFailed(NO_TEXT)
         if not chat:
             raise StepFailed(NO_CHAT)
-        token = str(ctx.credential("chat").get("token", ""))
         body: dict[str, Any] = {"chat_id": chat, "text": text}
         parse_mode = FORMATS.get(str(ctx.param("format", index) or ""))
         if parse_mode:
             body["parse_mode"] = parse_mode
-        if ctx.param("silent", index) in (True, "true"):
+        if ctx.param("silent", index):
             body["disable_notification"] = True
-        found = _send(ctx, index, "Telegram", f"{TELEGRAM_API}/bot{token}/sendMessage", body, [token])
-        result = found.get("result") or {}
+        sent = telegram(ctx, "chat", body, ctx.param("timeout_seconds", index))
         return {"main": [{**item, "json": {**item.get("json", {}),
-                                           "telegram": {"message_id": result.get("message_id"), "chat_id": chat}}}]}
+                                           "telegram": {"message_id": sent.get("message_id"), "chat_id": chat}}}]}
 
 
 class DiscordSend(NodeType):
@@ -98,17 +101,14 @@ class DiscordSend(NodeType):
 
     @classmethod
     def run_item(cls, ctx: StepContext, index: int, item: dict[str, Any]) -> Any:
-        text = str(ctx.param("text", index) or "")
+        text = as_text(ctx.param("text", index))
         if not text.strip():
             raise StepFailed(NO_TEXT)
-        address = str(ctx.credential("chat").get("webhook_url", ""))
         body: dict[str, Any] = {"content": text}
-        username = str(ctx.param("username", index) or "").strip()
-        if username:
+        if username := ctx.text("username", index):
             body["username"] = username
-        url = address + ("&" if "?" in address else "?") + "wait=true"  # the answer: the message, with its id
-        found = _send(ctx, index, "Discord", url, body, [address])
-        return {"main": [{**item, "json": {**item.get("json", {}), "discord": {"message_id": found.get("id")}}}]}
+        sent = discord(ctx, "chat", body, ctx.param("timeout_seconds", index))
+        return {"main": [{**item, "json": {**item.get("json", {}), "discord": {"message_id": sent.get("id")}}}]}
 
 
 STEPS: tuple[type[NodeType], ...] = (TelegramSend, DiscordSend)

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Light motion (plan 54; the owner, 5. 12. night: light transitions, an opening animation of the editor): static/css/
 motion.css, linked last. Every movement only for who has not asked for less motion, and short: the page links the
-sheet with the media of the account's choice (the owner, 7. 12.: as the system asks, on, or off; tests/test_look_choices.py)."""
+sheet with the media of the account's choice (the owner, 7. 12.: as the system asks, on, or off;
+tests/test_look_choices.py)."""
 import re
 
 import pytest

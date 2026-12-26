@@ -1,13 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A credential's values wherever they are kept (spec 2026-11-29-flowyard-secret-stores-design.md; plan 24,
-Task 3): in Flowyard (credentials/store.py) or in a connection to Infisical or Vault (its refs). A secret read
-from a vault must carry the key of the credential's project or of the run's workflow - checked at every read,
-so a key removed in the vault stops the runs. What a run reads is kept in memory for at most CACHE_SECONDS a
-connection, environment and secret (many items do not ask the vault each time); never stored."""
+Task 3): in Flowyard (credentials/store.py) or in a connection to a vault (its refs). A secret read from a vault must
+carry the key of the credential's project or of the run's workflow - checked at every read, so a key removed in the
+vault stops the runs - and, when it is only referenced, be nobody's own.
+
+reader() says everything the database knows and gives what asks the vault: nothing of the database is held while it
+answers. What a run reads is kept in memory for at most CACHE_SECONDS (many items do not ask the vault each time), under
+the last change of the credential, so what was just saved is read; never stored. Who reads the same meanwhile waits for
+that answer, but for no longer than `patience`: a stranger's call to a webhook must not hold a thread of the server for
+as long as a vault is silent."""
 from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -17,31 +23,29 @@ from ..engine import StepFailed
 from ..i18n_keys import N_
 from ..models import Credential, Project, SecretStore, Workflow
 from ..secret_box import SecretBox
-from . import connections, keys
-from .base import DID_NOT_ANSWER, REFUSED, REFUSED_SAYING, SAID, TOO_BIG, StoreFailed
+from . import connections, keys, placing
+from .base import DID_NOT_ANSWER, SILENT, SILENT_FOR, TIMEOUT, Client, Secret, StoreFailed
 
 NOT_ITS_SECRET = N_("The secret {secret} does not belong to this project or workflow.")
+ANOTHERS = N_("The secret {secret} is the own one of another credential: choose another in its place.")
 CACHE_SECONDS = 60
-_CACHE: dict[tuple[int, str, str, str], tuple[str, frozenset[str], float]] = {}
+MOST = 10_000  # secrets kept in memory
+_CACHE: dict[tuple[Any, ...], tuple[Secret, float]] = {}
+_asked: dict[tuple[Any, ...], tuple[threading.Event, float]] = {}  # what is asked just now, and since when
 _LOCK = threading.Lock()
-
-
-def refs_of(credential: Credential, environment: str) -> dict[str, dict[str, Any]]:
-    """field -> {"ref", "own"} of an environment of a credential kept in a vault."""
-    return dict(((credential.refs or {}).get(environment)) or {})
 
 
 def is_set(credential: Credential, environment: str) -> bool:
     if credential.store_id is None:
         return store.is_set(credential, environment)
-    return bool(refs_of(credential, environment))
+    return bool((credential.refs or {}).get(environment))
 
 
 def names(box: SecretBox, credential: Credential, environment: str) -> list[str]:
     """Which values are set (their names, never the values)."""
     if credential.store_id is None:
         return store.names(box, credential, environment)
-    return sorted(refs_of(credential, environment))
+    return sorted((credential.refs or {}).get(environment) or {})
 
 
 def allowed_keys(db: Session, credential: Credential, workflow_id: int | None) -> set[str]:
@@ -55,66 +59,81 @@ def allowed_keys(db: Session, credential: Credential, workflow_id: int | None) -
     return {one for one in found if one}
 
 
-def _outage(failed: StoreFailed) -> bool:
-    """The store did not answer, refused Flowyard's own sign-in, or failed itself (5xx)."""
-    if failed.message in (DID_NOT_ANSWER, REFUSED, REFUSED_SAYING, TOO_BIG):
-        return True
-    return failed.message == SAID and int(failed.values.get("status") or 0) >= 500
-
-
-def _read(box: SecretBox, connection: SecretStore, environment: str, ref: str) -> tuple[str, frozenset[str]]:
-    cache = (connection.id, connection.updated_at.isoformat() if connection.updated_at else "", environment, ref)
-    with _LOCK:
-        found = _CACHE.get(cache)
-        if found and found[2] > time.monotonic():
-            return found[0], found[1]
+def _ask(store_id: int, client: Client, environment: str, ref: str) -> Secret:
     from ..notifications import events  # plan 31: a store that fails, or answers again
 
-    key = f"store:{connection.id}"
     try:
-        value, carried = connections.client(box, connection).read(environment, ref)
+        found = client.read(environment, ref)
     except StoreFailed as failed:
-        if _outage(failed):  # a secret of its own that fails is no outage of the store (review I3)
-            events.record_apart("store", key, True, {"store": connection.name,
-                                                     "error": {"message": failed.message, "values": failed.values}})
+        if failed.outage:  # a secret of its own that fails is no outage of the store (review I3)
+            events.store_said(store_id, client.name, failed)
         raise
-    events.record_apart("store", key, False, {"store": connection.name})
-    _remember(cache, value, carried)
-    return value, carried
+    events.store_said(store_id, client.name, None)
+    return found
 
 
-def _remember(cache: tuple[int, str, str, str], value: str, carried: frozenset[str]) -> None:
+def _kept(key: tuple[Any, ...]) -> Secret | None:
+    found = _CACHE.get(key)
+    return found[0] if found and found[1] > time.monotonic() else None
+
+
+def _remember(key: tuple[Any, ...], found: Secret) -> None:
     """What a run read, kept CACHE_SECONDS; what expired goes at once (review of plan 24, minor 2)."""
     now = time.monotonic()
-    with _LOCK:
-        for old in [key for key, found in _CACHE.items() if found[2] <= now]:
-            del _CACHE[old]
-        if len(_CACHE) > 10_000:
-            _CACHE.clear()
-        _CACHE[cache] = (value, carried, now + CACHE_SECONDS)
+    for old in [one for one, (_found, until) in _CACHE.items() if until <= now]:
+        del _CACHE[old]
+    if len(_CACHE) > MOST:
+        _CACHE.clear()
+    _CACHE[key] = (found, now + CACHE_SECONDS)
 
 
-def forget(connection_id: int | None = None) -> None:
-    """The memory of what was read (all of it, or a connection's), e.g. after its credentials changed."""
-    with _LOCK:
-        for cache in [one for one in _CACHE if connection_id is None or one[0] == connection_id]:
-            del _CACHE[cache]
+def _read(key: tuple[Any, ...], store_id: int, client: Client, environment: str, ref: str, patience: float) -> Secret:
+    while True:
+        with _LOCK:
+            found = _kept(key)
+            if found is not None:
+                return found
+            if key not in _asked:
+                _asked[key] = threading.Event(), time.monotonic()
+                break
+            answered, since = _asked[key]
+        if not answered.wait(max(0.0, since + patience - time.monotonic())):
+            raise StoreFailed(DID_NOT_ANSWER, name=client.name, why_said=SILENT, seconds=SILENT_FOR)
+    try:
+        found = _ask(store_id, client, environment, ref)
+        with _LOCK:
+            _remember(key, found)
+        return found
+    finally:
+        with _LOCK:
+            _asked.pop(key)[0].set()
 
 
-def values(db: Session, box: SecretBox, credential: Credential, environment: str, workflow_id: int | None) -> dict[str, str]:
-    """The values of an environment of a credential for a run of `workflow_id`; StepFailed in words when a vault
-    fails or a secret no longer belongs here."""
+def reader(db: Session, box: SecretBox, credential: Credential, environment: str, workflow_id: int | None,
+           patience: float = TIMEOUT) -> Callable[[], dict[str, str]]:
+    """What reads the values of an environment of a credential for a run of `workflow_id`; StepFailed in words when a
+    vault fails or a secret no longer belongs here."""
     if credential.store_id is None:
-        return store.get(box, credential, environment) or {}
+        kept = store.get(box, credential, environment) or {}
+        return lambda: kept
     connection = db.get(SecretStore, credential.store_id)
-    allowed = allowed_keys(db, credential, workflow_id)
-    found = {}
-    for field, ref in refs_of(credential, environment).items():
-        try:
-            value, carried = _read(box, connection, environment, str(ref.get("ref") or ""))
-        except StoreFailed as failed:
-            raise StepFailed(failed.message, **failed.values) from None
-        if not carried & allowed:
-            raise StepFailed(NOT_ITS_SECRET, secret=str(ref.get("ref") or "")[:200])
-        found[field] = value
-    return found
+    client, allowed = connections.client(box, connection), allowed_keys(db, credential, workflow_id)
+    refs = {field: (ref, own) for own, named in ((True, placing.own), (False, placing.foreign))
+            for field, ref in named(credential.refs, environment).items()}
+    about = (connection.id, connection.updated_at, credential.id, credential.updated_at, environment)
+
+    def read() -> dict[str, str]:
+        found, asking = {}, client.anew()
+        for field, (ref, own) in refs.items():
+            try:
+                secret = _read((*about, ref), about[0], asking, environment, ref, patience)
+            except StoreFailed as failed:
+                raise StepFailed(failed.message, **failed.values) from None
+            if secret.own and not own:
+                raise StepFailed(ANOTHERS, secret=ref[:200])
+            if not secret.keys & allowed:
+                raise StepFailed(NOT_ITS_SECRET, secret=ref[:200])
+            found[field] = secret.value
+        return found
+
+    return read

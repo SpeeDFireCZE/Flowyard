@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, test } from "vitest";
-import { earlierChoices, inputBefore, pinnedRecord, stepsLeadingTo } from "./inputBefore.js";
+import { earlierChoices, inputBefore, pinnedRecord, readByName, stepsLeadingTo } from "./inputBefore.js";
 
 const rec = (outputs, status = "success") => ({
   status, outputs, output_counts: Object.fromEntries(Object.entries(outputs).map(([name, items]) => [name, items.length])),
@@ -112,4 +112,15 @@ describe("a pinned step before", () => {
     expect(found.inputs[0].items).toEqual([item("pinned")]);
     expect(pinnedRecord(pin).output_counts).toEqual({ main: 1 });
   });
+});
+
+test("under a step's name an expression reads all its outputs, under a loop's only its Done", () => {
+  const record = (node_type, outputs, counts) => ({ node_type, outputs, output_counts: counts,
+    outputs_shown: Object.fromEntries(Object.entries(outputs).map(([name, items]) => [name, items.length])) });
+  expect(readByName(record("if", { true: [item(1)], false: [item(2), item(3)] }, { true: 1, false: 40 })))
+    .toEqual({ items: [item(1), item(2), item(3)], count: 41, shown: 3 });
+  // the batch too was offered: its field went in as an expression that gave something else
+  expect(readByName(record("loop", { batch: [item(1)], done: [item(9)] }, { batch: 1, done: 1 })))
+    .toEqual({ items: [item(9)], count: 1, shown: 1 });
+  expect(readByName(record("loop", { batch: [item(1)] }, { batch: 1 }))).toEqual({ items: [], count: 0, shown: 0 });
 });

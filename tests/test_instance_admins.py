@@ -55,7 +55,7 @@ def test_admins_are_equal(database, world):  # noqa: F811
         assert users_admin.disable(db, adam, people["owner"].id).changed
         assert users_admin.enable(db, adam, people["owner"].id).changed
         assert users_admin.set_role(db, adam, people["owner"].id, "member").changed
-        assert users_admin.actions(db, adam)[people["mia"].id].roles == ("admin", "member")
+        assert users_admin.actions(db, adam, people["mia"].id).roles == ("admin", "member")
 
 
 def test_owner_is_no_instance_role(database, world):  # noqa: F811
@@ -72,15 +72,15 @@ def test_an_admin_runs_the_update_check(client, world):  # noqa: F811
     assert page.status_code == 200 and 'action="/settings/updates/check"' in page.text
 
 
-def test_create_admin_and_the_old_name(env, monkeypatch, capsys):  # noqa: F811
+def test_create_admin_makes_the_first_admin_only(env, monkeypatch, capsys):  # noqa: F811
     monkeypatch.setenv("FLOWYARD_ADMIN_PASSWORD", "admin-password-1")
     assert manage.main(["create-admin", "--email", "a@example.com", "--name", "Ann"]) == 0
     database = Database(env)
     with database.session() as db:
         assert [user.instance_role for user in db.query(User)] == ["admin"]
     database.dispose()
-    assert manage.main(["create-owner", "--email", "b@example.com", "--name", "Bob"]) == 1  # one first admin
-    assert "create-admin" in capsys.readouterr().err
+    assert manage.main(["create-admin", "--email", "b@example.com", "--name", "Bob"]) == 1
+    assert "An admin exists already" in capsys.readouterr().err
 
 
 STALE = re.compile(r"owners? (?:and|or) admins|owner of the instance|instance'?s owner|owners of the instance"
@@ -112,8 +112,11 @@ def test_the_roles_say_what_an_admin_and_a_member_do(client, world):  # noqa: F8
         in html.unescape(page)
 
 
-def test_the_old_name_is_hidden_from_the_help(capsys):
-    """Review of plan 08, M8: create-owner works, but the help lists create-admin only."""
+def test_the_older_names_work_and_the_help_leaves_them_out(env, monkeypatch, capsys):  # noqa: F811
+    """1.2.2 itself said at its first start: "or run: python manage.py create-owner"."""
+    monkeypatch.setenv("FLOWYARD_OWNER_PASSWORD", "admin-password-1")
+    assert manage.main(["create-owner", "--email", "a@example.com", "--name", "Ann"]) == 0
+    assert "Admin a@example.com created." in capsys.readouterr().out
     with pytest.raises(SystemExit):
         manage.main(["--help"])
     shown = capsys.readouterr().out

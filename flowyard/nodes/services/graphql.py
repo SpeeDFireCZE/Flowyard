@@ -10,12 +10,13 @@ from typing import Any
 from ...credentials.runtime import mask
 from ...engine import StepFailed
 from ...i18n_keys import N_
-from ...net import client as http
 from ..base import NodeType, StepContext
-from ..steps import REQUEST_MESSAGES, _authenticate, _timeout
+from ..steps import authenticate
+from ..values import text
+from . import MAX_SAID
 
 HAS_ERRORS = N_("The GraphQL answer has errors: {detail}")
-NOT_GRAPHQL = N_("The answer is no GraphQL answer (status {status}).")
+NOT_GRAPHQL = N_("The answer is no GraphQL answer (HTTP {status}): {detail}")
 NO_QUERY = N_("Fill in the query.")
 
 
@@ -38,32 +39,28 @@ class Graphql(NodeType):
 
     @classmethod
     def run_item(cls, ctx: StepContext, index: int, item: dict[str, Any]) -> Any:
-        query = str(ctx.param("query", index) or "").strip()
+        query = ctx.text("query", index)
         if not query:
             raise StepFailed(NO_QUERY)
         body: dict[str, Any] = {"query": query}
         variables = ctx.param("variables", index)
         if variables not in (None, "", {}):
             body["variables"] = variables
-        if ctx.param("operation_name", index):
-            body["operationName"] = str(ctx.param("operation_name", index))
+        if name := ctx.text("operation_name", index):
+            body["operationName"] = name
         url = ctx.param("url", index)
         headers: list[tuple[str, str]] = []
         params: list[tuple[str, str]] = []
-        secret_headers, keep, hidden = _authenticate(ctx, url, headers, params)
-        try:
-            answer = http.send("POST", url, params=params, headers=headers, json_body=body,
-                               timeout=_timeout(ctx.param("timeout_seconds", index), ctx.run.deadline),
-                               allowed=ctx.run.allowed_hosts, form="json", to_file=ctx.run.save_file,
-                               secret_headers=secret_headers, keep_secrets=keep)
-        except http.RequestFailed as failed:
-            raise StepFailed(REQUEST_MESSAGES[failed.kind], **mask(failed.values, hidden)) from None
-        found = answer.body if isinstance(answer.body, dict) else None
-        if found is None or not ("data" in found or "errors" in found):
-            raise StepFailed(NOT_GRAPHQL, status=answer.status)
+        secret_headers, keep, hidden = authenticate(ctx, url, headers, params)
+        answer = ctx.call("POST", url, seconds=ctx.param("timeout_seconds", index), hidden=hidden, params=params,
+                          headers=headers, json_body=body, form="json", secret_headers=secret_headers, keep_secrets=keep)
+        found = answer.fields
+        if not ("data" in found or "errors" in found):
+            raise StepFailed(NOT_GRAPHQL, status=answer.status,
+                             detail=" ".join(mask(text(answer.body), hidden).split())[:MAX_SAID])
         errors = found.get("errors") or []
-        if errors and ctx.param("fail_on_errors", index) not in (False, "false"):
-            raise StepFailed(HAS_ERRORS, detail=mask(json.dumps(errors, ensure_ascii=False), hidden)[:500])
+        if errors and ctx.param("fail_on_errors", index):
+            raise StepFailed(HAS_ERRORS, detail=mask(json.dumps(errors, ensure_ascii=False), hidden)[:MAX_SAID])
         return {"main": [{**item, "json": {**item.get("json", {}), "graphql": {"data": found.get("data"), "errors": errors}}}]}
 
 

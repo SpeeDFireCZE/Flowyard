@@ -12,10 +12,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
+from urllib.parse import parse_qs
 from xml.etree import ElementTree
 
 import httpx
 
+from .. import masking
 from ..i18n_keys import N_
 
 TIMEOUT = 60.0  # seconds a request may wait for an answer; a large file is sent as long as it flows
@@ -59,15 +61,23 @@ def refused(place: str, status: int, text: str) -> PlaceFailed:
     return PlaceFailed(REFUSED, place=place, status=status, detail=" ".join(text.split())[:200])
 
 
+def _words(answer: httpx.Response, auth: tuple[str, str] | None = None) -> str:
+    """What the server says, without what the request signed in with, which an error page may repeat: the notifications tell
+    it, too."""
+    sent = [answer.request.headers.get("authorization", "").rpartition(" ")[2],
+            *parse_qs(answer.request.url.query.decode()).get("sig", ()), *(auth or ())[1:]]  # sig: of Azure's SAS
+    return masking.hide(answer.text, sent)
+
+
 MOST_LISTING = 10 * 1024 * 1024  # a page of a place's listing read at most
 MOST_PAGES = 200  # pages of a listing asked at most: a server that always says there is more is refused
 
 
-def listed(place: str, content: bytes) -> ElementTree.Element:
+def listed(place: str, answer: httpx.Response) -> ElementTree.Element:
     """A page of a place's listing, within MOST_LISTING (code review of the audit of 12. 12.)."""
-    if len(content) > MOST_LISTING:
-        raise refused(place, 200, "the listing is too long")
-    return ElementTree.fromstring(content)
+    if len(answer.content) > MOST_LISTING:
+        raise refused(place, answer.status_code, "the listing is too long")
+    return ElementTree.fromstring(answer.content)
 
 
 def readable(place: str) -> Any:
@@ -95,7 +105,7 @@ def ask(place: str, method: str, url: str, **more: Any) -> httpx.Response:
     except httpx.HTTPError as error:
         raise unreachable(place, error) from None
     if answer.status_code >= 300:
-        raise refused(place, answer.status_code, answer.text)
+        raise refused(place, answer.status_code, _words(answer, more.get("auth")))
     return answer
 
 
@@ -104,7 +114,8 @@ def download(place: str, url: str, into: Path, **more: Any) -> None:
     try:
         with httpx.stream("GET", url, timeout=TIMEOUT, **more) as answer:
             if answer.status_code >= 300:
-                raise refused(place, answer.status_code, answer.read().decode(errors="replace"))
+                answer.read()
+                raise refused(place, answer.status_code, _words(answer, more.get("auth")))
             with open(into, "wb") as made:
                 for piece in answer.iter_bytes():
                     made.write(piece)

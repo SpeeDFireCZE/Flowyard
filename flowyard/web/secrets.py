@@ -21,7 +21,6 @@ import dataclasses
 import secrets
 import threading
 import time
-from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -63,11 +62,9 @@ def hold_secret(value: str, *, owner_id: int, place: str) -> str:
     return handle
 
 
-def take_secret(handle: Any, *, owner_id: int, place: str) -> str | None:
+def take_secret(handle: str, *, owner_id: int, place: str) -> str | None:
     """The value under `handle`, once: it is forgotten as it is read. None for an unknown, expired or
     forgotten handle, and for another account or page (whose look does not use it up)."""
-    if not isinstance(handle, str) or not handle:
-        return None
     with _lock:
         held = _held.get(handle)
         if held is None or held.owner_id != owner_id or held.place != place:

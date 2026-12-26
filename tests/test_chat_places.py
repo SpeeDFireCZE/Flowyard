@@ -11,7 +11,8 @@ from flowyard.models import ChatPlace, utcnow
 from tests._world import build
 from tests.test_credentials import BOX
 
-TOKEN = "MTA0NTY3ODkwMTIzNDU2Nzg5" + "." + "GaBcDe" + "." + "fakeTokenForTheTests_0123456789abcdef"  # put together here: shaped like a real one, GitHub's push protection and tools/publish.py stop it in a file
+# put together here: in one piece it is shaped like a real one, and GitHub's push protection would stop it
+TOKEN = ".".join(("MTA0NTY3ODkwMTIzNDU2Nzg5", "GaBcDe", "fakeTokenForTheTests_0123456789abcdef"))
 
 
 def test_a_discord_bot_credential_goes_only_to_discord(database):
@@ -20,7 +21,7 @@ def test_a_discord_bot_credential_goes_only_to_discord(database):
         made = service.create(db, people["mia"], BOX, project_id=ids["finance"], name="Bot", type="discord_bot",
                               production={"token": TOKEN}).id
     with database.session() as db:
-        values = runtime.values_for(db, BOX, db.merge(people["mia"]), "production", made, None)
+        values = runtime.reader(db, BOX, db.merge(people["mia"]), "production", made, None)()
     assert values.hosts == ["discord.com", "discordapp.com"] and TOKEN in runtime.secrets_of(values)
 
 

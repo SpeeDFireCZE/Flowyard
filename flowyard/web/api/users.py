@@ -19,7 +19,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import Depends, Request
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
@@ -27,10 +27,10 @@ from ... import users_admin
 from ...models import User
 from ...projects import Invalid
 from ...principals import Viewer
-from ..base import client_ip, get_db, require_principal, require_user, through_key
-from . import Body, listing, timestamp
+from ..base import DB, client_ip, require_principal, require_user, through_key
+from . import Body, listing, routes, timestamp
 
-router = APIRouter(prefix="/api/v1")
+router = routes()
 
 
 class NewUser(Body):
@@ -57,7 +57,7 @@ def user_json(entry: users_admin.UserRow | users_admin.Person) -> dict[str, Any]
         return {"id": entry.id, "name": entry.name}
     return {"id": entry.id, "name": entry.name, "email": entry.email, "instance_role": entry.instance_role,
             "auth_source": entry.auth_source, "disabled": entry.disabled,
-            "last_login_at": timestamp(entry.last_login_at) if entry.last_login_at else None,
+            "last_login_at": timestamp(entry.last_login_at),
             "api_keys_override": entry.api_keys_override}
 
 
@@ -80,7 +80,7 @@ def _steps(db: Session, actor: User, user_id: int, body: UserChanges,
 
 @router.get("/users")
 def list_users(request: Request, viewer: Viewer = Depends(require_principal("users:read")),
-               db: Session = Depends(get_db)) -> dict[str, Any]:
+               db: Session = DB) -> dict[str, Any]:
     entries = users_admin.directory(db, viewer)
     if through_key(request):  # names only (R16)
         entries = [users_admin.Person(entry.id, entry.name) for entry in entries]
@@ -89,7 +89,7 @@ def list_users(request: Request, viewer: Viewer = Depends(require_principal("use
 
 @router.post("/users", status_code=201)
 def create_user(request: Request, body: NewUser, user: User = Depends(require_user),
-                db: Session = Depends(get_db)) -> dict[str, Any]:
+                db: Session = DB) -> dict[str, Any]:
     """A local account with its first password (the user changes it in My account)."""
     created = users_admin.create(db, user, name=body.name, email=body.email, role=body.role, password=body.password,
                                  ip=client_ip(request))
@@ -99,7 +99,7 @@ def create_user(request: Request, body: NewUser, user: User = Depends(require_us
 
 @router.patch("/users/{user_id}")
 def change_user(request: Request, user_id: int, body: UserChanges, user: User = Depends(require_user),
-                db: Session = Depends(get_db)) -> dict[str, Any]:
+                db: Session = DB) -> dict[str, Any]:
     users_admin.get_user(db, user, user_id)  # only an admin, before anything (also for an empty body)
     problems, done = [], []
     for step in _steps(db, user, user_id, body, client_ip(request)):
@@ -119,7 +119,7 @@ def change_user(request: Request, user_id: int, body: UserChanges, user: User = 
 
 @router.delete("/users/{user_id}", status_code=204)
 def delete_user(request: Request, user_id: int, user: User = Depends(require_user),
-                db: Session = Depends(get_db)) -> Response:
+                db: Session = DB) -> Response:
     users_admin.delete(db, user, user_id, ip=client_ip(request))
     db.commit()
     return Response(status_code=204)

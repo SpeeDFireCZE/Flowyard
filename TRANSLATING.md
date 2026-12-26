@@ -6,9 +6,10 @@ The user interface is translated through JSON files in [`flowyard/translations/`
   is the same sentence. Code and templates use the key: `_("Sign in")` in templates,
   `translate("Sign in")` in Python.
 - **Every other file is a translation**, e.g. `cs.json`. A missing sentence is shown in English.
-  A new language is one new file; it appears in the language lists by itself. Its plural rule
-  goes into `PLURAL_RULES` and `PLURAL_TAGS` in [`flowyard/i18n.py`](flowyard/i18n.py) (the
-  tests fail until it is there).
+  A new language is one new file; it appears in the language lists by itself. In
+  [`flowyard/i18n.py`](flowyard/i18n.py) its plural rule goes into `PLURAL_RULES` and `PLURAL_TAGS`
+  (the tests fail until it is there), its own name into `LANGUAGE_NAMES` (without it the lists show
+  its code, such as JA), and into `DECIMAL_SIGN` what stands before the tenths, when it is no point.
 - The format is **i18next JSON v4**, so the files work with translation tools such as Weblate.
 - **Placeholders** in curly braces (`{name}`, `{count}`) must stay as they are. They are filled by
   name, so a placeholder without one (`{}`, `{0}`) breaks the sentence and English is shown.

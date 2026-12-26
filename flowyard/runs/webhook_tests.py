@@ -11,17 +11,16 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, or_, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
 
-from .. import definitions, roles, step_versions, workflows
-from ..db import savepoint
+from .. import roles, step_versions, workflows
+from ..db import added, begin_writing
 from ..i18n_keys import N_
 from ..models import User, WebhookPath, WebhookTest, Workflow, utcnow
-from ..projects import NotFound
-from ..projects import FieldProblem, Invalid
-from .service import UAT_FIRST, check_stop_at, check_stop_before
+from ..projects import FieldProblem, Invalid, NotFound
+from ..text_keys import folded_path
+from .service import UAT_FIRST, check_content, check_stop_at, check_stop_before
 
 LISTEN_SECONDS = 120
 KEEP = timedelta(days=1)  # a row that ran is kept this long (the editor reads its run)
@@ -32,10 +31,6 @@ OTHER_LISTENS = N_("Another workflow listens on this path now.")
 PATH_OF_ANOTHER = N_("Another workflow, which you may not edit, uses this path. Choose another path.")
 
 
-def _path(value: Any) -> str:
-    return value.strip().strip("/").lower() if isinstance(value, str) else ""
-
-
 def _held_by_another(db: Session, actor: User, workflow_id: int, path: str, kind: str) -> bool:
     """Whether a workflow the actor may not edit has the path saved (audit of 5. 12., access M1: a test took the
     calls meant for another team's test address, and kept its owner from listening)."""
@@ -43,7 +38,7 @@ def _held_by_another(db: Session, actor: User, workflow_id: int, path: str, kind
                                                                    WebhookPath.workflow_id != workflow_id)))
     for holder in holders:
         try:
-            roles.require_workflow(db, actor, workflows.get_visible(db, actor, holder), "editor")
+            workflows.get_as(db, actor, holder, "editor")
         except (NotFound, roles.Forbidden):
             return True
     return False
@@ -61,52 +56,38 @@ def listen(db: Session, actor: User, workflow_id: int, *, node_id: Any, definiti
         if workflow.uat_version is None:
             raise Invalid([FieldProblem(None, UAT_FIRST)])
         definition, version_number = workflow.uat_version.definition, workflow.uat_version.number
-    errors, _warnings = definitions.check(definition, full=False)
-    if errors:
-        raise Invalid([FieldProblem(f"definition.{problem.node_id}" if problem.node_id else "definition",
-                                    problem.message, problem.values) for problem in errors])
+    check_content(definition)
     hook = next((node for node in definition["nodes"] if node.get("id") == node_id
                  and node.get("type") in KINDS), None)
-    kind = KINDS[hook["type"]] if hook is not None else "webhook"
-    path = _path((hook or {}).get("params", {}).get("path"))
-    if hook is None or not path:
+    path = folded_path(hook.get("params", {}).get("path")) if hook is not None else ""
+    if not path:
         raise Invalid([FieldProblem("node_id", NOT_A_HOOK)])
+    kind = KINDS[hook["type"]]
     check_stop_before(node_id, stop_at, stop_before)  # up to it without it (plan 26)
     check_stop_at(definition, node_id, stop_at)
     if _held_by_another(db, actor, workflow.id, path, kind):
         raise Invalid([FieldProblem("node_id", PATH_OF_ANOTHER)])
-    now = utcnow()
-    if _listening_elsewhere(db, workflow.id, path, now, kind):
+    listener = listening(db, path, kind)
+    if listener is not None and listener.workflow_id != workflow.id:
         raise Invalid([FieldProblem("node_id", OTHER_LISTENS)])
     # The path is one row's (a unique constraint): another workflow's row that no longer listens goes,
     # and so does this workflow's own.
+    now = utcnow()
     db.execute(delete(WebhookTest).where(WebhookTest.path == path, WebhookTest.kind == kind,
                                          WebhookTest.workflow_id != workflow.id,
                                          or_(WebhookTest.execution_id.is_not(None), WebhookTest.expires_at <= now)))
     db.execute(delete(WebhookTest).where(WebhookTest.workflow_id == workflow.id))
     row = WebhookTest(workflow_id=workflow.id, node_id=node_id, path=path, kind=kind,
                       method=str(hook.get("params", {}).get("method") or "POST").upper() if kind == "webhook" else "POST",
-                      definition=definition,
-                      user_id=actor.id, expires_at=now + timedelta(seconds=LISTEN_SECONDS), stop_at=stop_at,
-                      stop_before=bool(stop_at is not None and stop_before),
-                      version_number=version_number)
-    try:
-        with savepoint(db):
-            db.add(row)
-            db.flush()
-    except IntegrityError:  # another Listen came meanwhile (review of plan 18, M4)
-        mine = db.scalar(select(WebhookTest).where(WebhookTest.workflow_id == workflow.id))
-        if mine is not None and (mine.kind, mine.path) == (kind, path):  # one's own second click: it listens
-            return mine
-        raise Invalid([FieldProblem("node_id", OTHER_LISTENS)]) from None
-    return row
-
-
-def _listening_elsewhere(db: Session, workflow_id: int, path: str, now: datetime, kind: str = "webhook") -> bool:
-    return db.scalar(select(WebhookTest.id).where(WebhookTest.path == path, WebhookTest.kind == kind,
-                                                  WebhookTest.workflow_id != workflow_id,
-                                                  WebhookTest.execution_id.is_(None), WebhookTest.expires_at > now)) \
-        is not None
+                      definition=definition, user_id=actor.id, expires_at=now + timedelta(seconds=LISTEN_SECONDS),
+                      stop_at=stop_at, stop_before=stop_before, version_number=version_number)
+    if added(db, row):
+        return row
+    # another Listen came meanwhile (review of plan 18, M4)
+    mine = db.scalar(select(WebhookTest).where(WebhookTest.workflow_id == workflow.id))
+    if mine is not None and (mine.kind, mine.path) == (kind, path):  # one's own second click: it listens
+        return mine
+    raise Invalid([FieldProblem("node_id", OTHER_LISTENS)])
 
 
 def state(db: Session, viewer: Any, workflow_id: int) -> dict[str, Any]:
@@ -122,26 +103,30 @@ def state(db: Session, viewer: Any, workflow_id: int) -> dict[str, Any]:
 
 
 def stop(db: Session, actor: User, workflow_id: int) -> None:
-    workflow = workflows.get_visible(db, actor, workflow_id)
-    roles.require_workflow(db, actor, workflow, "runner")
+    workflow = workflows.get_as(db, actor, workflow_id, "runner")
     db.execute(delete(WebhookTest).where(WebhookTest.workflow_id == workflow.id))
 
 
-def take(db: Session, path: str, method: str, kind: str = "webhook") -> WebhookTest | str | None:
-    """The listener a call of the test address answers to, locked for this transaction: "method" when
-    only its method differs; None when nobody listens (or the listener may no longer run the flow)."""
-    now = utcnow()
-    live = (WebhookTest.path == path, WebhookTest.kind == kind, WebhookTest.execution_id.is_(None),
-            WebhookTest.expires_at > now)
-    found = db.scalar(select(WebhookTest.id).where(*live))  # read first: a call that finds nobody locks nothing (M5)
+def _live(path: str, kind: str) -> tuple[Any, ...]:
+    return (WebhookTest.path == path, WebhookTest.kind == kind, WebhookTest.execution_id.is_(None),
+            WebhookTest.expires_at > utcnow())
+
+
+def listening(db: Session, path: str, kind: str) -> WebhookTest | None:
+    """The listener of a test address, read only: what a call finds and a form's page shows; take() decides."""
+    return db.scalar(select(WebhookTest).where(*_live(path, kind)))
+
+
+def take(db: Session, path: str, kind: str) -> WebhookTest | None:
+    """The listener a call of the test address answers to, locked for this transaction; None when nobody listens (or
+    the listener may no longer run the flow)."""
+    found = db.scalar(select(WebhookTest.id).where(*_live(path, kind)))  # a call that finds nobody locks nothing (M5)
     if found is None:
         return None
-    _lock(db, found)
-    row = db.scalar(select(WebhookTest).where(WebhookTest.id == found, *live).with_for_update())
+    begin_writing(db)
+    row = db.scalar(select(WebhookTest).where(WebhookTest.id == found, *_live(path, kind)).with_for_update())
     if row is None:
         return None
-    if row.method != method:
-        return "method"
     listener = db.get(User, row.user_id) if row.user_id is not None else None
     workflow = db.get(Workflow, row.workflow_id)
     if listener is None or listener.disabled or workflow is None or workflow.deleted_at is not None \
@@ -150,22 +135,8 @@ def take(db: Session, path: str, method: str, kind: str = "webhook") -> WebhookT
     return row
 
 
-def _lock(db: Session, row_id: int) -> None:
-    """SQLite's write lock (as runs.start._hold); PostgreSQL's row lock is the FOR UPDATE after it."""
-    if db.get_bind().dialect.name == "sqlite":
-        db.execute(update(WebhookTest).where(WebhookTest.id == row_id).values(id=WebhookTest.id)
-                   .execution_options(synchronize_session=False))
-
-
 def clear_expired(db: Session, now: datetime) -> int:
     """Delete the rows nobody called before they expired and those that ran a day ago; how many."""
     return db.execute(delete(WebhookTest).where(or_(
         (WebhookTest.execution_id.is_(None)) & (WebhookTest.expires_at <= now),
         WebhookTest.created_at <= now - KEEP)).execution_options(synchronize_session=False)).rowcount
-
-
-def listening(db: Session, path: str, kind: str) -> WebhookTest | None:
-    """The listener of a path, read only (a form's page shown while somebody listens; plan 29); take() decides."""
-    return db.scalar(select(WebhookTest).where(WebhookTest.path == path, WebhookTest.kind == kind,
-                                               WebhookTest.execution_id.is_(None), WebhookTest.expires_at > utcnow()))
-

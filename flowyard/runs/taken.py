@@ -5,7 +5,8 @@ design.md; plan 19, Task 3; the owner: the same data sent on to the next step, n
 Of the steps on the way from the start to the chosen step (the chosen one always runs), a step gives
 the last run's data instead of running when it ran there (or was skipped) with all its data kept, the
 files of its items are still there, it has not changed since (all of it but its place on the canvas,
-and the connections into it), and every step the run walks before it was taken too: an expression may
+and the connections into it), it was neither pinned there nor left out for a pin (audit of 24. 12.: Unpin
+did not unpin), and every step the run walks before it was taken too: an expression may
 read any step that ran before (review of plan 19, I2), so after the first step that runs again,
 everything runs. The start is taken when it is the start the last run had and it did not change: a
 Webhook start then needs no new call. Only a run in UAT is taken (the editor's runs)."""
@@ -16,9 +17,11 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import step_versions
+from .. import step_versions, strict_json
 from ..engine import loops, packages, walk
 from ..models import Execution, ExecutionStep, RunFile, Workflow
+from ..projects import by_id
+from . import run_files
 
 
 def _into(definition: dict[str, Any]) -> dict[str, set[tuple[Any, ...]]]:
@@ -31,20 +34,7 @@ def _into(definition: dict[str, Any]) -> dict[str, set[tuple[Any, ...]]]:
 def _same(old: dict[str, Any] | None, new: dict[str, Any]) -> bool:
     """All of the step but its place: type, version, name (expressions read steps by it), parameters,
     credentials and settings."""
-    return old is not None and {key: value for key, value in old.items() if key != "position"} == \
-        {key: value for key, value in new.items() if key != "position"}
-
-
-def file_ids(*data: Any) -> set[str]:
-    """The ids of the files the items in `data` carry (lists of items, or {output: items})."""
-    found: set[str] = set()
-    for one in data:
-        for items in (one.values() if isinstance(one, dict) else [one]):
-            for item in items if isinstance(items, list) else []:
-                for ref in ((item.get("binary") if isinstance(item, dict) else None) or {}).values():
-                    if isinstance(ref, dict) and isinstance(ref.get("id"), str):
-                        found.add(ref["id"])
-    return found
+    return old is not None and strict_json.same_after_a_browser({**old, "position": None}, {**new, "position": None})
 
 
 def _whole(step: ExecutionStep) -> bool:
@@ -69,18 +59,18 @@ def taken(db: Session, workflow: Workflow, definition: dict[str, Any], start: st
           actor_id: int | None = None) -> dict[str, dict[str, Any]]:
     """{step id: {input, outputs}} of the steps the run takes from the run `run_id` (a run of the workflow that acted
     for the same person as this one will: _same_hands; anything else takes nothing)."""
-    run = db.get(Execution, run_id) if isinstance(run_id, int) and 0 < run_id < 2**63 else None
+    run = by_id(db, Execution, run_id)
     if run is None or run.workflow_id != workflow.id or run.environment != "uat" or not run.definition \
             or not _same_hands(run, number, actor_id):
         return {}
-    before_now = step_versions.upgrade(run.definition)  # a run of before the update, its steps as they are now (66)
-    old_nodes = {node["id"]: node for node in before_now.get("nodes", [])}
-    old_into, new_into = _into(before_now), _into(step_versions.upgrade(definition))
+    before, definition = map(step_versions.upgrade, (run.definition, definition))  # steps of before as now (plan 66)
+    old_nodes = {node["id"]: node for node in before.get("nodes", [])}
+    old_into, new_into = _into(before), _into(definition)
     records = {step.node_id: step for step in db.scalars(select(ExecutionStep).where(
         ExecutionStep.execution_id == run.id, ExecutionStep.status.in_(("success", "skipped"))))}
     kept = set(db.scalars(select(RunFile.id).where(RunFile.execution_id == run.id)))
     # a package's step: the calls of its package (they always run again, as the loop below says)
-    stop_at, stop_before, _inside = packages.through(step_versions.upgrade(definition), start, stop_at, stop_before)
+    stop_at, stop_before, _cut = packages.through(definition, start, stop_at, stop_before)
     members = walk.members_of(definition, start, stop_at, stop_before) or set()  # what the run walks, as the engine
     order = walk._order(definition, members, start) or []
     nodes_by_id = {node["id"]: node for node in definition.get("nodes", [])}
@@ -89,11 +79,11 @@ def taken(db: Session, workflow: Workflow, definition: dict[str, Any], start: st
         if node_id == stop_at or nodes_by_id[node_id].get("type") in (loops.LOOP, "runPackage"):
             break  # a loop or a package's call always runs again: its steps' records join its batches (plans 20, 38)
         record = records.get(node_id)
-        before = {source for source, *_rest in new_into.get(node_id, set()) if source in members}
-        if record is None or not _whole(record) or not _same(old_nodes.get(node_id), nodes_by_id[node_id]) \
-                or old_into.get(node_id, set()) != new_into.get(node_id, set()) or not before <= set(found) \
+        sources = {source for source, *_rest in new_into.get(node_id, set()) if source in members}
+        if record is None or record.times == 0 or not _whole(record) or not _same(old_nodes.get(node_id), nodes_by_id[node_id]) \
+                or old_into.get(node_id, set()) != new_into.get(node_id, set()) or not sources <= set(found) \
                 or (node_id == start and run.start_node_id != start) \
-                or not file_ids(record.input or [], record.outputs or {}) <= kept:
+                or not run_files.ids_of(record.input or [], record.outputs or {}) <= kept:
             break  # this one runs again, and so does everything the run walks after it
         found[node_id] = {"input": record.input or [], "outputs": record.outputs or {}, "status": record.status,
                           "error": record.error}

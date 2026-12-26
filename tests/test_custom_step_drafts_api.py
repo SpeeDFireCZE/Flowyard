@@ -11,24 +11,13 @@ import pytest
 from sqlalchemy import select
 
 from flowyard import nodes
-from flowyard.custom_steps import registry
-from flowyard.models import CustomStep, CustomStepDraft
-from tests._world import API, build, sign_in
+from flowyard.models import CustomStepDraft
+from tests._world import API, sign_in
 from tests.conftest import form_token
+from tests.test_custom_step_drafts import world  # noqa: F401 - the fixture
 from tests.test_custom_step_format import CLOUDFLARE
 
 SECTION = "/custom-steps"
-
-
-@pytest.fixture
-def world(client):
-    people, ids = build(client.app.state.database)
-    yield people, ids
-    with client.app.state.database.session() as db:
-        db.query(CustomStepDraft).delete()
-        db.query(CustomStep).delete()
-        db.commit()
-        registry.refresh(db)
 
 
 def _new(client):
@@ -43,20 +32,18 @@ def _draft(client, draft_id):
     return f"/api/v1/custom-steps/drafts/{draft_id}"
 
 
-def test_custom_steps_is_a_section_of_the_side_panel(client, world):
+def test_custom_steps_is_a_section_of_the_side_panel(client, world):  # noqa: F811
     people, _ids = world
     sign_in(client, people["owner"])
     assert 'href="/custom-steps"' in client.get("/").text
     page = client.get(SECTION)
     assert page.status_code == 200 and "New step" in page.text and "Import a step" in page.text
     assert "section=custom-steps" not in client.get("/settings").text
-    moved = client.get("/settings?section=custom-steps")
-    assert moved.status_code == 303 and moved.headers["location"] == SECTION
     sign_in(client, people["mia"])
     assert 'href="/custom-steps"' not in client.get("/").text
 
 
-def test_an_admin_makes_a_draft_and_opens_its_page(client, world):
+def test_an_admin_makes_a_draft_and_opens_its_page(client, world):  # noqa: F811
     people, _ids = world
     sign_in(client, people["owner"])
     draft_id = _new(client)
@@ -65,7 +52,7 @@ def test_an_admin_makes_a_draft_and_opens_its_page(client, world):
     assert "My step" in client.get(SECTION).text  # listed among the drafts
 
 
-def test_edit_makes_a_draft_of_the_next_version(client, world):
+def test_edit_makes_a_draft_of_the_next_version(client, world):  # noqa: F811
     people, _ids = world
     sign_in(client, people["owner"])
     with client.app.state.database.session() as db:
@@ -79,7 +66,7 @@ def test_edit_makes_a_draft_of_the_next_version(client, world):
     assert read["data"]["version"] == "1.2.1" and read["from_version"] == "1.2.0" and read["problems"] == []
 
 
-def test_save_with_the_revision_and_409_on_an_older_one(client, world):
+def test_save_with_the_revision_and_409_on_an_older_one(client, world):  # noqa: F811
     people, _ids = world
     sign_in(client, people["owner"])
     draft_id = _new(client)
@@ -93,7 +80,7 @@ def test_save_with_the_revision_and_409_on_an_older_one(client, world):
     assert client.get(_draft(client, draft_id), headers=API).json()["data"]["name"] == "Shop"
 
 
-def test_a_body_over_2_mb_or_not_json_saves_nothing(client, world):
+def test_a_body_over_2_mb_or_not_json_saves_nothing(client, world):  # noqa: F811
     people, _ids = world
     sign_in(client, people["owner"])
     draft_id = _new(client)
@@ -105,7 +92,7 @@ def test_a_body_over_2_mb_or_not_json_saves_nothing(client, world):
     assert client.get(_draft(client, draft_id), headers=API).json()["revision"] == 1
 
 
-def test_preview_describes_the_step_as_the_editor_reads_it(client, world):
+def test_preview_describes_the_step_as_the_editor_reads_it(client, world):  # noqa: F811
     people, _ids = world
     sign_in(client, people["owner"])
     draft_id = _new(client)
@@ -118,7 +105,7 @@ def test_preview_describes_the_step_as_the_editor_reads_it(client, world):
     assert "custom:community.cloudflare@1.2.0" not in nodes.REGISTRY  # a preview installs nothing
 
 
-def test_install_from_the_api_and_the_draft_goes(client, world):
+def test_install_from_the_api_and_the_draft_goes(client, world):  # noqa: F811
     people, _ids = world
     sign_in(client, people["owner"])
     draft_id = _new(client)
@@ -132,7 +119,7 @@ def test_install_from_the_api_and_the_draft_goes(client, world):
     assert client.get(_draft(client, draft_id), headers=API).status_code == 404
 
 
-def test_export_gives_the_file_and_delete_drops_the_draft(client, world):
+def test_export_gives_the_file_and_delete_drops_the_draft(client, world):  # noqa: F811
     people, _ids = world
     sign_in(client, people["owner"])
     draft_id = _new(client)
@@ -145,7 +132,7 @@ def test_export_gives_the_file_and_delete_drops_the_draft(client, world):
         assert db.scalars(select(CustomStepDraft)).all() == []
 
 
-def test_members_get_nothing(client, world):
+def test_members_get_nothing(client, world):  # noqa: F811
     people, _ids = world
     sign_in(client, people["owner"])
     draft_id = _new(client)
@@ -157,3 +144,12 @@ def test_members_get_nothing(client, world):
     for route in ("preview", "install"):
         assert client.post(f"{_draft(client, draft_id)}/{route}", json={}, headers=API).status_code == 403
     assert client.delete(_draft(client, draft_id), headers=API).status_code == 403
+
+
+@pytest.mark.parametrize("revision", [-1, 2**31, 10**30, 1.5, "x", None])
+def test_a_revision_that_is_none_is_said(client, world, revision):  # noqa: F811
+    people, _ids = world
+    sign_in(client, people["owner"])
+    draft_id = _new(client)
+    answer = client.put(_draft(client, draft_id), headers=API, json={"data": {}, "revision": revision})
+    assert answer.status_code == 422, answer.text

@@ -15,14 +15,14 @@
       {%- else %}{{ _("Without a pool: a connection for each use") }}{% endif %}</dd></div>
     {%- endif %}
   </dl>
-  {%- if d.failure %}<p class="settings-problem" role="alert" data-move-failure>{{ d.failure }}</p>{% endif %}
+  {%- if d.failure %}<p class="notice notice-danger" role="alert">{{ d.failure }}</p>{% endif %}
   {%- if form.get("result") %}<p class="notice" role="status" data-database-result>{{ form.result }}</p>{% endif %}
   {%- if d.variable %}
   <p class="card-text" data-database-variable>{{ _("FLOWYARD_DATABASE_URL decides the database: change it there, then restart Flowyard.") }}</p>
   {%- else %}
   <p class="card-text">{{ _("Move Flowyard's data to another database: Flowyard pauses (a bar tells everybody), copies every row, then restarts on the new one. The old database stays as it was. Files of runs, the log and backups stay in the data folder.") }}</p>
-  <p class="hint" data-database-back>{{ _("The way back: the old database keeps its data, but Move takes only an empty one. To use the old one again, put its choice back into database.json in the data folder and restart Flowyard.") }}</p>
-  <form method="post" action="/settings/database/test" class="form database-move-form" data-database-form>
+  <p class="hint">{{ _("The way back: the old database keeps its data, but Move takes only an empty one. To use the old one again, put its choice back into database.json in the data folder and restart Flowyard.") }}</p>
+  <form method="post" action="/settings/database/test" class="form database-move-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     {{- select_field("kind", _("Move to"), [("postgresql", "PostgreSQL"), ("sqlite", "SQLite")],
                      value=typed.kind or "postgresql", problems=problems, key="database-kind") }}
@@ -50,16 +50,16 @@
 </section>
 {#- PostgreSQL's pool (plan 56; the owner, 6. 12.: in Settings → Database, not by variables): applied at once #}
 {%- if d.pool %}
-<section class="card" id="pool" data-database-pool-card>
+<section class="card" id="pool">
   <div class="card-head"><div class="card-title"><h2>{{ _("Connection pool") }}</h2></div></div>
   <p class="card-text">{{ _("Flowyard keeps connections to PostgreSQL open and lends them out instead of connecting for every query: over a network the difference shows. A page that finds none free within 10 seconds says Flowyard is busy.") }}</p>
   <form method="post" action="/settings/database/pool" class="form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     {{- check_cards("pool", _("Connection pool"), [("1", _("Use a connection pool"), _("Off: a connection for each use, for PgBouncer or pgpool in front of the database."))],
-                    ["1"] if d.pool_on else [], problems=problems, label_hidden=true) }}
+                    ["1"] if (form.pool == "1" if form.pool_size is defined else d.pool_on) else [], problems=problems, label_hidden=true) }}
     {{- field("pool_size", _("The most connections at once"), value=form.get("pool_size", d.pool_size), problems=problems,
               inputmode="numeric", autocomplete="off",
-              hint=_("{low} to 100. By default {size}: the workers and 8 more for the pages and the background. manage.py reset-pool puts the defaults back.", low=d.pool_low, size=d.pool_default)) }}
+              hint=_("{low} to {high}. By default {size}: the workers and 8 more for the pages and the background. manage.py reset-pool puts the defaults back.", low=d.pool_low, high=d.pool_highest, size=d.pool_default)) }}
     <div class="form-actions"><button type="submit" class="btn primary">{{ _("Save") }}</button></div>
   </form>
 </section>

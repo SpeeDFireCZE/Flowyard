@@ -4,7 +4,7 @@ holds to a step of Flowyard with its outputs and inputs in n8n's order. A mapper
 step here does (in that version or that mode): it then becomes a placeholder (flowyard/foreign/__init__.py).
 
 The format is the export's, for interoperability (the owner, 11. 12. 2026: a direct link with n8n, its own export);
-nothing of n8n's code or texts is taken (CLAUDE.md)."""
+nothing of n8n's code or texts is taken."""
 from __future__ import annotations
 
 import json
@@ -13,8 +13,10 @@ import shlex
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from .. import strict_json
 from ..i18n_keys import N_
-from ..nodes.steps import UNARY
+from ..nodes.conditions import UNARY
+from ..nodes.values import as_dict, as_list
 from .expressions import json_template, rewrite
 
 CONDITION_CHANGED = N_("From n8n: the condition {operation} has no counterpart here and became {operator}: check it.")
@@ -25,9 +27,17 @@ PARTLY = N_("From n8n: these of its settings have no counterpart here: {settings
 JAVASCRIPT_LEFT = N_("From n8n: check {fields}: their expressions still hold JavaScript.")
 SECRET_OUT = N_("From n8n: a password was typed into {fields}; the call puts its Secret credential there now: make "
                 "one of it, with its hosts, and choose it for the step.")
-# a value typed under such a name is a secret: into a credential, never into the workflow (plan 80; the owner, 11. 12.)
+SECRET_LEFT = N_("From n8n: {fields} may be another password typed into the call, and a step takes one: it stays in the "
+                 "workflow. Put it into a credential for signing in, or into a variable.")
 MAX_CASES = 25  # Switch's cases at most (nodes/flow.py; code review of 1.2.0)
-SECRET_NAMES = re.compile(r"pass|pwd|secret|token|api[_-]?key|private[_-]?key|authorization", re.IGNORECASE)
+# a value typed under such a name is a secret: into a credential, never into the workflow (plan 80; the owner, 11. 12.)
+SECRET_NAMES = re.compile(r"passw|passphrase|passcode|(?<!by)(?<!com)pass(?![a-z])|pwd|secret|token(?![a-z])|api[_-]?key"
+                          r"|private[_-]?key|authorization", re.IGNORECASE)  # no passengers, tokenize or max_tokens
+NO_SECRET = re.compile(r"(?:page|next|prev(?:ious)?|continuation|sync)[_-]?token", re.IGNORECASE)  # where a list goes on
+
+
+def names_a_secret(name: Any) -> bool:
+    return bool(SECRET_NAMES.search(str(name))) and not NO_SECRET.search(str(name))
 
 
 @dataclass
@@ -72,77 +82,75 @@ Mapper = Callable[[dict[str, Any], float, Said], "Made | None"]
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
 
 
-def _whole(value: Any, default: int, low: int, high: int) -> int:
+def whole(value: Any, low: int, high: int, default: int) -> int:
+    """A whole number from `low` to `high`, the nearest there is; `default` for what is none (Infinity too)."""
     try:
         number = int(float(value))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         number = default
     return max(low, min(high, number))
 
 
-def _dict(value: Any) -> dict[str, Any]:
-    return value if isinstance(value, dict) else {}
-
-
-def _list(value: Any) -> list[Any]:
-    return value if isinstance(value, list) else []
-
-
 def _pairs(rows: Any, said: Said, name: str) -> list[dict[str, str]]:
     return [{"name": str(row.get("name", "")), "value": said.text(row.get("value", ""), name)}
-            for row in _list(rows) if isinstance(row, dict)]
-
-
-def _manual(_p: dict[str, Any], _v: float, _said: Said) -> Made:
-    return Made("manualTrigger", {}, inputs=())
+            for row in as_list(rows) if isinstance(row, dict)]
 
 
 def _webhook(p: dict[str, Any], _v: float, said: Said) -> Made:
-    method = p.get("httpMethod", "GET")
-    method = method[0] if isinstance(method, list) and method else method
+    methods = p.get("httpMethod", "GET")
+    methods = methods if isinstance(methods, list) and methods else [methods]
     path = "".join(char if char.isascii() and (char.isalnum() or char in "-_.~/") else "-"
                    for char in str(p.get("path") or "").strip().strip("/"))[:200]
     respond = {"lastNode": "after_last", "responseNode": "respond_step"}.get(p.get("responseMode"), "immediately")
     said.rest(p, ("httpMethod", "path", "responseMode", "options", "authentication"))
-    said.rest(_dict(p.get("options")), (), "options.")
+    said.rest(as_dict(p.get("options")), (), "options.")
     if p.get("authentication", "none") != "none":
         said.dropped.append("authentication")
-    return Made("webhookTrigger", {"path": path, "respond": respond, "method": method if method in METHODS else "GET"},
+    return Made("webhookTrigger", {"path": path, "respond": respond, "method": _method(methods[0], METHODS, said, methods[1:])},
                 inputs=())
+
+
+def _method(given: Any, known: tuple[str, ...], said: Said, more: Any = ()) -> str:
+    """The method, or GET for one no step here has, which is said: OPTIONS became GET without a word (audit of 24. 12.
+    2026)."""
+    said.dropped.extend(f"method: {one}" for one in ([] if given in known else [given]) + list(more))
+    return given if given in known else "GET"
 
 
 DAYS = ("sun", "mon", "tue", "wed", "thu", "fri", "sat")
 
 
 def _schedule(p: dict[str, Any], _v: float, said: Said) -> Made | None:
-    times = [one for one in _list(_dict(p.get("rule")).get("interval")) if isinstance(one, dict)]
+    times = [one for one in as_list(as_dict(p.get("rule")).get("interval")) if isinstance(one, dict)]
     if not times:
         return None
     if len(times) > 1:
         said.dropped.append("rule")
     one = times[0]
     kind = one.get("field", "days")
-    hour, minute = _whole(one.get("triggerAtHour"), 0, 0, 23), _whole(one.get("triggerAtMinute"), 0, 0, 59)
+    hour, minute = whole(one.get("triggerAtHour"), 0, 23, 0), whole(one.get("triggerAtMinute"), 0, 59, 0)
     if kind in ("seconds", "minutes", "hours"):
         if kind == "seconds":
             said.dropped.append("seconds")
-        every = _whole(one.get(f"{kind}Interval"), 1, 1, 1000) if kind != "seconds" else 1
+        if kind == "hours" and minute:
+            said.dropped.append("triggerAtMinute")
+        every = whole(one.get(f"{kind}Interval"), 1, 1000, 1) if kind != "seconds" else 1
         return Made("scheduleTrigger", {"mode": "every", "every": every,
                                         "unit": "hours" if kind == "hours" else "minutes"}, inputs=())
     if kind == "days":
-        days = _whole(one.get("daysInterval"), 1, 1, 31)
+        days = whole(one.get("daysInterval"), 1, 31, 1)
         if days == 1:
             return Made("scheduleTrigger", {"mode": "at", "at": f"{hour:02}:{minute:02}", "days": "every_day"},
                         inputs=())
         cron = f"{minute} {hour} */{days} * *"
     elif kind == "weeks":
-        chosen = [DAYS[_whole(day, 0, 0, 6)] for day in _list(one.get("triggerAtDay"))] or ["sun"]
-        if _whole(one.get("weeksInterval"), 1, 1, 52) > 1:
+        chosen = [DAYS[whole(day, 0, 6, 0)] for day in as_list(one.get("triggerAtDay"))] or ["sun"]
+        if whole(one.get("weeksInterval"), 1, 52, 1) > 1:
             said.dropped.append("weeksInterval")
         cron = f"{minute} {hour} * * {','.join(dict.fromkeys(chosen))}"
     elif kind == "months":
-        months = _whole(one.get("monthsInterval"), 1, 1, 12)
-        day = _whole(one.get("triggerAtDayOfMonth"), 1, 1, 31)
+        months = whole(one.get("monthsInterval"), 1, 12, 1)
+        day = whole(one.get("triggerAtDayOfMonth"), 1, 31, 1)
         cron = f"{minute} {hour} {day} {'*' if months == 1 else f'*/{months}'} *"
     elif kind == "cronExpression":
         parts = str(one.get("expression") or "").split()
@@ -155,7 +163,7 @@ def _schedule(p: dict[str, Any], _v: float, said: Said) -> Made | None:
 def _telegram(p: dict[str, Any], _v: float, said: Said) -> Made | None:
     if p.get("resource", "message") != "message" or p.get("operation", "sendMessage") != "sendMessage":
         return None
-    more = dict(_dict(p.get("additionalFields")))
+    more = dict(as_dict(p.get("additionalFields")))
     params = {"chat_id": said.text(p.get("chatId", ""), "chat_id"), "text": said.text(p.get("text", ""), "text")}
     mode = more.pop("parse_mode", None)
     if mode:
@@ -209,14 +217,14 @@ def _condition(left: Any, operation: Any, right: Any, said: Said, name: str) -> 
 
 def _conditions(p: dict[str, Any], version: float, said: Said) -> tuple[list[dict[str, str]], str]:
     if version >= 2:
-        found = _dict(p.get("conditions"))
-        rows = [_condition(one.get("leftValue"), _dict(one.get("operator")).get("operation"), one.get("rightValue"),
+        found = as_dict(p.get("conditions"))
+        rows = [_condition(one.get("leftValue"), as_dict(one.get("operator")).get("operation"), one.get("rightValue"),
                            said, "conditions")
-                for one in _list(found.get("conditions")) if isinstance(one, dict)]
+                for one in as_list(found.get("conditions")) if isinstance(one, dict)]
         return rows, "any" if found.get("combinator") == "or" else "all"
     rows = [_condition(one.get("value1"), one.get("operation", "equal"), one.get("value2"), said, "conditions")
             for kind in ("string", "number", "boolean", "dateTime")
-            for one in _list(_dict(p.get("conditions")).get(kind)) if isinstance(one, dict)]
+            for one in as_list(as_dict(p.get("conditions")).get(kind)) if isinstance(one, dict)]
     return rows, "any" if p.get("combineOperation") == "any" else "all"
 
 
@@ -233,17 +241,17 @@ def _filter(p: dict[str, Any], version: float, said: Said) -> Made:
 def _switch(p: dict[str, Any], version: float, said: Said) -> Made | None:
     if version < 3 or p.get("mode", "rules") != "rules":
         return None
-    rules = [_list(_dict(_dict(rule).get("conditions")).get("conditions")) for rule in
-             _list(_dict(p.get("rules")).get("values"))]
+    rules = [as_list(as_dict(as_dict(rule).get("conditions")).get("conditions")) for rule in
+             as_list(as_dict(p.get("rules")).get("values"))]
     if not rules or len(rules) > MAX_CASES or any(len(rule) != 1 or not isinstance(rule[0], dict) for rule in rules) \
             or len({json.dumps(rule[0].get("leftValue")) for rule in rules}) != 1:
         return None  # rules on different values, or of several conditions: no Switch of one value
     cases = []
     for number, (one,) in enumerate(rules, start=1):
-        row = _condition(one.get("leftValue"), _dict(one.get("operator")).get("operation"), one.get("rightValue"),
+        row = _condition(one.get("leftValue"), as_dict(one.get("operator")).get("operation"), one.get("rightValue"),
                          said, "cases")
         cases.append({"id": str(number), "operator": row["operator"], "value": row["right"]})
-    options = _dict(p.get("options"))
+    options = as_dict(p.get("options"))
     fallback = options.get("fallbackOutput", "none")
     if fallback not in ("none", "extra"):
         said.dropped.append("fallbackOutput")
@@ -268,11 +276,11 @@ def _set(p: dict[str, Any], version: float, said: Said) -> Made | None:
     if version >= 3:
         if p.get("mode", "manual") != "manual":
             return None
-        rows = _set_fields(_list(_dict(p.get("assignments")).get("assignments")), said)
-        keep = p.get("includeOtherFields", _dict(p.get("options")).get("includeOtherFields", False))
+        rows = _set_fields(as_list(as_dict(p.get("assignments")).get("assignments")), said)
+        keep = p.get("includeOtherFields", as_dict(p.get("options")).get("includeOtherFields", False))
         return Made("set", {"fields": rows, "keep_others": keep is True})
-    values = _dict(p.get("values"))
-    rows = _set_fields([one for kind in ("string", "number", "boolean") for one in _list(values.get(kind))], said)
+    values = as_dict(p.get("values"))
+    rows = _set_fields([one for kind in ("string", "number", "boolean") for one in as_list(values.get(kind))], said)
     return Made("set", {"fields": rows, "keep_others": not p.get("keepOnlySet", False)})
 
 
@@ -286,7 +294,7 @@ def _form(p: dict[str, Any], made: Made, said: Said) -> None:
     """A form (plan 80): urlencoded, or multipart with one file of the item (the first; more are said)."""
     made.params["send_as"] = "form"
     fields = {}
-    for row in _list(_dict(p.get("bodyParameters")).get("parameters")):
+    for row in as_list(as_dict(p.get("bodyParameters")).get("parameters")):
         if not isinstance(row, dict):
             continue
         if row.get("parameterType") == "formBinaryData":
@@ -300,19 +308,20 @@ def _form(p: dict[str, Any], made: Made, said: Said) -> None:
 
 
 def _secrets_out(made: Made, said: Said) -> None:
-    """A value typed under a secret's name (body, headers, query) becomes {{ secret }}: the first such value; another
-    one is left and said."""
+    """A value typed under a secret's name (the address's query, body, headers, query) becomes {{ secret }}: the first
+    such value; another one is left and said."""
     found: list[str] = []
     places: list[str] = []
+    others: list[str] = []
 
     def typed(name: Any, value: Any) -> bool:
-        return isinstance(value, str) and bool(value) and "{{" not in value and bool(SECRET_NAMES.search(str(name)))
+        return isinstance(value, str) and bool(value) and "{{" not in value and names_a_secret(name)
 
     def out(name: str, value: str) -> str:
         if not found:
             found.append(value)
         if value != found[0]:
-            said.dropped.append(name)
+            others.append(name)
             return value
         places.append(name)
         return "{{ secret }}"
@@ -324,14 +333,19 @@ def _secrets_out(made: Made, said: Said) -> None:
             return [walked(one) for one in value]
         return value
 
+    address, mark, query = made.params["url"].partition("?")
+    parts = [part.partition("=") for part in query.split("&")]  # {{ }} with an & in it is typed no secret
+    made.params["url"] = address + mark + "&".join(
+        name + sign + (out(name, value) if typed(name, value) else value) for name, sign, value in parts)
     if "body" in made.params:
         made.params["body"] = walked(made.params["body"])
     for name in ("headers", "query"):
         for row in made.params.get(name, []):
             if typed(row["name"], row["value"]):
                 row["value"] = out(row["name"], row["value"])
-    if places:
-        said.sentences.append((SECRET_OUT, {"fields": ", ".join(dict.fromkeys(places))}))
+    for sentence, names in ((SECRET_OUT, places), (SECRET_LEFT, others)):
+        if names:
+            said.sentences.append((sentence, {"fields": ", ".join(dict.fromkeys(names))}))
 
 
 def _http_body(p: dict[str, Any], made: Made, said: Said) -> None:
@@ -348,7 +362,7 @@ def _http_body(p: dict[str, Any], made: Made, said: Said) -> None:
         made.params["body"] = json_template(said.x(p.get("jsonBody", ""), "body"))
     else:
         made.params["body"] = {row["name"]: row["value"]
-                               for row in _pairs(_dict(p.get("bodyParameters")).get("parameters"), said, "body")}
+                               for row in _pairs(as_dict(p.get("bodyParameters")).get("parameters"), said, "body")}
 
 
 ANSWERS = {"file": "file", "text": "text", "json": "json"}
@@ -356,7 +370,7 @@ ANSWERS = {"file": "file", "text": "text", "json": "json"}
 
 def _http(p: dict[str, Any], version: float, said: Said) -> Made:
     method = p.get("method", p.get("requestMethod", "GET"))
-    made = Made("httpRequest", {"method": method if method in (*METHODS, "HEAD") else "GET",
+    made = Made("httpRequest", {"method": _method(method, (*METHODS, "HEAD"), said),
                                 "url": said.text(p.get("url", ""), "url")})
     if version < 3:
         said.dropped.append("options")
@@ -365,17 +379,17 @@ def _http(p: dict[str, Any], version: float, said: Said) -> Made:
                                        ("sendHeaders", "specifyHeaders", "headerParameters", "headers")):
         if p.get(send):
             if p.get(specify, "keypair") == "keypair":
-                made.params[name] = _pairs(_dict(p.get(given)).get("parameters"), said, name)
+                made.params[name] = _pairs(as_dict(p.get(given)).get("parameters"), said, name)
             else:
                 said.dropped.append(name)
     if p.get("sendBody"):
         _http_body(p, made, said)
-    options = dict(_dict(p.get("options")))
+    options = dict(as_dict(p.get("options")))
     if options.pop("allowUnauthorizedCerts", False) is True:
         made.params["ignore_certificate"] = True
     if "timeout" in options:
-        made.params["timeout_seconds"] = _whole(_whole(options.pop("timeout"), 30000, 0, 10**9) / 1000, 30, 1, 300)
-    answer = _dict(_dict(options.pop("response", {})).get("response"))
+        made.params["timeout_seconds"] = whole(whole(options.pop("timeout"), 0, 10**9, 30000) / 1000, 1, 300, 30)
+    answer = as_dict(as_dict(options.pop("response", {})).get("response"))
     if answer.get("neverError"):
         made.params["fail_on_status"] = False
     if answer.get("responseFormat") in ANSWERS:
@@ -427,7 +441,7 @@ UNITS = {"seconds": 1, "minutes": 60, "hours": 3600, "days": 86400}
 def _wait(p: dict[str, Any], _v: float, said: Said) -> Made | None:
     if p.get("resume", "timeInterval") != "timeInterval" or p.get("unit", "hours") not in UNITS:
         return None
-    seconds = _whole(p.get("amount", 1), 1, 0, 10**9) * UNITS[p.get("unit", "hours")]
+    seconds = whole(p.get("amount", 1), 0, 10**9, 1) * UNITS[p.get("unit", "hours")]
     if seconds > 300:
         said.sentences.append((WAIT_CUT, {"seconds": seconds}))
     return Made("wait", {"seconds": max(1, min(300, seconds))})
@@ -435,7 +449,7 @@ def _wait(p: dict[str, Any], _v: float, said: Said) -> Made | None:
 
 def _merge(p: dict[str, Any], _v: float, _said: Said) -> Made | None:
     mode = p.get("mode", "append")
-    if _whole(p.get("numberInputs"), 2, 2, 99) != 2:
+    if whole(p.get("numberInputs"), 2, 99, 2) != 2:
         return None
     if mode == "append":
         made = {"mode": "append"}
@@ -443,7 +457,7 @@ def _merge(p: dict[str, Any], _v: float, _said: Said) -> Made | None:
                                     in ("combineByPosition", "mergeByPosition")):
         made = {"mode": "position"}
     else:
-        pairs = [one for one in _list(_dict(p.get("mergeByFields")).get("values")) if isinstance(one, dict)]
+        pairs = [one for one in as_list(as_dict(p.get("mergeByFields")).get("values")) if isinstance(one, dict)]
         first, second = ((pairs[0].get("field1"), pairs[0].get("field2")) if len(pairs) == 1 else
                          (p.get("propertyName1"), p.get("propertyName2")))
         if mode not in ("combine", "mergeByKey") or not first or first != second:
@@ -463,20 +477,20 @@ def _respond(p: dict[str, Any], _v: float, said: Said) -> Made | None:
     elif body == "json":
         given = said.x(p.get("responseBody", "{}"), "json")
         try:
-            params["json"] = json.loads(given) if isinstance(given, str) and "{{" not in given else given
+            params["json"] = strict_json.loads(given) if isinstance(given, str) and "{{" not in given else given
         except ValueError:
             params["json"] = given
-    options = _dict(p.get("options"))
+    options = as_dict(p.get("options"))
     if "responseCode" in options:
-        params["code"] = _whole(options["responseCode"], 200, 100, 599)
-    headers = _dict(options.get("responseHeaders")).get("entries")
+        params["code"] = whole(options["responseCode"], 100, 599, 200)
+    headers = as_dict(options.get("responseHeaders")).get("entries")
     if headers:
         params["headers"] = _pairs(headers, said, "headers")
     return Made("respondToWebhook", params)
 
 
 def _email(p: dict[str, Any], _v: float, said: Said) -> Made:
-    options = _dict(p.get("options"))
+    options = as_dict(p.get("options"))
     params = {"to": said.text(p.get("toEmail", ""), "to"), "subject": said.text(p.get("subject", ""), "subject")}
     for name, key in (("cc", "ccEmail"), ("bcc", "bccEmail")):
         if p.get(key) or options.get(key):
@@ -505,7 +519,7 @@ def _split_out(p: dict[str, Any], _v: float, said: Said) -> Made:
 
 
 def _limit(p: dict[str, Any], _v: float, _said: Said) -> Made:
-    return Made("limit", {"count": _whole(p.get("maxItems", 1), 1, 1, 10**6),
+    return Made("limit", {"count": whole(p.get("maxItems", 1), 1, 10**6, 1),
                           "keep": "last" if p.get("keep") == "lastItems" else "first"})
 
 
@@ -519,7 +533,7 @@ def _from_file(p: dict[str, Any], _v: float, said: Said) -> Made | None:
     _item_file(made, "file", p.get("binaryPropertyName", "data"), said)
     if form in ("base64", "text"):
         made.params["into"] = said.text(p.get("destinationKey", "data"), "into")
-    options = dict(_dict(p.get("options")))
+    options = dict(as_dict(p.get("options")))
     if form == "csv" and options.get("delimiter"):
         made.params["delimiter"] = str(options.pop("delimiter"))
     said.rest(options, (), "options.")
@@ -528,7 +542,7 @@ def _from_file(p: dict[str, Any], _v: float, said: Said) -> Made | None:
 
 
 def _to_file(p: dict[str, Any], _v: float, said: Said) -> Made | None:
-    options = dict(_dict(p.get("options")))
+    options = dict(as_dict(p.get("options")))
     if p.get("operation") == "toBinary":  # a field of base64 text to a file (plan 80)
         made = Made("toFile", {"format": "base64", "field": said.text(p.get("sourceProperty", ""), "field"),
                                "into": str(p.get("binaryPropertyName") or "data")})
@@ -556,8 +570,8 @@ def _to_file(p: dict[str, Any], _v: float, said: Said) -> Made | None:
 def _loop(p: dict[str, Any], version: float, said: Said) -> Made | None:
     if version < 3:
         return None
-    said.rest(_dict(p.get("options")), (), "options.")
-    return Made("loop", {"batch_size": _whole(p.get("batchSize", 1), 1, 1, 10**6)}, outputs=("done", "batch"))
+    said.rest(as_dict(p.get("options")), (), "options.")
+    return Made("loop", {"batch_size": whole(p.get("batchSize", 1), 1, 10**6, 1)}, outputs=("done", "batch"))
 
 
 def _plain(kind: str, trigger: bool = False) -> Mapper:
@@ -567,9 +581,10 @@ def _plain(kind: str, trigger: bool = False) -> Mapper:
 
 
 MAPPERS: dict[str, Mapper] = {
-    "manualTrigger": _manual, "webhook": _webhook, "scheduleTrigger": _schedule, "telegram": _telegram, "ssh": _ssh,
-    "if": _if, "filter": _filter, "switch": _switch, "set": _set, "httpRequest": _http, "code": _code,
-    "function": _function(False), "functionItem": _function(True), "noOp": _plain("noOp"), "wait": _wait,
+    "manualTrigger": _plain("manualTrigger", True), "webhook": _webhook, "scheduleTrigger": _schedule,
+    "telegram": _telegram, "ssh": _ssh, "if": _if, "filter": _filter, "switch": _switch, "set": _set,
+    "httpRequest": _http, "code": _code, "function": _function(False), "functionItem": _function(True),
+    "noOp": _plain("noOp"), "wait": _wait,
     "merge": _merge, "respondToWebhook": _respond, "emailSend": _email, "stopAndError": _stop,
     "splitOut": _split_out, "limit": _limit, "convertToFile": _to_file, "splitInBatches": _loop,
     "errorTrigger": _plain("errorTrigger", True), "executeWorkflowTrigger": _plain("calledByWorkflow", True),

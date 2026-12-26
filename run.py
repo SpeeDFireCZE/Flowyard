@@ -39,6 +39,7 @@ from flowyard.config import (
     redact_url,
 )
 from flowyard.db import CHECK_THE_SERVER, DatabaseUnavailable, describe_database_error
+from flowyard.dbchoice_page import choice_app
 from flowyard.dbmigrate import DatabaseTooNew, DatabaseTooOld, ForeignKeyViolation
 from flowyard.models import User
 from flowyard.web import create_app
@@ -80,7 +81,7 @@ def _browser_address(settings: Settings) -> str:
 def _accounts(app: FastAPI, settings: Settings) -> str:
     with app.state.database.session() as db:
         if accounts.needs_setup(db):
-            return f"none yet – open {_browser_address(settings)}/setup or run: python manage.py create-owner"
+            return f"none yet – open {_browser_address(settings)}/setup or run: python manage.py create-admin"
         count = db.scalar(select(func.count()).select_from(User)) or 0
     return f"{count} account" if count == 1 else f"{count} accounts"
 
@@ -193,7 +194,7 @@ def serve_choice(settings: Settings) -> dict[str, Any] | None:
     def chosen(_choice: dict[str, Any]) -> None:
         threading.Thread(target=prepare, name="flowyard-prepare", daemon=True).start()
 
-    app = dbchoice.choice_app(settings, chosen)
+    app = choice_app(settings, chosen)
     server = uvicorn.Server(uvicorn.Config(app, host=settings.host, port=settings.port, proxy_headers=False,
                                            log_level="warning"))
     holder["server"] = server
@@ -278,12 +279,8 @@ def _serve(app: FastAPI, **options: Any) -> bool:
 def _forget_choice(settings: Settings, app: FastAPI) -> None:
     """Back to *Choose the database*: the choice forgotten, and the SQLite file it made, while (asked again here,
     after the app stopped) no account exists. A database the variable sets is never forgotten."""
-    database = app.state.database
-    try:
-        with database.session() as db:
-            empty = accounts.needs_setup(db)
-    finally:
-        database.dispose()
+    with app.state.database as database, database.session() as db:
+        empty = accounts.needs_setup(db)
     if not empty or settings.database_from != "choice":
         return
     (settings.data_dir / dbchoice.FILE).unlink(missing_ok=True)
@@ -304,7 +301,7 @@ def _ready(settings: Settings) -> tuple[FastAPI, list[str]] | None:
         print(f"Configuration error: {ready['error']}", file=sys.stderr)
         serve_outage(settings.host, settings.port, outage.problem_for(ready["error"]), retry=None)
         return None
-    return ready["created"] or _start(ready["settings"])
+    return ready.get("created") or _start(ready["settings"])
 
 
 def main(argv: list[str] | None = None) -> int:

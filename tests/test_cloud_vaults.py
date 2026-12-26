@@ -10,7 +10,7 @@ import pytest
 
 from flowyard.net.client import Answer
 from flowyard.projects import Invalid
-from flowyard.secrets import aws, azure, connections
+from flowyard.secrets import aws, azure, base, connections
 from flowyard.secrets.base import StoreFailed
 
 
@@ -18,7 +18,7 @@ def test_signature_version_4_matches_aws_s_example():
     """AWS's documented example (IAM ListUsers, 30. 8. 2015) gives this signature."""
     headers = {"content-type": "application/x-www-form-urlencoded; charset=utf-8", "host": "iam.amazonaws.com",
                "x-amz-date": "20150830T123600Z"}
-    found = aws.sign("GET", "iam.amazonaws.com", "/", "Action=ListUsers&Version=2010-05-08", headers, b"",
+    found = aws.sign("GET", "/", "Action=ListUsers&Version=2010-05-08", headers, b"",
                      region="us-east-1", service="iam", access_key="AKIDEXAMPLE",
                      secret_key="wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", amz_date="20150830T123600Z")
     assert found.endswith("Signature=5d672d79c15b13162d9279b0855cfba6789a8edb4c82c400e06b5924a6f2b5d7")
@@ -65,7 +65,7 @@ class FakeAws:
 @pytest.fixture
 def fake_aws(monkeypatch):
     fake = FakeAws()
-    monkeypatch.setattr(aws, "call", fake)
+    monkeypatch.setattr(base, "call", fake)
     return fake
 
 
@@ -80,11 +80,11 @@ def test_aws_lists_reads_and_keeps_its_own(fake_aws):
     fake_aws.secrets["elsewhere/x"] = {"value": "no", "tags": {}}
     client = aws_client()
     assert [one.ref for one in client.list("production")] == ["api#token", "plain"]
-    assert client.read("production", "api#token")[0] == "t0k" and client.read("production", "plain")[0] == "just text"
+    assert client.read("production", "api#token").value == "t0k" and client.read("production", "plain").value == "just text"
     refs = client.put_own("production", "abc123", "Cred", {"password": "pw"}, {"fyk_p1"})
-    assert refs == {"password": "abc123#password"} and client.read("production", "abc123#password")[0] == "pw"
+    assert refs == {"password": "abc123#password"} and client.read("production", "abc123#password").value == "pw"
     client.put_own("production", "abc123", "Cred", {"password": "pw2"}, {"fyk_p1"})
-    assert client.read("production", "abc123#password")[0] == "pw2"
+    assert client.read("production", "abc123#password").value == "pw2"
     with pytest.raises(StoreFailed):
         client.put_own("production", "api", "Cred", {"x": "y"}, set())  # not Flowyard's
     client.delete_own("production", "abc123")
@@ -134,8 +134,8 @@ class FakeAzure:
 @pytest.fixture
 def fake_azure(monkeypatch):
     fake = FakeAzure()
-    monkeypatch.setattr(azure, "call", fake)
-    azure._TOKENS.clear()
+    monkeypatch.setattr(base, "call", fake)
+    base._tokens.clear()
     return fake
 
 
@@ -151,10 +151,10 @@ def test_azure_lists_reads_and_keeps_its_own(fake_azure):
     fake_azure.secrets["other"] = {"value": "no", "contentType": None, "tags": {}}
     client = azure_client()
     assert [one.ref for one in client.list("production")] == ["api#token", "plain"]
-    assert client.read("production", "api#token")[0] == "t0k" and client.read("production", "plain")[0] == "text"
+    assert client.read("production", "api#token").value == "t0k" and client.read("production", "plain").value == "text"
     assert client.put_own("production", "abc123", "Cred", {"password": "pw"}, {"fyk_p1"}) == \
         {"password": "abc123#password"}
-    assert client.read("production", "abc123#password")[0] == "pw"
+    assert client.read("production", "abc123#password").value == "pw"
     client.rekey_own("production", "abc123", {"fyk_p2"})
     assert fake_azure.secrets["flowyard-production-abc123"]["tags"]["flowyard"] == "fyk_p2"
     client.delete_own("production", "abc123")

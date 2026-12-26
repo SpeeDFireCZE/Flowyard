@@ -1,58 +1,30 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The five steps of the editor's first version (design of the editor, E3)."""
-# Adapted from the prototype (spike/flowyard_spike/engine/nodes/, same author): the same steps
-# and parameters, with the kinds of the editor's form.
+"""The steps of the editor's first version (design of the editor, E3): the triggers by hand, by a webhook, on a schedule
+and on an error; HTTP Request, IF and Set fields."""
+# Adapted from Flowyard's prototype (same author): the same steps and parameters, with the kinds of the editor's form.
 from __future__ import annotations
 
 import base64
+import contextlib
 import copy
-import json
-import time
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import urlsplit
 
 from .. import webhook_auth
-from ..credentials.access import host_allowed
 from ..credentials.runtime import mask, secrets_of
-from ..engine import StepFailed, patterns
-from ..files import FileRef, FileTooLarge, RunFilesFull
+from ..engine import StepFailed
 from ..i18n_keys import N_
 from ..net import client as http
+from ..net.hosts import host_allowed
 from . import http_secret
-from .base import NodeType, StepContext
+from .base import UAT_TOO, NodeType, StepContext
+from .conditions import COMBINE, CONDITIONS, hold
+from .values import BAD_FIELD_NAME, pairs, put, text
 
-BAD_FIELD_NAME = N_("A field needs a name; “{name}” is none.")
-CANNOT_COMPARE = N_("“{left}” and “{right}” cannot be compared with “{operator}”.")
-# HTTP Request (design of runs, B6, B12)
-BAD_URL = N_("The URL must start with http:// or https:// and name a host: {url}")
-BLOCKED = N_("This address may not be called: {detail}")
-TIMED_OUT = N_("The request took longer than {seconds} s.")
-REQUEST_FAILED = N_("The request failed: {detail}")
-TOO_BIG = N_("The answer is larger than {mb} MB; ask for it as a file.")
-TOO_MANY_REDIRECTS = N_("Too many redirects (more than {count}).")
-NOT_JSON = N_("The answer is no JSON.")
 HTTP_STATUS = N_("The answer was HTTP {status}: {snippet}")
-NO_FILE = N_("The item has no file “{name}”.")
-FILE_GONE = N_("The file “{name}” of the item is gone.")
-FILE_TOO_LARGE = N_("The file is larger than {mb} MB.")
-RUN_FILES_FULL = N_("The files of this run would take more room together than they may.")
-REQUEST_MESSAGES = {"bad_url": BAD_URL, "blocked": BLOCKED, "timeout": TIMED_OUT, "failed": REQUEST_FAILED,
-                    "too_big": TOO_BIG, "redirects": TOO_MANY_REDIRECTS, "not_json": NOT_JSON,
-                    "not_listed": http_secret.REDIRECTED}  # a redirect past the secret's hosts (plan 80)
+NO_FORM = N_("To send a form, the JSON body is an object: the names of its fields and their values.")
 
 HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"]
-# the conditions of IF, Filter, Switch, the triggers' Only when and the forms (plan 76: does not contain, starts with,
-# ends with and is not empty), in the order the step's window offers them
-OPERATORS = ["equals", "not_equals", "contains", "not_contains", "starts_with", "ends_with", "greater", "less",
-             "is_empty", "is_not_empty", "matches", "not_matches"]
-OPERATOR_LABELS = {"equals": N_("equals"), "not_equals": N_("does not equal"), "contains": N_("contains"),
-                   "not_contains": N_("does not contain"), "starts_with": N_("starts with"),
-                   "ends_with": N_("ends with"), "is_not_empty": N_("is not empty"),
-                   "matches": N_("matches the regular expression"),
-                   "not_matches": N_("does not match the regular expression"),
-                   "greater": N_("is greater than"), "less": N_("is less than"), "is_empty": N_("is empty")}
-UNARY = ("is_empty", "is_not_empty")  # conditions that need no value (plan 76)
 
 
 class ManualTrigger(NodeType):
@@ -78,8 +50,7 @@ class WebhookTrigger(NodeType):
          "choice_labels": {"immediately": N_("At once"), "after_last": N_("After the last step"),
                            "respond_step": N_("When Respond to webhook answers")},
          "default": "immediately"},
-        # How the caller proves itself (plan 40; Token: plan 28, the owner, 30. 11.); the old switch require_token
-        # still means Token (webhook_auth.method_of)
+        # How the caller proves itself (plan 40; Token: plan 28, the owner, 30. 11.)
         {"name": "auth", "label": N_("Caller proves itself"), "kind": "choice", "choices": list(webhook_auth.AUTHS),
          "choice_labels": webhook_auth.AUTHS, "default": "none",
          "hint": N_("Token: Authorization: Bearer and the step's token. User and password: Authorization: Basic. "
@@ -96,7 +67,6 @@ class WebhookTrigger(NodeType):
         {"name": "signature_prefix", "label": N_("Prefix"), "kind": "text", "default": "",
          "shown_when": {"auth": ["hmac"]}, "hint": N_("Text before the signature, such as sha256=; empty: none.")},
     ]
-    former_params = {"require_token": bool}  # plan 28's switch: True means Token (webhook_auth.method_of)
     # how the services that send signed webhooks sign them (plan 64; their public documentation): the four fields at once
     fill_ins = (
         {"label": "GitHub", "values": {"signature_header": "X-Hub-Signature-256", "signature_algorithm": "sha256",
@@ -110,12 +80,6 @@ class WebhookTrigger(NodeType):
         {"name": "basic", "label": N_("Caller's user and password"), "types": ["basic"], "shown_when": {"auth": ["basic"]}},
         {"name": "signature", "label": N_("Shared secret"), "types": ["secret"], "shown_when": {"auth": ["hmac"]}},
     ]
-
-    @classmethod
-    def sample_items(cls, node: dict[str, Any]) -> list[dict[str, Any]]:
-        params = node.get("params") or {}
-        return [{"json": {"body": {}, "query": {}, "headers": {}, "method": params.get("method") or "POST",
-                          "path": str(params.get("path") or "").strip().strip("/")}}]
 
 
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
@@ -153,9 +117,7 @@ class ScheduleTrigger(NodeType):
         {"name": "cron", "label": N_("Cron"), "kind": "text", "cron": True, "default": "0 8 * * *",
          "shown_when": {"mode": ["cron"]},
          "hint": N_("Minute, hour, day of the month, month, day of the week; in the time zone of the instance.")},
-        # Run in UAT too: at the step, saved with the version (plan 28b; the owner, 30. 11.)
-        {"name": "uat_too", "label": N_("Run in UAT too"), "kind": "switch", "default": False,
-         "hint": N_("Production runs it always while it is on; UAT only with this.")},
+        UAT_TOO,
     ]
 
     @classmethod
@@ -183,16 +145,8 @@ class ErrorTrigger(NodeType):
                                         "error_step": "HTTP Request"}}}]
 
 
-# A refused host says the environment and its hosts (the owner, 30. 11.: the list did not look required)
-NOT_ITS_HOST = {"production": N_("The credential “{name}” may not go to {host}: its hosts for production are {hosts}."),
-                "uat": N_("The credential “{name}” may not go to {host}: its hosts for UAT are {hosts}.")}
-NO_HOSTS = {"production": N_("The credential “{name}” has no hosts for production: fill in where its values may go, "
-                             "such as {host}."),
-            "uat": N_("The credential “{name}” has no hosts for UAT: fill in where its values may go, such as {host}.")}
-
-
-def _authenticate(ctx: StepContext, url: Any, headers: list[tuple[str, str]],
-                  params: list[tuple[str, str]]) -> tuple[tuple[str, ...], Any, list[str]]:
+def authenticate(ctx: StepContext, url: Any, headers: list[tuple[str, str]],
+                 params: list[tuple[str, str]]) -> tuple[tuple[str, ...], Any, list[str]]:
     """Put the chosen credential's values where its type says (plan 21), only for an allowed host; the
     names of the headers that carry them, who they may follow on a redirect, and what to mask in the step's
     own words (before they are cut: review of plan 21)."""
@@ -200,13 +154,7 @@ def _authenticate(ctx: StepContext, url: Any, headers: list[tuple[str, str]],
         return (), None, []
     values = ctx.credential("auth")
     hidden = secrets_of(values)
-    host = (urlsplit(str(url or "").strip()).hostname or "").lower()
-    if not host_allowed(host, values.hosts):
-        environment = "production" if getattr(values, "environment", "uat") == "production" else "uat"
-        if not values.hosts:
-            raise StepFailed(NO_HOSTS[environment], name=values.name, host=host[:200])
-        raise StepFailed(NOT_ITS_HOST[environment], name=values.name, host=host[:200],
-                         hosts=", ".join(values.hosts)[:500])
+    values.check_host(url)
     if values.kind == "query":
         params.append((values.get("name", ""), values.get("value", "")))
         return (), None, hidden
@@ -234,7 +182,7 @@ class HttpRequest(NodeType):
                         {"name": "secret", "label": N_("Secret for {{ secret }}"), "types": ["secret"],
                          "optional": True}]
     params = [
-        {"name": "method", "label": N_("Method"), "kind": "choice", "choices": HTTP_METHODS, "default": "GET"},
+        {"name": "method", "label": N_("Method"), "kind": "choice", "choices": [*HTTP_METHODS, "HEAD"], "default": "GET"},
         {"name": "url", "label": N_("URL"), "kind": "text", "default": "", "required": True},
         {"name": "query", "label": N_("Query parameters"), "kind": "pairs", "default": []},
         {"name": "headers", "label": N_("Headers"), "kind": "pairs", "default": []},
@@ -261,62 +209,42 @@ class HttpRequest(NodeType):
     @classmethod
     def run_item(cls, ctx: StepContext, index: int, item: dict[str, Any]) -> Any:
         method = str(ctx.param("method", index) or "GET").strip().upper()
+        http_secret.check(ctx)
         mark = {"secret": http_secret.mark()}  # {{ secret }} of this call only (security review of 1.2.0)
-        params = _pairs(ctx.param("query", index, mark))
-        headers = _pairs(ctx.param("headers", index, mark))
-        body = ctx.param("body", index, mark) if method not in ("GET", "HEAD") else None
-        timeout = _timeout(ctx.param("timeout_seconds", index), ctx.run.deadline)
-        sending: dict[str, Any] = {"json_body": None if body in (None, "") else body}
-        name = str(ctx.param("send_file", index) or "").strip()
-        opened = None
-        hidden: list[str] = []
-        try:
-            if name:
-                ref = (item.get("binary") or {}).get(name)
-                if not isinstance(ref, dict):
-                    raise StepFailed(NO_FILE, name=name)
-                ref = FileRef.from_json(ref)
-                try:
-                    opened = ctx.run.open_file(ref)
-                except FileNotFoundError:
-                    raise StepFailed(FILE_GONE, name=name) from None
-                if ctx.param("send_as", index) == "form":
-                    fields = body if isinstance(body, dict) else {}
-                    sending = {"data": {str(key): _text(value) for key, value in fields.items()},
-                               "files": {name: (ref.name, opened, ref.mime)}}
-                else:
-                    sending = {"content": opened}
-                    if not any(key.lower() == "content-type" for key, _value in headers):
-                        headers.append(("Content-Type", ref.mime))
-            elif ctx.param("send_as", index) == "form":  # a form without a file: urlencoded (plan 80)
-                fields = sending["json_body"] if isinstance(sending["json_body"], dict) else {}
-                sending = {"data": {str(key): _text(value) for key, value in fields.items()}}
-            fail_status = ctx.param("fail_on_status", index) not in (False, "false", "0", 0)
-            url, headers[:], params[:], sending, hidden, only = http_secret.placed(
+        params, headers = (pairs(ctx.param(name, index, mark)) for name in ("query", "headers"))
+        body = ctx.param("body", index, mark)
+        body = None if body == "" else body
+        as_form = ctx.param("send_as", index) == "form"
+        if as_form and not isinstance(body, (dict, type(None))):
+            raise StepFailed(NO_FORM)
+        name = ctx.text("send_file", index)
+        ref, opened = ctx.open(item, name) if name else (None, contextlib.nullcontext())
+        with opened:
+            sending: dict[str, Any] = {"json_body": body}
+            if as_form:  # urlencoded, or with a file multipart (plan 80)
+                sending = {"data": {str(key): text(value) for key, value in (body or {}).items()}}
+                if name:
+                    sending["files"] = {name: (ref.name, opened, ref.mime)}
+            elif name:
+                sending = {"content": opened}
+                if not any(key.lower() == "content-type" for key, _value in headers):
+                    headers.append(("Content-Type", ref.mime))
+            fail_status = ctx.param("fail_on_status", index) is not False
+            url, headers, params, sending, hidden, only = http_secret.placed(
                 ctx, ctx.param("url", index, mark), headers, params, sending, mark["secret"])
-            secret_headers, keep, more_hidden = _authenticate(ctx, url, headers, params)
-            hidden = hidden + more_hidden
-            answer = http.send(method, url, params=params, headers=headers, timeout=timeout,
-                               allowed=ctx.run.allowed_hosts, form=ctx.param("response", index) or "auto",
-                               to_file=lambda raw, name, mime: ctx.run.save_file(raw, mask(name, hidden), mime),
-                               fail_status=fail_status, secret_headers=secret_headers,
-                               keep_secrets=keep, verify=ctx.param("ignore_certificate", index) is not True,
-                               only_hosts=only, **sending)
-        except http.RequestFailed as failed:
-            raise StepFailed(REQUEST_MESSAGES[failed.kind], **mask(failed.values, hidden)) from None
-        except FileTooLarge as large:
-            raise StepFailed(FILE_TOO_LARGE, mb=large.limit // 2**20) from None
-        except RunFilesFull:
-            raise StepFailed(RUN_FILES_FULL) from None
-        finally:
-            if opened is not None:
-                opened.close()
+            secret_headers, keep, more_hidden = authenticate(ctx, url, headers, params)
+            hidden += more_hidden
+            answer = ctx.call(method, url, seconds=ctx.param("timeout_seconds", index), hidden=hidden, params=params,
+                              headers=headers, form=ctx.param("response", index) or "auto", fail_status=fail_status,
+                              to_file=lambda raw, name, mime: ctx.save(raw, mask(name, hidden), mime),
+                              secret_headers=secret_headers, keep_secrets=keep, only_hosts=only,
+                              secret_body=only is not None, verify=ctx.param("ignore_certificate", index) is not True,
+                              **sending)
         if fail_status and answer.status >= 400:
-            snippet = "" if answer.body is None else str(answer.body)
-            raise StepFailed(HTTP_STATUS, status=answer.status, snippet=mask(snippet, hidden)[:200])
+            raise StepFailed(HTTP_STATUS, status=answer.status, snippet=mask(text(answer.body), hidden)[:200])
         made: dict[str, Any] = {"json": {"status": answer.status, "headers": answer.headers, "body": answer.body}}
         if answer.file is not None:
-            made["binary"] = {"file": answer.file.to_json()}
+            made["binary"] = {"file": answer.file}
         return [made]
 
 
@@ -327,142 +255,12 @@ class If(NodeType):
     group = "logic"
     outputs = ("true", "false")
     output_labels = {"true": N_("true#an output of IF"), "false": N_("false#an output of IF")}
-    params = [
-        {"name": "conditions", "label": N_("Conditions"), "kind": "conditions", "default": [], "required": True,
-         "choices": OPERATORS, "choice_labels": OPERATOR_LABELS},
-        {"name": "combine", "label": N_("Combine"), "kind": "choice", "choices": ["all", "any"],
-         "choice_labels": {"all": N_("All conditions"), "any": N_("Any condition")}, "default": "all"},
-    ]
+    params = [{**CONDITIONS, "required": True}, COMBINE]
 
     @classmethod
     def run_item(cls, ctx: StepContext, index: int, item: dict[str, Any]) -> Any:
-        # Adapted from the prototype (spike/flowyard_spike/engine/nodes/if_node.py, same author).
-        found = [compare(row.get("operator", "equals"), row.get("left"), row.get("right"))
-                 for row in ctx.param("conditions", index) or [] if isinstance(row, dict)]
-        passed = all(found) if ctx.param("combine", index) != "any" else any(found)
+        passed = hold(ctx.param("conditions", index), ctx.param("combine", index))
         return {"true" if passed else "false": [item]}
-
-
-def _number(value: Any) -> float | None:
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float)):
-        return float(value)
-    if isinstance(value, str):
-        try:
-            return float(value.strip())
-        except ValueError:
-            return None
-    return None
-
-
-def _bool_text(value: Any) -> bool | None:
-    if isinstance(value, str) and value.strip().lower() in ("true", "false"):
-        return value.strip().lower() == "true"
-    return None
-
-
-def values_equal(left: Any, right: Any) -> bool:
-    """Equality with light coercion: 5 equals "5", True equals "true"."""
-    if isinstance(left, bool) or isinstance(right, bool):
-        left_bool = left if isinstance(left, bool) else _bool_text(left)
-        right_bool = right if isinstance(right, bool) else _bool_text(right)
-        return left_bool is not None and right_bool is not None and left_bool == right_bool
-    if left == right:
-        return True
-    if isinstance(left, str) and isinstance(right, str):
-        return False
-    left_number, right_number = _number(left), _number(right)
-    return left_number is not None and right_number is not None and left_number == right_number
-
-
-def _as_text(value: Any) -> str:
-    """A value as a condition reads it as text: true and false as words, None as nothing, the rest as written."""
-    if value is None:
-        return ""
-    return ("true" if value else "false") if isinstance(value, bool) else str(value)
-
-
-def is_empty(value: Any) -> bool:
-    return value is None or (isinstance(value, (str, list, dict)) and len(value) == 0)
-
-
-def compare(operator: str, left: Any, right: Any) -> bool:
-    """One condition of IF (OPERATORS); StepFailed for values that cannot be ordered."""
-    if operator == "equals":
-        return values_equal(left, right)
-    if operator == "not_equals":
-        return not values_equal(left, right)
-    if operator == "is_empty":
-        return is_empty(left)
-    if operator == "is_not_empty":
-        return not is_empty(left)
-    if operator in ("starts_with", "ends_with"):  # as text (plan 76); nothing starts or ends with anything
-        if left is None:
-            return False
-        text, part = _as_text(left), _as_text(right)
-        return text.startswith(part) if operator == "starts_with" else text.endswith(part)
-    if operator == "not_contains":
-        return not compare("contains", left, right)
-    if operator in ("matches", "not_matches"):  # the right side is the pattern (engine/patterns.py; plan 18)
-        try:
-            found = patterns.test(left, right)
-        except patterns.PatternFailed as failed:
-            raise StepFailed(failed.message, **failed.values) from None
-        return found if operator == "matches" else not found
-    if operator == "contains":
-        if left is None:
-            return False
-        if isinstance(left, list):
-            return any(values_equal(element, right) for element in left)
-        if isinstance(left, dict):
-            return str(right) in left
-        return ("" if right is None else str(right)) in str(left)
-    left_number, right_number = _number(left), _number(right)
-    if left_number is not None and right_number is not None:
-        first, second = left_number, right_number
-    elif isinstance(left, str) and isinstance(right, str):
-        first, second = left, right
-    else:
-        raise StepFailed(CANNOT_COMPARE, left=str(left)[:100], right=str(right)[:100], operator=operator)
-    return first > second if operator == "greater" else first < second
-
-
-def _set_path(target: dict[str, Any], dotted: str, value: Any) -> None:
-    """`value` at a dotted path ("a.b.c"), making (or replacing) the objects on the way."""
-    parts = dotted.split(".")
-    if any(not part.strip() for part in parts):
-        raise StepFailed(BAD_FIELD_NAME, name=dotted)
-    current = target
-    for part in parts[:-1]:
-        child = current.get(part)
-        if not isinstance(child, dict):
-            child = current[part] = {}
-        current = child
-    current[parts[-1]] = value
-
-
-def _text(value: Any) -> str:
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, (dict, list)):
-        return json.dumps(value, ensure_ascii=False)
-    return "" if value is None else str(value)
-
-
-def _pairs(value: Any) -> list[tuple[str, str]]:
-    """Name/value rows (or an object an expression gave) as pairs; rows without a name are left out."""
-    if isinstance(value, dict):
-        return [(str(key), _text(inner)) for key, inner in value.items()]
-    return [(str(row["name"]).strip(), _text(row.get("value"))) for row in value or []
-            if isinstance(row, dict) and str(row.get("name") or "").strip()]
-
-
-def _timeout(value: Any, deadline: float) -> float:
-    """The parameter within 1 to 300 seconds (30 when it is no number), and never past the run's end."""
-    seconds = _number(value)
-    seconds = 30.0 if seconds is None or seconds != seconds else min(max(seconds, 1.0), 300.0)
-    return max(1.0, min(seconds, deadline - time.monotonic()))
 
 
 class SetFields(NodeType):
@@ -477,14 +275,12 @@ class SetFields(NodeType):
 
     @classmethod
     def run_item(cls, ctx: StepContext, index: int, item: dict[str, Any]) -> Any:
-        # Adapted from the prototype (spike/flowyard_spike/engine/nodes/set_node.py, same author).
-        keep = ctx.param("keep_others", index)
-        data = copy.deepcopy(item.get("json", {})) if keep in (True, "true", "1", 1) else {}
+        data = copy.deepcopy(item.get("json", {})) if ctx.param("keep_others", index) else {}
         for row in ctx.param("fields", index) or []:
             name = row.get("name") if isinstance(row, dict) else None
             if not isinstance(name, str) or not name.strip():
                 raise StepFailed(BAD_FIELD_NAME, name=str(name or ""))
-            _set_path(data, name.strip(), row.get("value"))
+            put(data, name.strip(), row.get("value"))
         return [{"json": data, "binary": item.get("binary") or {}}]
 
 

@@ -17,19 +17,16 @@ bcrypt==5.1.0
 cffi==2.1.1
 click==8.5.1
 h11==0.16.0
-idna==3.21
+idna==3.22
 invoke==3.0.3
 Mako==1.4.3
-MarkupSafe==3.0.4
 mdurl==0.1.2
-# 1.46.0 broke FastAPI's telemetry (get_logger took other arguments: every request failed; 7. 12.); 1.46.1 takes
-# FastAPI's call again (checked 11. 12.: get_logger as FastAPI calls it, and the HTTP tests). FastAPI still imports
-# opentelemetry._logs, deprecated since 1.46: before raising the pin again, check FastAPI imports opentelemetry.logs
-opentelemetry-api==1.46.1
+# 1.46.0 broke FastAPI's telemetry (get_logger took other arguments: every request failed; 7. 12.), so a new version
+# goes in only once the HTTP tests passed with it
+opentelemetry-api==1.46.2
 psycopg-binary==3.3.10
 pyasn1==0.6.5
 pycparser==3.12
-pydantic==2.14.4
 pydantic_core==2.50.5
 pynacl==1.6.2
 pyspnego==0.13.0
@@ -37,8 +34,6 @@ typing-inspection==0.4.5
 typing_extensions==4.16.0
 
 # What the test tools pull in on top (requirements-dev.txt)
-certifi==2026.11.20
-httpcore==1.0.9
 iniconfig==2.3.1
 packaging==26.4
 pluggy==1.7.0

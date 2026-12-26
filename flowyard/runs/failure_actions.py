@@ -16,26 +16,27 @@ from sqlalchemy import String, cast, or_, select
 from sqlalchemy.orm import Session
 
 from .. import definitions, i18n, projects, roles, workflows
-from ..models import User, Workflow, WorkflowVersion
+from ..engine import listed, settings_of
+from ..models import User, Workflow, WorkflowDraft, WorkflowVersion
 from ..principals import Viewer
+from .failures import error_step, problem
+
+
+def _actions(definition: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    """The actions on failure, by the id of their start step."""
+    found = {node["id"]: settings_of(node).get("on_failure") for node in (definition or {}).get("nodes", [])}
+    return {node_id: action for node_id, action in found.items() if isinstance(action, dict)}
 
 
 def _workflow_actions(definition: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
-    """The actions that run a workflow, by the id of their start step."""
-    found = {}
-    for node in (definition or {}).get("nodes", []):
-        action = (node.get("settings") or {}).get("on_failure") if isinstance(node.get("settings"), dict) else None
-        if isinstance(action, dict) and action.get("run") == "workflow":
-            found[node["id"]] = action
-    return found
+    """Those that run a workflow."""
+    return {node_id: action for node_id, action in _actions(definition).items() if action.get("run") == "workflow"}
 
 
 def may_choose(db: Session, actor: User, chosen_id: int, *, itself: int | None = None) -> bool:
     """Whether `actor` may make a failure run the workflow `chosen_id`: not the workflow itself (its
     own steps On error are the other choice), one they see and may run, with a step On error in its
     production version."""
-    from .failures import error_step  # failures queues runs; this module is read by the save
-
     if chosen_id == itself:
         return False
     try:
@@ -88,8 +89,6 @@ def chosen(db: Session, viewer: Viewer, workflow: Workflow) -> dict[str, dict[st
     """What the start steps of the newest version chose to run, by step: the workflow, its name only
     for one who sees it, and why it would not start now (failures.problem(), translated; only for
     one who sees it). The editor's window says it (review of plan 17, I-3)."""
-    from .failures import problem
-
     newest = db.scalar(select(WorkflowVersion).where(WorkflowVersion.workflow_id == workflow.id)
                        .order_by(WorkflowVersion.number.desc()).limit(1))
     found = {}
@@ -105,23 +104,22 @@ def chosen(db: Session, viewer: Viewer, workflow: Workflow) -> dict[str, dict[st
 
 
 def forget(db: Session, *, workflow_id: int | None = None, user_id: int | None = None) -> None:
-    """A workflow or an account deleted for good: no action of a version names it any more, as the
-    foreign keys of the Workflow on error did (ON DELETE SET NULL; SQLite gives a new row the id of
-    the deleted highest one: review of plan 17, I-4). An action that ran the workflow goes; one the
+    """A workflow or an account deleted for good: no action of a version or a draft names it any more, as the
+    foreign keys of the Workflow on error did (ON DELETE SET NULL). An action that ran the workflow goes; one the
     account chose stays without its chooser, and starts nothing until somebody chooses it again."""
-    held = db.scalars(select(WorkflowVersion).where(or_(cast(WorkflowVersion.definition, String).like("%on_failure%"),
-                                                        cast(WorkflowVersion.definition, String).like("%runWorkflow%")))).all()
+    held = [one for kind in (WorkflowVersion, WorkflowDraft) for one in db.scalars(select(kind).where(
+        or_(cast(kind.definition, String).like("%on_failure%"), cast(kind.definition, String).like("%runWorkflow%"))))]
     for version in held:
         changed, touched = copy.deepcopy(version.definition), False
-        for node in changed.get("nodes", []):
+        for node in listed(changed, "nodes"):  # an older draft may hold anything
             # Run a workflow names a workflow too (review of plan 20, I5): it calls nothing until chosen again
             params = node.get("params")
             if workflow_id is not None and node.get("type") == "runWorkflow" and isinstance(params, dict) \
                     and params.get("workflow") == workflow_id:
                 params["workflow"] = None
                 touched = True
-            settings = node.get("settings")
-            action = settings.get("on_failure") if isinstance(settings, dict) else None
+            settings = settings_of(node)
+            action = settings.get("on_failure")
             if not isinstance(action, dict) or action.get("run") != "workflow":
                 continue
             if workflow_id is not None and action.get("workflow") == workflow_id:
@@ -135,19 +133,9 @@ def forget(db: Session, *, workflow_id: int | None = None, user_id: int | None =
     db.flush()
 
 
-def _as_made(definition: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
-    """Every action of the start steps, without who chose it."""
-    found = {}
-    for node in (definition or {}).get("nodes", []):
-        settings = node.get("settings")
-        action = settings.get("on_failure") if isinstance(settings, dict) else None
-        if isinstance(action, dict):
-            found[node["id"]] = {name: value for name, value in action.items() if name != "set_by"}
-    return found
-
-
 def changes(before: dict[str, Any] | None, after: dict[str, Any]) -> dict[str, dict[str, Any] | None]:
-    """The actions a save changed, by start step (None: taken away), for the audit log (review of plan
-    17, minor 5: as workflow.error_workflow_set was)."""
-    old, new = _as_made(before), _as_made(after)
+    """The actions a save changed, whoever chose them, by start step (None: taken away), for the audit log (review of
+    plan 17, minor 5: as workflow.error_workflow_set was)."""
+    old, new = ({node_id: {name: value for name, value in action.items() if name != "set_by"}
+                 for node_id, action in _actions(definition).items()} for definition in (before, after))
     return {node_id: new.get(node_id) for node_id in sorted(set(old) | set(new)) if old.get(node_id) != new.get(node_id)}

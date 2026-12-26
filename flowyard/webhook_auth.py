@@ -7,9 +7,9 @@ Everything here compares in constant time and imports nothing of the web or the 
 from __future__ import annotations
 
 import base64
-import binascii
 import hashlib
 import hmac
+import re
 from typing import Any
 
 from .i18n_keys import N_
@@ -21,16 +21,15 @@ ENCODINGS = {"hex": N_("Hex"), "base64": N_("Base64")}
 SLOTS = {"basic": "basic", "hmac": "signature"}  # the step's credential slot for each
 DEFAULT_HEADER = "X-Signature-256"
 NO_CALLER = N_("Choose the credential the caller proves itself with.")
+NO_HEADER_NAME = N_("A header's name has letters, digits and dashes, no spaces.")
+HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]{1,100}")
 MAX_HEADER = 1024
 
 
 def method_of(params: dict[str, Any] | None) -> str:
-    """The step's way; a definition saved with the switch Require a token (plan 28) means Token."""
-    params = params if isinstance(params, dict) else {}
-    chosen = params.get("auth")
-    if chosen in AUTHS:
-        return chosen
-    return "token" if params.get("require_token") is True else "none"
+    """The step's way."""
+    chosen = params.get("auth") if isinstance(params, dict) else None
+    return chosen if isinstance(chosen, str) and chosen in AUTHS else "none"
 
 
 def credential_of(node: dict[str, Any]) -> Any:
@@ -40,9 +39,13 @@ def credential_of(node: dict[str, Any]) -> Any:
 
 
 def unfinished(node: dict[str, Any]) -> list[tuple[str, str]]:
-    """(field, sentence): Basic or Signature without its credential cannot run in production."""
-    slot = SLOTS.get(method_of(node.get("params")))
-    return [(slot, NO_CALLER)] if slot and credential_of(node) is None else []
+    """(field, sentence): Basic or Signature without its credential, or with a header nobody can send, cannot run in
+    production."""
+    method = method_of(node.get("params"))
+    missing = [(SLOTS[method], NO_CALLER)] if method in SLOTS and credential_of(node) is None else []
+    if method == "hmac" and not HEADER_NAME.fullmatch(signature_header(node["params"])):
+        missing.append(("signature_header", NO_HEADER_NAME))
+    return missing
 
 
 def basic_ok(values: Any, header: str | None) -> bool:
@@ -52,7 +55,7 @@ def basic_ok(values: Any, header: str | None) -> bool:
         return False
     try:
         user, sep, password = base64.b64decode(encoded.strip(), validate=True).decode("utf-8").partition(":")
-    except (binascii.Error, UnicodeDecodeError, ValueError):
+    except ValueError:  # no Base64, or no UTF-8
         return False
     same_user = hmac.compare_digest(user.encode(), str(values.get("user") or "").encode())
     same_password = hmac.compare_digest(password.encode(), str(values.get("password") or "").encode())

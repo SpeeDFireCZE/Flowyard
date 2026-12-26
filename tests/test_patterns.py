@@ -8,9 +8,9 @@ import time
 
 import pytest
 
-from flowyard.engine import StepFailed, patterns
+from flowyard.engine import StepFailed, limits, patterns
 from flowyard.engine.expressions import ExpressionError, default_engine
-from flowyard.nodes.steps import compare
+from flowyard.nodes.conditions import compare
 
 
 def ev(source, **json):
@@ -75,13 +75,13 @@ def test_what_a_regular_expression_gives_is_capped():
 
 
 def test_one_evaluation_has_a_budget_of_time_for_its_regular_expressions(monkeypatch):
-    """I2: the matches of one evaluation share EVALUATION_SECONDS (2 s); here 0.2 s, so the budget and
+    """I2: the matches of one evaluation share PATTERNS_SECONDS (2 s); here 0.2 s, so the budget and
     not the 1 s of a match ends a match that would take minutes."""
-    monkeypatch.setattr(patterns, "EVALUATION_SECONDS", 0.2)
-    started = time.monotonic()
+    monkeypatch.setattr(limits, "PATTERNS_SECONDS", 0.2)
+    started = time.thread_time()
     with pytest.raises(ExpressionError, match="took longer than"):
         ev("{{ regex_test(json.a, '(a|aa)+$') or regex_test(json.a, '(a|aa)+$') }}", a="a" * 45 + "b")
-    assert time.monotonic() - started < 0.9  # without the budget, the 1 s of each match
+    assert time.thread_time() - started < 0.9  # without the budget, the 1 s of each match
 
 
 def test_a_list_or_an_object_is_matched_as_json():

@@ -25,17 +25,16 @@ Settings, the API and manage.py all call this module.
   of the instance, and each user for their own account.
 
 Two requests at once: a change that may take an admin away (role, disable, delete) first locks the
-account, the actor and every active admin of the instance, ORDER BY id (on SQLite a no-op UPDATE
-takes the database's write lock, as db.lock_row does), and reads them again. So the second of two
-requests sees what the first wrote. The accounts are
-locked FOR NO KEY UPDATE: a row that refers to them meanwhile (a member added, a workflow saved, the
-session of a sign-in) only needs FOR KEY SHARE and does not wait.
+account, the actor and every active admin of the instance, ORDER BY id, and reads them again. So the
+second of two requests sees what the first wrote. The accounts are locked FOR NO KEY UPDATE: a row that
+refers to them meanwhile (a member added, a workflow saved, the session of a sign-in) only needs FOR KEY
+SHARE and does not wait.
 
 manage.py acts as SYSTEM: an admin that is no account. R1 does not limit it, R2 does; its audit
 events name "manage.py". Every change records its audit event in the caller's transaction; a change to the same
 records nothing."""
-# Adapted from the prototype (spike/flowyard_spike/users.py, same author): every active admin
-# locked in id order before they are counted, and the changes that end the sessions.
+# Adapted from Flowyard's prototype (same author): every active admin locked in id order before they are counted, and the
+# changes that end the sessions.
 from __future__ import annotations
 
 import dataclasses
@@ -43,20 +42,19 @@ from collections.abc import Iterable
 from datetime import datetime
 from typing import Any, Literal
 
-from sqlalchemy import and_, exists, or_, select, update
+from sqlalchemy import and_, exists, or_, select
 from sqlalchemy import delete as delete_rows
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
-from . import accounts, api_keys, audit, authors, projects, web_sessions
-from .db import savepoint
+from . import accounts, api_keys, audit, authors, password_links, projects, web_sessions
+from .db import added, begin_writing
 from .i18n_keys import N_
-from .models import (ADMIN_ROLES, API_KEY_OVERRIDES, INSTANCE_ROLES, DirectoryGone, OidcProvider, PasswordLink, Project,
-                     ProjectMember, User)
+from .models import (ADMIN_ROLES, API_KEY_OVERRIDES, INSTANCE_ROLES, DirectoryGone, OidcProvider, Project, ProjectMember,
+                     User)
 from .principals import Viewer, user_id_of
 from .projects import FieldProblem, Invalid, NotFound
-from .roles import Forbidden
-from .text_keys import fold
+from .roles import Forbidden, is_active_admin, require_admin
+from .text_keys import by_name
 
 LAST_LOCAL_ADMIN = N_("The instance must keep at least one active local admin with a password.")
 EMAIL_TAKEN = N_("A user with this email address exists already.")
@@ -78,9 +76,11 @@ _KEEPS_THE_INSTANCE = and_(_ACTIVE_ADMIN, User.auth_source == "local", User.pass
 
 @dataclasses.dataclass(frozen=True)
 class SystemActor:
-    """manage.py: an admin of the instance that is no account (R1 does not limit it, R2 does)."""
+    """manage.py: an admin of the instance that is no account (R1 does not limit it, R2 does); the audit names it by its
+    `email`."""
 
-    audit_email: str = "manage.py"
+    id: None = None
+    email: str = "manage.py"
 
 
 SYSTEM = SystemActor()
@@ -99,7 +99,6 @@ class UserRow:
     disabled: bool
     last_login_at: datetime | None
     api_keys_override: str | None
-    directory_gone: bool = False  # gone from LDAP, disabled by the daily check (plan 47)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -122,11 +121,6 @@ class Change:
 
 
 @dataclasses.dataclass(frozen=True)
-class DeleteReport(Change):
-    """What delete did (always a change)."""
-
-
-@dataclasses.dataclass(frozen=True)
 class Actions:
     """What an admin of the instance may do to one account, so that Settings offers only
     that (R1, R2, S11); the changes check it again. `roles`: the roles it may give (none: no change
@@ -146,16 +140,14 @@ class Actions:
 # --- who may do what (R1) ---------------------------------------------------------------------
 
 def _require_admin(actor: Actor) -> None:
-    """Only an admin of the instance manages accounts."""
-    if isinstance(actor, User) and (actor.instance_role not in ADMIN_ROLES or actor.disabled):
-        raise Forbidden(ACCOUNT_FORBIDDEN)
+    """Only an admin of the instance manages accounts, and manage.py."""
+    if not isinstance(actor, SystemActor):
+        require_admin(actor, ACCOUNT_FORBIDDEN)
 
 
 def _check_may_manage(actor: Actor, target: User, *, not_oneself: bool) -> None:
     """R1: an admin, and (not_oneself) not on oneself."""
     _require_admin(actor)
-    if isinstance(actor, SystemActor):
-        return
     if not_oneself and actor.id == target.id:
         raise Forbidden(ACCOUNT_FORBIDDEN)
 
@@ -176,26 +168,14 @@ def _target(db: Session, user_id: int) -> User:
     return user
 
 
-def _record(db: Session, action: str, actor: Actor, *, target_id: int, target_type: str = "user",
-            details: dict[str, Any] | None = None, ip: str | None = None) -> None:
-    if isinstance(actor, SystemActor):
-        audit.record(db, action, actor_email=actor.audit_email, target_type=target_type, target_id=target_id,
-                     details=details, ip=ip)
-    else:
-        audit.record(db, action, actor=actor, target_type=target_type, target_id=target_id, details=details, ip=ip)
-
-
-# --- locks and the last admins (R2), projects left without an owner (P2) --------------------------------------------------------------
+# --- locks and the last admins (R2), projects left without an owner (P2) ------------------------------
 
 def _lock_users(db: Session, user_ids: Iterable[int]) -> None:
     """Lock these accounts and every active admin of the instance, ORDER BY id, until the
-    transaction ends. PostgreSQL: SELECT ... FOR NO KEY UPDATE. SQLite: its SELECTs lock nothing
-    (see db.lock_row), so a no-op UPDATE of the rows first takes the database's write lock."""
-    rows = or_(User.id.in_(list(user_ids)), _ACTIVE_ADMIN)
-    if db.get_bind().dialect.name == "sqlite":
-        db.execute(update(User).where(rows).values(instance_role=User.instance_role)
-                   .execution_options(synchronize_session=False))
-    db.execute(select(User.id).where(rows).order_by(User.id).with_for_update(key_share=True))
+    transaction ends."""
+    begin_writing(db)
+    db.execute(select(User.id).where(or_(User.id.in_(list(user_ids)), _ACTIVE_ADMIN)).order_by(User.id)
+               .with_for_update(key_share=True))
 
 
 def _locked(db: Session, actor: Actor, target_id: int) -> tuple[Actor, User]:
@@ -243,15 +223,10 @@ def user_row(user: User) -> UserRow:
                    user.last_login_at, user.api_keys_override)
 
 
-def _by_name(rows: Iterable[UserRow | Person]) -> list[UserRow | Person]:
-    """By the folded name (in Python: the names sort differently on the two databases)."""
-    return sorted(rows, key=lambda row: (fold(row.name), row.name, row.id))
-
-
 def list_users(db: Session, actor: Actor) -> list[UserRow]:
     """Every account, by the folded name."""
     _require_admin(actor)
-    return _by_name(user_row(user) for user in db.scalars(select(User)))
+    return by_name(user_row(user) for user in db.scalars(select(User)))
 
 
 def get_user(db: Session, actor: Actor, user_id: int) -> UserRow:
@@ -266,10 +241,10 @@ def directory(db: Session, viewer: Viewer) -> list[UserRow | Person]:
     instance reads every detail, anybody else (a service key too) only the id and name of the
     others and every detail of their own account. For them a disabled account does not exist, so
     the list does not tell its state either."""
-    admin = isinstance(viewer, User) and viewer.instance_role in ADMIN_ROLES and not viewer.disabled
+    admin = is_active_admin(viewer)
     own = user_id_of(viewer)
     found = db.scalars(select(User) if admin else select(User).where(User.disabled.is_(False)))
-    return _by_name(user_row(user) if admin or user.id == own else Person(user.id, user.name) for user in found)
+    return by_name(user_row(user) if admin or user.id == own else Person(user.id, user.name) for user in found)
 
 
 def projects_left_without_owner(db: Session, actor: Actor, user_id: int) -> list[Project]:
@@ -291,15 +266,23 @@ def _actions_for(actor: User, target: User, keepers: set[int], from_source: bool
                    invite=local and target.password_hash is None and not target.disabled)
 
 
-def actions(db: Session, actor: User) -> dict[int, Actions]:
-    """{account id: what the actor may do to it}, for an admin of the instance."""
+def listing(db: Session, actor: User, only: int | None = None) -> list[tuple[User, Actions]]:
+    """Every account by the folded name (or the one `only` names), with what the actor, an admin of the instance, may
+    do to it."""
     from .auth import external  # flowyard.auth.settings imports this module
 
     _require_admin(actor)
     keepers = _keepers(db)
-    users = db.scalars(select(User)).all()
+    users = by_name(db.scalars(select(User) if only is None else select(User).where(User.id == only)))
     from_source = external.accounts_with_managed_roles(db, users)
-    return {user.id: _actions_for(actor, user, keepers, user.id in from_source) for user in users}
+    return [(user, _actions_for(actor, user, keepers, user.id in from_source)) for user in users]
+
+
+def actions(db: Session, actor: User, user_id: int) -> Actions | None:
+    """What the actor may do to one account; None for an unknown one."""
+    if not projects.known_id(user_id):
+        return None
+    return next((allowed for _user, allowed in listing(db, actor, user_id)), None)
 
 
 # --- a new account --------------------------------------------------------------------------------
@@ -313,10 +296,6 @@ def _account_problem(field: str, problem: str | None, **values: int) -> list[Fie
     if problem is None:
         return []
     return [FieldProblem(field, problem, {name: value for name, value in values.items() if f"{{{name}}}" in problem})]
-
-
-def _password_problems(password: str) -> list[FieldProblem]:
-    return _account_problem("password", accounts.password_problem(password), min=accounts.MIN_PASSWORD_LENGTH)
 
 
 def _new_account(db: Session, name: str, email: str) -> tuple[str, str, list[FieldProblem]]:
@@ -337,16 +316,12 @@ def _provider_exists(db: Session, provider_id: int) -> bool:
 def _insert(db: Session, actor: Actor, user: User, details: dict[str, Any], ip: str | None) -> User:
     """Add the new account, its audit event and its personal project. Another request may have
     taken the address meanwhile (the unique key says so), or deleted the provider."""
-    try:
-        with savepoint(db):
-            db.add(user)
-            db.flush()
-    except IntegrityError:
+    if not added(db, user):
         if user.link_provider_id is not None and not _provider_exists(db, user.link_provider_id):
-            raise Invalid([FieldProblem("provider_id", OPTION_UNKNOWN)]) from None
-        raise Invalid([FieldProblem("email", EMAIL_TAKEN)]) from None
-    _record(db, "user.created", actor, target_id=user.id, ip=ip,
-            details={"email": user.email, "name": user.name, "role": user.instance_role, "via": "admin", **details})
+            raise Invalid([FieldProblem("provider_id", OPTION_UNKNOWN)])
+        raise Invalid([FieldProblem("email", EMAIL_TAKEN)])
+    audit.record(db, "user.created", actor=actor, target_type="user", target_id=user.id, ip=ip,
+                 details={"email": user.email, "name": user.name, "role": user.instance_role, "via": "admin", **details})
     projects.ensure_personal_project(db, user)
     return user
 
@@ -360,7 +335,7 @@ def create(db: Session, actor: Actor, *, name: str, email: str, role: str, passw
     if role not in INSTANCE_ROLES:
         problems.append(FieldProblem("role", ROLE_UNKNOWN))
     if not invited:
-        problems += _password_problems(password)
+        problems += accounts.password_problems(password)
     if problems:
         raise Invalid(problems)
     return _insert(db, actor, User(email=address, name=name,
@@ -404,8 +379,8 @@ def set_role(db: Session, actor: Actor, user_id: int, role: str, *, ip: str | No
     old, target.instance_role = target.instance_role, role
     db.flush()
     ended = web_sessions.revoke_user_sessions(db, target.id)
-    _record(db, "user.role_changed", actor, target_id=target.id, ip=ip,
-            details={"from": old, "to": role, "sessions_ended": ended})
+    audit.record(db, "user.role_changed", actor=actor, target_type="user", target_id=target.id, ip=ip,
+                 details={"from": old, "to": role, "sessions_ended": ended})
     return Change(True, ended)
 
 
@@ -424,11 +399,11 @@ def disable(db: Session, actor: Actor, user_id: int, *, ip: str | None = None) -
     _keep_a_local_admin(db, target, field=None)
     left = [project.name for project in _left_without_owner(db, target.id)]
     target.disabled = True
-    db.execute(delete_rows(PasswordLink).where(PasswordLink.user_id == target.id))  # review of 3. 12., 3
     db.flush()
+    password_links.forget_links(db, target.id)  # review of 3. 12., 3
     ended = web_sessions.revoke_user_sessions(db, target.id)
-    _record(db, "user.disabled", actor, target_id=target.id, ip=ip,
-            details={"sessions_ended": ended, "projects_left_without_owner": left})
+    audit.record(db, "user.disabled", actor=actor, target_type="user", target_id=target.id, ip=ip,
+                 details={"sessions_ended": ended, "projects_left_without_owner": left})
     return Change(True, ended, left)
 
 
@@ -443,7 +418,7 @@ def enable(db: Session, actor: Actor, user_id: int, *, ip: str | None = None) ->
         # enabled again: no longer marked gone from LDAP (review of the night)
         db.execute(delete_rows(DirectoryGone).where(DirectoryGone.user_id == target.id))
         db.flush()
-    _record(db, "user.enabled", actor, target_id=target.id, ip=ip)
+    audit.record(db, "user.enabled", actor=actor, target_type="user", target_id=target.id, ip=ip)
     return Change(True)
 
 
@@ -455,20 +430,18 @@ def set_password(db: Session, actor: Actor, user_id: int, password: str, *, ip: 
     _check_may_manage(actor, target, not_oneself=True)
     if target.auth_source != "local":
         raise Invalid([FieldProblem("password", NO_PASSWORD_HERE)])
-    problems = _password_problems(password)
+    problems = accounts.password_problems(password)
     if problems:
         raise Invalid(problems)
+    hashed = accounts.hash_password(password)  # before anything is locked
     with projects.not_found_if_gone(db, (User, target.id)):
-        target.password_hash = accounts.hash_password(password)
+        target.password_hash = hashed
         db.flush()
-    from . import password_links  # it imports this module's neighbours
-
     password_links.forget_links(db, target.id)  # an invitation or reset link no longer sets it (review of 3. 12., 3)
-    ended = web_sessions.revoke_user_sessions(db, target.id)
-    keys = api_keys.revoke_own_keys(db, target.id)  # a key made with a stolen session goes too (audit of 5. 12., I1)
-    _record(db, "user.password_set_by_admin", actor, target_id=target.id, ip=ip,
-            details={"sessions_ended": ended, **({"api_access_ended": keys} if keys else {})})
-    return Change(True, ended)
+    ended = api_keys.end_access(db, target.id)
+    audit.record(db, "user.password_set_by_admin", actor=actor, target_type="user", target_id=target.id, ip=ip,
+                 details=ended)
+    return Change(True, ended["sessions_ended"])
 
 
 def set_api_keys_override(db: Session, actor: Actor, user_id: int, value: Literal["allow", "deny"] | None, *,
@@ -489,8 +462,8 @@ def set_api_keys_override(db: Session, actor: Actor, user_id: int, value: Litera
     with projects.not_found_if_gone(db, (User, target.id)):
         target.api_keys_override = value
         db.flush()
-    _record(db, "user.api_keys_override_changed", actor, target_id=target.id, ip=ip,
-            details={"from": old, "to": value})
+    audit.record(db, "user.api_keys_override_changed", actor=actor, target_type="user", target_id=target.id, ip=ip,
+                 details={"from": old, "to": value})
     return Change(True)
 
 
@@ -499,16 +472,14 @@ def revoke_sessions(db: Session, actor: Actor, user_id: int, *, ip: str | None =
     _require_admin(actor)
     target = _target(db, user_id)
     _check_may_manage(actor, target, not_oneself=True)
-    ended = web_sessions.revoke_user_sessions(db, target.id)
-    keys = api_keys.revoke_own_keys(db, target.id)  # signed out everywhere: its own keys too (audit of 5. 12., I1)
-    if not ended and not keys:
+    ended = api_keys.end_access(db, target.id)
+    if not any(ended.values()):
         return Change(False)
-    _record(db, "user.sessions_revoked", actor, target_id=target.id, ip=ip,
-            details={"sessions_ended": ended, **({"api_access_ended": keys} if keys else {})})
-    return Change(True, ended)
+    audit.record(db, "user.sessions_revoked", actor=actor, target_type="user", target_id=target.id, ip=ip, details=ended)
+    return Change(True, ended["sessions_ended"])
 
 
-def delete(db: Session, actor: Actor, user_id: int, *, ip: str | None = None) -> DeleteReport:
+def delete(db: Session, actor: Actor, user_id: int, *, ip: str | None = None) -> Change:
     """Delete the account. Its sessions, keys of its own and memberships go with it, so the team
     projects it was the last active owner of stay without one (P2); its personal project stays
     without an owner (owner_user_id NULL), and so do the workflows it wrote."""
@@ -525,14 +496,14 @@ def delete(db: Session, actor: Actor, user_id: int, *, ip: str | None = None) ->
                "projects_left_without_owner": left}
     from .runs import approvals, failure_actions  # they read the workflows
 
-    failure_actions.forget(db, user_id=target.id)  # no action is chosen by a new account with its id (SQLite)
-    approvals.forget(db, user_id=target.id)  # nor is it asked to approve (security audit of 12. 12.)
+    failure_actions.forget(db, user_id=target.id)
+    approvals.forget(db, user_id=target.id)
     authors.keep_roles(db, target)  # its versions go on running for their projects, in its role there (plan 82)
     personal = db.scalar(select(Project.id).where(Project.kind == "personal", Project.owner_user_id == target.id))
     # A statement, not db.delete(): the database removes what refers to the account (ON DELETE).
     if not db.execute(delete_rows(User).where(User.id == target.id)).rowcount:
         raise NotFound()
     if personal is not None:  # empty, it goes to the trash; with workflows, it stays for them to be moved
-        projects.trash_if_left_empty(db, personal, user_id_of(actor), ip=ip)
-    _record(db, "user.deleted", actor, target_id=user_id, ip=ip, details=details)
-    return DeleteReport(True, ended, left)
+        projects.trash_if_left_empty(db, personal, actor.id, ip=ip)
+    audit.record(db, "user.deleted", actor=actor, target_type="user", target_id=user_id, ip=ip, details=details)
+    return Change(True, ended, left)

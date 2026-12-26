@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Plan 64 (the owner, 8. 12.: all of the groups found): a step's field may offer values to pick while anything else may still be
-typed (the CSV separator, the time zone, the date pattern, the HTTP code), a step may offer to fill several fields at
-once (the Webhook's signature), and Schedule's time is picked with a time picker."""
+"""Plan 64 (the owner, 8. 12.: all of the groups found): a step's field may offer values to pick while anything else may
+still be typed (the CSV separator, the time zone, the date pattern, the HTTP code), a step may offer to fill several
+fields at once (the Webhook's signature), and Schedule's time is picked with a time picker."""
 from __future__ import annotations
 
 from flowyard import i18n, nodes

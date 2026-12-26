@@ -4,33 +4,14 @@ runner < editor < owner, the highest of the direct membership and the membership
 groups; an admin of the instance is an owner everywhere, a personal project is its
 owner's alone, and a service key reads team projects only, as a viewer. What somebody may not see
 is NotFound; what they see but their role does not allow is Forbidden, and nothing changes."""
-import secrets
-
 import pytest
 from sqlalchemy import delete, select
 from sqlalchemy import event as sqlalchemy_event
 
 from flowyard import projects, roles, workflows
-from flowyard.models import PROJECT_ROLES, Group, GroupMember, Project, ProjectMember, User, Workflow
+from flowyard.models import Group, GroupMember, Project, ProjectMember, Workflow
 from flowyard.principals import ServiceKeyViewer
-from flowyard.text_keys import fold
-from tests._world import events_after, last_event
-
-
-def _user(db, name, role="member"):
-    user = User(email=f"user-{secrets.token_hex(4)}@example.com", name=name, instance_role=role)
-    db.add(user)
-    db.flush()
-    projects.ensure_personal_project(db, user)
-    return user
-
-
-def _group(db, name, users=()) -> Group:
-    group = Group(name=name, name_key=fold(name))
-    db.add(group)
-    db.flush()
-    db.add_all([GroupMember(group_id=group.id, user_id=user.id) for user in users])
-    return group
+from tests._world import add_group, add_user, events_after, last_event
 
 
 def _member(db, project_id, role, *, user=None, group=None) -> None:
@@ -46,7 +27,7 @@ def world(database):
     group Accounting; Otto is in no project. Legal (founded by Adam) has nobody else yet. Each
     has a workflow, and so has Otto's personal project."""
     with database.session() as db:
-        people = {key: _user(db, name, role) for key, name, role in (
+        people = {key: add_user(db, name, role) for key, name, role in (
             ("owner", "Olivia", "admin"), ("admin", "Adam", "admin"), ("vera", "Vera", "member"),
             ("rita", "Rita", "member"), ("eda", "Eda", "member"), ("paul", "Paul", "member"),
             ("gina", "Gina", "member"), ("otto", "Otto", "member"))}
@@ -57,7 +38,7 @@ def world(database):
         ids["finance"], ids["legal"] = finance.id, legal.id
         for key, role in (("vera", "viewer"), ("rita", "runner"), ("eda", "editor"), ("paul", "owner")):
             _member(db, finance.id, role, user=people[key])
-        accounting = _group(db, "Accounting", [people["gina"]])
+        accounting = add_group(db, "Accounting", [people["gina"]])
         ids["accounting"] = accounting.id
         _member(db, finance.id, "editor", group=accounting)
         ids["otto"] = projects.ensure_personal_project(db, people["otto"]).id
@@ -85,14 +66,13 @@ def _stored(database):
 
 
 def _key(*scopes):
-    return ServiceKeyViewer(key_id=7, name="Backups", scopes=frozenset(scopes))
+    return ServiceKeyViewer(frozenset(scopes))
 
 
 # --- the roles ----------------------------------------------------------------------------------
 
 def test_the_roles_from_the_lowest_to_the_highest():
     assert roles.ROLES == ("viewer", "runner", "editor", "owner")
-    assert set(roles.ROLES) == set(PROJECT_ROLES)
     found = {(role, minimum) for role in roles.ROLES for minimum in roles.ROLES if roles.at_least(role, minimum)}
     assert found == {(role, minimum) for index, role in enumerate(roles.ROLES) for minimum in roles.ROLES[:index + 1]}
     assert not roles.at_least(None, "viewer")
@@ -117,13 +97,13 @@ def test_forbidden_is_a_permission_error_and_not_not_found():
 def test_the_highest_of_the_direct_role_and_the_group_roles_wins(database, world, direct, through_groups, expected):
     people, ids = world
     with database.session() as db:
-        nina = _user(db, "Nina")
+        nina = add_user(db, "Nina")
         if direct:
             _member(db, ids["legal"], direct, user=nina)
         for index, role in enumerate(through_groups):
-            _member(db, ids["legal"], role, group=_group(db, f"Group {index}", [nina]))
+            _member(db, ids["legal"], role, group=add_group(db, f"Group {index}", [nina]))
         # A group she is not in, with a higher role, gives her nothing.
-        _member(db, ids["legal"], "owner", group=_group(db, "Others", [people["otto"]]))
+        _member(db, ids["legal"], "owner", group=add_group(db, "Others", [people["otto"]]))
     assert _role(database, nina, ids["legal"]) == expected
 
 
@@ -163,7 +143,8 @@ def test_a_role_that_no_code_gives_is_no_role(database, world):
 @pytest.mark.parametrize(("scopes", "team_role"), [
     (("*",), "viewer"), (("workflows:read",), "viewer"), (("projects:read",), "viewer"),
     (("insights:read",), "viewer"),  # for the numbers of insights only: every route asks for its own scope
-    (("executions:read", "users:read"), None), ((), None),
+    (("executions:read",), "viewer"),  # for the runs of the workflows only
+    (("credentials:read", "users:read"), None), ((), None),
 ])
 def test_a_service_key_reads_team_projects_as_a_viewer(database, world, scopes, team_role):
     _people, ids = world
@@ -196,7 +177,7 @@ def test_a_service_key_does_not_find_personal_projects(database, world):
 
 def test_a_service_key_without_a_reading_scope_sees_nothing(database, world):
     _people, ids = world
-    key = _key("executions:read")
+    key = _key("users:read")
     with database.session() as db:
         assert projects.visible_projects(db, key, include_others_personal=True) == []
         assert workflows.list_visible(db, key, workflows.Filters()).items == []
@@ -327,7 +308,7 @@ def test_a_move_needs_the_workflow_s_owner_and_an_editor_there(database, world, 
     """Nina moves Contracts from Legal into Finance: she owns it (W2) and edits in Finance."""
     people, ids = world
     with database.session() as db:
-        nina = _user(db, "Nina")
+        nina = add_user(db, "Nina")
         _member(db, ids["legal"], source_role, user=nina)
         if target_role:
             _member(db, ids["finance"], target_role, user=nina)

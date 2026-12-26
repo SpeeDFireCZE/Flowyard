@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The sandbox of the step Code (plan 37, after its review): a process of its own, run as a script
-(`python -I code_child.py`, with an empty environment), that imports nothing of Flowyard. It reads JSON lines on
-stdin and answers one JSON line each on stdout.
+"""The sandbox of the step Code (plan 37, after its review): a process of its own (nodes/apart.py), run as a script
+(`python -I code_child.py`, with an empty environment and a gigabyte of memory at most), that imports nothing of Flowyard.
+It reads JSON lines on stdin and answers one JSON line each on stdout.
 
-- The first line sets it up: {"code", "names", "steps", "env", "vars", "memory", "max_items", "max_chars"}; the code
-  is compiled only (a function's body), within "compile_seconds"; its answer is ["ready"] or an error (plan 81: the
-  editor's check of the syntax ends there).
-- Each next line is a call: {"args": [...], "seconds": n}; the answer is {"answer": ["ok", <the result>] or [<a kind>,
-  <detail>, <line>, <column>] ("thrown", "memory", "time", "deep", "promise", "nothing", "too_many", "too_big"), "log": [<the
-  console's lines>, <how many were left out>]} (plan 39; lines written before a throw are kept).
+- The first line sets it up: {"code", "names", "steps", "env", "vars", "memory", "max_items", "max_chars"}, "steps" and
+  "vars" as texts of JSON; the code is compiled only (a function's body), within "compile_seconds"; its answer is
+  ["ready"] or an error (plan 81: the editor's check of the syntax ends there).
+- Each next line is a call: {"args": <a list as a text of JSON>, "seconds": n}; the answer is {"answer": ["ok", <the
+  result>] or [<a kind>, <detail>, <line>, <column>] ("thrown", "memory", "time", "deep", "promise", "nothing",
+  "too_many", "too_big"), "log": [<the console's lines>, <how many were left out>]} (plan 39; lines written before a
+  throw are kept).
 
 The JavaScript runs in QuickJS (no files, network, modules or timers), with its own memory limit and a CPU time limit
 as a backstop: Flowyard keeps the wall clock and ends the process when a call runs past it. The answer is turned into
@@ -56,15 +57,6 @@ var __run = function(argsJson) {{
 LINE = re.compile(r"<input>:(\d+)(?::(\d+))?")
 
 
-def _limit_the_process() -> None:
-    try:
-        import resource
-
-        resource.setrlimit(resource.RLIMIT_AS, (2**30, 2**30))  # a gigabyte: Python, QuickJS and the answer
-    except (ImportError, ValueError, OSError):
-        pass
-
-
 def _error(error: Exception) -> list:
     if isinstance(error, quickjs.StackOverflow):
         return ["deep", "", 0, 0]
@@ -72,7 +64,7 @@ def _error(error: Exception) -> list:
     first = words.splitlines()[0] if words else ""
     if first.startswith("InternalError: interrupted"):
         return ["time", "", 0, 0]
-    if first.startswith("InternalError: out of memory"):
+    if first.startswith("InternalError: out of memory") or first == "null":  # none left for the error itself
         return ["memory", "", 0, 0]
     found = LINE.search(words)
     # the code's own line: the wrapper's first line taken off; its column as it is (the code's lines start the line)
@@ -81,22 +73,21 @@ def _error(error: Exception) -> list:
 
 
 def main() -> None:
-    _limit_the_process()
     setup = json.loads(sys.stdin.readline())
     context = quickjs.Context()
     context.set_memory_limit(int(setup["memory"]))
     context.set_time_limit(float(setup.get("compile_seconds", 5)))  # the wrapper only defines the code: compiles it
     out = sys.stdout
     try:
-        context.set("__steps", context.parse_json(json.dumps(setup["steps"])))
+        context.set("__steps", context.parse_json(setup["steps"]))
         context.set("__env", setup["env"])
-        context.set("__vars", context.parse_json(json.dumps(setup.get("vars") or {})))
+        context.set("__vars", context.parse_json(setup["vars"]))
         if setup.get("vars_closed"):  # not the run's to read: whatever asks `vars` for anything throws
             context.eval("__vars = new Proxy({}, Object.fromEntries("
                          "['get', 'has', 'ownKeys', 'getOwnPropertyDescriptor'].map("
                          "(trap) => [trap, () => { throw new Error(%s); }])));" % json.dumps(setup["vars_closed"]))
         context.eval(WRAPPER.format(names=", ".join(setup["names"]), code=setup["code"],
-                                    max_lines=int(setup.get("max_lines", 200)), max_line=int(setup.get("max_line", 1000)),
+                                    max_lines=int(setup["max_lines"]), max_line=int(setup["max_line"]),
                                     max_items=int(setup["max_items"]), max_chars=int(setup["max_chars"])))
         run, take = context.get("__run"), context.get("__take")
         ready = ["ready"]
@@ -110,7 +101,7 @@ def main() -> None:
         call = json.loads(line)
         context.set_time_limit(float(call["seconds"]) * 4 + 1)  # a backstop: Flowyard keeps the wall clock
         try:
-            answer = run(json.dumps(call["args"]))
+            answer = run(call["args"])
             answer = answer if isinstance(answer, str) else json.dumps(["nothing"])
         except (quickjs.JSException, quickjs.StackOverflow) as error:
             answer = json.dumps(_error(error))

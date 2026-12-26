@@ -5,14 +5,9 @@
     the one key the address names (`chosen`). A key's row has a menu (Usage, Rights, Disable or
     Enable, Revoke) with only what the reader may do; its items link to the address with the key's
     dialogs, and app.js builds the menus from the rows' actions (row_menu_light). -#}
-{%- from "_macros.html" import badge, check_cards, dialog, dialog_button, field, menu_icon, radio_cards,
-                              row_menu_light %}
+{%- from "_macros.html" import badge, dialog, dialog_button, field, menu_icon, row_menu_light %}
 {%- from "_list_parts.html" import cancel %}
 {%- from "_api_keys.html" import key_rights, new_key_card, revoke_dialog %}
-{%- from "_icons.html" import icon %}
-{%- set modes, areas = [], [] %}
-{%- for value, title, description in mode_choices %}{% set _ignored = modes.append((value, _(title), _(description))) %}{% endfor %}
-{%- for value, title, description in scope_choices %}{% set _ignored = areas.append((value, _(title), _(description))) %}{% endfor %}
 {%- set states = {"active": (_("Active"), "ok"), "disabled": (_("Disabled"), "warn"), "not_allowed": (_("Not allowed"), "danger")} %}
 {{ new_key_card(new_key) }}
 <section class="card table-card" id="keys">
@@ -38,11 +33,9 @@
         <td data-label="{{ _('Last used') }}" class="nowrap">{{ view.last_used }}</td>
         <td class="cell-actions">
           {{- row_menu_light("key-" ~ row.id, _("Actions for {name}", name=row.name), view.menu) }}
-          {%- if view.may_change %}
           <form id="key-{{ row.id }}-{{ 'enable' if row.disabled else 'disable' }}" method="post" action="/settings/api/keys/{{ row.id }}/{{ 'enable' if row.disabled else 'disable' }}" hidden>
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           </form>
-          {%- endif %}
         </td>
       </tr>
       {%- endfor %}
@@ -74,9 +67,6 @@
   <p class="card-text">{{ _("Every address and what it answers, for a key or a signed-in session:") }} <a href="/api/v1/openapi.json">/api/v1/openapi.json</a></p>
 </section>
 </div>
-
-
-
 {%- if chosen %}
 {%- set view = chosen %}
 {%- set row = view.row %}
@@ -87,7 +77,7 @@
                closedby="closerequest") %}
   <form method="post" action="/settings/api/keys/{{ row.id }}/rights" class="dialog-form key-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    {{- key_rights(modes, areas, form if editing else view, "-" ~ row.id, selectable, problems) }}
+    {{- key_rights(mode_choices, scope_choices, form if editing else view, "-" ~ row.id, selectable, problems) }}
     <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn primary">{{ _("Save rights") }}</button></div>
   </form>
 {% endcall %}
@@ -103,7 +93,7 @@
     {{- field("key_name", _("Name#of an API key"), value=form.key_name, problems=problems, required=true,
               maxlength=max_key_name, autocomplete="off", placeholder=_("For example: Grafana"),
               hint=_("What it is for, so that you know it later.")) }}
-    {{- key_rights(modes, areas, form, "", selectable, problems) }}
+    {{- key_rights(mode_choices, scope_choices, form, "", selectable, problems) }}
     <p class="dialog-note">{{ _("Keys only read: no key changes anything. Service keys never see personal projects.") }}</p>
     <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn primary">{{ _("Create key") }}</button></div>
   </form>

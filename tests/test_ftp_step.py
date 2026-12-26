@@ -94,7 +94,7 @@ def test_a_wrong_password_and_an_internal_host_say_so(ftp_server):
     assert outcome.status == "error" and record.error["message"] == "The service answered with an error: {detail}"
     assert "wrong" not in str(record.error["values"])
     outcome, record, _ = run("ftp", ftp_server, {"operation": "list", "path": "/in"}, allowed=())
-    assert record.error["message"] == "The connection was refused: {detail}"
+    assert record.error["message"] == "This address may not be called: {refused_said}"
 
 
 def _port(kind, request):
@@ -117,7 +117,7 @@ def test_a_transfer_stops_on_cancel_and_an_unknown_operation_deletes_nothing(kin
     outcome, record, _ = run(kind, port, {"operation": "upload", "path": "/in/up.txt", "file": "data"},
                              items=[{"json": {}, "binary": {"data": ref.to_json()}}], files=up, cancelled=lambda: up.begun)
     assert outcome.status == "canceled" and record.error["message"] == "The transfer did not end in time.", record.error
-    outcome, record, _ = run(kind, port, {"operation": None, "path": "/in/a.txt"})
+    outcome, record, _ = run(kind, port, {"operation": "wipe", "path": "/in/a.txt"})
     assert outcome.status == "error" and (folder / "in" / "a.txt").exists()
 
 
@@ -136,7 +136,7 @@ def test_a_file_of_the_item_that_is_gone_says_so_and_times_are_one_form(kind, re
 def test_ftp_s_data_connection_is_checked_too(ftp_server):
     """An internal host allowed on its control port only: the data connection to another port is refused."""
     outcome, record, _ = run("ftp", ftp_server, {"operation": "list", "path": "/in"}, allowed=(f"127.0.0.1:{ftp_server}",))
-    assert outcome.status == "error" and record.error["message"] == "The connection was refused: {detail}"
+    assert outcome.status == "error" and record.error["message"] == "This address may not be called: {refused_said}"
 
 
 def test_sftp_waits_no_longer_than_the_run(sftp_server, monkeypatch):

@@ -1,15 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The step Jira: event (plan 70; the owner, 8. 12.: Jira's events in one step with its settings). A kind of webhook:
 its path is held as a Webhook's, Jira calls /webhook/<path>?token=<the step's token> (the token is the step's,
-outside the definition, as a Webhook's: Jira sends no header of ours); Jira Cloud also signs its calls with the token
-(X-Hub-Signature), checked when it is there. Flowyard registers the webhook in Jira itself when the credential may
-(runs/jira_hooks.py); else its window shows what to set up by hand. Run by hand in the editor, it gives a sample."""
+outside the definition, as a Webhook's: Jira sends no header of ours); Jira Cloud also signs its calls with a secret of
+the registration's own (X-Hub-Signature), checked when it is there and wanted once one came. Flowyard registers the
+webhook in Jira itself when the credential may (runs/jira_hooks.py); else its window shows what to set up by hand. Run
+by hand in the editor, it gives a sample."""
 from __future__ import annotations
 
 from typing import Any
 
 from ...i18n_keys import N_
 from ..base import NodeType
+from ..values import as_dict
 
 # Jira's events (Atlassian's webhook documentation), by what they are about
 EVENTS = {
@@ -85,8 +87,7 @@ class JiraEvent(NodeType):
 def item_of(body: Any) -> dict[str, Any]:
     """The item of Jira's call: its event's name and the issue's key on top of what Jira sent."""
     sent = body if isinstance(body, dict) else {"body": body}
-    issue = sent.get("issue") if isinstance(sent.get("issue"), dict) else {}
-    return {"json": {"event": sent.get("webhookEvent"), "issue_key": issue.get("key"), **sent}}
+    return {"json": {"event": sent.get("webhookEvent"), "issue_key": as_dict(sent.get("issue")).get("key"), **sent}}
 
 
 STEPS = (JiraEvent,)

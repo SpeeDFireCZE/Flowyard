@@ -1,23 +1,24 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Settings → Log → API log (design of admins and the API log, A1-A4; shaped after Jellyscope's
 Settings → Log, same author): every request made with a key, the newest first, 25 a page, filtered
-by the user, the key and the IP address, downloaded as text, and how long it is kept. It moved here
-from Settings → API (whose key menu item Usage now leads here).
+by the user, the key and the IP address, and downloaded as text. It moved here from Settings → API (whose key menu
+item Usage now leads here).
 
 The people and keys are those of tests/test_settings_api.py: Grafana (service, everything),
 Backup (service, workflows and runs), Olivia's, Mia's and Otto's own keys."""
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from flowyard import api_keys, api_log, instance_settings
+from flowyard import api_keys, api_log
 from flowyard.models import ApiKey, User
 from tests._world import sign_in
 from tests.test_forms import Page
-from tests.test_settings_api import build_api_world, settings_events
-from tests.test_settings_users import page_of, post, redirected, text_of
+from tests.test_settings_api import build_api_world
+from tests.test_settings_users import page_of, text_of
 
 API_LOG = "/settings?section=log&log_kind=api"
 
@@ -50,14 +51,20 @@ def api_log_page(client, person, query: str = "") -> Page:
     return page_of(client, API_LOG + query)
 
 
-def test_the_tab_offers_both_logs(client, world):
+def test_an_address_nobody_would_type_answers_all_the_same(client, world):
+    people, _ids = world
+    api_log_page(client, people["admin"])
+    assert client.get(f"{API_LOG}&log_ip=%00").status_code == 200 and client.get("/settings/log/api/download?log_ip=%00").status_code == 200
+
+
+def test_the_tab_offers_the_three_logs(client, world):
     people, _ids = world
     page = api_log_page(client, people["admin"])
     links = {a.attrs.get("href"): a.attrs.get("aria-current") for a in page.find("a", cls="chip")}
-    assert links == {"/settings?section=log": None, API_LOG: "page"}
+    assert links == {"/settings?section=log": None, API_LOG: "page", f"{API_LOG[:-3]}audit": None}
     application = page_of(client, "/settings?section=log")
     assert {a.attrs.get("href"): a.attrs.get("aria-current") for a in application.find("a", cls="chip")} == \
-        {"/settings?section=log": "page", API_LOG: None}
+        {"/settings?section=log": "page", API_LOG: None, f"{API_LOG[:-3]}audit": None}
 
 
 def test_the_api_log_shows_the_newest_requests_by_page(client, world):
@@ -99,11 +106,29 @@ def test_the_api_log_filters_by_key_user_and_address(client, world):
     assert "Backup" in rows[1] and "(revoked)" in rows[1]
 
 
+def test_an_address_with_signs_of_its_own_stays_whole_in_the_links(client, world):
+    """An IPv6 zone (%eth0) or an & typed into the filter was cut or read as another field by the next page's link."""
+    people, ids = world
+    typed = "fe80::1%eth0&log_key=9"
+    with client.app.state.database.session() as db:
+        grafana = db.get(ApiKey, ids["key-grafana"])
+        for number in range(26):
+            api_log.record(db, grafana, at=datetime(2026, 11, 20, 8, number, tzinfo=UTC), method="GET", path="/api/v1/me",
+                           status=200, client_ip=typed, duration_ms=1)
+    sign_in(client, people["admin"])
+    page = Page(client.get("/settings", params={"section": "log", "log_kind": "api", "log_ip": typed}).text)
+    links = [a.attrs["href"] for a in page.find("a") if "log_ip=" in a.attrs.get("href", "")]
+    assert len(links) >= 2  # the next page and the download
+    for link in links:
+        asked = parse_qs(urlsplit(link).query)
+        assert asked["log_ip"] == [typed] and "log_key" not in asked
+
+
 def test_without_requests_the_api_log_says_so(client, world):
     people, ids = world
-    assert "No request with a key yet." in text_of(api_log_page(client, people["owner"]).by_id("api-log"))
+    assert "This log has no request yet." in text_of(api_log_page(client, people["owner"]).by_id("api-log"))
     page = page_of(client, API_LOG + f"&log_key={ids['key-grafana']}")
-    assert "This key has made no request yet." in text_of(page.by_id("api-log"))
+    assert "This log has no request with this key." in text_of(page.by_id("api-log"))
 
 
 def test_the_download_has_every_matching_request(client, world):
@@ -125,24 +150,6 @@ def test_members_see_no_api_log(client, world):
     sign_in(client, people["mia"])
     assert client.get(API_LOG).status_code == 403
     assert client.get("/settings/log/api/download").status_code == 403
-
-
-def test_the_retention_is_set_here(client, world):
-    people, _ids = world
-    database = client.app.state.database
-    sign_in(client, people["admin"])
-    assert redirected(post(client, "/settings/log/api/retention", {"log_retention_days": "7"}),
-                      "/settings?section=log&log_kind=api&saved=api_retention_saved")
-    assert redirected(post(client, "/settings/log/api/retention", {"log_retention_days": "7"}),
-                      "/settings?section=log&log_kind=api&saved=nothing_changed")
-    for value in ("0", "3651", "seven"):
-        response = post(client, "/settings/log/api/retention", {"log_retention_days": value})
-        assert response.status_code == 422, value
-        assert "Enter a whole number from 1 to 3650." in response.text
-    with database.session() as db:
-        assert instance_settings.api_log_retention_days(db) == 7
-    assert settings_events(database) == [{"setting": "api.log_retention_days", "from": 30, "to": 7}]
-    assert "Kept for 7 days" in text_of(page_of(client, API_LOG).by_id("api-log"))
 
 
 def test_settings_api_points_its_keys_here(client, world):

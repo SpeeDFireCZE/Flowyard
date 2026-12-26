@@ -7,12 +7,14 @@ from typing import Any
 
 from .. import i18n
 from .base import GROUPS, KINDS, NodeType
-from . import data, files, flow, respond, steps
-from . import code, compare, forms, packages, sections, variables
+from . import code, compare, data, files, flow, forms, markup, packages, respond, sections, steps, variables
 from .services import (ai, akamai, approval, chat, chattrigger, email, form_wait, ftp, graphql, jira, jira_trigger,
                        mailtrigger, notify, smb, sql, ssh)
 
-STEPS = steps.STEPS + flow.STEPS + respond.STEPS + data.STEPS + files.STEPS + email.STEPS + ftp.STEPS + ssh.STEPS + smb.STEPS + graphql.STEPS + sql.STEPS + mailtrigger.STEPS + chat.STEPS + forms.STEPS + notify.STEPS + ai.STEPS + compare.STEPS + approval.STEPS + chattrigger.STEPS + variables.STEPS + akamai.STEPS + jira.STEPS + jira_trigger.STEPS + code.STEPS + packages.STEPS + form_wait.STEPS
+# in the order the store shows them within a section
+STEPS = tuple(step for module in (steps, flow, respond, data, files, markup, email, ftp, ssh, smb, graphql, sql, mailtrigger,
+                                  chat, forms, notify, ai, compare, approval, chattrigger, variables, akamai, jira,
+                                  jira_trigger, code, packages, form_wait) for step in module.STEPS)
 
 __all__ = ["GROUPS", "KINDS", "REGISTRY", "NodeType", "describe"]
 
@@ -75,5 +77,5 @@ def describe_one(step: Any) -> dict[str, Any]:
                             for slot in step.credential_slots],  # what it takes (plan 21), when (4. 12.)
             "params": [_param(param) for param in step.params],
             # a custom step (plan 59): the built-in step whose icon it takes, and which file it is
-            "icon": getattr(step, "data", {}).get("icon") if custom else None,
+            "icon": step.data.get("icon") if custom else None,
             "custom": {"id": step.data["id"], "version": step.data["version"]} if custom else None}

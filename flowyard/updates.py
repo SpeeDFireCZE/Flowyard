@@ -23,6 +23,7 @@ import json
 import logging
 import re
 import threading
+from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -30,8 +31,10 @@ from typing import Any
 import httpx
 from sqlalchemy.orm import Session
 
-from . import __version__, audit, instance_settings, update_steps
+from . import __version__, audit, backups, instance_settings, update_steps
 from .config import Settings
+from .db import Database
+from .i18n import translate_with
 from .i18n_keys import N_
 from .models import User, utcnow
 from .projects import FieldProblem, Invalid
@@ -191,19 +194,16 @@ def _store(db: Session, newest: Release | None, kept: list[Release], more: str, 
     instance_settings.set(db, RELEASES_KEY, json.dumps({"releases": releases, "more": more}, ensure_ascii=False))
 
 
-def _fetch(repository_name: str, client: httpx.Client | None) -> tuple[int, Any]:
-    own = client is None
-    client = client or httpx.Client(timeout=CHECK_TIMEOUT_SECONDS, follow_redirects=False)
-    try:
-        response = client.get(RELEASES_API.format(repository=repository_name),
+def _fetch(repository_name: str, client: httpx.Client | None) -> Any:
+    """The releases as GitHub lists them; none where there is no such repository."""
+    with nullcontext(client) if client is not None else httpx.Client(timeout=CHECK_TIMEOUT_SECONDS,
+                                                                     follow_redirects=False) as asking:
+        response = asking.get(RELEASES_API.format(repository=repository_name),
                               headers={"Accept": "application/vnd.github+json", "User-Agent": "Flowyard"})
         if response.status_code == 404:
-            return 404, None
+            return []
         response.raise_for_status()
-        return response.status_code, response.json()
-    finally:
-        if own:
-            client.close()
+        return response.json()
 
 
 def check(db: Session, *, actor: User | None, client: httpx.Client | None = None, ip: str | None = None
@@ -211,14 +211,14 @@ def check(db: Session, *, actor: User | None, client: httpx.Client | None = None
     """Ask GitHub for the releases now and store what was found (A1); audit update.checked."""
     repository_name = repository(db)
     try:
-        status, listed = _fetch(repository_name, client)
+        listed = _fetch(repository_name, client)
     except (httpx.HTTPError, ValueError) as error:
         log.warning("the check for a new version failed: %s", error)
         said = str(error)[:300] or type(error).__name__
         instance_settings.set(db, LAST_ERROR_KEY, said)
         result = CheckResult("error", CHECK_FAILED, {"error": said})
     else:
-        kept, more, newest = _releases_of(listed if status != 404 else [], __version__)
+        kept, more, newest = _releases_of(listed, __version__)
         _store(db, newest, kept, more, repository_name)
         if newest is None:
             result = CheckResult("none", NO_RELEASE)
@@ -331,6 +331,7 @@ def _update(db: Session, settings: Settings, actor: User, ip: str | None, root: 
     wanted = state(db)
     if not wanted.is_newer or wanted.latest is None:  # the page offers an update only of a newer release
         return _failed(db, actor, ip, NOTHING_NEWER)
+    db.commit()  # what follows takes minutes: a connection left in a transaction meanwhile may be ended by the server
     running = update_steps.head(root)
     if running is None:
         return _failed(db, actor, ip, UNKNOWN_TARGET)
@@ -341,12 +342,10 @@ def _update(db: Session, settings: Settings, actor: User, ip: str | None, root: 
     if refusal is not None:
         return _failed(db, actor, ip, refusal.message, dict(refusal.values))
     try:  # plan 31: the database kept as it is before anything changes; no backup, no update
-        _backup_first(settings)
+        with Database(settings.database_url) as database:
+            backups.make(settings, database, kind="before-update")
     except Exception as error:  # noqa: BLE001 - BackupFailed, or anything else: said, nothing changed
-        from .backups import BackupFailed
-        from .i18n import translate_with
-
-        said = translate_with(error.key, None, **error.values) if isinstance(error, BackupFailed) else str(error)
+        said = translate_with(error.key, None, **error.values) if isinstance(error, backups.BackupFailed) else str(error)
         return _failed(db, actor, ip, BACKUP_FAILED, {"error": said[:400]})  # in the reader's language (review M14)
     merged = update_steps.git(root, "merge", "--ff-only", verified)
     if merged.code != 0:
@@ -359,17 +358,6 @@ def _update(db: Session, settings: Settings, actor: User, ip: str | None, root: 
                  ip=ip)
     log.info("the update to %s is downloaded (from %s)", verified, running)
     return UpdateResult(True, UPDATED)
-
-
-def _backup_first(settings: Settings) -> None:
-    from . import backups
-    from .db import Database
-
-    database = Database(settings.database_url)
-    try:
-        backups.make(settings, database, kind="before-update")
-    finally:
-        database.dispose()
 
 
 def update(db: Session, settings: Settings, *, actor: User, ip: str | None, root: Path = ROOT) -> UpdateResult:

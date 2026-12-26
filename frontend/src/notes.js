@@ -8,10 +8,6 @@ export function notesOf(graph) {
   return graph.definition.notes || [];
 }
 
-export function stuckTo(graph, stepId) {
-  return notesOf(graph).filter((note) => note.step === stepId);
-}
-
 export function findNote(graph, id) {
   return notesOf(graph).find((note) => note.id === id) || null;
 }

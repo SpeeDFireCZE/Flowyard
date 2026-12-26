@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // A run drawn on the canvas (design of runs, B7): each step as it ran (success, error, skipped) or
-// never reached, with how many items came in and went out; each connection with how many items it
-// carried (a turned-off one carries none). Keys of connections are those of the canvas (graph.js).
-import { edgeKey } from "../graph.js";
+// never reached, with how many items went out; each connection with how many items it carried (a turned-off one
+// carries none). Keys of connections are those of the canvas (graph.js).
+import { edgeKey, reached } from "../graph.js";
+import { t, tn } from "../texts.js";
 
 function total(counts) {
   return Object.values(counts || {}).reduce((sum, count) => sum + count, 0);
@@ -13,9 +14,8 @@ export function fromRun(run) {
   const nodes = {};
   for (const node of run.definition?.nodes || []) {
     const step = steps[node.id];
-    nodes[node.id] = step ? { status: step.status, inputCount: step.input_count, outputCount: total(step.output_counts),
-      reused: Boolean(step.reused), times: step.times ?? 1 }
-      : { status: "unreached", inputCount: 0, outputCount: 0, reused: false, times: 0 };
+    nodes[node.id] = step ? { status: step.status, outputCount: total(step.output_counts), reused: Boolean(step.reused),
+      times: step.times ?? 1 } : { status: "unreached", outputCount: 0, reused: false, times: 0 };
   }
   const edges = {};
   for (const edge of run.definition?.edges || []) {
@@ -58,39 +58,27 @@ export function changedSince(run, definition) {
   const ran = new Set((run.steps || []).map((step) => step.node_id));
   const before = into(run.definition);
   const now = into(definition);
-  const changed = new Set(definition.nodes.filter((node) => ran.has(node.id) && (!old[node.id]
+  const changed = definition.nodes.filter((node) => ran.has(node.id) && (!old[node.id]
     || withoutPlace(old[node.id]) !== withoutPlace(node) || stable(before[node.id]) !== stable(now[node.id])))
-    .map((node) => node.id));
-  const frontier = [...changed];
-  while (frontier.length) {
-    const current = frontier.pop();
-    for (const edge of definition.edges || []) {
-      if (edge.from === current && ran.has(edge.to) && !changed.has(edge.to)) {
-        changed.add(edge.to);
-        frontier.push(edge.to);
-      }
-    }
-  }
-  return definition.nodes.filter((node) => changed.has(node.id)).map((node) => node.id);
+    .map((node) => node.id);
+  const after = reached(changed, (definition.edges || []).filter((edge) => ran.has(edge.to)));
+  return definition.nodes.filter((node) => after.has(node.id)).map((node) => node.id);
 }
 
-// Each step's state in words too (a screen reader hears what the colours say); `t` translates.
-export function stateText(status, count, t) {
-  const words = { success: t("Done"), error: t("Failed"), skipped: t("Skipped"), unreached: t("Not reached"),
-    changed: t("Changed since the run") };
-  return status === "success" ? `${words.success}, ${t("Items: {count}", { count })}` : words[status] || status;
-}
+// How a step ended in a run, in words
+export const STATES = { success: "Done", error: "Failed", skipped: "Skipped", unreached: "Not reached",
+  changed: "Changed since the run" };
 
-// The words of a layer: each step's state, and each connection's items ({count, label}; tn from
-// texts.js, plan 16 Task 1).
-export function labelled(layer, t, tn) {
+// The words of a layer: each step's state (a screen reader hears what the colours say), and each connection's items
+// ({count, label}).
+export function labelled(layer) {
   for (const node of Object.values(layer.nodes)) {
-    node.text = stateText(node.status, node.outputCount, t) + (node.reused ? ` · ${t("Data from the last run")}` : "")
-      + (node.times > 1 && tn ? ` · ${tn("{count} time", node.times)}` : ""); // the batches of a loop (plan 20)
+    const ended = t(STATES[node.status] || node.status);
+    node.text = [node.status === "success" ? `${ended}, ${t("Items: {count}", { count: node.outputCount })}` : ended,
+      node.reused && t("Data from the last run"),
+      node.times > 1 && tn("{count} time", node.times)].filter(Boolean).join(" · "); // the batches of a loop (plan 20)
   }
-  if (tn) {
-    layer.edges = Object.fromEntries(Object.entries(layer.edges).map(([key, count]) =>
-      [key, { count, label: tn("{count} item", count) }]));
-  }
+  layer.edges = Object.fromEntries(Object.entries(layer.edges).map(([key, count]) =>
+    [key, { count, label: tn("{count} item", count) }]));
   return layer;
 }

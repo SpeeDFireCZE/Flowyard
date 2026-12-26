@@ -59,12 +59,8 @@
     }, ANNOUNCE_AFTER);
   }
 
-  function showError() {
-    var template = document.getElementById("list-error");
-    var main = document.getElementById("content");
-    if (!template || !main) {
-      return;
-    }
+  // The list that could not be loaded is loaded now, or fails anew: what was said before goes.
+  function forgetError() {
     document.querySelectorAll("[data-list-error-toast]").forEach(function (old) {
       var region = old.nextElementSibling;
       if (region && region.hasAttribute("data-toast-announce")) {
@@ -72,6 +68,15 @@
       }
       old.remove();
     });
+  }
+
+  function showError() {
+    var template = document.getElementById("list-error");
+    var main = document.getElementById("content");
+    if (!template || !main) {
+      return;
+    }
+    forgetError();
     var parts = template.content.cloneNode(true);
     var toast = parts.querySelector("[data-toast]");
     if (!toast) {
@@ -118,7 +123,7 @@
     // The link to the choice of New member (?members=1) keeps the list as it is shown too.
     document.querySelectorAll("a[data-list-link]").forEach(function (link) {
       var address = new URL(here, window.location.href);
-      address.searchParams.set(link.getAttribute("data-list-link"), "1");
+      address.searchParams.set(link.getAttribute("data-list-link"), link.getAttribute("data-list-value") || "1");
       address.hash = new URL(link.href).hash;
       link.href = address.pathname + address.search + address.hash;
     });
@@ -189,6 +194,8 @@
           }
         }
         refreshTags();
+        countChosen();  // a tag the project does not have is gone from the choice
+        forgetError();
         projectChanged = false;
         settle();
       })
@@ -242,11 +249,14 @@
         redraw();
       }
     });
-    form.addEventListener("input", function (event) {
-      if (event.target.matches("input[type='search']") && !event.isComposing) {
-        window.clearTimeout(timer);
-        timer = window.setTimeout(redraw, QUIET_FOR);
-      }
+    // compositionend: a letter made of two keys (a dead key, another script) says input before it is whole
+    ["input", "compositionend"].forEach(function (name) {
+      form.addEventListener(name, function (event) {
+        if (event.target.matches("input[type='search']") && !event.isComposing) {
+          window.clearTimeout(timer);
+          timer = window.setTimeout(redraw, QUIET_FOR);
+        }
+      });
     });
   }
 

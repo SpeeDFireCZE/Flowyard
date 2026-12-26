@@ -23,7 +23,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import accounts
-from ..models import OidcProvider, User
+from ..models import User
+from . import external
 
 
 @dataclass(frozen=True)
@@ -37,22 +38,17 @@ def door(db: Session, typed: str, *, ldap_on: bool) -> Door:
     address = accounts.login_address(typed)
     if accounts.has_control_characters(address):
         return Door("none")
-    providers = db.scalars(select(OidcProvider).where(OidcProvider.enabled.is_(True))
-                           .order_by(OidcProvider.name, OidcProvider.id)).all()
+    providers = external.Providers(db)
     found = db.scalar(select(User).where(User.email == address))
     if found is not None:
         if found.auth_source == "local" and found.password_hash is not None:
             return Door("local")
-        if found.auth_source == "oidc":
-            own = [provider.id for provider in providers
-                   if (found.external_id or "").startswith(provider.issuer + "|")
-                   or (found.external_id is None and found.link_provider_id == provider.id)]
-            if own:
-                return Door("oidc", tuple(own[:1]))
+        own = providers.of(found)
+        if own is not None and own.enabled:
+            return Door("oidc", (own.id,))
         return Door("ldap") if ldap_on else Door("none")
-    domain = address.rpartition("@")[2].lower() if "@" in address else ""
-    allowing = tuple(provider.id for provider in providers
-                     if domain and domain in {allowed.lower() for allowed in provider.allowed_domains or []})
+    domain = address.rpartition("@")[2] if "@" in address else ""
+    allowing = tuple(one.id for one in providers.all if one.enabled and domain and domain in (one.allowed_domains or ()))
     if allowing:
         return Door("oidc", allowing)
     return Door("ldap") if ldap_on else Door("none")

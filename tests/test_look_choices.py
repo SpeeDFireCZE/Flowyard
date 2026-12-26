@@ -157,14 +157,14 @@ def test_the_choices_are_kept_and_recorded(client, world):
     database = client.app.state.database
     with database.session() as db:
         mia = db.get(User, people["mia"].id)
-        assert preferences.motion_of(db, mia) is None and preferences.backdrop_of(db, mia) is None
-        preferences.set_motion(db, mia, "off", ip="10.0.0.2")
-        preferences.set_backdrop(db, mia, "calm", ip="10.0.0.2")
-        preferences.set_backdrop(db, mia, "calm", ip="10.0.0.2")  # the same again: nothing written
+        assert preferences.own(db, mia)["motion"] is None and preferences.own(db, mia)["backdrop"] is None
+        preferences.choose(db, mia, "motion", "off", ip="10.0.0.2")
+        preferences.choose(db, mia, "backdrop", "calm", ip="10.0.0.2")
+        preferences.choose(db, mia, "backdrop", "calm", ip="10.0.0.2")  # the same again: nothing written
         db.commit()
-        assert preferences.motion_of(db, mia) == "off" and preferences.backdrop_of(db, mia) == "calm"
+        assert preferences.own(db, mia)["motion"] == "off" and preferences.own(db, mia)["backdrop"] == "calm"
         # target_id is a text column: compared as text (PostgreSQL has no text = integer)
         kinds = db.scalars(select(AuditEvent.action).where(AuditEvent.target_id == str(mia.id))).all()
         assert kinds.count("user.motion_changed") == 1 and kinds.count("user.backdrop_changed") == 1
         with pytest.raises(ValueError):
-            preferences.set_motion(db, mia, "fast", ip=None)
+            preferences.choose(db, mia, "motion", "fast", ip=None)

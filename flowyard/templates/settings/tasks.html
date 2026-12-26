@@ -7,12 +7,8 @@
 {%- set outcomes = {"ok": (_("Succeeded"), "ok"), "failed": (_("Failed"), "danger")} %}
 <div class="settings-grid">  {#- side by side where the page is wide (the review of the GUI, 4. 12.) #}
 {%- for task in tasks %}
-{%- set name, chosen = task.name, task.schedule %}
-{%- set values = form if form and form.task == name else {"on": "1" if chosen.on else "", "at": chosen.at,
-                                                          "every": chosen.every, "hours": chosen.hours,
-                                                          "days": chosen.days, "weekday": chosen.weekday,
-                                                          "keep": chosen.keep, "folder": chosen.folder,
-                                                          "files": "1" if chosen.files else ""} %}
+{%- set name = task.name %}
+{%- set values = form if form.task == name else task.schedule %}
 <section class="card form-card{% if name == "backup" %} card-wide{% endif %}" data-task="{{ name }}">
   <div class="card-head"><h2>{{ _(task.label) }}</h2></div>
   <p class="hint">{{ _(task.description) }}</p>
@@ -24,7 +20,7 @@
       {%- if task.state.message %} · {{ problem_text(task.state.message, task.state["values"]) }}{% endif %}
       {%- else %}{{ _("Never") }}{% endif %}</dd></div>
     <div><dt>{{ _("Next run") }}</dt>
-      <dd data-task-next>{{ task.next ~ " (" ~ zone ~ ")" if task.next else _("Off") }}</dd></div>
+      <dd>{{ task.next ~ " (" ~ zone ~ ")" if task.next else _("Off") }}</dd></div>
     {%- if name == "backup" %}
     <div><dt>{{ _("Where") }}</dt>
       <dd><code>{{ backup.folder }}</code></dd></div>
@@ -36,7 +32,7 @@
   </form>
   <form method="post" action="/settings/tasks/{{ name }}" class="form" data-task-form>
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    {{- check_cards("on", _("Schedule"), [("1", _("Run by the schedule"), None)], ["1"] if values.on == "1" else [],
+    {{- check_cards("on", _("Schedule"), [("1", _("Run by the schedule"), None)], ["1"] if values.on else [],
                     problems=problems, key=name ~ "-on") }}
     {{- select_field("every", _("How often"), [("hours", _("Every few hours")), ("day", _("Every day")),
                                                 ("days", _("Every few days")), ("week", _("Once a week"))],
@@ -66,7 +62,7 @@
     {{- field("folder", _("Folder"), value=values.folder, problems=problems, key="backup-folder",
               hint=_("A full path; empty: backups/ in the data folder.")) }}
     {{- check_cards("files", _("Files of runs"), [("1", _("Back up the files of runs too"), _("files/ in the data folder, beside the backup; a restore puts them back as they were."))],
-                    ["1"] if values.files == "1" else [], problems=problems, key="backup-files") }}
+                    ["1"] if values.files else [], problems=problems, key="backup-files") }}
     <p class="hint">{{ _("A backup holds the database. Keep the encryption key apart: a backup is restored only with the key it was made with.") }}</p>
     {%- endif %}
     <div class="form-actions"><button type="submit" class="btn primary">{{ _("Save") }}</button></div>
@@ -76,16 +72,16 @@
 </div>
 {#- where the backups go (plan 77): one place, as the admin chooses; only the chosen place's fields are shown (a style,
     all of them without it); a secret is never shown back, empty keeps the one kept -#}
-{%- set place = form if form and form.task == "place" else backup.place %}
+{%- set place = form if form.task == "place" else backup.place %}
 {%- set kept = backup.place.kept %}
 {#- a kept secret removed (code review of 1.2.0, M3): left empty a field keeps it, this drops it -#}
 {%- macro remove_kept(name, kept) %}
     {%- if name in kept %}
-    <label class="check-line"><input type="checkbox" name="clear_{{ name }}" value="1" data-place-clear="{{ name }}">
+    <label class="check-line"><input type="checkbox" name="clear_{{ name }}" value="1"{% if place["clear_" ~ name] == "1" %} checked{% endif %}>
       <span>{{ _("Remove the kept one") }}</span></label>
     {%- endif %}
 {%- endmacro %}
-<section class="card form-card" data-backup-place>
+<section class="card form-card">
   <div class="card-head"><h2>{{ _("Where the backups go") }}</h2></div>
   <form method="post" action="/settings/backups/place" class="form backup-place-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -105,7 +101,7 @@
               autocomplete="new-password", hint=secret_hint if "s3_secret_key" in kept else none) }}
     {{- remove_kept("s3_secret_key", kept) }}
     {{- check_cards("s3_path_style", _("Addresses"), [("1", _("Path-style addresses"), _("For MinIO and others that want the bucket in the path."))],
-                    ["1"] if place.s3_path_style in (true, "1") else [], problems=problems, key="place-s3_path_style") }}
+                    ["1"] if place.s3_path_style else [], problems=problems, key="place-s3_path_style") }}
     </div>
     <div class="place-azure">
     {{- field("azure_account", _("Storage account"), value=place.azure_account, problems=problems, key="place-azure_account") }}
@@ -136,7 +132,7 @@
     </div>
     <div class="form-actions">
       <button type="submit" class="btn primary">{{ _("Save") }}</button>
-      <button type="submit" class="btn" formaction="/settings/backups/place/test" data-place-test>{{ _("Test and save") }}</button>
+      <button type="submit" class="btn" formaction="/settings/backups/place/test">{{ _("Test and save") }}</button>
     </div>
   </form>
 </section>
@@ -148,15 +144,16 @@
     {%- if backup.last_restore.message %} {{ problem_text(backup.last_restore.message, backup.last_restore["values"]) }}{% endif %}</p>
   {%- endif %}
   {%- if backup.place_problem %}
-  <p class="problem" role="alert" data-place-problem>{{ problem_text(backup.place_problem.message, backup.place_problem["values"]) }}</p>
+  <p class="notice notice-danger" role="alert">{{ problem_text(backup.place_problem.message, backup.place_problem["values"]) }}</p>
   {%- endif %}
   {%- if backup.list %}
-  <table class="table">
+  <table class="table table-stack">
     <thead><tr><th scope="col">{{ _("Backup") }}</th><th scope="col">{{ _("Made") }}</th><th scope="col">{{ _("Why") }}</th>
       <th scope="col">{{ _("Size") }}</th><th scope="col"><span class="sr-only">{{ _("Actions") }}</span></th></tr></thead>
     <tbody>
     {%- set kinds = {"scheduled": _("By the schedule"), "manual": _("By hand"), "before-restore": _("Before a restore"),
-                    "before-migration": _("Before a migration"), "before-update": _("Before an update")} %}
+                    "before-migration": _("Before a migration"), "before-update": _("Before an update"),
+                    "before-key-change": _("Before a new encryption key")} %}
     {%- for one in backup.list %}
     <tr data-backup="{{ one.name }}">
       <td data-label="{{ _('Backup') }}"><code>{{ one.name }}</code>
@@ -172,11 +169,11 @@
     {%- endfor %}
     </tbody>
   </table>
-  {%- if backup.more %}<p class="hint">{{ _("And {count} older.", count=backup.more) }}</p>{% endif %}
+  {%- if backup.more %}<p class="hint">{{ _n("And {count} older.", backup.more) }}</p>{% endif %}
   <p class="hint">{{ _("Download gives the backup with what it says of itself in one .tar file: manage.py restore takes it, also on another server.") }}</p>
   {%- for one in backup.list %}
   {%- call dialog("restore-" ~ one.name, _("Restore {name}", name=one.name), open=open_form == "restore-" ~ one.name,
-                  text=_("Everything in the database is replaced with this backup: what changed since is lost. Flowyard restarts to do it; what is there now is backed up first.")) %}
+                  text=_("Everything in the database is replaced with this backup: what changed since is lost. Flowyard restarts to do it; what is there now is backed up first. Everybody signs in again, with the passwords of the backup.")) %}
   <form method="post" action="/settings/backups/{{ one.name }}/restore" class="form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     {{- check_cards("confirm", _("Confirm"), [("1", _("I know the database is replaced"), None)], [],

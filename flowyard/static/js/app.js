@@ -5,16 +5,16 @@
 //    the empty live region after the toast ([data-toast-announce]), so a screen reader
 //    announces them. The cross ([data-toast-close]) appears and closes the toast, and the focus
 //    goes on from the content (<main id="content">). A success or info toast goes by itself
-//    after 6 s (not while the pointer or the focus is on it); an error ([data-level="error"])
-//    stays until it is closed. The focus landing under a toast takes a success toast away and
-//    brings the focused element into view below an error toast (WCAG 2.4.11); <html data-js>
-//    tells app.css that app.js runs (else a toast fades by itself).
+//    after 6 s (not while the pointer or the focus is on it); an error and a warning, which asks
+//    for something, stay until they are closed. The focus landing under a toast takes one that
+//    goes away and brings the focused element into view below one that stays (WCAG 2.4.11);
+//    <html data-js> tells app.css that app.js runs (else a toast fades by itself).
 //  - ?saved= leaves the address once its toast is shown, so a reload does not show it again.
 //  - After a save the page stays where it was: a POST form of a signed-in page (body.shell)
 //    remembers the position on submit, and the next load of the same path (the query left out)
 //    within 10 s goes back there before its first frame. Any next load forgets it, so a refused
-//    form, answered at its own address, starts at the top with its summary. A form with
-//    data-scroll-top starts its answer at the top too.
+//    form, answered at its own address, starts at the top with its summary. A second click on its
+//    button while the answer is on its way sends nothing.
 //  - Dialogs (<dialog>, templates/_macros.html): a button [data-dialog=<id>] opens its dialog with
 //    showModal(), so the browser makes the rest of the page inert and Escape closes it; the
 //    address (#<id>) opens a dialog of the class reveal too, on load and on hashchange, and so
@@ -24,21 +24,22 @@
 //    problem, else the first field, else Cancel; when the dialog closes it comes back to the
 //    button (to the menu's button, [data-menu-button], when it came from a row's menu). Cancel
 //    ([data-dialog-close]) is a link to #content, which without JavaScript hides the card. A page
-//    that comes back with its dialog open (after a change of the members, say) has its toast in the
-//    dialog under the heading: behind the backdrop it would be dimmed, out of reach and, the rest
-//    of the page being inert, unheard. There it stays until it is closed or the dialog closes.
-//  - The menu of a row (templates/_macros.html row_menu): its button ([data-menu-button]) opens the
-//    menu (role menu) with the focus on its first item; the arrow keys, Home and End move between
-//    the items, Escape closes it and gives the focus back to the button, Tab closes it and goes on
-//    from the button, and a click elsewhere closes it. One menu is open at a time. A long list
-//    (row_menu_light, [data-menu-from]) draws only the row's actions; the button and the menu are
-//    made from them here, first thing. A dialog the address opens for a row (an item of its menu
-//    that is a link to the page with the dialog, data-dialog-return) shows the row behind it and
-//    gives the focus back to the row's menu button.
+//    that comes back with its dialog open (after a change of the members, say) has its toast, and
+//    the problems of a refused form, in the dialog under the heading: behind the backdrop they
+//    would be dimmed, out of reach and, the rest of the page being inert, unheard. There a toast
+//    stays until it is closed or the dialog closes.
+//  - The menu of a row (templates/_macros.html row_menu_light): the page draws only the row's
+//    actions ([data-menu-from]); the button ([data-menu-button]) and the menu (role menu) are made
+//    from them here, first thing. The button opens the menu with the focus on its first item; the
+//    arrow keys, Home and End move between the items, Escape closes it and gives the focus back to
+//    the button, Tab closes it and goes on from the button, and a click elsewhere closes it. One
+//    menu is open at a time. A dialog the address opens for a row (an item of its menu that is a
+//    link to the page with the dialog, data-dialog-return) shows the row behind it and gives the
+//    focus back to the row's menu button.
 //  - A key shown once (templates/_api_keys.html): Copy ([data-copy=<id of the field>]) puts it on
 //    the clipboard (navigator.clipboard, which only a secure page has; else the field is selected
 //    for Ctrl+C) and says so in [data-copy-status]. ?key= leaves the address like ?saved=, and
-//    when the page is left ([data-secret]) the key leaves the page, so the way back (the browser's
+//    when the page is left the key (.secret-card) leaves the page, so the way back (the browser's
 //    cache of pages) does not show it again. The card is whole in the window when the page comes,
 //    also when the place kept after the save would leave it under the fold, and the focus is on
 //    its heading (tabindex -1), which a screen reader reads with the warning that the key is
@@ -60,6 +61,17 @@
   var ANNOUNCE_AFTER = 150; // ms: the screen reader has seen the empty region before it is filled
   var PLACE_KEY = "flowyard:place"; // sessionStorage: this tab only, gone when it closes
   var PLACE_HOLDS = 10000; // ms: a later visit of the same page must not jump down by itself
+  var SENT_HOLDS = 8000; // ms a form that is on its way is not sent again: a double click made two workflows, two keys
+  var sent = new WeakMap(); // form -> when it went and by which of its buttons
+
+  // The element of `selector` an event came from, null for none (the document itself has no closest).
+  function cameFrom(event, selector) {
+    return event.target.closest ? event.target.closest(selector) : null;
+  }
+
+  function stays(toast) {
+    return ["error", "warning"].indexOf(toast.getAttribute("data-level")) >= 0;
+  }
 
   function dismiss(toast, region) {
     if (toast.classList.contains("is-leaving")) {
@@ -106,7 +118,7 @@
         }
       });
     }
-    if (toast.getAttribute("data-level") === "error") {
+    if (stays(toast)) {
       return;
     }
     var timer = null;
@@ -129,8 +141,8 @@
   }
 
   // WCAG 2.4.11: the floating toast never covers the control that has the focus. A success or info
-  // toast goes when the focus lands on a control under it; under an error toast, which stays until
-  // it is closed, the control comes into view below it. Only controls count, not a container that
+  // toast goes when the focus lands on a control under it; under one that stays until it is
+  // closed, the control comes into view below it. Only controls count, not a container that
   // takes the focus (main, a dialog: they would always lie under it), and never a toast in a dialog
   // or one of the page while a dialog is open over it (review of plan 11, C1).
   var CONTROLS = "a[href], button, input, select, textarea, summary, [tabindex]:not([tabindex='-1'])";
@@ -149,7 +161,7 @@
       if (box.left >= place.right || place.left >= box.right || box.top >= place.bottom || place.top >= box.bottom) {
         return;
       }
-      if (toast.getAttribute("data-level") === "error") {
+      if (stays(toast)) {
         // Only a keyboard's focus: a mouse press must not move the control from under the pointer.
         if (target.matches(":focus-visible")) {
           target.scrollIntoView({ block: "center" });
@@ -176,13 +188,24 @@
     window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
   }
 
-  function keepPlace(event) {
+  function onSubmit(event) {
     var form = event.target;
     // The attribute, not form.method: a field named "method" would stand in for the property.
-    if (event.defaultPrevented || (form.getAttribute("method") || "").toLowerCase() !== "post" ||
-        form.hasAttribute("data-scroll-top") || !document.body.classList.contains("shell")) {
+    if (event.defaultPrevented || (form.getAttribute("method") || "").toLowerCase() !== "post") {
       return;
     }
+    var before = sent.get(form);
+    if (before && before.by === event.submitter && Date.now() - before.at < SENT_HOLDS) {
+      event.preventDefault();
+      return;
+    }
+    sent.set(form, { at: Date.now(), by: event.submitter });
+    if (document.body.classList.contains("shell")) {
+      keepPlace();
+    }
+  }
+
+  function keepPlace() {
     try {
       sessionStorage.setItem(PLACE_KEY, JSON.stringify({ path: window.location.pathname, y: window.scrollY,
                                                          at: Date.now() }));
@@ -208,22 +231,25 @@
   }
 
   // Deferred, this runs once the page is parsed and styled, mostly before its first frame. The
-  // jump is instant (no smooth scrolling, also with prefers-reduced-motion). Short of its fonts
-  // the page may end above the place; it goes on once they are in, unless the reader scrolled.
+  // jump is instant (no smooth scrolling, also with prefers-reduced-motion). The page grows or
+  // shrinks after it (its fonts, the fields another script folds away, the drawing of a flow): it
+  // goes there again each time, for two seconds, unless the reader began to do something.
   function restorePlace() {
     var y = keptPlace();
     if (y === null) {
       return;
     }
     window.scrollTo(0, y);
-    var reached = window.scrollY;
-    if (reached !== y && document.fonts) {
-      document.fonts.ready.then(function () {
-        if (window.scrollY === reached) {
-          window.scrollTo(0, y);
-        }
-      });
+    if (!window.ResizeObserver || document.querySelector(".secret-card[data-secret]")) {  // a key shown once stays in view
+      return;
     }
+    var again = new ResizeObserver(function () { window.scrollTo(0, y); });
+    function leave() { again.disconnect(); }
+    ["wheel", "touchstart", "mousedown", "keydown"].forEach(function (one) {
+      window.addEventListener(one, leave, { once: true, passive: true, capture: true });
+    });
+    again.observe(document.body);
+    window.setTimeout(leave, 2000);
   }
 
   // --- dialogs ---------------------------------------------------------------------------------
@@ -331,8 +357,8 @@
       dialog.addEventListener("close", dialogClosed);
     });
     document.addEventListener("click", function (event) {
-      var trigger = event.target.closest ? event.target.closest("[data-dialog]") : null;
-      var close = event.target.closest ? event.target.closest("[data-dialog-close]") : null;
+      var trigger = cameFrom(event, "[data-dialog]");
+      var close = cameFrom(event, "[data-dialog-close]");
       if (trigger) {
         var dialog = document.getElementById(trigger.getAttribute("data-dialog"));
         if (dialog && dialog.tagName === "DIALOG") {
@@ -351,7 +377,32 @@
     } else {
       dialogOfAddress();
     }
+    problemsIntoDialog(refused);
     toastIntoDialog(document.querySelector("dialog[open]"));
+  }
+
+  // The reasons of a refused form that no field of its dialog says go in under the dialog's heading; at the top of the
+  // page the dialog covers them (audit of 24. 12. 2026: a wrong file came back as an empty form without a word).
+  function problemsIntoDialog(dialog) {
+    var box = document.querySelector("#content .problems");
+    var head = dialog && dialog.querySelector(".dialog-head");
+    if (!box || !head || box.closest("dialog")) {
+      return;
+    }
+    var atFields = Array.prototype.map.call(dialog.querySelectorAll(".field-error p"), function (one) {
+      return one.textContent;
+    });
+    var unsaid = false;
+    box.querySelectorAll("li").forEach(function (item) {
+      unsaid = unsaid || atFields.indexOf(item.textContent) < 0;
+      var link = item.querySelector("a");
+      if (link && !dialog.querySelector("[id='" + link.getAttribute("href").slice(1) + "']")) {
+        link.replaceWith(link.textContent);  // it leads nowhere, or out of the dialog
+      }
+    });
+    if (unsaid) {
+      head.after(box);
+    }
   }
 
   // The toast of a page that came back with its dialog open goes into the dialog, with its live
@@ -381,7 +432,7 @@
     return made;
   }
 
-  // row_menu_light: the button ⋯ and the menu (as row_menu draws them) made from the row's actions,
+  // row_menu_light: the button ⋯ and the menu made from the row's actions,
   // which then leave the row; the icon comes from the page's <template id="menu-icon">.
   function buildMenu(actions, icon) {
     var key = actions.getAttribute("data-menu-from");
@@ -470,12 +521,12 @@
     }
   }
 
-  function moveIn(menu, key) {
-    var items = itemsOf(menu);
+  // The focus along the items of a menu (from none: to the first, or up to the last).
+  var ALONG = ["ArrowDown", "ArrowUp", "Home", "End"];
+  function moveAlong(items, key) {
+    var last = items.length - 1;
     var at = items.indexOf(document.activeElement);
-    var to = { Home: 0, End: items.length - 1, ArrowDown: (at + 1) % items.length,
-               ArrowUp: (at - 1 + items.length) % items.length }[key];
-    items[to].focus();
+    items[{ Home: 0, End: last, ArrowDown: at < last ? at + 1 : 0, ArrowUp: at > 0 ? at - 1 : last }[key]].focus();
   }
 
   function onMenuKey(event) {
@@ -493,9 +544,9 @@
     if (!opener) {
       return;
     }
-    if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Home" || event.key === "End") {
+    if (ALONG.indexOf(event.key) >= 0) {
       event.preventDefault();
-      moveIn(menu, event.key);
+      moveAlong(itemsOf(menu), event.key);
     } else if (event.key === "Escape") {
       event.preventDefault();
       closeMenu(opener, true);
@@ -506,7 +557,7 @@
 
   function setUpMenus() {
     document.addEventListener("click", function (event) {
-      var button = event.target.closest ? event.target.closest("[data-menu-button]") : null;
+      var button = cameFrom(event, "[data-menu-button]");
       if (button) {
         if (button.getAttribute("aria-expanded") === "true") {
           closeMenu(button, false);
@@ -515,7 +566,7 @@
         }
         return;
       }
-      var item = event.target.closest ? event.target.closest("[role='menuitem']") : null;
+      var item = cameFrom(event, "[role='menuitem']");
       var owner = item && item.closest("[data-menu]");
       closeAll(null);
       if (owner && !item.hasAttribute("data-dialog")) {
@@ -524,7 +575,7 @@
     });
     document.addEventListener("keydown", onMenuKey);
     document.addEventListener("focusout", function (event) {
-      var owner = event.target.closest ? event.target.closest("[data-menu]") : null;
+      var owner = cameFrom(event, "[data-menu]");
       if (owner && event.relatedTarget && !owner.contains(event.relatedTarget)) {
         closeMenu(owner.querySelector("[data-menu-button]"), false);
       }
@@ -548,24 +599,22 @@
       });
     });
     document.addEventListener("keydown", function (event) {
-      var menu = event.target.closest ? event.target.closest("[data-run-menu][open]") : null;
+      var menu = cameFrom(event, "[data-run-menu][open]");
       if (!menu) {
         return;
       }
       var items = runItems(menu);
-      var at = items.indexOf(document.activeElement);
       if (event.key === "Escape") {
         event.preventDefault();
         menu.open = false;
         menu.querySelector("summary").focus();
-      } else if (items.length && ["ArrowDown", "ArrowUp", "Home", "End"].indexOf(event.key) >= 0) {
+      } else if (items.length && ALONG.indexOf(event.key) >= 0) {
         event.preventDefault();
-        items[{ Home: 0, End: items.length - 1, ArrowDown: (at + 1) % items.length,
-                ArrowUp: at <= 0 ? items.length - 1 : at - 1 }[event.key]].focus();
+        moveAlong(items, event.key);
       }
     });
     document.addEventListener("focusout", function (event) {  // Tab past its last item closes it (review, minor 6)
-      var menu = event.target.closest ? event.target.closest("[data-run-menu][open]") : null;
+      var menu = cameFrom(event, "[data-run-menu][open]");
       if (menu && event.relatedTarget && !menu.contains(event.relatedTarget)) {
         menu.open = false;
       }
@@ -607,6 +656,9 @@
   }
 
   function ended(box, run) {
+    if (run.status === "waiting") {  // Approval, or the step Form: nothing failed, somebody is asked
+      return { text: words(box, "waiting", { name: (run.approval && run.approval.step) || "…" }), level: "info" };
+    }
     if (run.status === "success") {
       return { text: words(box, "success", { duration: seconds(run.duration_ms || 0) }), level: "success" };
     }
@@ -720,6 +772,10 @@
       headers: { "Content-Type": "application/json", Accept: "application/json", "X-Flowyard": "1" },
       body: JSON.stringify({ environment: environment })
     }).then(function (answer) {
+      if (answer.status === 401) {
+        window.location.reload();  // the session is over: to the sign-in, and back here
+        return null;
+      }
       return answer.json().catch(function () { return {}; }).then(function (body) {
         setDisabled(false);
         if (answer.status === 202 && body.id) {
@@ -729,23 +785,37 @@
           say(text, said ? words(box, "refused", { message: said }) : words(box, "refused-plain"));
         }
       });
-    }).catch(function () {
+    }).catch(function () {  // sent, and no answer came: it may run all the same
       setDisabled(false);
-      say(text, words(box, "refused-plain"));
+      say(text, words(box, "no-answer"));
+    });
+  }
+
+  // Runs: the editor's tab Runs, loaded anew each time the window opens (plan 28c) and gone when it closes: it went on
+  // asking for the runs out of sight. replace(): each of its addresses was a step of the page's own history.
+  function setUpRunsFrame() {
+    var dialog = document.getElementById("runs-window");
+    var frame = dialog && dialog.querySelector(".runs-frame");
+    var opener = document.querySelector("[data-dialog='runs-window']");
+    var address = frame && frame.getAttribute("data-src");
+    if (!opener || !isPath(address)) {  // a path of this site only (CodeQL review of 7./8. 12.)
+      return;
+    }
+    opener.addEventListener("click", function () {
+      frame.contentWindow.location.replace(address);
+    }, true);
+    dialog.addEventListener("close", function () {
+      frame.contentWindow.location.replace("about:blank");
+    });
+    frame.addEventListener("load", function () {
+      if (dialog.open && !frame.contentDocument) {
+        window.location.reload();  // no session any more: the sign-in lets nobody frame it
+      }
     });
   }
 
   function setUpRunWindow() {
-    var frame = document.querySelector("#runs-window .runs-frame");
-    var opener = document.querySelector("[data-dialog='runs-window']");
-    if (frame && opener) {  // Runs: the editor's tab Runs, loaded anew each time the window opens (plan 28c)
-      opener.addEventListener("click", function () {
-        var address = frame.getAttribute("data-src");
-        if (isPath(address)) {  // a path of this site only (CodeQL review of 7./8. 12.)
-          frame.src = address;
-        }
-      }, true);
-    }
+    setUpRunsFrame();
     if (!document.getElementById("run-result")) {
       return;
     }
@@ -830,7 +900,7 @@
   }
 
   function setUpSecrets() {
-    var card = document.querySelector("[data-secret]");
+    var card = document.querySelector(".secret-card[data-secret]");  // a key just made, not one that stands on the page
     var title = card && card.querySelector("h2[tabindex='-1']");
     if (title && !document.querySelector("dialog[open]")) {
       // The page came for this key: the focus on its heading, so a screen reader says it is here.
@@ -845,14 +915,14 @@
       }
     }
     document.addEventListener("click", function (event) {
-      var button = event.target.closest ? event.target.closest("[data-copy]") : null;
+      var button = cameFrom(event, "[data-copy]");
       if (button) {
         copy(button);
       }
     });
     // Left for another page: the key goes, also from a copy of this page the browser keeps for Back.
     window.addEventListener("pagehide", function () {
-      document.querySelectorAll("[data-secret]").forEach(function (card) {
+      document.querySelectorAll(".secret-card[data-secret]").forEach(function (card) {
         card.remove();
       });
     });
@@ -994,9 +1064,10 @@
     event.preventDefault();
     event.stopPropagation();  // nothing to keep the place for: the page does not go
     var folding = choice.value === "folded";
-    fetch(form.action, { method: "POST", body: new URLSearchParams(new FormData(form)), credentials: "same-origin",
-                         redirect: "manual" }).then(function (answer) {
-      if (answer.type !== "opaqueredirect" && !answer.ok) {
+    var chosen = new URLSearchParams(new FormData(form));
+    chosen.set("next", "/healthz");  // where a choice that is saved leads: little to load, and never the sign-in
+    fetch(form.getAttribute("action"), { method: "POST", body: chosen, credentials: "same-origin" }).then(function (answer) {
+      if (!answer.ok || new URL(answer.url).pathname !== "/healthz") {
         throw new Error("refused");
       }
       document.body.classList.toggle("sidebar-folded", folding);
@@ -1032,7 +1103,10 @@
   function startPage() {
     document.documentElement.classList.remove("waiting");
     restorePlace();
-    document.addEventListener("submit", keepPlace);
+    document.addEventListener("submit", onSubmit);
+    window.addEventListener("pageshow", function () {
+      sent = new WeakMap();  // brought back by Back: nothing is on its way
+    });
     document.addEventListener("input", filterList);
     document.addEventListener("keydown", keepFilterFromSubmitting);
     document.querySelectorAll("[data-toast]").forEach(setUpToast);

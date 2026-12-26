@@ -7,15 +7,25 @@ change, with their variables."""
 from __future__ import annotations
 
 from dataclasses import replace
-from types import SimpleNamespace
+from datetime import timedelta
 
 import pytest
 
 from flowyard import mail, tasks
 from flowyard.models import OidcProvider, utcnow
 from flowyard.notifications import channels, events
+from flowyard.watch import Watch
 from tests.conftest import OWNER_EMAIL, OWNER_PASSWORD, form_token, login
 from tests.fakes import smtp
+
+
+CALM = events.CALM
+
+
+@pytest.fixture(autouse=True)
+def told_at_once(monkeypatch):
+    """What works again is told at once, but where a test asks how long it has to work first."""
+    monkeypatch.setattr(events, "CALM", timedelta(0))
 
 
 @pytest.fixture
@@ -26,12 +36,63 @@ def sent(client, monkeypatch):
     return got
 
 
+def test_a_store_that_fails_now_and_then_is_told_of_once(client, sent, monkeypatch):
+    """Every third look failing made a failure and a recovery each time, on every channel, day and night (audit of 24. 12.
+    2026): it works again once it did not fail for a while."""
+    moment = [utcnow()]
+    monkeypatch.setattr(events, "CALM", CALM)
+    monkeypatch.setattr(events, "utcnow", lambda: moment[0])
+    monkeypatch.setattr(events, "KNOWN_SECONDS", 0.0)
+    monkeypatch.setattr(events, "PENDING_SECONDS", 0.0)
+
+    def look(failing):
+        moment[0] += timedelta(minutes=1)
+        events.record_apart("store", "store:1", failing, {"store": "Vault", "error": "x"})
+        events.flush()
+
+    for number in range(30):
+        look(number % 3 == 0)
+    assert [title for title, _text in sent] == ["Flowyard: the secret store Vault fails"]
+    for _minute in range(5):
+        look(False)
+    assert len(sent) == 2 and "works again" in sent[1][0]
+
+
+def test_what_is_mended_soon_is_told_of_and_so_is_its_next_failure(client, sent, monkeypatch):
+    """Mended within five minutes it stayed "failing": nobody heard that it works, nor that the backup failed the next night
+    and every night after it."""
+    clock, watcher = [utcnow()], Watch(client.app.state.database, client.app.state.settings, probe=lambda: 0.0)
+    monkeypatch.setattr(events, "CALM", CALM)
+    monkeypatch.setattr(events, "utcnow", lambda: clock[0])
+
+    def told_after(minutes, failing=None):
+        """What is told when it fails or works so many minutes later; None: nobody asks it, only the watch goes round."""
+        clock[0] += timedelta(minutes=minutes)
+        events.SENDER.known.clear()
+        sent.clear()
+        if failing is not None:
+            events.record_apart("task", "task:backup", failing, {"task": "Backup", "error": "disk full" if failing else ""})
+            events.flush()
+        watcher.round()
+        events.flush()
+        return [title for title, _text in sent]
+
+    fails, works = (events.EVENTS["task"].failed_title.format(task="Backup"),
+                    events.EVENTS["task"].recovered_title.format(task="Backup"))
+    assert told_after(0, True) == [fails]  # Monday at three
+    assert told_after(3, False) == []  # an admin made room and ran it again
+    assert told_after(1) == [] and told_after(1) == [works] and told_after(1) == []
+    assert told_after(24 * 60, True) == [fails] and told_after(24 * 60, True) == []
+    assert told_after(1, False) == [] and told_after(1, True) == [] and told_after(9) == []  # it failed again: nothing to say
+    assert told_after(1, False) == [works]
+
+
 def test_two_processes_send_one_change_once(client):
     database = client.app.state.database
     with database.session() as one, database.session() as other:
-        first = events.changed(one, "task:backup", True)
+        first = events.changed(one, "task:backup", True, "task", {})
         one.commit()
-        second = events.changed(other, "task:backup", True)
+        second = events.changed(other, "task:backup", True, "task", {})
     assert (first, second) == (True, False)
 
 
@@ -48,6 +109,7 @@ def test_a_task_that_fails_and_works_again(client, owner, sent, monkeypatch):
     events.flush()
     assert len(sent) == 1 and "Upkeep of runs" in sent[0][0] and "disk full" in sent[0][1]
     monkeypatch.undo()
+    monkeypatch.setattr(events, "CALM", timedelta(0))
     monkeypatch.setattr(channels, "send_all", lambda database, box, title, text: sent.append((title, text)) or {})
     tasks.run(database, settings, "runs_upkeep", owner_id="t3")
     tasks.run(database, settings, "backup", owner_id="t4")  # a task that never failed: nothing to say
@@ -58,6 +120,7 @@ def test_a_task_that_fails_and_works_again(client, owner, sent, monkeypatch):
 def test_a_mailbox_that_cannot_be_read(client, sent):
     from flowyard.models import MailState
     from flowyard.runs import mailboxes
+    from flowyard.runs.start import Start
     from tests._world import build
 
     _people, ids = build(client.app.state.database)
@@ -68,8 +131,7 @@ def test_a_mailbox_that_cannot_be_read(client, sent):
         db.add(state)
         db.flush()
         state_id = state.id
-    look = {"state": state_id, "workflow": ids["Invoices"], "environment": "production",
-            "node": {"id": "m", "name": "Mail in"}}
+    look = {"id": state_id, "at": utcnow(), "start": Start(ids["Invoices"], "production", {"id": "m", "name": "Mail in"}, 1, 1)}
     mailboxes._said(database, look, "LOGIN failed")
     mailboxes._said(database, look, "LOGIN failed")
     events.flush()
@@ -79,23 +141,23 @@ def test_a_mailbox_that_cannot_be_read(client, sent):
     assert len(sent) == 2
 
 
-def test_a_secret_store_that_fails_and_answers_again(client, sent, monkeypatch):
-    from flowyard.secrets import base, connections, values
+def test_a_secret_store_that_fails_and_answers_again(client, sent):
+    from flowyard.secrets import base, values
 
     answers = []
 
     class Store:
+        name = "Vault of ops"
+
         def read(self, environment, ref):
             if not answers:
-                raise base.StoreFailed(base.DID_NOT_ANSWER, name="Vault of ops")
-            return "value", frozenset()
+                raise base.StoreFailed(base.TOO_BIG, name=self.name)
+            return base.Secret(ref, frozenset(), None, "value")
 
-    store = SimpleNamespace(id=7, name="Vault of ops", updated_at=utcnow())
-    monkeypatch.setattr(connections, "client", lambda box, connection: Store())
     with pytest.raises(base.StoreFailed):
-        values._read(client.app.state.secret_box, store, "production", "a/b")
+        values._read(("b",), 7, Store(), "production", "a/b", 1)
     answers.append(True)
-    values._read(client.app.state.secret_box, store, "production", "a/c")
+    values._read((7, "c"), 7, Store(), "production", "a/c", 1)
     events.flush()
     assert [("Vault of ops" in title) for title, _text in sent] == [True, True]
 
@@ -154,7 +216,7 @@ def test_the_instance_s_mail_server_that_fails_and_works_again(client, owner, se
         mail.save(db, db.merge(owner[0]), {"host": "127.0.0.1", "port": "1", "security": "none",
                                            "sender": "flowyard@example.com"}, box=box, ip=None)
     with client.app.state.database.session() as db, pytest.raises(mail.MailFailed):
-        mail.send(db, "ops@example.com", "Hi", "x", box=box, timeout=2)
+        mail.deliver(db, mail.Letter("ops@example.com", "Hi", "x"), box=box)
     events.flush()
     assert len(sent) == 1
     smtp.RECEIVED.clear()
@@ -163,7 +225,7 @@ def test_the_instance_s_mail_server_that_fails_and_works_again(client, owner, se
         with client.app.state.database.session() as db:
             mail.save(db, db.merge(owner[0]), {"host": "127.0.0.1", "port": str(port), "security": "none",
                                                "sender": "flowyard@example.com"}, box=box, ip=None)
-            mail.send(db, "ops@example.com", "Hi", "x", box=box)
+            mail.deliver(db, mail.Letter("ops@example.com", "Hi", "x"), box=box)
     finally:
         running.shutdown()
         running.server_close()
@@ -238,7 +300,7 @@ def test_sso_works_is_told_by_a_sign_in_only_and_a_refused_code_is_no_outage(mak
         db.flush()
         provider_id = provider.id
     with client.app.state.database.session() as db:
-        events.changed(db, f"signin:oidc:{provider_id}", True)  # it failed before
+        events.changed(db, f"signin:oidc:{provider_id}", True, "signin", {})  # it failed before
     monkeypatch.setattr(oidc, "authorization_url", lambda *args, **kwargs: "https://idp.example.test/auth")
     client.get(f"/auth/oidc/{provider_id}/start")  # a cached discovery proves nothing
     events.flush()
@@ -248,9 +310,9 @@ def test_sso_works_is_told_by_a_sign_in_only_and_a_refused_code_is_no_outage(mak
     assert auth_oidc.provider_down(oidc.Unavailable("no discovery", status=404, source="discovery"))
 
 
-def test_a_secret_of_its_own_that_fails_is_no_outage_of_the_store(client, sent, monkeypatch):
+def test_a_secret_of_its_own_that_fails_is_no_outage_of_the_store(client, sent):
     """I3: a deleted secret, a path it may not read: the store answered."""
-    from flowyard.secrets import base, connections, values
+    from flowyard.secrets import base, values
 
     said = [base.StoreFailed(base.GONE, secret="a/b", name="Vault of ops"),
             base.StoreFailed(base.DENIED, name="Vault of ops"),
@@ -258,18 +320,18 @@ def test_a_secret_of_its_own_that_fails_is_no_outage_of_the_store(client, sent, 
             base.StoreFailed(base.SAID, name="Vault of ops", status=503, detail="down")]
 
     class Store:
+        name = "Vault of ops"
+
         def read(self, environment, ref):
             raise said.pop(0)
 
-    store = SimpleNamespace(id=8, name="Vault of ops", updated_at=utcnow())
-    monkeypatch.setattr(connections, "client", lambda box, connection: Store())
     for ref in ("a", "b", "c"):
         with pytest.raises(base.StoreFailed):
-            values._read(client.app.state.secret_box, store, "production", ref)
+            values._read((8, ref), 8, Store(), "production", ref, 1)
     events.flush()
     assert sent == []
     with pytest.raises(base.StoreFailed):
-        values._read(client.app.state.secret_box, store, "production", "d")
+        values._read(("d",), 8, Store(), "production", "d", 1)
     events.flush()
     assert len(sent) == 1 and "Vault of ops" in sent[0][0]  # the 503 only
 
@@ -280,7 +342,7 @@ def test_a_change_another_process_made_is_seen_again(client, sent, monkeypatch):
     events.record_apart("store", "store:9", True, {"store": "V", "error": "x"})
     events.flush()
     with client.app.state.database.session() as db:  # another process: it works again
-        events.changed(db, "store:9", False)
+        events.changed(db, "store:9", False, "store", {})
     events.record_apart("store", "store:9", True, {"store": "V", "error": "x"})
     events.flush()
     assert len(sent) == 2
@@ -291,7 +353,7 @@ def test_a_state_is_forgotten_with_its_store(client, sent):
     from flowyard.models import NotificationState
 
     with client.app.state.database.session() as db:
-        events.changed(db, "store:5", True)
+        events.changed(db, "store:5", True, "store", {})
         events.forget(db, "store:5")
         assert db.get(NotificationState, "store:5") is None
 
@@ -314,11 +376,11 @@ def test_a_refused_recipient_is_no_outage_of_the_mail_server(client, owner, sent
     running, port = smtp.start()
     try:
         with client.app.state.database.session() as db:
-            events.changed(db, "mail", True)  # it failed before
+            events.changed(db, "mail", True, "mail", {})  # it failed before
             mail.save(db, db.merge(owner[0]), {"host": "127.0.0.1", "port": str(port), "security": "none",
                                                "sender": "flowyard@example.com"}, box=box, ip=None)
         with client.app.state.database.session() as db, pytest.raises(mail.MailFailed):
-            mail.send(db, "x@refused.example.com", "Hi", "x", box=box)
+            mail.deliver(db, mail.Letter("x@refused.example.com", "Hi", "x"), box=box)
     finally:
         running.shutdown()
         running.server_close()
@@ -327,7 +389,7 @@ def test_a_refused_recipient_is_no_outage_of_the_mail_server(client, owner, sent
 
 
 def test_a_task_switched_on_waits_for_its_next_slot(client):
-    """M16: turning Rotate the log on at noon does not rotate it at noon."""
+    """M16: turning Rotate the logs on at noon does not rotate them at noon."""
     database = client.app.state.database
     tasks.claim(database, "log_rotation", "seen", utcnow().replace(year=2020))  # known for long
     tasks.finish(database, "log_rotation", "seen", "ok", "x", {})
@@ -343,8 +405,10 @@ def test_saving_the_default_texts_keeps_them_following_the_language(client):
     from flowyard import instance_settings
 
     with client.app.state.database.session() as db:
-        events.save_texts(db, "store", events.texts(db, "store"), actor=None, ip=None)
-        assert instance_settings.get(db, "notifications.text.store.failed_title") is None
+        for name in events.EVENTS:
+            shown = {part: text.replace("\n", "\r\n") for part, text in events.texts(db, name).items()}  # as a browser sends it
+            events.save_texts(db, name, shown, actor=None, ip=None)
+            assert [part for part in events.PARTS if instance_settings.get(db, f"notifications.text.{name}.{part}")] == []
 
 
 def test_a_stop_sends_what_waits(client, sent):

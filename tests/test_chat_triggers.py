@@ -4,32 +4,34 @@ A): Flowyard asks (Telegram's long polling, Discord's channel), the first look o
 message runs once for every step that watches its place, a failing look is said once."""
 from __future__ import annotations
 
-import json
 import threading
 from datetime import UTC, datetime, timedelta
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from sqlalchemy import select
 
-from flowyard import instance_settings, workflow_versions, workflows
-from flowyard.credentials import runtime, service
+from flowyard import instance_settings, workflows
+from flowyard.credentials import kinds, runtime, service, sharing
 from flowyard.models import ChatPlace, Execution, Workflow
 from flowyard.nodes.services import chat
 from flowyard.runs import chats
 from tests._engine import definition, edge, node
+from tests._looks import one_round
 from tests._world import add_user
 from tests.test_credentials import BOX
+from tests.fakes.http import Handler, serving
+from tests.test_mailboxes import deploy
 
 TOKEN = "123456:ABC-secret_token_0123456789abcdefgh"
 START = datetime(2026, 12, 5, 9, 0, tzinfo=UTC)
 
 
-class _Telegram(BaseHTTPRequestHandler):
+class _Telegram(Handler):
     """getUpdates as Telegram answers it: the updates from `offset` on (-1: the last one)."""
     updates: list[dict] = []
     asked: list[str] = []
+    status = 200
 
     def do_GET(self):  # noqa: N802
         query = parse_qs(urlsplit(self.path).query)
@@ -40,16 +42,8 @@ class _Telegram(BaseHTTPRequestHandler):
         else:
             found = [one for one in _Telegram.updates if one["update_id"] >= offset]
         status, body = (401, {"ok": False, "description": "Unauthorized"}) if "broken" in self.path \
-            else (200, {"ok": True, "result": found})
-        data = json.dumps(body).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-
-    def log_message(self, *_args):
-        return
+            else (_Telegram.status, {"ok": _Telegram.status == 200, "result": found})
+        self.answer(status, body)
 
 
 def update(number, text, chat_id=-100, user="ada"):
@@ -58,17 +52,19 @@ def update(number, text, chat_id=-100, user="ada"):
                                              "from": {"id": 7, "first_name": "Ada", "last_name": "L", "username": user}}}
 
 
+@pytest.fixture(autouse=True)
+def _nothing_said_yet():
+    chats._unread.clear()
+
+
 @pytest.fixture
 def telegram(monkeypatch):
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Telegram)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    _Telegram.updates, _Telegram.asked = [], []
-    monkeypatch.setattr(chat, "TELEGRAM_API", f"http://127.0.0.1:{httpd.server_address[1]}")
-    monkeypatch.setitem(runtime.FIXED_HOSTS, "telegram", ["127.0.0.1"])
-    monkeypatch.setattr(chats, "LONG_POLL_SECONDS", 0)
-    yield
-    httpd.shutdown()
-    httpd.server_close()
+    with serving(_Telegram) as address:
+        _Telegram.updates, _Telegram.asked, _Telegram.status = [], [], 200
+        monkeypatch.setattr(chat, "TELEGRAM_API", f"http://{address}")
+        monkeypatch.setitem(kinds.FIXED_HOSTS, "telegram", ["127.0.0.1"])
+        monkeypatch.setattr(chats, "LONG_POLL_SECONDS", 0)
+        yield
 
 
 @pytest.fixture
@@ -89,17 +85,8 @@ def flow(credential_id, **params):
     return definition([trigger, node("n", "noOp", "Next", {}, 200)], [edge("t", "n")])
 
 
-def deploy(database, user, workflow_id, definition_, *, production=True, uat=False):
-    with database.session() as db:
-        newest = workflow_versions.latest(db, user, workflow_id)[0].number
-        workflow_versions.save(db, user, workflow_id, target="production", base_version=newest, definition=definition_)
-        workflow_versions.save(db, user, workflow_id, target="uat", base_version=newest + 1, definition=definition_)
-    with database.session() as db:
-        workflows.switch(db, user, workflow_id, production=production, uat=uat)
-
-
 def look(database, now):
-    return chats.look(database, None, BOX, now)
+    return one_round(chats.poller(database, BOX), now)
 
 
 def runs(database):
@@ -175,6 +162,126 @@ def test_two_pollers_run_a_message_once(database, telegram, made):
     assert sum(found) == 3 and len(runs(database)) == 3
 
 
+@pytest.fixture
+def meanwhile(monkeypatch):
+    """What happens while Telegram holds the question, up to 25 seconds: a list of functions, each called once."""
+    todo, asked = [], _Telegram.do_GET
+
+    def held(self):
+        while todo:
+            todo.pop(0)()
+        asked(self)
+
+    monkeypatch.setattr(_Telegram, "do_GET", held)
+    return todo
+
+
+def test_a_workflow_saved_during_the_long_poll_still_gets_the_message(database, telegram, made, meanwhile):
+    """The look knew the versions of its start: a message that came after a save was taken by nobody and lost, with
+    the cursor past it (audit of 24. 12. 2026)."""
+    user, first, second, bot = made
+    deploy(database, user, first, flow(bot))
+    look(database, START)
+
+    def saved_and_switched_on():
+        deploy(database, user, first, flow(bot, commands_only=False))
+        deploy(database, user, second, flow(bot))
+        _Telegram.updates = [update(5, "/order 7")]
+
+    meanwhile.append(saved_and_switched_on)
+    assert len(look(database, START + timedelta(seconds=2))) == 2
+    assert sorted(found[0] for found in runs(database)) == sorted([first, second])
+
+
+def test_a_workflow_saved_as_its_message_is_queued_gets_it_too(database, telegram, made, monkeypatch):
+    user, first, _second, bot = made
+    deploy(database, user, first, flow(bot))
+    look(database, START)
+    _Telegram.updates = [update(5, "a"), update(6, "b")]
+    real, saves = chats._watching, []
+
+    def then_saved(*given):
+        found = real(*given)
+        if len(saves) < 1:
+            saves.append(deploy(database, user, first, flow(bot, commands_only=False)))
+        return found
+
+    monkeypatch.setattr(chats, "_watching", then_saved)
+    look(database, START + timedelta(seconds=2))
+    assert [found[2]["text"] for found in runs(database)] == ["a", "b"]
+
+
+@pytest.mark.parametrize(("status", "seconds"), [(200, 1), (502, 5), (409, 5), (401, 30), (404, 30)])
+def test_a_bot_rests_for_long_only_when_telegram_refuses_it(database, telegram, made, status, seconds):
+    """One dropped connection, or the 409 after a restart, and its messages waited for half a minute."""
+    user, workflow_id, _second, bot = made
+    deploy(database, user, workflow_id, flow(bot))
+    look(database, START)
+    _Telegram.status = status
+    look(database, START + timedelta(seconds=2))
+    with database.session() as db:
+        assert db.scalar(select(ChatPlace.next_look_at)) == START + timedelta(seconds=2 + seconds)
+
+
+def test_a_message_that_comes_as_the_vault_goes_away_runs(database, telegram, made, meanwhile, monkeypatch):
+    """Which steps watch the place is asked again before a message runs: with the vault away nobody did, and the message was
+    gone, the cursor past it and nothing said (review of the audit's changes)."""
+    from flowyard.engine import StepFailed
+    from flowyard.secrets import values as vault
+
+    user, first, second, bot = made
+    deploy(database, user, first, flow(bot))
+    look(database, START)
+    away, real = [], vault.reader
+
+    def reader(*given, **named):
+        read = real(*given, **named)
+
+        def asked():
+            if away:
+                raise StepFailed("The vault did not answer.")
+            return read()
+        return asked
+
+    def goes_away():
+        away.append(True)
+        deploy(database, user, second, flow(bot))  # where this one reads nobody can know now
+        _Telegram.updates = [update(5, "an order")]
+
+    monkeypatch.setattr(vault, "reader", reader)
+    meanwhile.append(goes_away)
+    look(database, START + timedelta(seconds=2))
+    assert [(found[0], found[2]["text"]) for found in runs(database)] == [(first, "an order")]
+
+
+def test_a_vault_down_keeps_the_place_of_a_step_that_took_another_credential(database, telegram, made, monkeypatch):
+    """The place remembered the credential it was made for: with another of the same bot in the step, a vault down
+    for a minute dropped the place, and what was sent meanwhile never ran."""
+    from flowyard.engine import StepFailed
+
+    user, workflow_id, _second, bot = made
+    deploy(database, user, workflow_id, flow(bot))
+    look(database, START)
+    with database.session() as db:
+        other = service.create(db, user, BOX, project_id=db.get(Workflow, workflow_id).project_id, name="In the vault",
+                               type="telegram", production={"token": TOKEN}, uat_uses_production=True).id
+    deploy(database, user, workflow_id, flow(other))
+    look(database, START + timedelta(seconds=2))
+    real = runtime.reader
+
+    def down(*_given, **_named):
+        raise StepFailed("The vault does not answer.")
+
+    monkeypatch.setattr(runtime, "reader", down)
+    look(database, START + timedelta(seconds=4))
+    _Telegram.updates = [update(5, "sent while the vault was down")]
+    look(database, START + timedelta(seconds=6))
+    monkeypatch.setattr(runtime, "reader", real)
+    for seconds in (50, 52, 54):
+        look(database, START + timedelta(seconds=seconds))
+    assert [found[2]["text"] for found in runs(database)] == ["sent while the vault was down"]
+
+
 def test_uat_only_with_run_in_uat_too(database, telegram, made):
     user, workflow_id, _second, bot = made
     deploy(database, user, workflow_id, flow(bot), production=False, uat=True)
@@ -188,10 +295,11 @@ def test_uat_only_with_run_in_uat_too(database, telegram, made):
     assert [found[1] for found in runs(database)] == ["uat"]
 
 
-DISCORD_TOKEN = "MTA0NTY3ODkwMTIzNDU2Nzg5" + "." + "GaBcDe" + "." + "fakeTokenForTheTests_0123456789abcdef"  # put together here: shaped like a real one, GitHub's push protection and tools/publish.py stop it in a file
+# put together here: in one piece it is shaped like a real one, and GitHub's push protection would stop it
+DISCORD_TOKEN = ".".join(("MTA0NTY3ODkwMTIzNDU2Nzg5", "GaBcDe", "fakeTokenForTheTests_0123456789abcdef"))
 
 
-class _Discord(BaseHTTPRequestHandler):
+class _Discord(Handler):
     """A channel's messages as Discord answers them: newest first, after a message id."""
     messages: list[dict] = []
     status = 200
@@ -205,15 +313,7 @@ class _Discord(BaseHTTPRequestHandler):
         found = [one for one in _Discord.messages if after is None or int(one["id"]) > after]
         found = sorted(found, key=lambda one: int(one["id"]), reverse=True)[:limit]
         body = found if _Discord.status == 200 else {"message": "Missing Access", "code": 50001}
-        data = json.dumps(body).encode()
-        self.send_response(_Discord.status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-
-    def log_message(self, *_args):
-        return
+        self.answer(_Discord.status, body)
 
 
 def message(number, text, bot=False, own=False):
@@ -225,15 +325,12 @@ def message(number, text, bot=False, own=False):
 
 @pytest.fixture
 def discord(monkeypatch, database):
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Discord)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    _Discord.messages, _Discord.status, _Discord.auth = [], 200, []
-    monkeypatch.setattr(chats, "DISCORD_API", f"http://127.0.0.1:{httpd.server_address[1]}")
-    monkeypatch.setitem(runtime.FIXED_HOSTS, "discord_bot", ["127.0.0.1"])
-    monkeypatch.setattr(chats, "_bot_id", lambda *_args: "99")  # the bot's own id (GET /users/@me)
-    yield
-    httpd.shutdown()
-    httpd.server_close()
+    with serving(_Discord) as address:
+        _Discord.messages, _Discord.status, _Discord.auth = [], 200, []
+        monkeypatch.setattr(chats, "DISCORD_API", f"http://{address}")
+        monkeypatch.setitem(kinds.FIXED_HOSTS, "discord_bot", ["127.0.0.1"])
+        monkeypatch.setattr(chats, "_bot_id", lambda *_args: "99")  # the bot's own id (GET /users/@me)
+        yield
 
 
 @pytest.fixture
@@ -264,6 +361,27 @@ def test_discord_messages_start_runs_oldest_first(database, discord, made, disco
     assert found[0]["author"] == {"id": "7", "name": "Ada", "bot": False} and found[0]["channel_id"] == "555"
     assert found[0]["message_id"] == "1002" and found[0]["discord"]["content"] == "second"
     assert set(_Discord.auth) == {f"Bot {DISCORD_TOKEN}"}
+
+
+@pytest.mark.parametrize("theirs_first", [False, True])
+def test_a_channel_is_read_only_for_those_who_may_use_the_bot(database, discord, made, discord_bot, theirs_first):
+    """The channel was read by the right of its first step alone: a person whose sharing was withdrawn went on getting
+    its messages, and when theirs was the first step nobody got any (audit of 24. 12. 2026)."""
+    user, first, _second, _bot = made
+    with database.session() as db:
+        eve = add_user(db, "Eve")
+        sharing.share(db, user, discord_bot, user_id=eve.id, role="user")
+        theirs = workflows.create(db, eve, name="Eve's").id
+        ours = workflows.create(db, user, name="Made after Eve's").id if theirs_first else first
+    deploy(database, eve, theirs, discord_flow(discord_bot))
+    deploy(database, user, ours, discord_flow(discord_bot))
+    look(database, START)
+    with database.session() as db:
+        shared = next(row for row in sharing.members(db, user, discord_bot) if row.user_id == eve.id)
+        sharing.unshare(db, user, discord_bot, shared.id)
+    _Discord.messages = [message(1, "the salaries are attached")]
+    look(database, START + timedelta(seconds=11))
+    assert [found[0] for found in runs(database)] == [ours]
 
 
 def test_bots_messages_only_with_bots_too(database, discord, made, discord_bot):
@@ -322,7 +440,7 @@ def test_run_by_hand_without_a_message_says_so(database, telegram, made):
     user, workflow_id, _second, bot = made
     with database.session() as db, pytest.raises(Invalid) as refused:
         runs_service.start_by_hand(db, user, workflow_id, definition=flow(bot), box=BOX)
-    assert refused.value.problems[0].message == chat_runs.NO_MESSAGE_YET
+    assert refused.value.problems[0].message == chat_runs.NOBODY_ASKS  # the workflow is not switched on
 
 
 def test_run_by_hand_never_reads_another_project_s_channel(database, discord, made, discord_bot):
@@ -349,12 +467,12 @@ def test_a_credential_that_cannot_be_read_for_a_while_keeps_its_place(database, 
     user, workflow_id, _second, bot = made
     deploy(database, user, workflow_id, flow(bot))
     look(database, START)
-    real = runtime.values_for
+    real = runtime.reader
 
     def broken(*_args, **_kwargs):
         raise StepFailed("The vault does not answer.")
 
-    monkeypatch.setattr(runtime, "values_for", broken)
+    monkeypatch.setattr(runtime, "reader", broken)
     _Telegram.updates = [update(5, "sent meanwhile")]
     with caplog.at_level(logging.WARNING, logger="flowyard.runs"):
         assert look(database, START + timedelta(seconds=2)) == []
@@ -362,7 +480,7 @@ def test_a_credential_that_cannot_be_read_for_a_while_keeps_its_place(database, 
     with database.session() as db:
         assert db.scalar(select(ChatPlace.cursor)) == "0"
     assert len([one for one in caplog.records if "cannot read" in one.getMessage()]) == 1
-    monkeypatch.setattr(runtime, "values_for", real)
+    monkeypatch.setattr(runtime, "reader", real)
     assert len(look(database, START + timedelta(seconds=6))) == 1
 
 
@@ -378,7 +496,7 @@ def test_a_telegram_place_is_held_while_its_long_poll_lasts(database, telegram, 
         assert db.scalar(select(ChatPlace.next_look_at)) >= START + timedelta(seconds=27)
         assert chats._claim(db, BOX, START + timedelta(seconds=10)) == []  # another server waits
     monkeypatch.setattr(chats, "LONG_POLL_SECONDS", 0)
-    chats._look(database, BOX, claimed)
+    chats._look(database, BOX, claimed, lambda: False)
     with database.session() as db:
         assert db.scalar(select(ChatPlace.next_look_at)) <= START + timedelta(seconds=3)  # free again after the look
 
@@ -395,7 +513,6 @@ def test_updates_that_carry_no_message_run_nothing(database, telegram, made):
     assert any("allowed_updates" in asked for asked in _Telegram.asked)
     with database.session() as db:
         assert db.scalar(select(ChatPlace.cursor)) == "8"
-
 
 
 # Plan 76 (the owner, 11. 12. 2026): Only when: a message that does not fit starts no run.

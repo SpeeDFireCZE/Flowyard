@@ -12,7 +12,7 @@ from sqlalchemy import func, select
 
 from flowyard import instance_settings, workflows
 from flowyard.models import Execution, ExecutionStep, RunFile, Workflow, utcnow
-from flowyard.runs import records
+from flowyard.runs import queue, records
 from tests._world import add_user
 from tests.test_migrations import _migrate
 
@@ -56,7 +56,8 @@ def test_steps_keep_their_order_and_finish_sets_the_duration(database, made):
     run_id = _run(database, user, workflow_id)
     started = utcnow()
     with database.session() as db:
-        db.get(Execution, run_id).started_at = started
+        run = db.get(Execution, run_id)
+        run.started_at, run.status, run.worker_id = started, "running", "w"
         for position, name in ((1, "Second"), (0, "First")):
             records.add_step(db, run_id, {"position": position, "node_id": name.lower(), "node_name": name,
                                           "node_type": "set", "status": "success", "started_at": started,
@@ -64,8 +65,8 @@ def test_steps_keep_their_order_and_finish_sets_the_duration(database, made):
                                           "input_shown": 0, "outputs": {"main": [{"json": {"n": 1}}]},
                                           "output_counts": {"main": 1}, "outputs_shown": {"main": 1},
                                           "error": None})
-        records.finish(db, run_id, status="error", error_message="Too much data", error_values={"n": 2},
-                       error_node_id="second", now=started + timedelta(milliseconds=1500))
+        assert queue.finish_owned(db, run_id, "w", status="error", now=started + timedelta(milliseconds=1500),
+                                  error_message="Too much data", error_values={"n": 2}, error_node_id="second")
     with database.session() as db:
         run = db.get(Execution, run_id)
         steps = db.scalars(select(ExecutionStep).where(ExecutionStep.execution_id == run_id)

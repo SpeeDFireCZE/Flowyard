@@ -11,6 +11,7 @@ import pytest
 from flowyard import definitions
 from flowyard.credentials.runtime import Values
 from flowyard.engine import StepFailed, pause, walk
+from flowyard.nodes.services import MESSAGES, approval, notify
 from flowyard.runs import approvals
 from tests._engine import context, definition, edge, fields, node
 from tests.test_notify_step import SEEN, server  # noqa: F401 - the fake services
@@ -96,11 +97,32 @@ def test_a_reminder_is_sent_once_and_the_run_waits_again(server):  # noqa: F811
     assert message["title"] == "Reminder: Pay Ada?" and LINK in message["message"]
 
 
-def test_a_reminder_no_channel_takes_does_not_end_the_run(server):  # noqa: F811
+def test_a_reminder_no_channel_takes_does_not_end_the_run_and_is_said(server):  # noqa: F811
+    """Nobody learned of it: the snapshot kept a word nothing read. It stands in the step's console now, once the request is
+    answered or expires and the step has its record."""
     paused = _run(server, {})[0].paused
     outcome, _records = _run(server.replace("127.0.0.1", "127.0.0.2"), {},
                              resume={"paused": paused, "wake": {"reason": "remind"}})
-    assert outcome.status == "waiting" and outcome.paused["said"]["reminder"].startswith("failed")
+    assert outcome.status == "waiting"
+    paused = json.loads(json.dumps(outcome.paused))  # as the database keeps it
+    outcome, records = _run(server, {}, resume={"paused": paused, "wake": {"reason": "answered", "answer": "approved"}})
+    assert outcome.status == "success" and _sent() == []
+    (line,) = next(record for record in records if record.node_id == "a").log
+    assert line["message"] == approval.NOT_REMINDED and line["values"]["channel"] == "ntfy"
+    assert line["values"]["why_said"] == MESSAGES["blocked"]
+
+
+def test_a_request_one_channel_did_not_take_is_said_too(server, monkeypatch):  # noqa: F811
+    def refused(_ctx, _title, _text):
+        raise StepFailed("No, {who}.", who="Ada")
+
+    monkeypatch.setitem(notify.SENDERS, "discord", refused)
+    outcome, _records = _run(server, {"channels": "ntfy, discord"})
+    assert outcome.status == "waiting" and len(_sent()) == 1
+    _outcome, records = _run(server, {"channels": "ntfy, discord"}, resume={
+        "paused": json.loads(json.dumps(outcome.paused)), "wake": {"reason": "expired"}})
+    (line,) = next(record for record in records if record.node_id == "a").log
+    assert line == {"message": notify.DID_NOT_TAKE, "values": {"who": "Ada", "channel": "Discord", "why_said": "No, {who}."}}
 
 
 def test_without_a_public_address_the_step_says_so(server):  # noqa: F811
@@ -132,6 +154,9 @@ def _problems(params):
 
 @pytest.mark.parametrize("params", [{"validity": True, "valid_for": 0, "valid_unit": "hours"},
                                     {"validity": True, "valid_for": 31, "valid_unit": "days"},
+                                    {"validity": True, "valid_for": 10**12, "valid_unit": "days"},  # 500 at each check
+                                    {"validity": True, "valid_for": 1.5, "valid_unit": "days"},
+                                    {"reminder": True, "remind_after": 10**12, "remind_unit": "days"},
                                     {"validity": True, "valid_for": 2, "valid_unit": "hours", "reminder": True,
                                      "remind_after": 2, "remind_unit": "hours"},
                                     {"who": "signed_in", "approvers": []}])

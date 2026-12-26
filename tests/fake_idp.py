@@ -4,7 +4,7 @@ S9; plan 05, Task 4): its own RSA key, discovery, JWKS, an authorization step th
 person, a token endpoint that checks the client and PKCE, and userinfo. `handle` answers an
 httpx.Request (httpx.MockTransport).
 
-What a test may change: `claims` (more claims of the ID token), `userinfo` (what userinfo says),
+What a test may change: `claims` (more claims of the ID token), `userinfo` (what userinfo says; a number: it fails so),
 `token_changes` (claims to change; with "_forged" the token is signed by `forger`, a key of the same
 kid), `down` (no answer at all), `rotate()` (a new key, the old one gone from JWKS), `registered` (the redirect
 addresses its page of sign-in accepts)."""
@@ -32,7 +32,7 @@ class FakeIdP:
         self.key = RSAKey.generate_key(2048, parameters={"kid": "key-1", "use": "sig", "alg": "RS256"})
         self.forger = RSAKey.generate_key(2048, parameters={"kid": "key-1", "use": "sig", "alg": "RS256"})
         self.claims: dict[str, Any] = {}
-        self.userinfo: dict[str, Any] | None = None
+        self.userinfo: dict[str, Any] | int | None = None
         self.token_changes: dict[str, Any] = {}
         self.down = False
         self.requests: list[str] = []  # "METHOD path" of every request
@@ -114,8 +114,8 @@ class FakeIdP:
                 return httpx.Response(400, text="Invalid parameter: redirect_uri")
             return httpx.Response(200, text="<html><body>Sign in</body></html>")
         if path == "/userinfo":
-            if self.userinfo is None:
-                return httpx.Response(404)
+            if self.userinfo is None or isinstance(self.userinfo, int):
+                return httpx.Response(self.userinfo or 404)
             return httpx.Response(200, json=self.userinfo)
         return httpx.Response(404)
 
