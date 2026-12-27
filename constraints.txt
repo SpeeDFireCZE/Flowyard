@@ -24,7 +24,7 @@ mdurl==0.1.2
 # 1.46.0 broke FastAPI's telemetry (get_logger took other arguments: every request failed; 7. 12.), so a new version
 # goes in only once the HTTP tests passed with it
 opentelemetry-api==1.46.2
-psycopg-binary==3.3.10
+psycopg-binary==3.3.11
 pyasn1==0.6.5
 pycparser==3.12
 pydantic_core==2.50.5
@@ -39,4 +39,4 @@ packaging==26.4
 pluggy==1.7.0
 pyasynchat==1.0.5
 pyasyncore==1.0.5
-Pygments==2.21.0
+Pygments==2.21.1
