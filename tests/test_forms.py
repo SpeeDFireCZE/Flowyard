@@ -367,7 +367,7 @@ def test_the_saves_send_known_codes(client, owner):
     # (tests/test_settings_*.py, tests/test_my_account_keys.py).
     assert sorted(codes) == sorted(code for code in forms.SAVED_MESSAGES
                                    if not code.startswith(("workflow_", "project_", "user_", "own_", "group_", "api_",
-                                                           "log_", "update_", "trash_", "sign_in_", "email_", "password_", "provider_",
+                                                           "log_", "update_", "trash_", "files_", "sign_in_", "email_", "password_", "provider_",
                                                            "run_", "switches_", "time_zone_", "runs_saved",
                                                            "credential_", "secret_store_", "backups_", "task_",
                                                            "notification_", "variable_", "oauth_",
@@ -406,7 +406,7 @@ def test_saved_message_reads_only_known_codes():
                                          "own_key_revoked", "log_rotation_saved", "log_rotated", "log_rotation_started", "log_not_rotated", "log_shipping_saved", "log_shipping_tested", "oauth_connected", "update_checked",
                                          "sign_in_saved", "email_saved", "email_tested", "email_turned_off", "provider_saved", "provider_deleted",
                                          "update_repository_saved", "update_daily_saved", "own_key_rights_saved",
-                                         "trash_restored", "trash_purged", "trash_retention_saved",
+                                         "trash_restored", "trash_purged", "files_deleted", "trash_retention_saved",
                                          "backups_saved", "backups_place_saved", "backups_place_works", "task_started", "task_busy", "task_saved",
                                          "notification_channel_saved", "notification_test_sent",
                                          "notification_event_saved", "notification_texts_reset"}  # plans 30, 31

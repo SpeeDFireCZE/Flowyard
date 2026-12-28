@@ -9,16 +9,19 @@ from ..engine import StepFailed, patterns
 from ..i18n_keys import N_
 from .values import UNSURE, amounts, is_empty, same, text
 
-OPERATORS = ["equals", "not_equals", "contains", "not_contains", "starts_with", "ends_with", "greater", "less",
-             "is_empty", "is_not_empty", "matches", "not_matches"]
+OPERATORS = ["equals", "not_equals", "contains", "not_contains", "starts_with", "not_starts_with", "ends_with", "not_ends_with",
+             "greater", "at_least", "less", "at_most", "is_empty", "is_not_empty", "matches", "not_matches"]
 OPERATOR_LABELS = {"equals": N_("equals"), "not_equals": N_("does not equal"), "contains": N_("contains"),
                    "not_contains": N_("does not contain"), "starts_with": N_("starts with"),
-                   "ends_with": N_("ends with"), "is_not_empty": N_("is not empty"),
+                   "not_starts_with": N_("does not start with"), "ends_with": N_("ends with"),
+                   "not_ends_with": N_("does not end with"), "is_not_empty": N_("is not empty"),
                    "matches": N_("matches the regular expression"),
                    "not_matches": N_("does not match the regular expression"),
-                   "greater": N_("is greater than"), "less": N_("is less than"), "is_empty": N_("is empty")}
+                   "greater": N_("is greater than"), "at_least": N_("is at least"), "less": N_("is less than"),
+                   "at_most": N_("is at most"), "is_empty": N_("is empty")}
 UNARY = ("is_empty", "is_not_empty")  # conditions that need no value (plan 76)
-OPPOSITES = {"not_equals": "equals", "is_not_empty": "is_empty", "not_contains": "contains", "not_matches": "matches"}
+OPPOSITES = {"not_equals": "equals", "is_not_empty": "is_empty", "not_contains": "contains", "not_matches": "matches",
+             "not_starts_with": "starts_with", "not_ends_with": "ends_with", "at_least": "less", "at_most": "greater"}
 CANNOT_COMPARE = N_("“{left}” and “{right}” cannot be compared with “{operator_label}”.")
 # The parameters of a step that asks conditions (IF, Filter), and the column of rows that hold one each (Switch, Only when)
 CONDITIONS = {"name": "conditions", "label": N_("Conditions"), "kind": "conditions", "default": [], "choices": OPERATORS,
@@ -29,10 +32,10 @@ OPERATOR = {"name": "operator", "label": N_("Condition"), "kind": "choice", "cho
             "choice_labels": OPERATOR_LABELS}
 
 
-def compare(operator: str, left: Any, right: Any) -> bool:
-    """One condition; StepFailed for values that cannot be ordered and a pattern that fails."""
+def compare(operator: str, left: Any, right: Any, asked: str = "") -> bool:
+    """One condition; StepFailed for values that cannot be ordered (it names the operator `asked`) and a pattern that fails."""
     if operator in OPPOSITES:
-        return not compare(OPPOSITES[operator], left, right)
+        return not compare(OPPOSITES[operator], left, right, operator)
     if operator == "equals":
         return same(left, right)
     if operator == "is_empty":
@@ -59,7 +62,7 @@ def compare(operator: str, left: Any, right: Any) -> bool:
         if by_letters and first is not second:  # one is a number: "1,250" may be more than 900 or less
             by_letters = not any(UNSURE.fullmatch(one.strip()) for one in (left, right))
         if not by_letters:
-            raise StepFailed(CANNOT_COMPARE, left=text(left), right=text(right), operator_label=OPERATOR_LABELS[operator])
+            raise StepFailed(CANNOT_COMPARE, left=text(left), right=text(right), operator_label=OPERATOR_LABELS[asked or operator])
         first, second = left, right
     return first > second if operator == "greater" else first < second
 

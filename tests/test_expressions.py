@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 import pytest
 
 from flowyard.engine.expressions import ExpressionEngine, ExpressionError
+from flowyard.nodes.values import text
 
 NOW = datetime(2026, 11, 25, 12, 30, tzinfo=UTC)
 
@@ -209,3 +210,95 @@ def test_shell_quote_makes_a_value_one_safe_word_of_a_command(engine):
 
     assert shlex.split(quoted) == ["echo", value]
     assert engine.evaluate("{{ json.n | shell_quote }}", ctx({"n": 7})) == "7"
+
+
+@pytest.mark.parametrize(("given", "number"), [("5", 5), (" 12.50 ", 12.5), (5.0, 5), ("1e3", 1000), (7, 7), ("-3", -3), ("12345678901234567890", 12345678901234567890)])
+def test_number_is_what_a_text_writes(given, number):
+    found = ExpressionEngine().evaluate("{{ json.a|number }}", {"json": {"a": given}})
+    assert found == number and type(found) is type(number)
+
+
+@pytest.mark.parametrize("given", ["", "abc", None, True, [1], "1_0", "12,50", "nan", "inf", {"a": 1}])
+def test_number_refuses_what_is_none(given):
+    """int and float make 0 of it."""
+    with pytest.raises(ExpressionError, match="is no number"):
+        ExpressionEngine().evaluate("{{ json.a|number }}", {"json": {"a": given}})
+    with pytest.raises(ExpressionError, match="nothing is no number"):
+        ExpressionEngine().evaluate("{{ json.b|number }}", {"json": {"a": given}})
+
+
+@pytest.mark.parametrize(("given", "text"), [(None, ""), (True, "true"), (5.0, "5"), (2.5, "2.5"), (7, "7"), ("a", "a"), ([1, None, "č"], '[1, null, "č"]'), ({"a": 1}, '{"a": 1}'), (1e300, "1e+300")])
+def test_text_is_what_stands_in_a_text(given, text):
+    """What {{ }} writes into a text, for a part of an expression: ~ and the filters of Jinja write None and True."""
+    found = ExpressionEngine().evaluate("{{ json.a|text }}", {"json": {"a": given}})
+    assert found == text and type(found) is str
+    assert ExpressionEngine().evaluate("{{ 'x' ~ json.a|text ~ json.b|text }}", {"json": {"a": given}}) == f"x{text}"
+
+
+@pytest.mark.parametrize(("number", "written"), [
+    (10.0, "10"), (12.5, "12.5"), (-7.0, "-7"), (0.00001, "0.00001"), (0.000001234, "0.000001234"), (0.0000001, "1e-7"), (1.5e300, "1.5e+300"), (1e16, "10000000000000000"), (1e21, "1e+21"), (-0.0, "0"), (0.1 + 0.2, "0.30000000000000004"), (5, "5"),
+    (123456789.125, "123456789.125")])
+def test_a_number_in_a_text_is_written_as_everybody_else_does(number, written):
+    """An API gives a price as 10.0, a sum of 0.1 is small: 10 and 0.00001 in a text, as a browser has them, never 10.0 and 1e-05."""
+    for source in ("{{ json.n }} EUR", "{{ json.n|text }} EUR", '{{ json.n ~ " EUR" }}', "{{ json.n|string }} EUR", '{{ [json.n]|join }} EUR', '{{ [{"n": json.n}]|join("", attribute="n") }} EUR', '{{ "a EUR"|replace("a", json.n) }}'):
+        assert ExpressionEngine().evaluate(source, {"json": {"n": number}}) == f"{written} EUR", source
+    assert ExpressionEngine().evaluate("{{ json.n }}", {"json": {"n": number}}) == number
+    assert text(number) == written  # in a step: the value of a query, of a header
+
+
+def test_json_as_javascript_writes_it():
+    """For a signature, or somebody to read: the keys in their order, no blanks, no sign as a code; tojson has others for a command."""
+    data = {"json": {"o": {"b": 10.0, "a": [1, 2.5, None, True], "it's": "x\"y\n<ž>", "small": 0.00001, "empty": {}, "none": []}}}
+    shown = '{"b":10,"a":[1,2.5,null,true],"it\'s":"x\\"y\\n<ž>","small":0.00001,"empty":{},"none":[]}'
+    assert ExpressionEngine().evaluate("{{ json.o|stringify }}", data) == shown and ExpressionEngine().evaluate("Data: {{ json.o|stringify }}.", data) == f"Data: {shown}."
+    assert ExpressionEngine().evaluate("{{ {'b': [1.0], 'a': {}}|stringify(2) }}", {}) == '{\n  "b": [\n    1\n  ],\n  "a": {}\n}'
+    assert ExpressionEngine().evaluate("{{ json.gone|stringify }} {{ none|stringify }} {{ 'a'|stringify }}", {"json": {}}) == ' null "a"'
+
+
+@pytest.mark.parametrize(("source", "written"), [
+    ("12.5|decimals(2)", "12.50"), ("0.125|decimals(2)", "0.13"), ("(-0.125)|decimals(2)", "-0.13"), ("2.5|decimals", "3"), ("0.5|decimals(0)", "1"), ("1.005|decimals(2)", "1.00"), ("2.345|decimals(2)", "2.35"), ("5|decimals(1)", "5.0"),
+    ("'7.255'|decimals(2)", "7.25"), ("10.125|decimals(2)", "10.13"), ("(1 / 3)|decimals(4)", "0.3333"), ("(-0.001)|decimals(2)", "-0.00"), ("1234567.891|decimals(1)", "1234567.9")])
+def test_so_many_decimals_as_on_a_bill(source, written):
+    assert ExpressionEngine().evaluate("{{ " + source + " }}", {}) == written
+    assert ExpressionEngine().evaluate("{{ " + source + " }} EUR", {}) == f"{written} EUR"
+
+
+@pytest.mark.parametrize("source", ["'x'|decimals(2)", "json.gone|decimals(2)", "1|decimals(-1)", "1|decimals(101)", "1|decimals('2')", "true|decimals(2)", "1|stringify(99)"])
+def test_no_decimals_of_what_is_no_number(source):
+    with pytest.raises(ExpressionError):
+        ExpressionEngine().evaluate("{{ " + source + " }}", {"json": {}})
+
+
+def test_nothing_may_stay_nothing():
+    for source, found in (("{{ json.a|text(none) }}", None), ("{{ json.b|number(none) }}", None), ("{{ json.c|text(none) }}", "5"), ("{{ json.d|number(none) }}", 5), ("{{ json.a|number(0) }}", 0)):
+        assert ExpressionEngine().evaluate(source, {"json": {"a": None, "c": 5, "d": "5"}}) == found, source
+
+
+def test_text_of_a_date_and_of_a_part():
+    context = {"json": {"a": 10}, "now": datetime(2026, 12, 28, 9, 30, tzinfo=UTC)}
+    assert ExpressionEngine().evaluate("{{ now|text ~ (json.a / 2)|text }}", context) == "2026-12-28T09:30:00+00:005"
+
+
+@pytest.mark.parametrize(("given", "data"), [('{"a": [1, null]}', {"a": [1, None]}), ("5", 5), (' "x" ', "x"), ({"a": 1}, {"a": 1}), ([1], [1]), (None, None), (5, 5)])
+def test_fromjson_reads_a_text_and_leaves_data(given, data):
+    assert ExpressionEngine().evaluate("{{ json.a|fromjson }}", {"json": {"a": given}}) == data
+
+
+@pytest.mark.parametrize("given", ["{", "", "nope", "[" * 100_000, "NaN"])
+def test_fromjson_refuses_what_is_no_json(given):
+    with pytest.raises(ExpressionError):
+        ExpressionEngine().evaluate("{{ json.a|fromjson }}", {"json": {"a": given}})
+
+
+def test_fromjson_makes_no_more_than_an_expression_may():
+    with pytest.raises(ExpressionError):
+        ExpressionEngine().evaluate("{{ json.a|fromjson|length }}", {"json": {"a": "[" + "{}," * 8_000_000 + "{}]"}})
+
+
+@pytest.mark.parametrize(("one", "other", "same"), [
+    (5, "5", True), ("5", 5, True), (5, " 5.0 ", True), (5.0, 5, True), ("5", "5.0", False), ("a", "a", True), ("a", 5, False), ("", 0, True), ("", False, True), (True, 1, True), (True, "1", True), (True, "true", False),
+    (None, None, True), (None, 0, False), (None, "", False), ([1], [1], True), ([1], "1", False), ("1e3", 1000, True), ("0x5", 5, False)])
+def test_alike_takes_a_number_and_a_text_that_writes_it_for_the_same(one, other, same):
+    engine, context = ExpressionEngine(), {"json": {"a": one, "b": other}}
+    assert engine.evaluate("{{ json.a is alike json.b }}", context) is same and engine.evaluate("{{ json.b is not alike(json.a) }}", context) is not same
+    assert engine.evaluate("{{ json.gone is alike none and json.gone is not alike 0 }}", context) is True

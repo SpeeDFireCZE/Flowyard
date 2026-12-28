@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { expect, test } from "vitest";
-import { nowOf, previewed } from "./preview.js";
+import { nowOf, previewed, readerFor } from "./preview.js";
 
 test("the shown parameters whose value has an expression, each as it is stored (plan 18, Task 9)", () => {
   const params = [{ name: "url", kind: "text" }, { name: "body", kind: "json" }, { name: "rows", kind: "pairs" },
@@ -20,4 +20,17 @@ test("the workflow now: what leads into the step, by its inputs, and the steps' 
     lead("a2", "a", { output: "error" }), { from: "a1", output: "main", to: "y", input: "main" }];
   expect(nowOf({ id: "x" }, ["a", "b", "back"], edges, [{ id: "a1", name: "Order" }]))
     .toEqual({ into: [["a1", "main"], ["a2", "error"], ["b1", "main"]], names: { a1: "Order" } });
+});
+
+test("a field of an earlier step is read from the item this one was made of, unless the run shows that nobody can tell which", async () => {
+  const asked = [];
+  const says = (status, body) => (value) => { asked.push(value); return Promise.resolve({ status, body }); };
+  expect(await readerFor('Fetch "all"', says(200, { ran: true, result: "true", error: null }))).toBe("origin");
+  expect(asked).toEqual(['{{ origin["Fetch \\"all\\""] is defined }}']);
+  expect(await readerFor("Fetch", says(200, { ran: true, result: null, error: "This item does not come from one item of “Fetch” alone…" }))).toBe("steps");
+  // no answer, or nothing it could be tried on: as it is right for most
+  for (const [status, body] of [[200, { ran: false, result: null, error: null }], [403, { error: "not_allowed" }], [0, null]]) {
+    expect(await readerFor("Fetch", says(status, body))).toBe("origin");
+  }
+  expect(await readerFor("Fetch", () => Promise.reject(new Error("no network")))).toBe("origin");
 });

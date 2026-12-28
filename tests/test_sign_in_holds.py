@@ -248,13 +248,17 @@ def test_the_account_has_one_count_however_its_name_is_typed(client, owner):
 def test_passwords_are_checked_a_few_at_a_time(client, owner, monkeypatch):
     """Each takes 64 MB while it is checked: forty at once killed a small server."""
     now, most, real = [0], [0], accounts._HASHER.verify
+    lock, four = threading.Lock(), threading.Barrier(4)
 
     class Counting:
         def verify(self, *given):
-            now[0] += 1
-            most[0] = max(most[0], now[0])
-            time.sleep(0.02)
-            now[0] -= 1
+            with lock:
+                now[0] += 1
+                most[0] = max(most[0], now[0])
+            four.wait(60)
+            time.sleep(0.02)  # a fifth would come now
+            with lock:
+                now[0] -= 1
             return real(*given)
 
         def __getattr__(self, name):
@@ -660,6 +664,16 @@ def test_a_cookie_of_another_site_of_the_domain_is_not_taken(site):
     way_back = f"/auth/oidc/{number}/callback?code={code}&state={query(url)['state']}"
     assert victim.get(way_back).status_code == 401
     assert client.get(way_back).status_code == 303  # and the victim used nothing up
+
+
+@pytest.mark.parametrize("planted", ['"line\\012break"', "short", "a" * 65, '"; Domain=example.com"', "x" * 3000], ids=[
+    "a sign no cookie may hold", "too short", "too long", "with an attribute", "very long"])
+def test_a_cookie_flowyard_did_not_make_is_replaced(site, planted):
+    """It was set again as it came: one with a line break in it ended in an error of the server (CodeQL's look at 1.3.0)."""
+    client, _idp, number = site
+    client.cookies.clear()
+    began = client.get(f"/auth/oidc/{number}/start", headers={"Cookie": f"__Host-flowyard_oidc={planted}"})
+    assert began.status_code == 302 and re.fullmatch(r"[\w-]{43}", began.cookies["__Host-flowyard_oidc"])
 
 
 def test_two_tabs_at_the_provider_both_get_in(site):

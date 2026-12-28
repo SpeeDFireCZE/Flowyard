@@ -8,7 +8,7 @@ from flowyard.models import Execution
 
 
 def one_round(poller, now):
-    """The ids of the runs the pass queued."""
+    """The ids of the runs queued while the pass went: its own, and those of another one that goes at the same moment."""
     def ids():
         with poller.database.session() as db:
             return set(db.scalars(select(Execution.id)))

@@ -24,7 +24,7 @@ import regex
 
 from ..i18n_keys import N_
 from .limits import ExpressionError, budget, charge
-from .plain import as_json
+from .plain import as_json, written_number
 
 TIMEOUT = 1.0
 MAX_PATTERN = 1000
@@ -77,7 +77,7 @@ def _text(value: Any) -> str:
     elif isinstance(value, (dict, list)):
         text = as_json(value)
     else:
-        text = str(value)
+        text = written_number(value) if isinstance(value, float) else str(value)
     if len(text.encode("utf-8", "surrogatepass")) > MAX_TEXT:
         raise PatternFailed(TEXT_TOO_LONG)
     return text

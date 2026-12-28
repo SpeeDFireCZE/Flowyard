@@ -102,7 +102,7 @@ def test_the_editor_gets_a_code_area():
 
     described = next(one for one in nodes.describe() if one["type"] == "code")
     area = next(param for param in described["params"] if param["name"] == "code")
-    assert area["code"] is True and area["lines"] == 12 and "return items" in area["default"]
+    assert area["code"] == "javascript" and area["lines"] == 12 and "return items" in area["default"]
 
 
 # --- the review of plan 37 -------------------------------------------------------------------------------------

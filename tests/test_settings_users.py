@@ -34,7 +34,7 @@ HASH = accounts.hash_password(PASSWORD)
 ACCOUNT_FORBIDDEN = "You can't change this account."
 LAST_ADMIN = "The instance must keep at least one active local admin with a password."
 ROLE_UNKNOWN = "Choose one of the roles."
-SECTIONS = ("interface", "users", "groups", "sign-in", "email", "notifications", "api", "secret-stores", "runs", "tasks", "database", "log", "updates",
+SECTIONS = ("interface", "users", "groups", "sign-in", "email", "notifications", "api", "secret-stores", "runs", "files", "tasks", "database", "log", "updates",
             "trash")
 
 
@@ -205,7 +205,7 @@ def test_settings_have_the_tabs_interface_users_groups_api_log_and_updates(clien
         tabs = page.find("nav", cls="tabs")[0]
         links = [e for e in page.find("a") if tabs in e.parents]
         assert [link.attrs.get("href") for link in links] == [f"/settings?section={s}" for s in SECTIONS], key
-        assert [text_of(link) for link in links] == ["Interface", "Users", "Groups", "Sign-in", "Email", "Notifications", "API", "Secret stores", "Runs", "Tasks and backups",
+        assert [text_of(link) for link in links] == ["Interface", "Users", "Groups", "Sign-in", "Email", "Notifications", "API", "Secret stores", "Runs", "Files", "Tasks and backups",
                                                       "Database", "Log", "Updates", "Trash"]
         assert [link.attrs.get("href") for link in links if link.attrs.get("aria-current") == "page"] == \
             [f"/settings?section={key}"]
@@ -234,7 +234,7 @@ def test_the_sections_are_in_czech_too(client, world):
     page = page_of(client, "/settings?section=users")
     tabs = page.find("nav", cls="tabs")[0]
     assert [text_of(e) for e in page.find("a") if tabs in e.parents] == \
-        [i18n.translate(word, "cs") for word in ("Interface", "Users", "Groups", "Sign-in#a tab", "Email#a tab", "Notifications", "API", "Secret stores", "Runs", "Tasks and backups",
+        [i18n.translate(word, "cs") for word in ("Interface", "Users", "Groups", "Sign-in#a tab", "Email#a tab", "Notifications", "API", "Secret stores", "Runs", "Files#a tab", "Tasks and backups",
                                                  "Database", "Log", "Updates", "Trash")]
     assert i18n.translate("Users", "cs") != "Users"
 

@@ -10,7 +10,7 @@ from fastapi import Depends, Request
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
-from ... import audit, definitions, i18n, nodes, step_versions, workflow_files, workflow_versions, workflows
+from ... import audit, definitions, foreign, i18n, instance_settings, nodes, step_versions, workflow_files, workflow_versions, workflows
 from ...i18n_keys import N_
 from ...models import User
 from ...projects import FieldProblem, Invalid
@@ -54,7 +54,9 @@ def _of_step(definition: dict[str, Any], problem: definitions.Problem) -> FieldP
 def imported(db: Session, user: User, project_id: int | None, file: Any, ip: str | None, name: str | None = None) -> int:
     """A new workflow from a file, its content saved to UAT (never to production); Invalid when the file is none.
     `name`: the one asked at the import (the owner, 7. 12.); empty, the file's."""
-    found, definition = workflow_files.read_file(file)
+    found, definition = workflow_files.read_file(file, instance_settings.time_zone(db).key)
+    for step, path, new in workflow_versions.free_paths(db, definition):
+        workflow_files.add_note(definition, step, i18n.translate_with(foreign.OTHER_PATH, None, path=path, new=new))
     name = (name or "").strip() or found
     workflow = workflows.create(db, user, name=name, project_id=project_id, ip=ip)
     version, _found = workflow_versions.latest(db, user, workflow.id)
@@ -105,10 +107,10 @@ class ReadBody(Body):
 
 
 @router.post("/steps-file/read")
-def read_steps_file(body: ReadBody, _user: User = Depends(require_user)) -> dict[str, Any]:
+def read_steps_file(body: ReadBody, _user: User = Depends(require_user), db: Session = DB) -> dict[str, Any]:
     """A file's steps for the editor to paste into the open workflow (plan 78): checked as an import is, without
     credentials; Invalid says why it is none."""
-    name, definition = workflow_files.read_file(body.file)
+    name, definition = workflow_files.read_file(body.file, instance_settings.time_zone(db).key)
     return {"name": name, "definition": definition}
 
 

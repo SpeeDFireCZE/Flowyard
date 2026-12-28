@@ -24,7 +24,7 @@ from .. import i18n, instance_settings, nodes, roles
 from ..i18n_keys import N_
 from ..models import Execution, ExecutionStep, User, Workflow
 from ..projects import Invalid, NotFound
-from ..runs import approvals, service
+from ..runs import approvals, run_files, service
 from . import editor
 from .api.runs import PREVIEW_TYPES, file_response, waiting_step
 from .base import DB, client_ip, render, require_csrf, require_user
@@ -113,15 +113,16 @@ def _pretty(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, indent=2)
 
 
-def _items(items: list[Any], base: str) -> list[dict[str, Any]]:
-    shown = []
-    for item in items:
-        files = [{"name": name, "file": ref.get("name"), "mime": ref.get("mime"), "size": ref.get("size"),
-                  "href": f"{base}/files/{ref.get('id')}",
-                  "preview": f"{base}/files/{ref.get('id')}?inline=1" if ref.get("mime") in PREVIEW_TYPES else None}
-                 for name, ref in (item.get("binary") or {}).items() if isinstance(ref, dict)]
-        shown.append({"data": _pretty(item.get("json", {})), "files": files})
-    return shown
+def _items(items: list[Any], base: str, told: dict[str, dict[str, Any]], zone: Any) -> list[dict[str, Any]]:
+    """`told`: when each file was last worked with and when it was deleted (run_files.states)."""
+    def file(name: str, ref: dict[str, Any]) -> dict[str, Any]:
+        about, href = told.get(str(ref.get("id")), {}), f"{base}/files/{ref.get('id')}"
+        used, deleted = (relative_time(about[key], zone) if about.get(key) else None for key in ("last_used_at", "deleted_at"))
+        return {"name": name, "file": ref.get("name"), "mime": ref.get("mime"), "size": ref.get("size"), "used": used, "deleted": deleted,
+                "href": href, "preview": f"{href}?inline=1" if ref.get("mime") in PREVIEW_TYPES and not deleted else None}
+
+    return [{"data": _pretty(item.get("json", {})),
+             "files": [file(name, ref) for name, ref in (item.get("binary") or {}).items() if isinstance(ref, dict)]} for item in items]
 
 
 def _cut(shown: int, count: int) -> str | None:
@@ -133,17 +134,18 @@ def _cut(shown: int, count: int) -> str | None:
 def step_view(errors: service.Errors, step: ExecutionStep, base: str, *, with_data: bool) -> dict[str, Any]:
     """A step of the run's page; its data only when `with_data` (review of plan 12, I3: every step's
     data made a page of megabytes, fetched again every 2 s while the run went on)."""
-    error = step.error
+    error, zone = step.error, instance_settings.time_zone(errors.db)
+    told = run_files.states(errors.db, step.input, step.outputs) if with_data else {}
     return {
         "node_id": step.node_id, "name": step.node_name, "type": trigger_label(step.node_type),
         "with_data": with_data, "href": f"{base}?step={quote(step.node_id, safe='')}#step-{step.node_id}",
         "output_total": sum(step.output_counts.values()),
         "status": step.status, "status_text": i18n.translate(STEP_LABELS.get(step.status, step.status)),
         "status_kind": {"success": "ok", "error": "danger"}.get(step.status, "neutral"),
-        "duration": duration(step.duration_ms), "input": _items(step.input, base) if with_data else [],
+        "duration": duration(step.duration_ms), "input": _items(step.input, base, told, zone) if with_data else [],
         "log": errors.console(step.log) if with_data else [],  # plan 39
         "input_count": step.input_count, "input_cut": _cut(step.input_shown, step.input_count),
-        "outputs": [{"name": name, "entries": _items(step.outputs.get(name, []), base) if with_data else [],
+        "outputs": [{"name": name, "entries": _items(step.outputs.get(name, []), base, told, zone) if with_data else [],
                      "count": count, "cut": _cut(step.outputs_shown.get(name, 0), count)}
                     for name, count in step.output_counts.items()],
         "error": None if error is None else {
@@ -215,4 +217,4 @@ def cancel_run(request: Request, workflow_id: int, run_id: int, user: User = Dep
 def run_file(request: Request, workflow_id: int, run_id: int, file_id: str, inline: str = "",
              user: User = Depends(require_user), db: Session = DB) -> Response:
     _visible_run(db, user, workflow_id, run_id)
-    return file_response(request, service.file(db, user, run_id, file_id), inline=inline == "1")
+    return file_response(request, db, user, run_id, file_id, inline=inline == "1")

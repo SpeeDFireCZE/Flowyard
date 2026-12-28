@@ -32,7 +32,7 @@ from ..i18n_keys import N_
 from ..nodes.base import ERROR, StepContext, end_kept, take_log
 from . import StepFailed, WaitForAnswer, is_off, settings_of
 from . import items as item_tools
-from . import loops, packages, pause
+from . import links, loops, packages, pause
 from .kept import Kept, join
 
 MAX_ITEMS = 100_000
@@ -106,6 +106,7 @@ class StepRecord:
     reused: bool = False  # its data were taken from the last run, it did not run (plan 19)
     times: int = 1  # the batches of a loop it ran, joined in this one record (plan 20)
     log: list[str] | None = None  # the lines Code wrote with console (plan 39)
+    made_of: dict[str, Any] | None = None  # which items of its input its own were made of (links.numbers)
 
 
 @dataclasses.dataclass
@@ -207,6 +208,7 @@ class _Walk:
         self.skipped: set[str] = set()  # the steps that gave on what came, or got nothing
         self.package_records: dict[str, dict[str, dict[str, Any]]] = {}  # {package: its steps' entries} (packages.call)
         self.cut: packages.Cut | None = None  # a run to a step of a package
+        self.stale: set[str] = set()  # the names of a loop's steps whose data are of another batch (links.Origins)
         self.done: set[str] = set()  # resumed (plan 35): the steps that finished before the pause
         self.waking = resume  # resumed: {"paused": snapshot, "wake": why}
 
@@ -220,11 +222,14 @@ class _Walk:
     # -- the record ----------------------------------------------------------------------------
     def record(self, node: dict[str, Any], status: str, started: datetime, clock: float, given: list[Any],
                outputs: dict[str, list[Any]], error: dict[str, Any] | None, reused: bool = False,
-               times: int = 1) -> None:
+               times: int = 1, made_of: dict[str, Any] | None = None) -> None:
         store = self.context.store_bytes
-        entry = {"node": node, "status": status, "started": started, "finished": self.context.clock(),
+        kept = {name: Kept(store).add(made) for name, made in outputs.items()}
+        if not reused and not self.collectors:  # the batches of a loop are joined in one record
+            made_of = links.numbers({name: made[:len(kept[name].items)] for name, made in outputs.items()}, given)
+        entry = {"node": node, "status": status, "started": started, "finished": self.context.clock(), "made_of": made_of,
                  "duration": int((time.monotonic() - clock) * 1000), "error": error, "reused": reused, "times": times,
-                 "input": Kept(store).add(given), "outputs": {name: Kept(store).add(made) for name, made in outputs.items()}}
+                 "input": Kept(store).add(given), "outputs": kept}
         self.emit(entry)
 
     def gave(self, node: dict[str, Any], outputs: dict[str, list[Any]], skipped: bool = False) -> None:
@@ -233,6 +238,7 @@ class _Walk:
         node_id, kind = node["id"], node.get("type")
         self.produced[node_id] = outputs
         self.by_name[node["name"]] = item_tools.data_of(item_tools.by_name(kind, outputs, skipped))
+        self.stale.discard(node["name"])
         if skipped:
             self.skipped.add(node_id)
         else:
@@ -257,7 +263,7 @@ class _Walk:
             outputs={name: one.items for name, one in entry["outputs"].items()},
             output_counts={name: one.count for name, one in entry["outputs"].items()},
             outputs_shown={name: len(one.items) for name, one in entry["outputs"].items()},
-            error=entry["error"], reused=entry["reused"], times=entry["times"],
+            error=entry["error"], reused=entry["reused"], times=entry["times"], made_of=entry["made_of"],
             log=take_log(self.context, node["id"])))
         self.position += 1
 
@@ -267,7 +273,7 @@ class _Walk:
         """The outputs of a step that ran and the error of its first failed item, if it went on;
         StepFailed (with .item and .attempt) for one that stops the run."""
         context = StepContext(node=node, step=step, items=given, run=self.context, steps=self.by_name, inputs=inputs,
-                              pause=lambda seconds: self.wait(seconds, node["id"]),
+                              stale=self.stale, pause=lambda seconds: self.wait(seconds, node["id"]),
                               package=lambda chosen, given: packages.call(self, chosen, given, node["id"]))  # plan 38
         pause.wake(self.waking, node["id"], context)
         try:
@@ -283,8 +289,9 @@ class _Walk:
         outputs: dict[str, list[Any]] = {name: [] for name in step.outputs_with(node)}
         if not step.by_item(node):
             self.check(node["id"])
-            _add(outputs, step.outputs, self.attempt(lambda: step.run_batch(context), settings, None, node["id"], _Tally()))
-            return outputs, None
+            _add(outputs, step.outputs, self.attempt(lambda: step.run_batch(context), settings, None, node["id"], _Tally(),
+                                                     links.Sources(context.items).of))
+            return links.told(outputs, context.items), None
         on_error = settings.get("on_error")
         first_error = None
         made = _Tally()
@@ -292,7 +299,7 @@ class _Walk:
             self.check(node["id"])
             try:
                 produced = self.attempt(lambda one=one, index=index: step.run_item(context, index, one), settings, index,
-                                        node["id"], made)
+                                        node["id"], made, lambda _made, one=one: one)
             except StepFailed as failed:
                 if on_error not in ("continue", "error_output") or failed.message == TOO_MUCH_DATA:
                     raise
@@ -301,7 +308,7 @@ class _Walk:
                     next(iter(outputs.values()), []).append(one)  # its first output (Switch: case 1), if it has one
                     made.add([one])
                 else:
-                    gone = {**one, "json": {**one.get("json", {}), "error": {"message": failed.words()}}}
+                    gone = item_tools.Linked({**one, "json": {**one.get("json", {}), "error": {"message": failed.words()}}}, of=one)
                     outputs[ERROR].append(gone)
                     made.add([gone])
                 continue
@@ -309,13 +316,14 @@ class _Walk:
         return outputs, first_error
 
     def attempt(self, work: Callable[[], Any], settings: dict[str, Any], index: int | None, node_id: str,
-                tally: _Tally) -> dict[str, list[Any]]:
-        """What the work gives, tried as often as the settings say; `tally` counts it as it is made."""
+                tally: _Tally, made_of: Callable[[Any], Any]) -> dict[str, list[Any]]:
+        """What the work gives, tried as often as the settings say; `tally` counts it as it is made, `made_of` says of which
+        item each was made."""
         tries, wait = _attempts(settings)
         before = tally.items, tally.size
         for attempt in range(1, tries + 1):
             try:
-                return _checked(work(), tally)
+                return _checked(work(), tally, made_of)
             except (_Stop, WaitForAnswer):  # Cancel or the deadline in a step's own wait (Wait), or a pause
                 raise
             except StepFailed as failed:
@@ -356,7 +364,7 @@ class _Walk:
         order = _order(self.definition, members, start_node_id)
         if order is None:
             return Outcome("error", LOOP)
-        self.done = pause.restore(self, self.waking)
+        self.done = pause.restore(self, self.waking, order)
         try:
             outcome = self.walk(order, start_node_id, first_items)
         except _Stop as stop:
@@ -392,12 +400,21 @@ class _Walk:
             return []
         return self.produced.get(edge["from"], {}).get(edge["output"], [])
 
+    def given(self, node: dict[str, Any]) -> dict[str, list[Any]]:
+        """The items that come to a step by input (plan 18: Merge's a and b), in the order of the step's inputs."""
+        step = nodes.REGISTRY.get(node["type"])
+        by_input: dict[str, list[Any]] = {name: [] for name in (step.inputs if step else ())}
+        for edge in self.edges:
+            if edge["to"] == node["id"]:
+                by_input.setdefault(edge["input"], []).extend(self.came(edge))
+        return by_input
+
     def loop(self, node: dict[str, Any], inside_order: list[str], inside: set[str]) -> Outcome | None:
         """Loop in batches (plan 20): the body runs once for each batch; what comes back into Back is gathered
         and Done gives it (with no way back, the items as they came). The loop's record, then its body's,
         each body step once with its batches joined."""
         started, clock, loop_id = self.context.clock(), time.monotonic(), node["id"]
-        given = [one for edge in self.edges if edge["to"] == loop_id and edge["input"] == "main" for one in self.came(edge)]
+        given = self.given(node)["main"]
         if not given or is_off(node):  # nothing to loop over, or turned off: the items go to Done
             outputs = {loops.BATCH: [], loops.DONE: list(given)}
             self.gave(node, outputs, skipped=True)
@@ -405,30 +422,34 @@ class _Walk:
             return None
         step = nodes.REGISTRY[loops.LOOP]
         context = StepContext(node=node, step=step, items=given, run=self.context, steps=self.by_name,
-                              inputs={"main": given, "back": []}, pause=lambda seconds: self.wait(seconds, loop_id))
+                              inputs={"main": given, "back": []}, stale=self.stale, pause=lambda seconds: self.wait(seconds, loop_id))
         size = context.param("batch_size", 0)
         if not isinstance(size, (int, float)) or size % 1 or not 1 <= size <= loops.MAX_BATCH:
             return self.failed(node, started, clock, given, step.outputs, StepFailed(BAD_BATCH))
         size = int(size)
         ways_back = [edge for edge in self.edges if edge["to"] == loop_id and edge["input"] == loops.BACK
                      and edge["from"] in self.members and not edge.get("disabled")]
+        names = {self.nodes[one]["name"] for one in inside}
         gathered: list[Any] = []
         tally, batches, ended = _Tally(), 0, None
         self.collectors.append((inside, {}))
         try:
             for first in range(0, len(given), size):
                 self.check(loop_id)
+                batch = given[first:first + size]
                 batches += 1
                 for one in inside:
                     self.produced.pop(one, None)
-                self.produced[loop_id] = {loops.BATCH: given[first:first + size], loops.DONE: []}
-                self.by_name[node["name"]] = item_tools.data_of(given[first:first + size])  # what its batch reads
+                self.stale |= names
+                self.produced[loop_id] = {loops.BATCH: batch, loops.DONE: []}
+                self.by_name[node["name"]] = item_tools.data_of(batch)  # what its batch reads
                 ended = self.walk(inside_order)
                 if ended is not None:
                     break
                 for edge in ways_back:
-                    tally.add(self.came(edge))
-                    gathered += self.came(edge)
+                    back = self.came(edge)
+                    tally.add(back)
+                    gathered += links.cut(back, batch)
         except _Stop:
             self.close_loop(node, started, clock, given, batches, StepFailed(STOPPED_IN_BATCH, batch=batches))
             raise
@@ -439,6 +460,7 @@ class _Walk:
             self.close_loop(node, started, clock, given, batches, StepFailed(STOPPED_IN_BATCH, batch=batches))
             return ended
         outputs = {loops.BATCH: given, loops.DONE: gathered if ways_back else list(given)}
+        self.stale |= names
         self.gave(node, outputs)
         self.close_loop(node, started, clock, given, batches, None, outputs)
         return None
@@ -456,31 +478,27 @@ class _Walk:
         started, clock = self.context.clock(), time.monotonic()
         step = nodes.REGISTRY.get(node["type"])
         outputs_of = step.outputs_with(node) if step else ("main",)
+        by_input = self.given(node)
+        given = [one for items in by_input.values() for one in items]
         taken = self.reuse.get(node["id"])
         if taken is not None:  # its data from the last run: it does not run again (plan 19)
-            outputs = {name: list((taken.get("outputs") or {}).get(name, [])) for name in outputs_of}
-            skipped = taken.get("status") == "skipped"
+            kept = {name: (taken.get("outputs") or {}).get(name, []) for name in outputs_of}
+            outputs, skipped = links.again(kept, given, taken.get("made_of")), taken.get("status") == "skipped"
             self.gave(node, outputs, skipped)
             self.record(node, "skipped" if skipped else "success", started, clock, list(taken.get("input") or []),
-                        outputs, taken.get("error"), reused=True, times=taken.get("times", 1))
+                        outputs, taken.get("error"), True, taken.get("times", 1), taken.get("made_of"))
             if self.collectors:  # in a loop's batches its data are given once (and once in each call of a package)
                 self.reuse[node["id"]] = {**taken, "outputs": {}, "status": "skipped"}
             return None
         if step is None:
             return self.failed(node, started, clock, [], outputs_of, StepFailed(UNKNOWN_STEP))
-        # by input (plan 18: Merge's a and b), and all of them in the order of the step's inputs
-        by_input: dict[str, list[Any]] = {name: [] for name in step.inputs}
-        for edge in self.edges:
-            if edge["to"] == node["id"]:
-                by_input.setdefault(edge["input"], []).extend(self.came(edge))
-        given = [one for items in by_input.values() for one in items]
         if node.get("type") == packages.INPUT:  # it shows what its Run package gave it (the owner, 11. 12.)
             given = list(first_items)
         skipped = not is_start and (not given or is_off(node))
         first_error = None
         try:
             if is_start:
-                outputs = _checked({outputs_of[0]: first_items}, _Tally())
+                outputs = _checked({outputs_of[0]: first_items}, _Tally(), links.Sources(given).of)  # a package's come from its call
             elif skipped:
                 # each output of its own (the owner, 4. 12.: always to every output) but Error, within the same limits
                 # (review M9); a step with no output (Stop and error) passes nothing on
@@ -544,15 +562,17 @@ def _error_of(failed: StepFailed) -> dict[str, Any]:
     return {"message": failed.message, "values": failed.values, "item": failed.item, "attempt": failed.attempt}
 
 
-def _checked(answer: Any, tally: _Tally) -> dict[str, list[Any]]:
+def _checked(answer: Any, tally: _Tally, made_of: Callable[[Any], Any]) -> dict[str, list[Any]]:
     """What a step answered, {output: [items]} or the items of its first, each copied and counted before the next one is
     asked for: a step that makes much of little gives them one at a time."""
     found: dict[str, list[Any]] = {}
     for name, produced in ({"": answer} if isinstance(answer, list) else answer or {}).items():
         items = found[str(name)] = []
         for one in produced or ():
-            items.append(item_tools.checked(one))
-            tally.add(items[-1:])
+            made = item_tools.checked(one)
+            made.of = made_of(one)
+            items.append(made)
+            tally.add([made])
     return found
 
 

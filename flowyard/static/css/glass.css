@@ -51,6 +51,7 @@ html[data-backdrop="calm"] body { background-image: var(--aurora-calm); }
       border-radius: calc(var(--radius-card) + 4px);
       box-shadow: var(--glass-shine), var(--shadow-float);
     }
+    .sidebar::-webkit-scrollbar-track { margin-block: 18px; }  /* the panel's corners */
   }
   /* the side panel */
   .sidebar {

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+from collections import defaultdict
 from datetime import datetime
 from typing import Any, Literal
 
@@ -27,11 +28,11 @@ from .credentials import service as credentials
 from .db import savepoint
 from .i18n_keys import N_
 from .models import User, WebhookPath, Workflow, WorkflowVersion, WorkflowVersionNote, utcnow
-from .models.workflows import MAX_VERSION_NOTE, MAX_VERSION_TITLE, PATH_KINDS
+from .models.workflows import MAX_VERSION_NOTE, MAX_VERSION_TITLE, MAX_WEBHOOK_PATH, PATH_KINDS
 from .principals import Viewer
 from .projects import NotFound
 from .runs import failure_actions, form_logins, pins, webhook_tokens
-from .text_keys import LINE_BREAKS, folded_path, one_line_break, without_control_characters
+from .text_keys import LINE_BREAKS, folded_path, free_path, one_line_break, without_control_characters
 
 PATH_TAKEN = N_("The workflow “{name}” has this path in this environment already.")
 PATH_TAKEN_HIDDEN = N_("Another workflow has this path in this environment already.")
@@ -105,6 +106,28 @@ def _hooks(definition: dict[str, Any]) -> list[tuple[str, str, str]]:
     return [(node["id"], folded_path(node.get("params", {}).get("path")), PATH_KINDS[node.get("type")])
             for node in definition.get("nodes", [])
             if node.get("type") in PATH_KINDS and folded_path(node.get("params", {}).get("path"))]
+
+
+def free_paths(db: Session, definition: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """The starts of a file whose path another workflow holds, in either environment, get the first free one with a number behind
+    it, in place: (the step's id, the path it had, its path now) of each. A file imported twice was refused (review of plan 89)."""
+    changed, steps = [], {node["id"]: node for node in definition["nodes"]}
+    hooks = _hooks(definition)
+    ours: dict[str, set[str]] = defaultdict(set)  # the paths of the file, by their kind
+    for _node_id, folded, kind in hooks:
+        ours[kind].add(folded)
+    for node_id, folded, kind in hooks:
+        begins = folded[:MAX_WEBHOOK_PATH - 10]  # so does each with a number behind it, which may cut the end off
+        theirs = set(db.scalars(select(WebhookPath.path).where(
+            WebhookPath.kind == kind, WebhookPath.path.startswith(begins, autoescape=True))))
+        if folded not in theirs:
+            continue
+        params = steps[node_id]["params"]
+        path = params["path"].strip().strip("/")
+        params["path"] = free_path(path, theirs | ours[kind], MAX_WEBHOOK_PATH)
+        ours[kind].add(folded_path(params["path"]))
+        changed.append((node_id, path, params["path"]))
+    return changed
 
 
 def _taken_problem(db: Session, actor: User, node_id: str, holder: int) -> definitions.Problem:

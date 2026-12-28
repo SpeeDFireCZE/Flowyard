@@ -37,7 +37,7 @@ def test_a_workflow_as_json(world):
     body = sign_in(client, people["owner"]).get(f"/api/v1/workflows/{ids['Invoices']}").json()
     created, updated = body.pop("created_at"), body.pop("updated_at")
     mia = {"id": people["mia"].id, "name": "Mia"}
-    assert body == {"id": ids["Invoices"], "name": "Invoices", "description": "", "time_saved_minutes": 0,
+    assert body == {"id": ids["Invoices"], "name": "Invoices", "description": "", "time_saved_minutes": 0, "files_kept_hours": None,
                     "project": {"id": ids["finance"], "label": "Finance", "color": "#7db2ff"},
                     "tags": ["money", "shared"], "uat_version": 1, "production_version": None,
                     "created_by": mia, "updated_by": mia, "author_gone": []}  # plan 82: nothing asks to be saved

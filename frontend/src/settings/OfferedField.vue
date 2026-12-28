@@ -9,7 +9,7 @@ import { t } from "../texts.js";
 import ExprField from "./ExprField.vue";
 import { offeredItems, shownValue, typedValue } from "./offered.js";
 import { addName } from "./inputFields.js";
-import { FIELD_TYPE } from "../run/schema.js";
+import { FIELD_TYPE, FILE_TYPE } from "../run/schema.js";
 
 defineOptions({ inheritAttrs: false });
 const props = defineProps({
@@ -77,8 +77,8 @@ async function pick(one) {
 // A field of the input dropped from the Input panel (plan 65): its plain name, not an expression; a drop of anything
 // else (a field of an earlier step, through a list) goes into the field as before.
 function onDrop(event) {
-  const path = event.dataTransfer?.getData(FIELD_TYPE);
-  if (props.locked || !path || !["field", "list"].includes(props.param.from_input)) return;
+  const path = event.dataTransfer?.getData(props.param.from_input === "file" ? FILE_TYPE : FIELD_TYPE);
+  if (props.locked || !path || !props.param.from_input) return;
   event.preventDefault();
   const value = props.several ? addName(String(field()?.value ?? ""), path) : path;
   write(value, value);

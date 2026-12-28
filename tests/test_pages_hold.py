@@ -444,7 +444,7 @@ def test_every_class_of_a_page_has_a_rule_or_somebody_who_looks_for_it():
     used: dict[str, set[str]] = collections.defaultdict(set)
     for path in sorted((FLOWYARD / "templates").rglob("*.html")):
         text = _without(path.read_text(encoding="utf-8"), "{#", "#}")
-        for one in re.findall(r'class="((?:[^"{]|\{\{.*?\}\}|\{%.*?%\})*)"', text, flags=re.S):
+        for one in re.findall(r'class="((?:[^"{]|\{\{(?:(?!\}\}).)*\}\}|\{%(?:(?!%\}).)*%\})*)"', text, flags=re.S):
             words = re.sub(r"\{\{.*?\}\}|\{%.*?%\}", "\0", one, flags=re.S).split()
             for inner in re.findall(r"\{[{%](.*?)[%}]\}", one, flags=re.S):
                 words += " ".join(re.findall(r"""(?<![\w.=] )['"]([\w -]+)['"]""", inner)).split()

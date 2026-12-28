@@ -4,7 +4,7 @@ design.md; plan 19, Task 3; the owner: the same data sent on to the next step, n
 
 Of the steps on the way from the start to the chosen step (the chosen one always runs), a step gives
 the last run's data instead of running when it ran there (or was skipped) with all its data kept, the
-files of its items are still there, it has not changed since (all of it but its place on the canvas,
+files of its items are that run's, it has not changed since (all of it but its place on the canvas,
 and the connections into it), it was neither pinned there nor left out for a pin (audit of 24. 12.: Unpin
 did not unpin), and every step the run walks before it was taken too: an expression may
 read any step that ran before (review of plan 19, I2), so after the first step that runs again,
@@ -24,10 +24,11 @@ from ..projects import by_id
 from . import run_files
 
 
-def _into(definition: dict[str, Any]) -> dict[str, set[tuple[Any, ...]]]:
-    found: dict[str, set[tuple[Any, ...]]] = {}
-    for edge in definition.get("edges", []):
-        found.setdefault(edge["to"], set()).add((edge["from"], edge["output"], edge["input"], bool(edge.get("disabled"))))
+def _into(definition: dict[str, Any]) -> dict[str, list[tuple[Any, ...]]]:
+    """The connections into each step, by its inputs, in their own order: so the items come."""
+    found: dict[str, list[tuple[Any, ...]]] = {}
+    for edge in sorted(definition.get("edges", []), key=lambda edge: edge["input"]):
+        found.setdefault(edge["to"], []).append((edge["from"], edge["output"], edge["input"], bool(edge.get("disabled"))))
     return found
 
 
@@ -68,6 +69,7 @@ def taken(db: Session, workflow: Workflow, definition: dict[str, Any], start: st
     old_into, new_into = _into(before), _into(definition)
     records = {step.node_id: step for step in db.scalars(select(ExecutionStep).where(
         ExecutionStep.execution_id == run.id, ExecutionStep.status.in_(("success", "skipped"))))}
+    # also those deleted since (plan 90): a step that reads one says so, and nothing before it runs again
     kept = set(db.scalars(select(RunFile.id).where(RunFile.execution_id == run.id)))
     # a package's step: the calls of its package (they always run again, as the loop below says)
     stop_at, stop_before, _cut = packages.through(definition, start, stop_at, stop_before)
@@ -79,12 +81,12 @@ def taken(db: Session, workflow: Workflow, definition: dict[str, Any], start: st
         if node_id == stop_at or nodes_by_id[node_id].get("type") in (loops.LOOP, "runPackage"):
             break  # a loop or a package's call always runs again: its steps' records join its batches (plans 20, 38)
         record = records.get(node_id)
-        sources = {source for source, *_rest in new_into.get(node_id, set()) if source in members}
+        sources = {source for source, *_rest in new_into.get(node_id, []) if source in members}
         if record is None or record.times == 0 or not _whole(record) or not _same(old_nodes.get(node_id), nodes_by_id[node_id]) \
-                or old_into.get(node_id, set()) != new_into.get(node_id, set()) or not sources <= set(found) \
+                or old_into.get(node_id, []) != new_into.get(node_id, []) or not sources <= set(found) \
                 or (node_id == start and run.start_node_id != start) \
                 or not run_files.ids_of(record.input or [], record.outputs or {}) <= kept:
             break  # this one runs again, and so does everything the run walks after it
         found[node_id] = {"input": record.input or [], "outputs": record.outputs or {}, "status": record.status,
-                          "error": record.error}
+                          "error": record.error, "made_of": record.made_of}
     return found

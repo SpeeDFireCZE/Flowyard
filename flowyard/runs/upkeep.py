@@ -9,6 +9,7 @@ sweep (flowyard.files). On SQLite the database is vacuumed in the night of the i
 PostgreSQL never gets a VACUUM FULL here (it would lock the queue)."""
 from __future__ import annotations
 
+import itertools
 import logging
 from datetime import datetime, timedelta
 from typing import Any
@@ -17,9 +18,9 @@ from sqlalchemy import and_, delete, exists, func, or_, select, text
 from sqlalchemy.orm import Session, aliased
 
 from .. import insights, instance_settings
-from . import form_sends, webhook_tests
+from . import file_cleaning, form_sends, run_files, webhook_tests
 from .queue import FINISHED
-from ..models import Execution, WebhookTest, Workflow, WorkflowDraft, WorkflowVersion
+from ..models import Execution, PinnedStep, RunFile, WebhookTest, Workflow, WorkflowDraft, WorkflowVersion
 
 log = logging.getLogger("flowyard.runs")
 
@@ -99,6 +100,14 @@ def delete_old_versions(database: Any) -> None:
                                                          WorkflowVersion.number.in_(old)))
 
 
+def _with_pinned_files(db: Session, *which: Any) -> set[int]:
+    """The runs whose files the pinned outputs of the workflows `which` (conditions on PinnedStep) hold: such a run stays until
+    they are unpinned, or a pinned file worked once (review of plan 90)."""
+    pinned = run_files.ids_of(*db.scalars(select(PinnedStep.outputs).where(*which)))
+    return {run_id for asked in itertools.batched(sorted(pinned), run_files.ASKED_AT_ONCE)
+            for run_id in db.scalars(select(RunFile.execution_id).where(RunFile.id.in_(asked)))}
+
+
 def replace_debug(db: Session, execution_id: int) -> list[int]:
     """The person's older finished debug runs of the workflow, deleted once their newer debug run `execution_id`
     ended (plan 26): never while a debug run of theirs still waits or runs (it may take data and files from
@@ -112,20 +121,23 @@ def replace_debug(db: Session, execution_id: int) -> list[int]:
     # one statement: a run queued meanwhile stops it (review of plan 26, M6)
     return list(db.scalars(delete(Execution).where(
         Execution.workflow_id == run.workflow_id, Execution.triggered_by == run.triggered_by, Execution.debug.is_(True),
-        Execution.id < run.id, Execution.status.in_(FINISHED), ~waiting)
+        Execution.id < run.id, Execution.status.in_(FINISHED), ~waiting,
+        Execution.id.not_in(_with_pinned_files(db, PinnedStep.workflow_id == run.workflow_id)))
         .returning(Execution.id).execution_options(synchronize_session=False)))
 
 
 def delete_debug(database: Any) -> int:
     """The debug runs that are no one's any more: of a person who is gone, or older than a newer finished debug
     run of the same workflow and person while none of theirs waits (a crash between an end and its replace;
-    plan 26). Those past the runs' keep days go with delete_old."""
+    plan 26), but those whose files are pinned. Those past the runs' keep days go with delete_old."""
     newer, pending = aliased(Execution), aliased(Execution)
     same = (lambda other: and_(other.workflow_id == Execution.workflow_id, other.triggered_by == Execution.triggered_by,
                                other.debug.is_(True)))
     replaced = exists().where(same(newer), newer.id > Execution.id, newer.status.in_(FINISHED))
     waiting = exists().where(same(pending), pending.status.not_in(FINISHED))
-    return _in_batches(database, and_(Execution.debug.is_(True),
+    with database.session() as db:
+        pinned = _with_pinned_files(db)
+    return _in_batches(database, and_(Execution.debug.is_(True), Execution.id.not_in(pinned),
                                       or_(Execution.triggered_by.is_(None), and_(replaced, ~waiting))))
 
 
@@ -155,6 +167,14 @@ def tidy(database: Any, files: Any, now: datetime) -> tuple[int, list[str]]:
     except Exception:  # noqa: BLE001 - the next round tries again
         log.warning("the upkeep of runs failed", exc_info=True)
         failed.append("runs")
+    if files is not None:
+        try:  # the files whose workflow keeps them for less than their runs (plan 90)
+            count, size = file_cleaning.delete_due(database, files, now)
+            if count:
+                log.info("the upkeep of runs deleted %s files of runs, %s bytes", count, size)
+        except Exception:  # noqa: BLE001 - the next round tries again
+            log.warning("the files of runs over their time could not be deleted", exc_info=True)
+            failed.append("files")
     try:  # a workflow's old versions (plan 30), apart (review of plan 30, M6)
         delete_old_versions(database)
     except Exception:  # noqa: BLE001 - the next round tries again

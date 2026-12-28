@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import re
 import secrets
 from collections.abc import Iterator
 from datetime import timedelta
@@ -46,6 +47,7 @@ STATIC_DIR = PACKAGE_DIR / "static"
 # Static files need no session: they are answered without a database lookup and stay cacheable.
 STATIC_PREFIX = "/static/"
 SESSION_COOKIE = "flowyard_session"
+BROWSER_SECRET = re.compile(r"[A-Za-z0-9_-]{32,64}")  # as secrets.token_urlsafe(32) makes it
 # The theme of every page before sign-in, and of users who have not chosen one.
 DEFAULT_THEME = "dark"
 
@@ -457,6 +459,13 @@ def cookie_name(request: Any, name: str) -> str:
     only from this very host (never from another site of the domain: security audit of 12. 12., a planted session or
     form cookie), and only that name is read then; over http a browser refuses the prefix, so the plain name."""
     return f"__Host-{name}" if cookie_secure(request) else name
+
+
+def browser_secret(request: Request, name: str) -> str:
+    """The browser's secret in the cookie `name`, to be set again; a new one when it has none of the shape Flowyard makes
+    (what CodeQL found in 1.0.1 and 1.3.0: a line break in one was an error of the server)."""
+    kept = request.cookies.get(name) or ""
+    return kept if BROWSER_SECRET.fullmatch(kept) else secrets.token_urlsafe(32)
 
 
 def set_session_cookie(request: Request, response: Response, token: str, *, max_age: timedelta) -> None:

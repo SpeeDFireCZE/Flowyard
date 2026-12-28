@@ -168,18 +168,18 @@ def test_two_servers_run_each_mail_once(database, server, made):
     look(database, files, START)
     for number in range(3):
         box.folders["INBOX"].add(mail(f"Order {number}"))
-    barrier, found = threading.Barrier(2), []
+    barrier = threading.Barrier(2)
 
     def one():
         barrier.wait()
-        found.append(len(look(database, files, START + timedelta(minutes=5))))
+        look(database, files, START + timedelta(minutes=5))
 
     threads = [threading.Thread(target=one) for _ in range(2)]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join(30)
-    assert sum(found) == 3 and len(runs(database)) == 3
+    assert sorted(item["json"]["subject"] for _environment, _trigger, item in runs(database)) == ["Order 0", "Order 1", "Order 2"]
 
 
 def test_a_failure_runs_nothing_and_is_said_once(database, server, made, caplog):

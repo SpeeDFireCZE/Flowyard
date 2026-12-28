@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import pytest
 
+from flowyard.engine import StepFailed
 from flowyard.nodes.conditions import OPERATOR_LABELS, OPERATORS, compare
 
 
 def test_the_conditions_in_their_order_each_with_its_words():
-    assert OPERATORS == ["equals", "not_equals", "contains", "not_contains", "starts_with", "ends_with", "greater",
-                         "less", "is_empty", "is_not_empty", "matches", "not_matches"]
+    assert OPERATORS == ["equals", "not_equals", "contains", "not_contains", "starts_with", "not_starts_with", "ends_with", "not_ends_with",
+                         "greater", "at_least", "less", "at_most", "is_empty", "is_not_empty", "matches", "not_matches"]
     assert set(OPERATOR_LABELS) == set(OPERATORS)
 
 
@@ -22,9 +23,18 @@ def test_the_conditions_in_their_order_each_with_its_words():
     ("ends_with", "report.pdf", ".pdf", True), ("ends_with", "report.pdf", ".PDF", False), ("ends_with", None, "", False),
     ("is_not_empty", "x", "", True), ("is_not_empty", "", "", False), ("is_not_empty", [], "", False),
     ("is_not_empty", None, "", False), ("is_not_empty", 0, "", True),
+    ("at_least", 100, "100", True), ("at_least", 99.5, 100, False), ("at_least", "100.50", 100, True), ("at_most", 100, "100", True), ("at_most", 100.5, 100, False), ("at_most", "2026-12-28", "2026-12-28", True),
+    ("not_starts_with", "Re: Faktura", "Faktura", True), ("not_starts_with", "Faktura 12", "Faktura", False), ("not_starts_with", None, "x", True), ("not_ends_with", "report.pdf", ".pdf", False), ("not_ends_with", "report.PDF", ".pdf", True),
 ])
 def test_the_new_conditions(operator, left, right, holds):
     assert compare(operator, left, right) is holds
+
+
+@pytest.mark.parametrize(("operator", "says"), [("at_least", "is at least"), ("at_most", "is at most"), ("greater", "is greater than")])
+def test_what_cannot_be_compared_is_said_with_the_condition_that_was_asked(operator, says):
+    with pytest.raises(StepFailed) as refused:
+        compare(operator, None, 5)
+    assert refused.value.values == {"left": "", "right": "5", "operator_label": says}
 
 
 def test_only_when_rows_of_a_trigger_are_checked():

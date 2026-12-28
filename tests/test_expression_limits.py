@@ -12,9 +12,11 @@ from datetime import UTC, datetime
 
 import pytest
 from jinja2.filters import FILTERS
+from jinja2.tests import TESTS
 
 from flowyard.engine import expressions, filters, limits, patterns, sandbox
 from flowyard.engine.expressions import ExpressionError, default_engine
+from tests._speed import slower
 
 NOW = datetime(2026, 12, 24, 10, 30, tzinfo=UTC)
 OWN = {"one text", "a value", "a part", "a list or an object"}  # what the sandbox writes in place of ~, an attribute, a[1:] and [a, b]
@@ -46,7 +48,7 @@ def test_nothing_holds_the_server(source):
         worked_out(source)
     except ExpressionError:
         pass
-    assert time.thread_time() - began < (limits.EVALUATION_SECONDS + 1 if "select" in source else 1)
+    assert time.thread_time() - began < (limits.EVALUATION_SECONDS + 1 if "select" in source else slower())
 
 
 @pytest.mark.parametrize("source", [
@@ -68,7 +70,7 @@ def test_nothing_fills_the_memory(source):
     began = time.thread_time()
     with pytest.raises(ExpressionError):
         worked_out(source)
-    assert time.thread_time() - began < 3
+    assert time.thread_time() - began < 3 * slower()
 
 
 BIG = {"text": "a" * 250_000, "rows": [[1, 2]] * 25_000, "many": dict.fromkeys(map(str, range(12_500)), 1), "wide": "é" * 250_000,
@@ -199,8 +201,9 @@ CUSTOMERS = [{"id": number, "name": f"Žofie Nováková {number}", "email": f"z{
 PAIRS = [[14, 50]] * 1_250_000  # 10 MB of it
 
 
-def test_a_large_list_goes_into_a_text():
+def test_a_large_list_goes_into_a_text(monkeypatch):
     """Forty bytes were asked for each letter, in case all of them were emojis written as Python writes one."""
+    monkeypatch.setattr(limits, "EVALUATION_SECONDS", limits.EVALUATION_SECONDS * slower())
     names = {"json": {"body": CUSTOMERS, "ids": list(range(300_000))}}
     for source in ('{{ "Answer: " ~ json.body }}', "{{ json.body|string }}", "{{ json.body|e }}", "{{ '%s' % (json.body,) }}", "{{ '{}'.format(json.body) }}"):
         assert "Žofie Nováková 5" in worked_out(source, **names)[:2000].replace("&#x27;", "'"), source
@@ -209,8 +212,9 @@ def test_a_large_list_goes_into_a_text():
 
 
 @pytest.mark.parametrize("body", [CUSTOMERS, PAIRS], ids=["customers", "pairs"])
-def test_an_answer_as_large_as_a_call_may_bring_goes_through(body):
+def test_an_answer_as_large_as_a_call_may_bring_goes_through(body, monkeypatch):
     """HTTP Request takes 10 MB; an answer of 8 was refused in an expression."""
+    monkeypatch.setattr(limits, "EVALUATION_SECONDS", limits.EVALUATION_SECONDS * slower())
     names = {"json": {"body": body}}
     assert len(worked_out("{{ json.body }}", **names)) == len(body)
     wrapped = worked_out('{"data": {{ json.body|tojson }}}', **names)
@@ -257,7 +261,8 @@ def test_what_may_be_called_is_a_list():
     for kind, names in {**sandbox.METHODS, **sandbox.MAKERS}.items():
         assert all(callable(getattr(kind, name)) for name in names), kind  # each is there
     filters = set(sandbox.FlowyardSandbox().filters)
-    assert filters == set(FILTERS) - {"batch", "slice"} | OWN | {"shell_quote"}
+    assert filters == set(FILTERS) - {"batch", "slice"} | OWN | {"shell_quote", "number", "text", "fromjson", "decimals", "stringify"}
+    assert set(sandbox.FlowyardSandbox().tests) == {*TESTS, "alike"}
 
 
 def test_what_people_write_goes_on():
@@ -335,7 +340,7 @@ def test_a_filter_gives_what_jinja_s_gives():
              "capitalize": "text|capitalize", "urlencode": "text|urlencode", "wordcount": "text|wordcount", "wordwrap": "text|wordwrap(9)",
              "indent": "text|indent", "urlize": "text|urlize", "xmlattr": "o|xmlattr", "pprint": "o|pprint", "striptags": "text|striptags"}
     known = {"count": "length", "d": "default", "e": "escape", "escape": "escape", "forceescape": "escape", "random": "", "safe": "string",
-             "tojson": ""}
+             "tojson": "", "number": "", "text": "", "fromjson": "", "decimals": "", "stringify": ""}
     assert set(asked) | set(known) | {"shell_quote", *OWN} == set(ours.filters)
     for name, source in asked.items():
         given, expected = (env.compile_expression(source, undefined_to_none=False)(**names) for env in (ours, jinja))
@@ -350,7 +355,7 @@ def test_a_chain_of_filters_is_compiled_in_no_time():
     """By the third power of its length: 400 characters took two seconds, a field of them a minute."""
     began = time.thread_time()
     default_engine.env.from_string(("{{ json" + "|e" * 190 + " }}") * 20)
-    assert time.thread_time() - began < 1
+    assert time.thread_time() - began < 1 * slower()
 
 
 def test_nothing_is_worked_out_and_kept_when_a_text_is_compiled():

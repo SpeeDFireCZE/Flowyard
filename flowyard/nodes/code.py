@@ -186,7 +186,7 @@ class Code(NodeType):
         {"name": "mode", "label": N_("Run"), "kind": "choice", "choices": list(MODES), "choice_labels": MODES,
          "default": "all"},
         {"name": "code", "label": N_("JavaScript"), "kind": "text", "default": EXAMPLE, "required": True, "lines": 12,
-         "code": True, "max": MAX_CODE,
+         "code": "javascript", "max": MAX_CODE,
          "hint": N_("The body of a function: items (or item and index), files, steps, env and vars; return the new "
                     "items. No files of the server, network or modules. A whole number of more than 15 digits comes in as "
                     "a text.")},

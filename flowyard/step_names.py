@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The steps an expression or the Code step's JavaScript reads by their names: steps["Order"][0].id, steps['Order'],
-steps.Order and steps.get("Order"). A name nobody has gives nothing, without an error: the check of a definition says
-so. The editor puts a step's new name where the old one stood (frontend/src/stepNames.js); stepNames.cases.json holds
-the cases both read."""
+steps.Order and steps.get("Order"); so with origin, the item of a step this one was made of (engine/links.py). A name
+nobody has gives nothing, without an error: the check of a definition says so. The editor puts a step's new name where the
+old one stood (frontend/src/stepNames.js); stepNames.cases.json holds the cases both read."""
 from __future__ import annotations
 
 import json
@@ -15,7 +15,7 @@ from .engine.expressions import split
 _TEXT = r'"[^"\\]*(?:\\.[^"\\]*)*"' r"|'[^'\\]*(?:\\.[^'\\]*)*'"
 _QUOTED = _TEXT + r"|`[^`\\$]*(?:\\.[^`\\$]*)*`"
 # never a field called steps of something else (json.steps["x"]); {...steps["x"][0]} is no field
-READ = re.compile(rf"""(?:^|\.\.\.|[^\w$.\])])steps\s*(?:(?:\?\.\s*)?\[\s*({_QUOTED})\s*\]|\??\.\s*get\(\s*({_QUOTED})|\??\.\s*([^\W\d]\w*))""",
+READ = re.compile(rf"""(?:^|\.\.\.|[^\w$.\])])(?:steps|origin)\s*(?:(?:\?\.\s*)?\[\s*({_QUOTED})\s*\]|\??\.\s*get\(\s*({_QUOTED})|\??\.\s*([^\W\d]\w*))""",
                   re.DOTALL)
 _PIECE = re.compile(_TEXT + r'''|\{\{|\}\}|[()\[\]{}"']''', re.DOTALL)
 OF_THE_MAPPING = frozenset({"get", "items", "keys", "values", "copy"})  # steps.items(): no step
@@ -72,7 +72,7 @@ def named(text: str, *, code: bool = False) -> Iterator[str]:
 def read_by(value: Any, *, code: bool = False) -> set[str]:
     """named() of every text of a parameter's value."""
     if isinstance(value, str):
-        return set(named(value, code=code)) if "steps" in value else set()
+        return set(named(value, code=code)) if "steps" in value or "origin" in value else set()
     if isinstance(value, dict):
         value = list(value.values())  # a key is no expression (engine/expressions.py)
     return set().union(*(read_by(one, code=code) for one in value)) if isinstance(value, list) else set()

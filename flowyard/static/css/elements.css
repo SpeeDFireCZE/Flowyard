@@ -29,6 +29,12 @@
 .table .nowrap { white-space: nowrap; }
 .cell-strong, .user-name { font-weight: 600; }
 .cell-sub { display: block; color: var(--text-muted); font-size: 12.5px; }
+.cell-tick { width: 1%; }
+.cell-tick input { width: 17px; height: 17px; margin: 0; vertical-align: middle; cursor: pointer; }
+.cell-tick input:disabled { cursor: default; }
+.files-order { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 12px; } /* Settings → Files */
+.files-order select { width: auto; }
+.files-order label { color: var(--text-muted); font-size: 13.5px; }
 .cell-actions { width: 1%; text-align: right; white-space: nowrap; }
 .cell-actions .more { display: inline-block; max-width: 100%; } /* its actions without JavaScript wrap inside the cell */
 .key-preview, .request { font-family: var(--font-code); font-size: 12.5px; }
@@ -63,6 +69,7 @@
   }
   .table-stack td.cell-main { padding: 0 48px 6px 0; font-size: 14px; }
   .table-stack td.cell-actions { position: absolute; top: 6px; right: 0; width: auto; padding: 0; }
+  .table-stack td.cell-tick { position: absolute; top: 14px; right: 0; width: auto; padding: 0; }
   /* The log is long: each request on three short lines (when and which key; what; the answer, where
      from and how long), without the headings, which the words make plain. */
   .log-table tr { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }

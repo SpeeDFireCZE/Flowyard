@@ -45,7 +45,7 @@
 /* The maker in five stages (plan 61): a numbered bar, each stage's intro, its problems, Back and Continue; the step's
    window beside them on a wide screen, behind a button on a narrow one. */
 .maker-left { margin: 0; color: var(--text-muted); }
-.maker-stages { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; scrollbar-width: thin; }
+.maker-stages { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
 .maker-stages button { flex: 1 0 auto; display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 8px 12px;
   border: 1px solid var(--line); border-radius: 12px; background: color-mix(in srgb, var(--surface) 70%, transparent);
   color: var(--text-muted); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }

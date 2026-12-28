@@ -82,6 +82,13 @@ def _csv_rows(content: str, separator: str, header: bool) -> Iterator[dict[str, 
         raise StepFailed(NO_CSV, detail=str(error)) from None
 
 
+def _json(content: str) -> Any:
+    try:
+        return json.loads(content)
+    except (ValueError, RecursionError) as error:
+        raise StepFailed(NO_JSON, detail=str(error)) from None
+
+
 def _json_rows(content: str, by_line: bool) -> Iterator[Any]:
     """A list's elements or one object; `by_line`: a value on each line, as Convert to file writes them."""
     line = 0
@@ -172,6 +179,13 @@ def _from_base64(ctx: StepContext, index: int, item: dict[str, Any]) -> dict[str
     return {"json": data_of(item), "binary": {**(item.get("binary") or {}), ctx.text("into", index, "data"): ref}}
 
 
+def _in_a_field(ctx: StepContext, index: int, item: dict[str, Any], whole: Any) -> dict[str, list[Any]]:
+    """The item made of a file read whole, in the field the step names; its files stay."""
+    data: dict[str, Any] = {}
+    put(data, ctx.text("into", index, "text"), whole)
+    return {"main": [{"json": data, "binary": item.get("binary") or {}}]}
+
+
 class FromFile(NodeType):
     """Reads a file of the item into items: CSV (the first row as names, or not), JSON (a list, or one
     object) or text (into a field)."""
@@ -182,17 +196,17 @@ class FromFile(NodeType):
     params = [
         {"name": "file", "from_input": "file",
          "label": N_("Name of the file in the item"), "kind": "text", "default": "data"},
-        {"name": "format", "label": N_("Format"), "kind": "choice", "choices": ["csv", "json", "json_lines", "text", "base64"],
+        {"name": "format", "label": N_("Format"), "kind": "choice", "choices": ["csv", "json", "json_lines", "json_whole", "text", "base64"],
          "choice_labels": {"csv": N_("CSV"), "json": N_("JSON"), "json_lines": N_("JSON, an item a line"),
-                           "text": N_("Text"), "base64": N_("Base64 text")}, "default": "csv"},
+                           "json_whole": N_("JSON, whole in a field"), "text": N_("Text"), "base64": N_("Base64 text")}, "default": "csv"},
         {"name": "header", "label": N_("The first row names the columns"), "kind": "switch", "default": True,
          "shown_when": {"format": ["csv"]}},
         {"name": "delimiter", "label": N_("Separator"), "kind": "text", "default": ",", "shown_when": {"format": ["csv"]},
          **SEPARATORS},
         {"name": "into", "label": N_("Into the field"), "kind": "text", "default": "text",
-         "shown_when": {"format": ["text", "base64"]}},
+         "shown_when": {"format": ["json_whole", "text", "base64"]}},
         {"name": "encoding", "label": N_("Encoding"), "kind": "choice", "choices": ENCODINGS, "default": "utf-8",
-         "shown_when": {"format": ["csv", "json", "json_lines", "text"]},
+         "shown_when": {"format": ["csv", "json", "json_lines", "json_whole", "text"]},
          "hint": N_("Of the file's text, e.g. windows-1250 for a CSV from a Czech Excel.")},
     ]
 
@@ -200,16 +214,19 @@ class FromFile(NodeType):
     def run_item(cls, ctx: StepContext, index: int, item: dict[str, Any]) -> Any:
         _ref, content = read(ctx, item, ctx.text("file", index, "data"))
         kind = ctx.param("format", index)
-        if len(content) > MAX_JSON and kind in ("json", "json_lines", "base64"):
+        if len(content) > MAX_JSON and kind in ("json", "json_lines", "json_whole", "base64"):
             raise StepFailed(BASE64_TOO_BIG if kind == "base64" else JSON_TOO_BIG, mb=MAX_JSON // 2**20)
-        if kind in ("text", "base64"):  # base64: the file's bytes (plan 80: n8n's Move File to Base64 String)
-            data: dict[str, Any] = {}
-            put(data, ctx.text("into", index, "text"), base64.b64encode(content).decode() if kind == "base64"
-                else _decoded(content, ctx.param("encoding", index)))
-            return {"main": [{"json": data, "binary": item.get("binary") or {}}]}
-        content = _decoded(content, ctx.param("encoding", index))
-        rows = _json_rows(content, kind == "json_lines") if kind != "csv" else \
-            _csv_rows(content, _separator(ctx, index), ctx.param("header", index) is not False)
+        if kind == "base64":  # of the file's bytes (plan 80: n8n's Move File to Base64 String)
+            return _in_a_field(ctx, index, item, base64.b64encode(content).decode())
+        written = _decoded(content, ctx.param("encoding", index))
+        if kind == "text":
+            return _in_a_field(ctx, index, item, written)
+        if kind == "json_whole":
+            return _in_a_field(ctx, index, item, _json(written))
+        if kind == "csv":
+            rows = _csv_rows(written, _separator(ctx, index), ctx.param("header", index) is not False)
+        else:
+            rows = _json_rows(written, kind == "json_lines")
         return {"main": ({"json": row if isinstance(row, dict) else {"value": row}} for row in rows)}
 
 

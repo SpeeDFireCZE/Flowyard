@@ -103,6 +103,8 @@ function remove(index) {
                 :placeholder="t('Options, one a line')" :readonly="locked"
                 @change="set(index, 'options', $event.target.value)"></textarea>
     </div>
+    <p v-if="fields.some((one) => one.kind === 'file')" class="hint" data-files-hint>
+      {{ t("A step takes a file by its name in the item. How long the files stay, you choose on the workflow's page: Details, Files of its runs.") }}</p>
     <button v-if="!locked" type="button" class="btn small" data-form-field-add data-add-row
             @click="change(addField(fields, 'text'))">+ {{ t("Add a field") }}</button>
   </fieldset>

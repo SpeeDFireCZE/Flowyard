@@ -11,7 +11,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import re
 import secrets
 import time
 from collections.abc import Iterable
@@ -34,7 +33,7 @@ from ..runs import form_checks, form_logins, form_sends
 from ..runs.start import QueueFull, WorkflowGone
 from ..secret_box import SecretBoxError
 from . import call_bodies, outside
-from .base import client_ip, cookie_secure, from_its_page, render_anonymous_form, through_key
+from .base import browser_secret, client_ip, cookie_secure, from_its_page, render_anonymous_form, through_key
 from .forms import Problem
 
 log = logging.getLogger(__name__)
@@ -42,7 +41,6 @@ router = APIRouter()
 
 PREFIXES = {"production": "/form", "uat": "/form-uat", "test": "/form-test"}
 SEND_COOKIE = "flowyard_form_send"  # the browser's secret: only it opens the waiting pages of its sends
-SEND_SECRET = re.compile(r"[A-Za-z0-9_-]{32,64}")  # as secrets.token_urlsafe(32) makes it
 PAGE_FIELD = "form_page"  # the page's own id: what is sent twice from one page is one send
 TOO_BIG = N_("The form is too big.")
 TOO_MANY = N_("Too many sends at once, try again in a while.")
@@ -105,7 +103,7 @@ def form_page(request: Request, found: dict[str, Any], **shown: Any) -> Response
         captcha.update(form_checks.challenge(request.app.state.settings.secret_key, _place(found)))
     answer = render_form(request, params, _address(found), file_max=found["file_max"], captcha=captcha,
                          knows_sender=params.get("auth") == "users", **shown)
-    _keep_secret(request, answer, _browser_secret(request))  # so that two sends of the page know each other
+    _keep_secret(request, answer, browser_secret(request, SEND_COOKIE))  # so that two sends of the page know each other
     if captcha["kind"] == "turnstile":  # its widget comes from Cloudflare (plan 44): only this page lets it in
         answer.headers["Content-Security-Policy"] = TURNSTILE_POLICY
     return answer
@@ -298,12 +296,6 @@ def _show(request: Request, environment: str, path: str) -> Response:
     return guarded if isinstance(guarded, Response) else form_page(request, found)
 
 
-def _browser_secret(request: Request) -> str:
-    """The browser's secret, a new one when it has none of the shape Flowyard makes (CodeQL review of 7./8. 12.)."""
-    kept = request.cookies.get(SEND_COOKIE) or ""
-    return kept if SEND_SECRET.fullmatch(kept) else secrets.token_urlsafe(32)
-
-
 def _keep_secret(request: Request, response: Response, secret: str) -> None:
     response.set_cookie(SEND_COOKIE, secret, max_age=int(form_sends.KEEP.total_seconds()), httponly=True,
                         samesite="lax", secure=cookie_secure(request))
@@ -348,7 +340,7 @@ def _checked_send(request: Request, found: dict[str, Any], guarded: Any, data: d
     fields = params.get("fields") or []
     wanted = {field["name"] for field in fields if field["kind"] == "file"}
     sent = [one for one in files if one[0] in wanted and file_size(one[3])]  # an empty input sends no file
-    secret = _browser_secret(request)
+    secret = browser_secret(request, SEND_COOKIE)
     send_id = form_sends.id_of(data.get(PAGE_FIELD), secret, data, [(*one[:2], file_size(one[3])) for one in sent])
     waiting = RedirectResponse(f"{_address(found)}/sent/{send_id}", status_code=303)
     _keep_secret(request, waiting, secret)

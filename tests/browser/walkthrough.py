@@ -3169,7 +3169,7 @@ def runs_of_a_workflow(b):
         check(pinned and unpinned, "a step's output pins in the editor, marked on the canvas, and one click on the "
                                    "label unpins it (plan 30)", json.dumps([pinned, unpinned]))
         # A field of the input into a parameter (plan 18, Task 10): Insert puts {{ json.n }} where the focus was
-        # last; the data of an earlier step gives steps["Number"][0].n; Undo takes both back.
+        # last; the data of an earlier step gives origin["Number"].n, each item its own; Undo takes both back.
         rows = "document.querySelectorAll('.settings-window [data-param=conditions] .settings-row input')"
         open_step(b, ".editor-canvas [data-step=i]")
         until(b, "!!document.querySelector('.settings-window [data-step-data=i] [data-items-view]')", timeout=10)
@@ -3195,7 +3195,7 @@ def runs_of_a_workflow(b):
         undone = b.js(f"[...{rows}].map(e => e.value)")
         b.key("Escape", "Escape", 27)
         loaded(b, "!document.querySelector('.settings-window')")
-        check(inserted == ['{{ steps["Number"][0].n }}', "{{ json.n }}"] and undone == before_insert,
+        check(inserted == ['{{ origin["Number"].n }}', "{{ json.n }}"] and undone == before_insert,
               "Insert puts a field of the input, or of an earlier step, into a parameter as an expression, and Undo "
               "takes it back (plan 18)", json.dumps([before_insert, inserted, undone], ensure_ascii=False))
         # Run to a step (plan 19, Task 3): the bar's Run to this step takes Start's data from the last run (↺),
@@ -4538,6 +4538,473 @@ def _a_flow_with_vars_and_console(db):
     return made.id
 
 
+NO_JAVASCRIPT = {  # step: (its field, what people write there)
+    "ssh": ("command", "sudo systemctl status nginx | grep {{ json.name | shell_quote }}"),
+    "postgres": ("query", "SELECT id, name\nFROM orders WHERE country = %s LIMIT {{ json.count }}"),
+    "mysql": ("query", "SELECT `id` FROM `orders` LIMIT {{ json.count }}"),
+    "graphql": ("query", "query Orders {\n  orders(first: {{ json.count }}) { id }\n}"),
+    "sendEmail": ("html", "<p>The order {{ json.id }} is on its way.</p>")}
+
+
+def _a_flow_with_other_languages(db):
+    """Start → one step after another whose field holds a command, a query or a page."""
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions, workflows
+    from flowyard.models import User
+    from flowyard.nodes import REGISTRY
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    made = workflows.create(db, owner, name="Other languages")
+    nodes = [{"id": kind, "name": f"The step {kind}", "type": kind, "type_version": REGISTRY[kind].type_version,
+              "position": [260 * at, 0], "params": params, "credentials": {}, "settings": {}}
+             for at, (kind, params) in enumerate([("manualTrigger", {}), *(
+                 (kind, {field: written}) for kind, (field, written) in NO_JAVASCRIPT.items())])]
+    edges = [{"from": one["id"], "output": "main", "to": two["id"], "input": "main"} for one, two in zip(nodes, nodes[1:])]
+    workflow_versions.save(db, owner, made.id, target="uat", base_version=1,
+                           definition={"engine_version": 1, "settings": {}, "nodes": nodes, "edges": edges})
+    return made.id
+
+
+def only_the_code_step_is_javascript(b):
+    """A command of SSH, a query and a page were checked as JavaScript: "expecting ';'" stood under each (the owner, 27. 12.)."""
+    flow = _in_the_database(_a_flow_with_other_languages)
+    b.viewport(WIDE, HEIGHT)
+    for kind, (field, written) in NO_JAVASCRIPT.items():
+        b.goto(base + f"/workflows/{flow}/editor")
+        loaded(b, f"{STEPS} === {len(NO_JAVASCRIPT) + 1}")
+        open_step(b, f".editor-canvas [data-step={kind}]")
+        loaded(b, f"!!document.getElementById('param-{field}')")
+        b.js(f"(() => {{ const f = document.getElementById('param-{field}'); f.value += ' '; "
+             "f.dispatchEvent(new Event('input', {bubbles: true})); })()")
+        time.sleep(1.5)  # the check of JavaScript asks half a second after the last key
+        found = b.js(f"(() => {{ const f = document.getElementById('param-{field}'); return [f.value.trimEnd(),"
+                     " document.querySelector('.settings-window [data-code-marks]')?.textContent || '',"
+                     " f.getAttribute('aria-invalid') === 'true', f.classList.contains('code'), f.spellcheck,"
+                     " [...f.parentElement.querySelectorAll('[data-expr-mirror] .expr-part')].map((one) => one.textContent),"
+                     " performance.getEntriesByType('resource').some((one) => one.name.endsWith('/code/check'))]; })()")
+        beside = b.js("[...document.querySelectorAll('.settings-window .expr-field')].map((one) => [one.getBoundingClientRect(),"
+                      " one.querySelector('input, textarea').getBoundingClientRect()]).filter(([back, field]) => back.width"
+                      " && ['top', 'right', 'bottom', 'left'].some((side) => Math.abs(back[side] - field[side]) > 0.5))"
+                      ".map(([back, field]) => back.bottom - field.bottom)")
+        check(beside == [], f"{kind}: the dark ground of a field ends where its frame does (the owner, 27. 12.)", json.dumps(beside))
+        check(found == [written, "", False, True, False, [written[written.index("{{"):written.index("}}") + 2]], False],
+              f"{kind}: what is no JavaScript is not checked as JavaScript, and its {{{{ }}}} are in colour as in every field",
+              json.dumps(found, ensure_ascii=False))
+        shoot(b, f"no-javascript-{kind}")
+
+
+def a_bot_s_token_says_where_its_chat_goes(b):
+    """The token is all of a Telegram bot; where the chat's number goes, the page did not say (the owner, 27. 12.)."""
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + "/credentials")
+    loaded(b, "!!document.querySelector('.page-actions [data-dialog=new]')")
+    press(b, ".page-actions [data-dialog=new]")
+    modal(b, "new")
+    seen = []
+    for kind in ("telegram", "bearer", "telegram"):
+        choose(b, "field-type", kind)
+        b.js("document.getElementById('field-type').dispatchEvent(new Event('change'))")
+        seen.append(b.js("(() => { const hint = document.getElementById('field-production_token-telegram-hint');"
+                         " return [!!hint.offsetParent, (document.getElementById('field-production_token')"
+                         ".getAttribute('aria-describedby') || '').split(' ').includes(hint.id)]; })()"))
+    shoot(b, "telegram-token")
+    check(seen == [[True, True], [False, False], [True, True]],
+          "New credential says of a Telegram bot's token, and of no other, where its chat goes", json.dumps(seen))
+    b.key("Escape", "Escape", 27)
+
+
+def the_scroll_bars_are_flowyard_s(b):
+    """The system's own, grey, square and with arrows, lay over the round corner of a window (the owner, 27. 12.). The other
+    parts hide them all, as every shot did: so nobody saw."""
+    seen = Browser(WIDE, 640, scrollbars=True)
+    browsers.append(seen)
+    seen.goto(base + "/login")
+    sign_in(seen)
+    seen.goto(base + "/credentials")
+    loaded(seen, "!!document.querySelector('.page-actions [data-dialog=new]')")
+    press(seen, ".page-actions [data-dialog=new]")
+    modal(seen, "new")
+    seen.js("document.getElementById('new').scrollTop = 200")
+    found = seen.js("(() => { const window_ = document.getElementById('new'), style = getComputedStyle(window_);"
+                    " const bar = (part, name) => getComputedStyle(window_, `::-webkit-scrollbar${part}`)[name];"
+                    " return [matchMedia('(hover: hover) and (pointer: fine)').matches, window_.offsetWidth - window_.clientWidth"
+                    " - parseFloat(style.borderLeftWidth) - parseFloat(style.borderRightWidth), bar('-track', 'backgroundColor'),"
+                    " bar('-thumb', 'borderRadius'), parseFloat(bar('-track', 'marginTop')) >= 16]; })()")
+    _both_themes_and_a_phone(seen, "scroll-bars")
+    check(found == [True, 12, "rgba(0, 0, 0, 0)", "999px", True],
+          "a window's scroll bar is Flowyard's own, clear of the round corners", json.dumps(found))
+    for theme in ("dark", "light"):  # the window as it is, never made as tall as the page: with the page's own bar
+        seen.goto(base + "/settings?section=log")
+        loaded(seen)
+        seen.js(f"document.documentElement.dataset.theme = '{theme}'")
+        time.sleep(0.3)
+        seen.screenshot(str(out / f"{next(shots):02d}-scroll-bars-page-{theme}.png"))
+
+
+def _a_chain_from_n8n(b, title, nodes):
+    """A file as n8n exports it, its nodes (name, kind, version, parameters) one behind the other, imported on the overview;
+    the editor opens on the new workflow."""
+    names = [name for name, *_more in nodes]
+    foreign = json.dumps({"name": title, "nodes": [
+        {"parameters": parameters, "type": f"n8n-nodes-base.{kind}", "typeVersion": version, "position": [200 * at, 0], "id": name, "name": name}
+        for at, (name, kind, version, parameters) in enumerate(nodes)],
+        "connections": {one: {"main": [[{"node": two, "type": "main", "index": 0}]]} for one, two in zip(names, names[1:])}})
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + "/")
+    loaded(b, "!!document.querySelector('[data-dialog=import]')")
+    press(b, "[data-dialog=import]")
+    modal(b, "import")
+    b.js("(() => { const data = new DataTransfer(); data.items.add(new File([" + json.dumps(foreign) + "], 'theirs.json',"
+         " {type: 'application/json'})); document.getElementById('field-import-file').files = data.files; })()")
+    press(b, "#import form[action='/workflows/import'] button[type=submit]")
+    loaded(b, "location.pathname.endsWith('/editor')")
+
+
+def a_form_comes_from_n8n(b):
+    """It came as a step that does nothing, and the workflow had no start (the owner, 27. 12.): imported on the overview,
+    opened in the editor, saved, filled in by a stranger, its answer read behind a condition on the page that ends it."""
+    big = {"options": {}, "combinator": "and", "conditions": [{"id": "c", "leftValue": "={{ $json['How many'] }}", "rightValue": 2,
+                                                              "operator": {"type": "number", "operation": "gt"}}]}
+    _a_chain_from_n8n(b, "Orders of theirs", [
+        ("Order", "formTrigger", 2.3, {"formTitle": "Walk order", "responseMode": "lastNode", "formFields": {"values": [
+            {"fieldLabel": "Direct link", "fieldName": "URL", "requiredField": True}, {"fieldLabel": "How many", "fieldType": "number"}]}}),
+        ("Many", "if", 2.2, {"conditions": big}),
+        ("Thanks", "form", 1, {"operation": "completion", "completionTitle": "=Got {{ $json.URL }}",
+                               "completionMessage": "={{ $('Order').item.json['How many'] }} pieces"})])
+    flow = int(b.js("location.pathname").split("/")[2])
+    loaded(b, "document.querySelectorAll('.editor-canvas [data-step]').length === 3")  # a note is a node of the canvas too
+    unfinished = b.js("document.querySelector('.editor-bar')?.innerText || ''")
+    shoot(b, "form-from-n8n")
+    open_step(b, ".editor-canvas [data-step=n1]")
+    loaded(b, "!!document.querySelector('[data-form-fields]')")
+    window = b.js("[document.querySelectorAll('[data-form-field]').length, document.getElementById('param-path').value]")
+    shoot(b, "form-from-n8n-window")
+    b.key("Escape", "Escape", 27)
+    _in_the_database(lambda db: _saved_and_on(db, flow))
+    other = _fresh_browser()
+    other.goto(base + "/form/walk-order")
+    loaded(other, "!!document.querySelector('form[action=\"/form/walk-order\"]')")
+    fill(other, "#field-form-url", "https://example.com/a")
+    fill(other, "#field-form-how_many", "3")
+    submitted(other, "form[action='/form/walk-order'] button[type=submit]")
+    until(other, "document.querySelector('[data-form-state]')?.dataset.formState === 'ending'", timeout=30)
+    ending = other.js("document.querySelector('main').innerText")
+    check(window == [2, "walk-order"] and "Got https://example.com/a" in ending and "3 pieces" in ending,
+          "a form of n8n starts the workflow here too: filled in, a condition read its number, its page its link",
+          json.dumps([window, ending[:200], unfinished[:200]], ensure_ascii=False))
+
+
+def more_steps_come_from_n8n(b):
+    """Plan 89: a file with n8n's other nodes on the canvas as Flowyard's steps, one of them as two, one under the other; the
+    window of each opens with what was set there."""
+    _a_chain_from_n8n(b, "More of theirs", [
+        ("Start", "manualTrigger", 1, {}),
+        ("Orders", "postgres", 2.5, {"operation": "select", "schema": {"value": "public"}, "table": {"value": "orders"}, "options": {}}),
+        ("In order", "sort", 1, {"sortFieldsUi": {"sortField": [{"fieldName": "total", "order": "descending"}]}, "options": {}}),
+        ("Sums", "summarize", 1.1, {"fieldsToSummarize": {"values": [{"aggregation": "sum", "field": "total"}]}, "fieldsToSplitBy": "country",
+                                    "options": {}}),
+        ("Its day", "dateTime", 2, {"operation": "formatDate", "date": "={{ $json.day }}", "format": "custom", "customFormat": "dd.MM.yyyy", "options": {}}),
+        ("Page", "html", 1.2, {"operation": "extractHtmlContent", "extractionValues": {"values": [
+            {"key": "title", "cssSelector": "h1"}, {"key": "link", "cssSelector": "a", "returnValue": "attribute", "attribute": "href"}]}, "options": {}}),
+        ("Tell them", "discord", 2, {"channelId": {"value": "1", "cachedResultName": "orders"}, "content": "={{ $json.title }}", "options": {}}),
+        ("Issue", "jira", 1, {"project": {"value": "10000"}, "issueType": {"value": "10001", "cachedResultName": "Task"}, "summary": "={{ $json.title }}",
+                              "additionalFields": {}})])
+    loaded(b, "document.querySelectorAll('.editor-canvas [data-step]').length === 9")
+    kinds = b.js("[...document.querySelectorAll('.editor-canvas [data-step]')].map((one) => one.innerText.trim().split('\\n').at(-1).trim())")
+    time.sleep(0.5)
+    shoot(b, "more-from-n8n")
+    query = b.js("(async () => { const id = location.pathname.split('/')[2];"
+                 " const found = await (await fetch(`/api/v1/workflows/${id}/definition`)).json();"
+                 " return JSON.stringify([found.definition.nodes.map((one) => one.type), found.definition.nodes[1].params.query]); })()")
+    types, statement = json.loads(query)
+    windows = []
+    for step, field in (("n2", "param-query"), ("n6", "param-field"), ("n7", "param-attribute"), ("n9", "param-summary")):
+        open_step(b, f".editor-canvas [data-step={step}]")
+        windows.append(until(b, f"!!document.getElementById('{field}')", timeout=5))
+        b.key("Escape", "Escape", 27)
+        until(b, "!document.querySelector('.settings-window')", timeout=5)
+    check(types == ["manualTrigger", "postgres", "sort", "summarize", "dateTime", "html", "html", "discordSend", "jira"]
+          and statement == 'SELECT * FROM "public"."orders" LIMIT 50' and all(windows),
+          "n8n's other nodes come as Flowyard's steps, one as two (plan 89)", json.dumps([types, statement, windows, kinds], ensure_ascii=False))
+
+
+def each_item_from_n8n_reads_its_own(b):
+    """Plan 89, task 8: $('Customers').item behind a condition was the first customer for every mail. Imported, run in the editor;
+    a field shows what it gives, and a node without a step stops the run with a note over it."""
+    people = [{"id": number, "name": name} for number, name in enumerate(("Ada", "Bob", "Cyd"))]
+    late = {"options": {}, "combinator": "and", "conditions": [{"leftValue": "={{ $json.id }}", "rightValue": 0, "operator": {"type": "number", "operation": "gt"}}]}
+    _a_chain_from_n8n(b, "Mails of theirs", [
+        ("Start", "manualTrigger", 1, {}), ("Customers", "code", 2, {"jsCode": f"return {json.dumps(people)}"}), ("Late", "filter", 2, {"conditions": late}),
+        ("Number", "set", 3.4, {"assignments": {"assignments": [{"name": "no", "value": '={{ "No. " + $json.id }}', "type": "string"}]}, "options": {}}),
+        ("Mail", "set", 3.4, {"assignments": {"assignments": [{"name": "text", "value": "={{ $json.no }}: {{ $('Customers').item.json.name }}", "type": "string"}]},
+                              "options": {}}),
+        ("Answer", "respondToWebhook", 1.1, {"respondWith": "text", "responseBody": "=For {{ $('Customers').item.json.name }}", "options": {}}),
+        ("Which", "someoneElsesNode", 1, {"region": "eu"})])
+    loaded(b, "document.querySelectorAll('.editor-canvas [data-step]').length === 7")
+    press(b, "[data-run-button]")
+    until(b, "document.querySelector('.editor-canvas [data-step=n7]')?.dataset.runStatus === 'error'", timeout=30)
+    time.sleep(0.5)
+    shoot(b, "items-from-n8n")
+    seen = {}
+    for step in ("n5", "n6"):
+        open_step(b, f".editor-canvas [data-step={step}]")
+        until(b, "!!document.querySelector('.settings-window .settings-data [data-items-view=json]')", timeout=10)
+        press(b, ".settings-window .settings-data [data-items-view=json]")
+        if step == "n6":
+            until(b, "(document.querySelector('[data-preview=text]') || {}).textContent?.includes('For Bob')", timeout=10)
+        seen[step] = b.js("document.querySelector('.settings-window').innerText")
+        shoot(b, f"items-from-n8n-{step}")
+        b.key("Escape", "Escape", 27)
+        until(b, "!document.querySelector('.settings-window')", timeout=5)
+    given, previewed = seen["n5"], seen["n6"]
+    notes = b.js("[...document.querySelectorAll('.editor-canvas')].map((one) => one.innerText).join(' ')")
+    check("For Bob" in previewed and "No. 1: Bob" in given and "No. 2: Cyd" in given and "someoneElsesNode" in notes and "eu" in notes,
+          "each item from n8n reads its own of another step, a node without a step here stops the run and says what it was (plan 89)",
+          json.dumps([previewed[-300:], given[-300:], notes[-500:]], ensure_ascii=False))
+
+
+def _people_and_what_is_made_of_them(db):
+    """Three people, a new item of each, and all of those put into one; behind each a step to write into, and a program."""
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions, workflows
+    from flowyard.models import User
+
+    def step(id_, name, kind, x, y, params):
+        return {"id": id_, "name": name, "type": kind, "type_version": 1, "position": [x, y], "credentials": {}, "settings": {}, "params": params}
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    made = workflows.create(db, owner, name="People and letters")
+    number = {"fields": [{"name": "no", "value": "{{ json.id }}"}], "keep_others": False}
+    words = {"fields": [{"name": "text", "value": "x"}], "keep_others": False}
+    nodes = [step("m", "Start", "manualTrigger", 0, 0, {}),
+             step("p", "People", "code", 260, 0, {"mode": "all", "code": "return ['Ada', 'Bob', 'Cyd'].map((name, at) => ({ id: at + 1, name }))"}),
+             step("n", "Number", "set", 520, 0, number), step("a", "Letter", "set", 780, -160, words), step("c", "Program", "code", 780, 160, {"mode": "each", "code": "return item;"}),
+             step("t", "Together", "aggregate", 780, 0, {"mode": "items", "name": "all"}), step("b", "Report", "set", 1040, 0, words)]
+    edges = [{"from": one, "output": "main", "to": other, "input": "main"} for one, other in ("mp", "pn", "na", "nc", "nt", "tb")]
+    workflow_versions.save(db, owner, made.id, target="uat", base_version=1, definition={"engine_version": 1, "settings": {}, "nodes": nodes, "edges": edges})
+    return made.id
+
+
+def a_field_of_an_earlier_step_goes_in_as_it_can_be_read(b):
+    """The owner, 28. 12.: Insert read the first item of an earlier step for every item. Now each its own; where a step between
+    has put the items together nobody can tell which, and it is the first; into Code it goes as JavaScript."""
+    flow = _in_the_database(_people_and_what_is_made_of_them)
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 7")
+    press(b, "[data-run-button]")
+    until(b, "document.querySelector('.editor-canvas [data-step=b]')?.dataset.runStatus === 'success'", timeout=30)
+    into = {"a": "[data-param=fields] .expr-field input", "b": "[data-param=fields] .expr-field input", "c": "[data-param=code] textarea"}
+    written = {}
+    for step, field in into.items():
+        open_step(b, f".editor-canvas [data-step={step}]")
+        source, box = ".settings-window [data-step-source]", f".settings-window {field}"
+        until(b, f"!!document.querySelector('{source}')", timeout=10)
+        if not until(b, "!!document.querySelector('.settings-window .settings-data [data-insert]')", timeout=2):
+            press(b, ".settings-window .settings-data [data-items-view=schema]")
+        for what in ("", "p"):  # its own input, then the people
+            b.js(f"(() => {{ const s = document.querySelector('{source}'); s.value = '{what}'; s.dispatchEvent(new Event('change', {{bubbles: true}})); }})()")
+            name = "name" if what else {"a": "no", "b": "all", "c": "no"}[step]
+            if not until(b, f"!!document.querySelector('.settings-window .settings-data [data-insert={name}]')", timeout=10):
+                continue
+            b.js(f"(() => {{ const e = document.querySelector('{box}'); e.focus(); e.select(); }})()")
+            press(b, f".settings-window .settings-data [data-insert={name}]")
+            written[step, what] = b.js(f"document.querySelector('{box}').value")
+            time.sleep(0.2)
+        shoot(b, f"insert-of-an-earlier-step-{step}")
+        if step == "c":  # what went in is no whole program
+            b.js(f"(() => {{ const e = document.querySelector('{box}'); e.value = 'return item;'; for (const what of ['input', 'change'])"
+                 " e.dispatchEvent(new Event(what, {bubbles: true})); })()")
+        _escape_window(b)
+    check(written == {("a", ""): "{{ json.no }}", ("a", "p"): '{{ origin["People"].name }}', ("b", ""): "{{ json.all }}", ("b", "p"): '{{ steps["People"][0].name }}',
+                      ("c", ""): "item.no", ("c", "p"): 'steps["People"][0].name'},
+          "Insert reads each item's own of an earlier step, its first where the items were put together, and writes JavaScript into Code",
+          json.dumps({" ".join(key): value for key, value in written.items()}, ensure_ascii=False))
+    press(b, "[data-run-button]")
+    found = {}
+
+    def ended():
+        found.update({step: _in_the_database(lambda db, step=step: _output_of(db, flow, step)) for step in "ab"})
+        return found["b"] not in (None, ["x"])
+
+    happens(ended, timeout=30)
+    check(found["a"] == ["Ada", "Bob", "Cyd"] and found["b"] == ["Ada"], "... and so the run has them: a letter to each by their name", json.dumps(found))
+
+
+def _output_of(db, workflow_id, node_id):
+    """What the last run of the workflow gave as `text` from the step."""
+    from sqlalchemy import select
+
+    from flowyard.models import Execution, ExecutionStep
+
+    run = db.scalar(select(Execution).where(Execution.workflow_id == workflow_id).order_by(Execution.id.desc()).limit(1))
+    step = db.scalar(select(ExecutionStep).where(ExecutionStep.execution_id == run.id, ExecutionStep.node_id == node_id))
+    return [one["json"].get("text") for one in step.outputs.get("main", [])] if step else None
+
+
+def _saved_and_on(db, workflow_id):
+    """The imported workflow into production, turned on, as its owner does with Save."""
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    newest, _flow = workflow_versions.latest(db, owner, workflow_id)
+    workflow_versions.save(db, owner, workflow_id, target="production", base_version=newest.number, definition=newest.definition)
+    _production_on(db, workflow_id)
+
+
+def a_file_of_a_form_is_seen_and_sent_on(b):
+    """A form with a file alone: the item's data are empty, and nothing in the input or the output said how the file is called
+    (the owner, 27. 12.)."""
+    flow = _in_the_database(_a_form_with_a_file)
+    other = _fresh_browser()
+    other.goto(base + "/form/walk-file")
+    loaded(other, "!!document.querySelector('form[action=\"/form/walk-file\"]')")
+    other.js("(() => { const data = new DataTransfer(); data.items.add(new File(['hello there'], 'invoice.txt', {type: 'text/plain'}));"
+             " document.querySelector('input[type=file]').files = data.files; })()")
+    submitted(other, "form[action='/form/walk-file'] button[type=submit]")
+    until(other, "document.querySelector('[data-form-state]')?.dataset.formState === 'sent'", timeout=30)
+    run_id = _in_the_database(lambda db: _last_run(db, flow))
+    b.viewport(WIDE, HEIGHT)
+    seen = {}
+    b.goto(base + f"/workflows/{flow}/runs/{run_id}")
+    until(b, "!!document.querySelector('.run-pane .run-canvas [data-step=n]')", timeout=20)
+    for step in ("f", "n"):
+        b.click(f".run-pane .run-canvas [data-step={step}]")
+        until(b, "!!document.querySelector('.settings-window .items-view')", timeout=10)
+        for view in ("schema", "table", "json"):
+            b.js(f"document.querySelectorAll('.settings-window [data-items-view={view}]').forEach((one) => one.click())")
+            until(b, f"[...document.querySelectorAll('.settings-window .items-view')].every((one) => one.querySelector('.items-{view}')"
+                     " || one.innerText.includes('Nic sem nepřišlo'))", timeout=10)
+            seen[step, view] = b.js("[...document.querySelectorAll('.settings-window .items-view')].map((one) =>"
+                                    " (one.querySelector('.items-schema, .items-table, .items-json') || one).innerText.replace(/\\s+/g, ' ').trim())")
+            shoot(b, f"file-of-a-form-{step}-{view}")
+        files = b.js("[...document.querySelectorAll('.settings-window .items-file-key')].map((one) => one.textContent)")
+        b.key("Escape", "Escape", 27)
+        until(b, "!document.querySelector('.settings-window')", timeout=5)
+        there = [text for view in ("schema", "table") for text in seen[step, view] if "Nic sem nepřišlo" not in text]  # a start has no input
+        check(there and all("invoice" in text and "soubor" in text and "invoice.txt" in text for text in there)
+              and files and set(files) == {"invoice"}, f"a file of a form is a field of the {'output' if step == 'f' else 'input'}, by the name a "
+              "step takes it by", json.dumps([seen[step, "schema"], seen[step, "table"], files], ensure_ascii=False))
+    # in the editor: a test send, then Insert at the file puts its name where the step takes one
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 2")
+    open_step(b, ".editor-canvas [data-step=f]")
+    loaded(b, "!!document.querySelector('[data-listen]')")
+    check("Soubory jeho běhů" in b.js("document.querySelector('[data-files-hint]')?.textContent || ''"),
+          "a form with a file says where to choose how long the files stay", "")
+    press(b, "[data-listen]")
+    until(b, "!!document.querySelector('[data-listening]')", timeout=5)
+    b.key("Escape", "Escape", 27)
+    other.goto(base + "/form-test/walk-file")
+    loaded(other, "!!document.querySelector('input[type=file]')")
+    other.js("(() => { const data = new DataTransfer(); data.items.add(new File(['hello there'], 'invoice.txt', {type: 'text/plain'}));"
+             " document.querySelector('input[type=file]').files = data.files; })()")
+    submitted(other, "form[action='/form-test/walk-file'] button[type=submit]")
+    until(b, "['success', 'error', 'continued'].includes(document.querySelector('.editor-canvas [data-step=n]')?.dataset.runStatus)", timeout=20)
+    open_step(b, ".editor-canvas [data-step=n]")
+    until(b, "!!document.querySelector('.settings-window [data-items-view=schema]')", timeout=10)
+    press(b, ".settings-window .settings-data [data-items-view=schema]")
+    there = until(b, "!!document.querySelector('.settings-window [data-insert-file=invoice]')", timeout=10)
+    if there:
+        press(b, "[data-insert-file=invoice]")
+        until(b, "document.getElementById('param-send_file')?.value === 'invoice'", timeout=5)
+    shoot(b, "file-of-a-form-inserted")
+    put = b.js("[document.getElementById('param-send_file')?.value, document.activeElement?.id]")
+    check(put == ["invoice", "param-send_file"], "Insert at a file of the input puts its name into the setting that takes one",
+          json.dumps([there, put, b.js("document.querySelector('.settings-window .settings-data')?.innerText || ''")[:300]], ensure_ascii=False))
+    b.key("Escape", "Escape", 27)
+
+
+def files_of_runs_are_cleaned(b):
+    """Plan 90: a workflow says in its Details how long the files of its runs stay; Settings → Files shows them and deletes
+    the chosen ones after a question; the run says then that its file is deleted."""
+    flow = _in_the_database(lambda db: _named(db, "A file of a form"))
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + f"/workflows/{flow}")
+    time_shown = "!document.getElementById('field-files_time').closest('[data-shown-for]').hidden"
+    before = b.js(time_shown)
+    b.js("(() => { const one = document.getElementById('field-files_kept'); one.value = 'time'; one.dispatchEvent(new Event('change', {bubbles: true})); })()")
+    shown = b.js(time_shown)
+    b.js("document.getElementById('field-files_time').value = '2'")
+    submitted(b, f"form[action='/workflows/{flow}'] button[type=submit]")
+    loaded(b, "!!document.querySelector('[data-toast]')")
+    kept = b.js("['field-files_kept', 'field-files_time', 'field-files_time-unit'].map((id) => document.getElementById(id).value)")
+    b.js("document.getElementById('field-files_kept').scrollIntoView({block: 'center'})")
+    shoot(b, "files-kept")
+    check([before, shown, kept] == [False, True, ["time", "2", "days"]], "a workflow keeps the files of its runs for the time chosen in its Details",
+          json.dumps([before, shown, kept]))
+    run_id = _in_the_database(lambda db: _last_run(db, flow))
+    names = "[...document.querySelectorAll('[data-file-row] .cell-strong')].map((one) => one.textContent)"
+    for width in (PHONE, WIDE):
+        b.viewport(width, HEIGHT)
+        b.goto(base + "/settings?section=files")
+        look(b, "Settings → Files", "files", b.js("document.documentElement.dataset.theme"), width)
+    there = b.js(names)
+    leads = b.js("[...document.querySelectorAll('#files a')].map((one) => one.getAttribute('href'))")
+    b.click("[data-tick-all]")
+    ticked = b.js("[...document.querySelectorAll('tbody input[name=file]')].every((one) => one.checked || one.disabled)")
+    submitted(b, "form[action='/settings/files/delete'] button[type=submit]")
+    loaded(b, "document.getElementById('delete-files')?.open")
+    asked = b.js("document.querySelector('#delete-files .dialog-title').textContent")
+    shoot(b, "files-asked")
+    submitted(b, "#delete-files button.danger")
+    loaded(b, "!!document.querySelector('[data-toast]')")
+    after = b.js(names)
+    check("invoice.txt" in there and ticked and str(len(there)) in asked and not after and all(one.startswith("/settings") for one in leads),
+          "Settings → Files lists the files of runs, opens none, and deletes the chosen ones after a question",
+          json.dumps([there, ticked, asked, after, leads], ensure_ascii=False))
+    b.goto(base + f"/workflows/{flow}/runs/{run_id}")
+    until(b, "!!document.querySelector('.run-pane .run-canvas [data-step=n]')", timeout=20)
+    b.click(".run-pane .run-canvas [data-step=n]")
+    until(b, "!!document.querySelector('.settings-window [data-file-deleted]')", timeout=10)
+    said = b.js("[...document.querySelectorAll('.settings-window .items-file')].map((one) => [one.innerText.replace(/\\s+/g, ' '), !!one.querySelector('a')])")
+    shoot(b, "file-deleted-in-its-run")
+    check(said and all("invoice.txt" in text and "smazaný" in text and not download for text, download in said),
+          "a run says that its file is deleted, with its name and size and no Download", json.dumps(said, ensure_ascii=False))
+    b.key("Escape", "Escape", 27)
+
+
+def _named(db, name):
+    from sqlalchemy import select
+
+    from flowyard.models import Workflow
+
+    return db.scalar(select(Workflow.id).where(Workflow.name == name).order_by(Workflow.id.desc()).limit(1))
+
+
+def _last_run(db, workflow_id):
+    from sqlalchemy import select
+
+    from flowyard.models import Execution
+
+    return db.scalar(select(Execution.id).where(Execution.workflow_id == workflow_id).order_by(Execution.id.desc()).limit(1))
+
+
+def _a_form_with_a_file(db):
+    """Form start with a file alone → a call, in production."""
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions, workflows
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    made = workflows.create(db, owner, name="A file of a form")
+    nodes = [{"id": "f", "name": "Form", "type": "formTrigger", "type_version": 1, "position": [0, 0], "credentials": {}, "settings": {},
+              "params": {"path": "walk-file", "title": "Send a file", "fields": [
+                  {"kind": "file", "label": "Your invoice", "name": "invoice", "required": True, "hint": "", "options": []}]}},
+             {"id": "n", "name": "Send it on", "type": "httpRequest", "type_version": 1, "position": [260, 0], "credentials": {},
+              "params": {"method": "POST", "url": "http://127.0.0.1:9/", "send_as": "form"}, "settings": {"on_error": "continue"}}]
+    workflow_versions.save(db, owner, made.id, target="production", base_version=1, definition={
+        "engine_version": 1, "settings": {}, "nodes": nodes, "edges": [{"from": "f", "output": "main", "to": "n", "input": "main"}]})
+    _production_on(db, made.id)
+    return made.id
+
+
 def _console_of(db, workflow_id, node_id):
     from sqlalchemy import select
 
@@ -5476,7 +5943,7 @@ def debugging_step_by_step(b):
           "running step by step lists no run (plan 26)", json.dumps([before, taken, count]))
     # Data of an earlier step before the step runs (plan 74; the owner, 9. 12.): Done has not run; its Data of offers the
     # steps leading to it that gave data (not Side, on another branch, nor Pause, not run), and One's field goes in
-    # as steps["One"][0].x; Undo takes it back
+    # as origin["One"].x; Undo takes it back
     open_step(b, ".editor-canvas [data-step=d]")
     source = ".settings-window [data-input-before] [data-step-source]"
     until(b, f"!!document.querySelector('{source}')", timeout=10)
@@ -5508,9 +5975,9 @@ def debugging_step_by_step(b):
                          ".includes('x')", timeout=10)
     _escape_window(b)
     check({"", "a", "b"} <= set(offered) and not {"c", "j", "w", "d"} & set(offered)
-          and earlier == '{{ steps["One"][0].x }}' and after_run and none_yet,
+          and earlier == '{{ origin["One"].x }}' and after_run and none_yet,
           "a step that has not run offers the data of the steps leading to it, and their fields go in as "
-          "steps[...][0], as a step that ran does (plans 18, 74)", json.dumps([offered, earlier, after_run],
+          "origin[...], as a step that ran does (plans 18, 74)", json.dumps([offered, earlier, after_run],
                                                                     ensure_ascii=False))
     open_step(b, ".editor-canvas [data-step=j]")
     until(b, "!!document.querySelector('.settings-window [data-run-before]')", timeout=10)
@@ -7799,6 +8266,15 @@ try:
     a_draft_comes_back_and_a_save_is_named(b)
     a_save_without_somebody_s_credential(b)
     the_night_of_5_december(b)
+    only_the_code_step_is_javascript(b)
+    a_bot_s_token_says_where_its_chat_goes(b)
+    the_scroll_bars_are_flowyard_s(b)
+    a_form_comes_from_n8n(b)
+    more_steps_come_from_n8n(b)
+    each_item_from_n8n_reads_its_own(b)
+    a_field_of_an_earlier_step_goes_in_as_it_can_be_read(b)
+    a_file_of_a_form_is_seen_and_sent_on(b)
+    files_of_runs_are_cleaned(b)
     typed_then_pressed(b)
     database_move_and_the_form_step(b)
     the_side_panel_folds(b)

@@ -276,6 +276,7 @@ DATABASE_MODULES = frozenset({
     "test_twice_at_once", "test_vaults_hold", "test_workflows_hold", "test_waiting_runs",  # audit of 24. 12.: who waits for whom
     "test_log_rows",  # numbers given and not written yet, the lease of two servers (plan 85)
     "test_log_rotation",  # rows written into a file and deleted by their numbers, how long a JSON is (plan 88)
+    "test_file_cleaning",  # a run that waits for another, texts in their order (plan 90)
     "test_every_route", "test_key_change",  # numbers past what each database holds; bytes and texts read by their first letters
     "test_jira_hooks"})  # rows of webhooks kept until Jira removed them, JSON problems (plan 70)
 

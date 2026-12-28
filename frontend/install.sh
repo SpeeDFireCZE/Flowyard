@@ -6,6 +6,13 @@
 # vendor/: there install from the registry (npm ci --ignore-scripts).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+node=$(node --version 2>/dev/null || true)
+major=${node#v}
+major=${major%%.*}
+if [ "${major:-0}" -lt 20 ]; then  # pages of npm's warnings, and then a build that breaks on what this one has not
+    echo "The editor is built with Node.js 24; here is ${node:-none}. README.md says under 'A server without Docker' where it comes from." >&2
+    exit 1
+fi
 export NPM_CONFIG_UPDATE_NOTIFIER=false  # nor ask it whether there is a newer npm
 cache=$(mktemp -d)
 trap 'rm -rf "$cache"' EXIT

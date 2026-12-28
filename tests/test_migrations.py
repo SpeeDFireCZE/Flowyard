@@ -911,6 +911,7 @@ def test_0015_moves_the_workflow_on_error_into_the_start_steps_and_back(database
             db.execute(text("ALTER TABLE users ADD COLUMN directory_number VARCHAR(64)"))  # nor today's accounts (0056)
             for name in ("uat", "production"):  # nor what a person turned off (0058)
                 db.execute(text(f"ALTER TABLE workflows ADD COLUMN {name}_stopped BOOLEAN DEFAULT false NOT NULL"))
+            db.execute(text("ALTER TABLE workflows ADD COLUMN files_kept_hours INTEGER"))  # nor its files' time (0059)
             db.commit()
             owner = accounts.create_first_admin(db, email="o@example.com", name="Olivia", password="pass-word-1")
             team = projects.create_team(db, owner, name="Team", color="#7db2ff", description="")
@@ -922,6 +923,7 @@ def test_0015_moves_the_workflow_on_error_into_the_start_steps_and_back(database
             owner_id = owner.id
             db.flush()
             db.execute(text("ALTER TABLE users DROP COLUMN directory_number"))
+            db.execute(text("ALTER TABLE workflows DROP COLUMN files_kept_hours"))
             for name in ("uat", "production"):
                 db.execute(text(f"ALTER TABLE workflows DROP COLUMN {name}_stopped"))
             db.commit()
@@ -1303,7 +1305,36 @@ def test_0058_knows_what_a_person_turned_off(database_url):
             {"Invoices": (True, False), "Plan": (False, False), "Notes": (True, True), "List": (False, False)}
     finally:
         engine.dispose()
+    _migrate(database_url, command.upgrade, "head")
     assert _schema_diff(database_url) == []
+
+
+def test_0059_gives_the_files_there_the_time_of_their_run(database_url):
+    """Plan 90: a file had no time of its own; the list of the oldest would have had them all of today."""
+    now, no = "2026-12-24 00:00:00", "0" if database_url.startswith("sqlite") else "false"
+    _migrate(database_url, command.upgrade, "0058")
+    engine = sqlalchemy.create_engine(database_url)
+    try:
+        with engine.begin() as conn:
+            conn.execute(text(f"INSERT INTO projects (name, name_key, kind, description, color, created_at, updated_at) VALUES ('T', 't', 'team', '', '#7db2ff', '{now}', '{now}')"))
+            conn.execute(text("INSERT INTO workflows (project_id, name, name_key, description, uat_active, production_active, created_at, updated_at) "
+                              f"VALUES (1, 'F', 'f', '', {no}, {no}, '{now}', '{now}')"))
+            for day in (20, 22):
+                conn.execute(text("INSERT INTO executions (workflow_id, environment, trigger_type, start_node_id, definition, start_items, status, queued_at, "
+                                  f"cancel_requested) VALUES (1, 'uat', 'manualTrigger', 'a', '{{}}', '[]', 'success', '2026-12-{day} 10:00:00', {no})"))
+            for name, run in (("one", 1), ("two", 2), ("three", 2)):
+                conn.execute(text("INSERT INTO run_files (id, execution_id, name, mime, size, sha256) VALUES (:id, :run, 'a.txt', 'text/plain', 3, 'x')"), {"id": name, "run": run})
+        for _again in range(2):
+            _migrate(database_url, command.upgrade, "head")
+            assert _schema_diff(database_url) == []
+            with engine.connect() as conn:
+                rows = conn.execute(text("SELECT id, created_at, last_used_at, deleted_at FROM run_files ORDER BY id")).all()
+                assert [(row.id, str(row.created_at)[:19], row.last_used_at, row.deleted_at) for row in rows] == [
+                    ("one", "2026-12-20 10:00:00", None, None), ("three", "2026-12-22 10:00:00", None, None), ("two", "2026-12-22 10:00:00", None, None)]
+                assert conn.execute(text("SELECT files_kept_hours FROM workflows")).scalar() is None
+            _migrate(database_url, command.downgrade, "0058")
+    finally:
+        engine.dispose()
 
 
 def test_0056_keeps_what_keys_read_and_writes_the_directory_s_names_in_one_form(database_url):

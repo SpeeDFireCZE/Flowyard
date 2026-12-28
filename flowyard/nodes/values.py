@@ -12,14 +12,14 @@ from collections.abc import Callable, Iterable
 from typing import Any
 
 from ..engine import StepFailed
+from ..engine.filters import NUMBER
+from ..engine.plain import written_number
 from ..i18n_keys import N_
 
 BAD_FIELD_NAME = N_("A field needs a name; “{name}” is none.")
 MISSING = object()  # what a field that is not there holds
 MOST_DOTS = 200  # in a name that is more than one key: data is at most 64 levels deep, and each dot is tried
 WHOLE = re.compile(r"[+-]?[0-9]{1,4300}")  # as many digits as Python reads
-# Read in one way only: a field of a webhook with a hundred thousand digits and a letter kept the whole server for minutes
-DECIMAL = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,4})?")
 # As people write them: decimals after a comma or a dot, and between the thousands a space, or the other of the two
 BY_HAND = re.compile(r"""[+-]?(?:
     (?:[0-9]+|[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+)(?:[.,][0-9]+)?  # 12,50 or 1 250.50
@@ -138,7 +138,7 @@ def number(value: Any) -> int | float | None:
     anything else: yes and no, "1_0", "nan", digits of other scripts."""
     if isinstance(value, str):
         written = value.strip()
-        value = int(written) if WHOLE.fullmatch(written) else float(written) if DECIMAL.fullmatch(written) else None
+        value = int(written) if WHOLE.fullmatch(written) else float(written) if NUMBER.fullmatch(written) else None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return value if isinstance(value, int) or math.isfinite(value) else None
@@ -193,13 +193,15 @@ def amount(value: Any) -> int | float | None:
 
 
 def text(value: Any) -> str:
-    """A value as a text holds it: nothing for null, yes and no as true and false, a list or an object as JSON."""
+    """A value as a text holds it: nothing for null, yes and no as true and false, a list or an object as JSON, 10 for 10.0."""
     if isinstance(value, str):
         return value
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, (dict, list)):
         return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, float):
+        return written_number(value)
     return "" if value is None else str(value)
 
 

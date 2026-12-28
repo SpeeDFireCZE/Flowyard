@@ -148,18 +148,18 @@ def test_two_pollers_run_a_message_once(database, telegram, made):
     deploy(database, user, workflow_id, flow(bot))
     look(database, START)
     _Telegram.updates = [update(5, "a"), update(6, "b"), update(7, "c")]
-    barrier, found = threading.Barrier(2), []
+    barrier = threading.Barrier(2)
 
     def one():
         barrier.wait()
-        found.append(len(look(database, START + timedelta(seconds=2))))
+        look(database, START + timedelta(seconds=2))
 
     threads = [threading.Thread(target=one) for _ in range(2)]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join(30)
-    assert sum(found) == 3 and len(runs(database)) == 3
+    assert sorted(item["text"] for _workflow, _environment, item in runs(database)) == ["a", "b", "c"]
 
 
 @pytest.fixture

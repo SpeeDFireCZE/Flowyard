@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, it } from "vitest";
-import { expressionOf, schemaOf, tableOf } from "./schema.js";
+import { expressionOf, fileExpression, filesIn, schemaOf, tableOf } from "./schema.js";
 
 describe("the schema of items", () => {
   it("lists the fields of all items in the order first seen, nested under their parent, with a type and a sample", () => {
@@ -58,6 +58,25 @@ describe("the table of items", () => {
   });
 });
 
+// The owner, 27. 12.: a form with a file alone gave an empty schema, table and JSON, and nothing said how the file is called
+describe("the files of the items", () => {
+  const file = (name, size = 11) => ({ id: `id of ${name}`, name, mime: "text/plain", size });
+  const items = [{ json: {}, binary: { invoice: file("a.txt") } }, { json: { n: 1 }, binary: { invoice: file("b.txt"), "a photo": file("c.png", 3 * 1024 * 1024) } }, { json: {} }];
+
+  it("are named as a step takes them, each once, with the first one of that name", () => {
+    expect(filesIn(items)).toEqual([{ key: "invoice", sample: "a.txt (text/plain, 11 B)" }, { key: "a photo", sample: "c.png (text/plain, 3.0 MB)" }]);
+    expect(filesIn([{ json: {} }, null, { json: {}, binary: null }])).toEqual([]);
+  });
+  it("have columns of their own in the table, behind the fields", () => {
+    const table = tableOf(items);
+    expect([table.columns, table.files]).toEqual([["n"], ["invoice", "a photo"]]);
+    expect(table.rows).toEqual([["1", "", "a.txt", ""], ["2", "1", "b.txt", "c.png"], ["3", "", "", ""]]);
+  });
+  it("give their name to a text", () => {
+    expect([fileExpression("invoice"), fileExpression("a photo")]).toEqual(["{{ binary.invoice.name }}", '{{ binary["a photo"].name }}']);
+  });
+});
+
 describe("a field as an expression (plan 18, Task 10)", () => {
   const fields = schemaOf([{ json: { order: { id: 7, "unit price": 3 }, lines: [{ sku: "a" }], "2nd": 1, items: 2 } }]);
   const byPath = Object.fromEntries(fields.map((field) => [field.path, field]));
@@ -68,7 +87,9 @@ describe("a field as an expression (plan 18, Task 10)", () => {
     expect(expressionOf(byPath["2nd"])).toBe('{{ json["2nd"] }}');
     expect(expressionOf(byPath.items)).toBe("{{ json.items }}");
   });
-  it("of an earlier step: its first item by the step's name", () => {
-    expect(expressionOf(byPath["order.id"], 'Fetch "all"')).toBe('{{ steps["Fetch \\"all\\""][0].order.id }}');
+  it("of an earlier step: the item of it this one was made of, or its first item where nobody can tell which", () => {
+    expect(expressionOf(byPath["order.id"], 'Fetch "all"')).toBe('{{ origin["Fetch \\"all\\""].order.id }}');
+    expect(expressionOf(byPath["lines[].sku"], "Fetch", "origin")).toBe('{{ origin["Fetch"].lines[0].sku }}');
+    expect(expressionOf(byPath["order.id"], 'Fetch "all"', "steps")).toBe('{{ steps["Fetch \\"all\\""][0].order.id }}');
   });
 });

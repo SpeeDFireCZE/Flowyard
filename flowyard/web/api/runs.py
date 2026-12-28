@@ -15,10 +15,10 @@ from sqlalchemy.orm import Session
 
 from ... import api_keys, principals, step_versions
 from ...files import CHUNK
-from ...models import Execution, ExecutionStep, RunFile, User, Workflow, utcnow
+from ...models import Execution, ExecutionStep, User, Workflow, utcnow
 from ...principals import Viewer
 from ...projects import NotFound
-from ...runs import approvals, service
+from ...runs import approvals, file_cleaning, run_files, service
 from ..base import DB, client_ip, require_principal, require_user, through_key
 from . import Body, Nothing, listing, routes, timestamp
 
@@ -81,28 +81,42 @@ def step_json(errors: service.Errors, step: ExecutionStep, *, data: bool = False
                                              "link": _called_run(errors, error.get("values")),
                                              "line": (error.get("values") or {}).get("line")}}  # Code's (plan 81)
     if data:  # with its data only: the console may be long, the run's list stays light (review of the night)
-        shown.update(input=step.input, outputs=step.outputs, log=errors.console(step.log) if step.log else None)
+        told = run_files.states(errors.db, step.input, step.outputs)
+        shown.update(input=_told(step.input, told), outputs={name: _told(items, told) for name, items in step.outputs.items()},
+                     log=errors.console(step.log) if step.log else None)
     return shown
 
 
-def file_response(request: Request, found: RunFile, *, inline: bool = False) -> Response:
+def _told(items: list[Any], told: dict[str, dict[str, Any]]) -> list[Any]:
+    """The items with what is known of their files beside each: when it was last worked with and deleted (plan 90)."""
+    return run_files.with_files(items, {ref["id"]: {**ref, **{name: timestamp(at) for name, at in told[ref["id"]].items()}}
+                                        for ref in run_files.refs_of(items) if ref["id"] in told}) if told else items
+
+
+def file_response(request: Request, db: Session, viewer: Viewer, run_id: int, file_id: str, *, inline: bool = False) -> Response:
     """A run's file: an attachment with a safe name, never sniffed nor run as a page; a picture of
     PREVIEW_TYPES inline when asked for."""
+    found = service.file(db, viewer, run_id, file_id)
+    name, mime, size = found.name, found.mime, found.size
     try:
         handle = request.app.state.files.open(found.execution_id, found.id)
     except FileNotFoundError:  # a database put back without the folder of the files
         raise NotFound() from None
+    if not inline:  # a picture a page shows by itself is no work with it
+        service.downloaded(db, viewer, found, ip=client_ip(request))
+        db.commit()
+        file_cleaning.used(request.app.state.database, found.id)
 
     def chunks():
         with handle:
             while chunk := handle.read(CHUNK):
                 yield chunk
 
-    plain = SAFE_NAME.sub("_", found.name) or "file"
-    shown = "inline" if inline and found.mime in PREVIEW_TYPES else "attachment"
-    return StreamingResponse(chunks(), media_type=found.mime, headers={
-        "Content-Disposition": f"{shown}; filename=\"{plain}\"; filename*=UTF-8''{quote(found.name, safe='')}",
-        "Content-Length": str(found.size), "X-Content-Type-Options": "nosniff",
+    plain = SAFE_NAME.sub("_", name) or "file"
+    shown = "inline" if inline and mime in PREVIEW_TYPES else "attachment"
+    return StreamingResponse(chunks(), media_type=mime, headers={
+        "Content-Disposition": f"{shown}; filename=\"{plain}\"; filename*=UTF-8''{quote(name, safe='')}",
+        "Content-Length": str(size), "X-Content-Type-Options": "nosniff",
         "Content-Security-Policy": "default-src 'none'; sandbox", "Cache-Control": "private, no-store"})
 
 
@@ -170,7 +184,7 @@ def run_step(run_id: int, node_id: str, viewer: Viewer = Depends(require_princip
 @router.get("/runs/{run_id}/files/{file_id}")
 def run_file(request: Request, run_id: int, file_id: str, viewer: Viewer = Depends(require_principal("executions:read")),
              db: Session = DB) -> Response:
-    return file_response(request, service.file(db, viewer, run_id, file_id))
+    return file_response(request, db, viewer, run_id, file_id)
 
 
 @router.post("/runs/{run_id}/cancel")

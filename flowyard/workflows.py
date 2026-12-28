@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -238,19 +239,25 @@ def _record_update(db: Session, actor: User, workflow: Workflow, *, old_name: st
         details: dict[str, Any] = {"changed": changed}
         if "tags" in changed:
             details.update(tags_added=added, tags_removed=removed)
+        if "files_kept_hours" in changed:  # what is deleted from now on
+            details["files_kept_hours"] = workflow.files_kept_hours
         audit.record(db, "workflow.updated", actor=actor, target_type="workflow", target_id=workflow.id,
                      details=details, ip=ip)
 
 
 TIME_SAVED_RANGE = (0, 1440)
+FILES_KEPT_RANGE = (0, 24 * 365)  # hours the files of its runs stay once a run ended (plan 90)
+KEEP: Any = object()  # a value left as it is
 
 
 def update(db: Session, actor: User, workflow_id: int, *, name: str, description: str, tags: list[str],
-           time_saved_minutes: int | None = None, ip: str | None = None) -> Workflow:
+           time_saved_minutes: int | None = None, files_kept_hours: int | None = KEEP, ip: str | None = None,
+           also: Iterable[FieldProblem] = ()) -> Workflow:
     """Change a workflow's name, description and tags (normalized: trimmed, one per folded name,
     at most workflow_tags.MAX_TAGS) and the minutes a successful production run saves (insights,
-    design of runs B8; None keeps them). Records workflow.renamed and workflow.updated, each only
-    for what changed; tags no workflow has any more are deleted."""
+    design of runs B8; None keeps them), and how many hours the files of its runs stay (plan 90; None: as long as the
+    run). Records workflow.renamed and workflow.updated, each only for what changed; tags no workflow has any more are
+    deleted. `also`: what the caller found wrong in what was typed, refused with the rest."""
     workflow = get_as(db, actor, workflow_id, "editor")
     name, problems = _name(name)
     description = one_line_break(description).strip()
@@ -259,17 +266,23 @@ def update(db: Session, actor: User, workflow_id: int, *, name: str, description
     low, high = TIME_SAVED_RANGE
     if time_saved_minutes is not None and not low <= time_saved_minutes <= high:
         problems.append(FieldProblem("time_saved_minutes", WHOLE_NUMBER, {"low": low, "high": high}))
+    low, high = FILES_KEPT_RANGE
+    if files_kept_hours is not KEEP and files_kept_hours is not None and not low <= files_kept_hours <= high:
+        problems.append(FieldProblem("files_kept_hours", WHOLE_NUMBER, {"low": low, "high": high}))
+    problems += also
     if problems:
         raise Invalid(problems)
     hold(db, workflow.id)  # one Save after the other (a double click): the second gave it the first one's new tags again
     workflow = _reloaded(db, workflow.id)
     minutes = workflow.time_saved_minutes if time_saved_minutes is None else time_saved_minutes
+    hours = workflow.files_kept_hours if files_kept_hours is KEEP else files_kept_hours
     old_tags = {tag.name_key: tag for tag in workflow.tags}
     removed = [old_tags[key] for key in sorted(old_tags) if key not in wanted]
     added_keys = [key for key in sorted(wanted) if key not in old_tags]
     changed = [field for field, differs in (("description", description != workflow.description),
                                             ("tags", bool(removed or added_keys)),
-                                            ("time_saved_minutes", minutes != workflow.time_saved_minutes))
+                                            ("time_saved_minutes", minutes != workflow.time_saved_minutes),
+                                            ("files_kept_hours", hours != workflow.files_kept_hours))
                if differs]
     old_name = workflow.name
     if name == old_name and not changed:
@@ -278,7 +291,7 @@ def update(db: Session, actor: User, workflow_id: int, *, name: str, description
         if "tags" in changed:
             workflow.tags = workflow_tags.resolve(db, wanted, [tag.id for tag in removed])
         workflow.name, workflow.name_key, workflow.description = name, fold(name), description
-        workflow.time_saved_minutes = minutes
+        workflow.time_saved_minutes, workflow.files_kept_hours = minutes, hours
         workflow.updated_at, workflow.updated_by = utcnow(), actor.id
         db.flush()
         workflow_tags.drop_orphans(db, [tag.id for tag in removed])
@@ -335,6 +348,7 @@ def duplicate(db: Session, actor: User, workflow_id: int, *, ip: str | None = No
         tags = workflow_tags.resolve(db, {tag.name_key: tag.name for tag in source.tags})
         copied = _insert(db, actor, project_id=source.project_id, name=name, description=source.description,
                          definition=definition, tags=tags)
+        copied.files_kept_hours = source.files_kept_hours
     audit.record(db, "workflow.duplicated", actor=actor, target_type="workflow", target_id=copied.id,
                  details={"source_id": source.id, "name": name}, ip=ip)
     return _reloaded(db, copied.id)

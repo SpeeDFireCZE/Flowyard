@@ -52,6 +52,9 @@ FIELD_HINTS = {"port": N_("Empty: the service's own."), "private_key": N_("In PE
                                "Jira acts as the account it belongs to."),
                "address": N_("Jira's address with its context path, if any, such as https://jira.example.com/jira. "
                              "The token: a personal access token (your profile in Jira, Personal Access Tokens).")}
+# The words for one kind alone, of a field that many have
+KIND_HINTS = {("telegram", "token"): N_("As @BotFather gives it; the bot's ID is a part of it. The chat is given in the step: "
+                                        "one bot can write to many.")}
 # The choices of a field, chosen from a list (review of plan 22), in each kind's own words
 UNENCRYPTED = N_("None: not encrypted")
 OFFERED = N_("When the server offers it, its certificate not checked")
@@ -77,6 +80,11 @@ VALUE_FIELDS = ("grant", "authorization_url", "token_url", "client_id",  # OAuth
                 "token", "api_key", "api_token", "client_token", "client_secret", "access_token",  # Akamai's (plan 37)
                 "user", "password",
                 "private_key", "host_key", "secret", "from", "ssl", "webhook_url", "scope")
+
+
+def hint_of(kind: str, name: str) -> str | None:
+    said = KIND_HINTS.get((kind, name)) or FIELD_HINTS.get(name)
+    return i18n.translate(said) if said else None
 
 
 def choice_list(kind: str, name: str) -> list[tuple[str, str]]:
@@ -105,7 +113,7 @@ def describe_kinds(types: Iterable[str]) -> list[dict[str, Any]]:
              "fields": [{"name": name, "label": i18n.translate(FIELD_NAMES[name]), "input": _input(kind, name),
                          "choices": [list(one) for one in choice_list(kind, name)] if (kind, name) in kinds.CHOICES
                          else None,
-                         "hint": i18n.translate(FIELD_HINTS[name]) if name in FIELD_HINTS else None,
+                         "hint": hint_of(kind, name),
                          "referable": name in kinds.SECRET_FIELDS}
                         for name in VALUE_FIELDS if name in kinds.FIELDS[kind]]}
             for kind, label in TYPE_NAMES.items() if kind in wanted]

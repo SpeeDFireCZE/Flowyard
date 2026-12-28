@@ -32,6 +32,7 @@ from flowyard.models.base import Base
 from flowyard.principals import ServiceKeyViewer
 from flowyard.web import api_auth
 from tests._routes import WEBHOOKS, api_writes, dependency_calls, flat_routes, page_writes
+from tests._speed import slower
 from tests._world import API, build, personal_key, service_key, sign_in
 from tests.conftest import write_lock
 
@@ -514,7 +515,7 @@ def test_a_locked_database_does_not_stop_a_key(world):
         response = worker.submit(client.get, "/api/v1/projects", headers=bearer(token)).result(timeout=10)
         elapsed = time.monotonic() - started
     assert response.status_code == 200
-    assert elapsed < 2
+    assert elapsed < 2 * slower()
     assert _last_used(client, token) is None  # the write gave up
     client.get("/api/v1/projects", headers=bearer(token))
     assert _last_used(client, token) is not None

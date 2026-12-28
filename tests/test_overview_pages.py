@@ -399,10 +399,11 @@ def test_a_list_page_redraws_its_list_in_place_with_javascript(client, world):
     for path in ("/account", "/projects"):
         assert [re.sub(r"\?v=[0-9a-f]{12}$", "", s.attrs.get("src") or "")
                 for s in page_of(client, path).find("script")] == ["/static/js/app.js"], path
-    # A workflow's page has no script of its runs any more: Runs opens the editor (plan 17, Task 4).
+    # A workflow's page has no script of its runs any more: Runs opens the editor (plan 17, Task 4). Its Details show the
+    # hours of its files only for the choice that takes them (plan 90)
     assert [re.sub(r"\?v=[0-9a-f]{12}$", "", s.attrs.get("src") or "")
             for s in page_of(client, f"/workflows/{ids['Invoices']}").find("script")] == \
-        ["/static/js/app.js"]
+        ["/static/js/app.js", "/static/js/fields-by-choice.js"]
 
 
 def test_the_project_filter_of_somebody_elses_project_is_the_404_page(client, world):

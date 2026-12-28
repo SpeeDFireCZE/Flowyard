@@ -36,7 +36,7 @@ from ..credentials import oauth2
 from ..credentials import runtime as credentials_runtime
 from ..secret_box import SecretBox
 from ..nodes.respond import after_last
-from . import approvals, calls, failures, queue, records, run_files, upkeep
+from . import approvals, calls, failures, file_cleaning, queue, records, run_files, upkeep
 from .idle import Idle
 
 log = logging.getLogger("flowyard.runs")
@@ -371,6 +371,7 @@ class Workers:
             kept=lambda db, ended: ended and is_there(Execution, status=end["status"])(db, execution_id))
         if ended:
             self._replace_debug(execution_id)
+            file_cleaning.after_a_run(self.database, self.files, execution_id, utcnow())
         if ended and end["status"] == "error":
             self._after_error(execution_id)
 
@@ -439,9 +440,10 @@ class Workers:
         size = run_files.size_of(db, execution_id)  # its files so far (a webhook's call) count in its cap
         if reused:  # with their files in this run (review of plan 19, I1), only of runs of the same workflow
             ids = run_files.ids_of(*(items for one in reused.values() for items in (one["input"], one["outputs"])))
+            ours = Execution.workflow_id == workflow.id
+            there = {row.id for row in run_files.held(db, ids, ours)}  # one that is deleted, the step that reads it says
             try:
-                new, more = run_files.given(db, self.files, ids, into=execution_id, file_max=file_max, left=files_max - size,
-                                            where=Execution.workflow_id == workflow.id)
+                new, more = run_files.given(db, self.files, there, into=execution_id, file_max=file_max, left=files_max - size, where=ours)
             except (OSError, FileTooLarge, RunFilesFull):
                 return walk.Outcome("error", FILES_NOT_TAKEN)
             size += more
@@ -578,7 +580,7 @@ class Workers:
 
         context = walk.RunContext(
             **run.about, **run.limits, deadline=ends, cancelled=stop.is_set, save_file=save_file,
-            open_file=lambda ref: self.files.open(execution_id, ref.id),
+            open_file=file_cleaning.opener(self.database, self.files, execution_id),
             respond=respond if respond_by == "respond_step" or form_run else None,
             form_run=form_run, call_workflow=call_workflow, credential=credential, request_approval=request_approval,
             called_waiting=given is not None, debug=run.debug, variables=project_variables)

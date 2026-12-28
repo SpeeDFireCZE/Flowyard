@@ -9,8 +9,9 @@ Rules:
   Anything else renders to a string, where None/undefined render as "", booleans as true/false and dicts/lists as JSON.
 - Context (flowyard/engine/walk.py): json (current item's data), binary (its files: name, mime,
   size only), index, items (the step's input, as data), steps (step name -> output items' data),
-  workflow ({id, name}), execution ({id, environment, started_at}), now (aware UTC datetime). No
-  environment variables, no file content, no imports.
+  origin (step name -> the data of its item this one was made of: links.py), workflow ({id, name}),
+  execution ({id, environment, started_at}), now (aware UTC datetime). No environment variables, no
+  file content, no imports.
 - `secret` is SECRET_MARK, a mark only: HTTP Request puts its Secret credential there as it sends (plan 80), so the
   value is never in an expression's result nor in a run's records.
 - `json.field` prefers the dict key over a dict method of the same name (so `json.items`

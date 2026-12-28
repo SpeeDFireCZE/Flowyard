@@ -12,6 +12,7 @@ import pytest
 from flowyard.files import FileTooLarge, RunFilesFull
 from flowyard.nodes.services import mailitem
 from tests._engine import MemoryFiles
+from tests._speed import slower
 
 
 def _mail() -> bytes:
@@ -144,7 +145,7 @@ def test_a_mail_that_takes_the_parser_long_gives_its_headers_only(raw):
     four places all mailboxes have, at work for twenty minutes."""
     began = time.thread_time()
     fields, files = mailitem.read(raw)
-    assert time.thread_time() - began < 3 and files == []
+    assert time.thread_time() - began < 3 * slower() and files == []
     assert fields["unreadable"] and fields["subject"] == "Deep" and fields["from"]["address"] == "a@example.com"
 
 

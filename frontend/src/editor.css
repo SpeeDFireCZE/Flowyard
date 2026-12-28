@@ -208,6 +208,7 @@ body.editor-page { margin: 0; min-height: 0; height: 100vh; height: 100dvh; over
 .settings-field input:not([type=checkbox]), .settings-field select, .settings-field textarea { width: 100%; }
 /* {{ }} marked in colour (plan 43): the copy behind, the field's own text clear above it */
 .expr-field { position: relative; min-width: 0; }
+.expr-field > textarea { display: block; }  /* in a line of text it leaves room under itself: the ground showed there */
 .expr-mirror { position: absolute; inset: 0; overflow: hidden; pointer-events: none; color: var(--text);
   border-style: solid; border-color: transparent; box-sizing: border-box; }
 .expr-field:not(.expr-lines) .expr-mirror { display: flex; align-items: center; }
@@ -422,6 +423,8 @@ body.editor-page { margin: 0; min-height: 0; height: 100vh; height: 100dvh; over
 .items-json { max-height: 260px; margin: 8px 0 0; padding: 8px 10px; overflow: auto; border: 1px solid var(--line);
   border-radius: var(--radius-control); background: var(--bg); font-family: var(--font-code); font-size: 12px;
   white-space: pre-wrap; overflow-wrap: anywhere; }
+.items-files-title { margin: 12px 0 0; font-size: 13px; }
+.items-file-key { padding: 1px 6px; border-radius: 6px; background: var(--raised); font-weight: 600; unicode-bidi: isolate; }
 .items-file { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 8px; font-size: 12.5px; }
 .items-preview { max-width: 120px; max-height: 90px; border: 1px solid var(--line); border-radius: var(--radius-control); }
 .settings-failure { margin: 12px 0 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-card); }

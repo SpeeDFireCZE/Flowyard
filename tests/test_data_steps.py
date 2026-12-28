@@ -3,6 +3,10 @@
 4-6), through the engine's walk."""
 from __future__ import annotations
 
+from datetime import datetime
+
+import pytest
+
 from flowyard import definitions, nodes
 from flowyard.engine import walk
 from tests._engine import context, definition, edge, node
@@ -121,7 +125,18 @@ def test_date_and_time_add_subtract_and_difference():
     assert out[0]["days"] == 59
 
 
+@pytest.mark.parametrize(("given", "read"), [
+    ("Sun, 27 Dec 2026 23:30:00 -0500", "2026-12-28T04:30:00+00:00"), ("27 Dec 2026 23:30 GMT", "2026-12-27T23:30:00+00:00"),
+    ("Sun, 27 Dec 2026 23:30:00 -0000", "2026-12-27T23:30:00+00:00"), ("Sun, 27 Dec 2026 23:30:00", "2026-12-27T22:30:00+00:00")])
+def test_the_date_of_a_feed_or_a_mail_is_read(given, read):
+    """RFC 2822's way of a date, which pubDate of a feed has (review of plan 89)."""
+    _, out = date({"operation": "add", "value": "{{ json.when }}", "amount": 0, "unit": "hours", "zone": "Europe/Prague", "into": "at"}, given)
+    assert datetime.fromisoformat(out[0]["at"]) == datetime.fromisoformat(read)
+
+
 def test_date_and_time_says_what_it_cannot_read():
+    for odd in ("Sun, 27 Dec 2026 10:00:00 JST", "Sun, 27 Dec 2026 10:00:00 PM", "10 EUR", "Mon", "Sun, 27 Dec 2026", "Sun, 27 Dec 2026 25:30:00 GMT", "1 2 3 4 5", "\x00", "Sun, 99999999999999 Dec 2026 1:1 GMT"):
+        assert date({"operation": "format", "value": "{{ json.when }}", "zone": "UTC"}, odd)[0].error_message == "“{value}” is no date.", odd
     outcome, _ = date({"operation": "format", "value": "{{ json.when }}", "zone": "UTC"}, "tomorrow-ish")
     assert (outcome.status, outcome.error_message) == ("error", "“{value}” is no date.")
     outcome, _ = date({"operation": "now", "zone": "Mars/Base"})

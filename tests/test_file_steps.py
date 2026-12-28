@@ -68,6 +68,30 @@ def test_xml_into_json_and_back():
     assert back[0]["xml"] == text
 
 
+def test_xml_names_as_they_are_written():
+    text = '<f:feed xmlns:f="http://example.com/f" xmlns="http://example.com/d" a="1"><f:title f:kind="x">News</f:title><id>7</id><id>8</id>\u010d</f:feed>'
+    full, written = ({"mode": "to_json", "field": "xml", "into": "xml", "names": names} for names in ("full", "written"))
+    _, out = one_step(node("x", "xml", "XML", written), {"xml": text})
+    assert out[0]["xml"] == {"f:feed": {"@xmlns:f": "http://example.com/f", "@xmlns": "http://example.com/d", "@a": "1", "f:title": {"@f:kind": "x", "#text": "News"},
+                                        "id": ["7", "8"], "#text": "\u010d"}}
+    _, back = one_step(node("x", "xml", "XML", {"mode": "to_xml", "field": "xml", "into": "xml"}), out[0])
+    assert back[0]["xml"].startswith('<f:feed xmlns:f="http://example.com/f"') and "<f:title" in back[0]["xml"]
+    _, out = one_step(node("x", "xml", "XML", full), {"xml": text})
+    assert list(out[0]["xml"]) == ["{http://example.com/f}feed"]
+    for broken in ("<a><b></a>", "", "<a>&nope;</a>", "a", "<a/><b/>"):
+        outcome, _ = one_step(node("x", "xml", "XML", written), {"xml": broken})
+        assert outcome.status == "error" and outcome.error_message == one_step(node("x", "xml", "XML", full), {"xml": broken})[0].error_message, broken
+
+
+def test_the_json_of_a_file_whole_in_a_field():
+    for text, whole in (("[1, 2]", [1, 2]), ('{"a": 1}', {"a": 1})):
+        write = node("f", "toFile", "To file", {"format": "text", "field": "t", "file_name": "a.json"}, 200)
+        _, out, _ = run_steps([write, node("g", "fromFile", "From file", {"format": "json_whole", "into": "all"}, 400)], rows({"t": text}))
+        assert [one["json"] for one in out] == [{"all": whole}] and out[0]["binary"]["data"]["name"] == "a.json"
+    outcome, _, _ = run_steps([write, node("g", "fromFile", "From file", {"format": "json_whole"}, 400)], rows({"t": "{"}))
+    assert outcome.status == "error"
+
+
 def test_xml_with_a_doctype_is_refused():
     bomb = '<?xml version="1.0"?><!DOCTYPE lolz [<!ENTITY lol "lol">]><lolz>&lol;</lolz>'
     outcome, _ = one_step(node("x", "xml", "XML", {"mode": "to_json", "field": "xml"}), {"xml": bomb})

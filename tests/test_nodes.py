@@ -41,14 +41,22 @@ def test_the_steps_are_described():
     assert params["webhookTrigger"]["path"]["required"] and params["webhookTrigger"]["method"]["default"] == "POST"
     assert params["webhookTrigger"]["respond"]["choices"] == ["immediately", "after_last", "respond_step"]
     assert set(params["httpRequest"]) == {"method", "url", "query", "headers", "body", "timeout_seconds",
-                                          "fail_on_status", "response", "send_file", "send_as",
-                                          "ignore_certificate"}  # design of runs, B6; plan 80
+                                          "fail_on_status", "response", "give", "send_file", "file_part", "send_as",
+                                          "ignore_certificate"}  # design of runs, B6; plans 80, 89
     assert (params["httpRequest"]["fail_on_status"]["default"], params["httpRequest"]["response"]["default"],
             params["httpRequest"]["send_as"]["default"]) == (True, "auto", "body")
     assert params["httpRequest"]["url"]["required"] and params["httpRequest"]["timeout_seconds"]["default"] == 30
     assert set(params["if"]) == {"conditions", "combine"} and params["if"]["combine"]["choices"] == ["all", "any"]
     assert set(params["set"]) == {"fields", "keep_others"} and params["set"]["keep_others"]["default"] is True
     assert {param["kind"] for node in params.values() for param in node.values()} <= KINDS
+
+
+def test_only_the_code_step_is_written_in_javascript():
+    """The editor checks what says so as JavaScript: a command of SSH, a query and a page were checked too."""
+    said = {(node.type, param["name"]): param["code"] for node in nodes.REGISTRY.values() for param in node.params if "code" in param}
+    assert said.pop(("code", "code")) == "javascript"
+    assert set(said) >= {("ssh", "command"), ("postgres", "query"), ("mysql", "query"), ("graphql", "query"), ("sendEmail", "html")}
+    assert set(said.values()) == {True}
 
 
 def test_the_api_lists_the_steps_in_the_reader_s_language(client):

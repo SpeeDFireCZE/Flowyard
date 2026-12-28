@@ -70,6 +70,7 @@ EDITOR_TEXTS = (
     N_("Changes"), N_("No changes."), N_("Only in the editor"), N_("Different"), N_("Only in version {number}"), N_("Connections added: {count}"),
     N_("Connections removed: {count}"), N_("Merge"), N_("Discard my changes"), N_("Credential (id {id})"),
     # a form's fields, its addresses and its name and password (settings/SettingsWindow.vue, FormLogin.vue; plan 29)
+    N_("A step takes a file by its name in the item. How long the files stay, you choose on the workflow's page: Details, Files of its runs."),
     N_("Add a field"), N_("No field yet."), N_("Kind of the field"), N_("Label"), N_("Name in the item"), N_("Required"),
     N_("Hint"), N_("Move up"), N_("Move down"), N_("Remove the field"), N_("Options, one a line"),
     N_("Text"), N_("Long text"), N_("Number"), N_("Email"), N_("Date"), N_("Choice from a list"), N_("Checkbox"), N_("Next page"), N_("Show only when"), N_("Has the value"),
@@ -151,6 +152,8 @@ EDITOR_TEXTS = (
     N_("Parameters"), N_("Settings#of a step"), N_("This step did not run in this run."),
     N_("Schema"), N_("text#a type"), N_("number#a type"), N_("yes/no#a type"), N_("list#a type"), N_("object#a type"),
     N_("empty#a type"), N_("The items have no fields."),
+    N_("file#a type"), N_("Files#of the items"), N_("A step takes a file by the name in front of it."),  # 27. 12.
+    N_("deleted {when}"), N_("last worked with {when}"),  # plan 90
     N_("Runs"), N_("The runs could not be loaded. Try again."),
     # a Jira: event step's webhook (plan 70)
     N_("Webhook in Jira"), N_("Off: nothing is registered."), N_("On: Flowyard registers it within half a minute."),

@@ -23,9 +23,10 @@ const props = defineProps({
   names: { type: Object, default: () => ({}) }, // the steps' names now, by id (plan 74: Data of)
   steps: { type: Array, default: () => [] }, // the workflow's steps now: a package's step reads before its call too
   pins: { type: Object, default: () => ({}) }, // the editor's pinned outputs, by step: they override a step's (11. 12.)
+  readerOf: { type: Function, required: true }, // how the fields of an earlier step are read (EarlierData)
 });
 // `items`: what the steps before gave, all inputs together, for the window to offer their fields' names (plan 65)
-const emit = defineEmits(["insert", "run-before", "items"]);
+const emit = defineEmits(["insert", "insert-file", "run-before", "items"]);
 const LIVE = ["queued", "running"];
 const found = ref(null);
 const failed = ref(false);
@@ -33,7 +34,7 @@ const into = computed(() => props.edges.filter((edge) => edge.to === props.node)
 const given = computed(() => (found.value ? found.value.inputs.some((one) => one.count > 0 || one.items.length) : false));
 const live = computed(() => Boolean(props.run && LIVE.includes(props.run.status)));
 // Data of an earlier step (plan 74; the owner, 9. 12.: a field of the first step on the third): the steps leading to it
-// now that gave data in the last run, in the run's order; their fields go in as steps["Name"][0]...
+// now that gave data in the last run, in the run's order; their fields go in by their names (EarlierData).
 const earlier = computed(() => {
   const leading = new Set(stepsLeadingTo(props.edges, props.node, props.steps));
   return earlierChoices(props.run?.steps || [], (one) => leading.has(one.node_id) && one.status === "success",
@@ -73,7 +74,8 @@ watch([() => props.run?.id, () => props.run?.status, () => props.run?.steps?.len
 <template>
   <div class="step-data" data-input-before>
     <EarlierData v-if="run" :key="run.id" :run="run.id" :choices="earlier" :files="files"
-                 :insertable="insertable" @chosen="(id) => (chosen = id)" @insert="(text) => emit('insert', text)" />
+                 :insertable="insertable" :reader-of="readerOf" @chosen="(id) => (chosen = id)"
+                 @insert="(text) => emit('insert', text)" />
     <!-- its own input unless an earlier step's data are chosen (EarlierData shows them) -->
     <template v-if="!chosen">
       <p v-if="failed" class="settings-note" role="alert">{{ t("The data could not be loaded.") }}</p>
@@ -82,7 +84,7 @@ watch([() => props.run?.id, () => props.run?.status, () => props.run?.steps?.len
           <p class="settings-note" data-input-before-note>{{ t("Not run yet: what the steps before it gave in the last run") }}</p>
           <ItemsView v-for="one in found.inputs" :key="one.input" :title="found.inputs.length > 1 ? (inputLabels[one.input] || one.input) : ''"
                      :items="one.items" :count="one.count" :shown="one.items.length" :files="files" :insertable="insertable"
-                     @insert="(text) => emit('insert', text)" />
+                     @insert="(text) => emit('insert', text)" @insert-file="(key) => emit('insert-file', key)" />
         </template>
         <p v-if="run && found.empty" class="settings-note" data-input-before-empty>
           {{ t("The steps before it gave nothing here in the last run.") }}</p>

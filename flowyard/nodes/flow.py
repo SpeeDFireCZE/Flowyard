@@ -3,10 +3,12 @@
 No operation, Stop and error, Filter, Switch and Wait. Designed for Flowyard (clean room)."""
 from __future__ import annotations
 
+import itertools
 from collections.abc import Iterator
 from typing import Any
 
 from ..engine import StepFailed
+from ..engine.items import Linked
 from ..files import free_name
 from ..i18n_keys import N_
 from .base import NodeType, StepContext
@@ -124,35 +126,65 @@ class Wait(NodeType):
 NO_FIELD = N_("Name the field to join by.")
 
 
-def _joined(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
-    """Two items as one: the fields of both, the second's winning, and the files of both: one of the first with the name
-    of another of the second goes under a free name (file_2), as every download is called "file"."""
+def _together(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
+    """The fields of both, the second's winning; an object of both holds what is in either."""
+    made = dict(first)
+    for name, value in second.items():
+        both = isinstance(value, dict) and isinstance(made.get(name), dict)
+        made[name] = _together(made[name], value) if both else value
+    return made
+
+
+def _joined(first: dict[str, Any], second: dict[str, Any], objects: bool) -> dict[str, Any]:
+    """Two items as one: the fields of both, the second's winning (`objects`: those in both put together), and the files of
+    both: one of the first with the name of another of the second goes under a free name (file_2), as every download is
+    called "file"."""
     files = dict(second.get("binary") or {})
     for name, ref in (first.get("binary") or {}).items():
         if ref not in files.values():  # the same file came along both branches
             files[free_name(name, files)] = ref
-    return {"json": {**data_of(first), **data_of(second)}, **({"binary": files} if files else {})}
+    data = _together(data_of(first), data_of(second)) if objects else {**data_of(first), **data_of(second)}
+    return Linked({"json": data, **({"binary": files} if files else {})}, of=(first, second))
 
 
-def _by_field(first: list[dict[str, Any]], second: list[dict[str, Any]], field: str) -> Iterator[dict[str, Any]]:
-    """Each item of the first with the first of the second whose field has the same value; one without a value has no
-    partner: customers without an e-mail were joined with each other (audit of 24. 12. 2026)."""
-    partners: dict[Any, dict[str, Any]] = {}
-    for other in second:
+Pairs = Iterator[tuple[dict[str, Any] | None, dict[str, Any] | None]]  # an item of A, one of B; None: it has no partner
+
+
+def _by_field(first: list[dict[str, Any]], second: list[dict[str, Any]], field: str, every: bool) -> Pairs:
+    """Each item of the first with the first of the second whose field has the same value, or with `every` one of them; one
+    without a value has no partner: customers without an e-mail were joined with each other (audit of 24. 12. 2026). Then
+    those of the second nobody met."""
+    partners: dict[Any, list[int]] = {}  # their places: the very same item may come by two ways
+    for place, other in enumerate(second):
         value = at(data_of(other), field)
         if not nothing(value):
-            partners.setdefault(join_key(value), other)
+            partners.setdefault(join_key(value), []).append(place)
+    met: set[int] = set()
     for one in first:
         value = at(data_of(one), field)
-        if not nothing(value) and (partner := partners.get(join_key(value))):
-            yield _joined(one, partner)
+        found = [] if nothing(value) else partners.get(join_key(value), [])
+        for place in found if every else found[:1]:
+            met.add(place)
+            yield one, second[place]
+        if not found:
+            yield one, None
+    yield from ((None, other) for place, other in enumerate(second) if place not in met)
+
+
+def _paired(pairs: Pairs, unpaired: str, objects: bool) -> Iterator[dict[str, Any]]:
+    """Each pair as one item; one without a partner as it is, where those of its side are kept."""
+    for one, other in pairs:
+        if one and other:
+            yield _joined(one, other, objects)
+        elif unpaired in ("both", "a" if one else "b"):
+            yield one or other
 
 
 class Merge(NodeType):
     """Joins two branches (design 0.1, M15): Append (A's items, then B's), By position (the n-th of A
-    with the n-th of B while both have one) or By a field (each item of A with the first of B whose
-    field has the same value; an item of A without one is dropped). Require both: nothing when one
-    side gave nothing. A side that was skipped gave nothing."""
+    with the n-th of B) or By a field (each item of A with the first of B whose field has the same
+    value, or with each such one). An item without a partner is left out unless it is to be kept (plan 89,
+    task 8). Require both: nothing when one side gave nothing. A side that was skipped gave nothing."""
     type = "merge"
     label = N_("Merge")
     description = N_("Joins the items of two branches.")
@@ -166,6 +198,14 @@ class Merge(NodeType):
         {"name": "field", "from_input": "field",
          "label": N_("Field"), "kind": "text", "default": "", "shown_when": {"mode": ["field"]}, "required": True,
          "hint": N_("Its name, a dot for depth, e.g. customer.id; 42 meets \"42\".")},
+        {"name": "matches", "label": N_("When more items of B match"), "kind": "choice", "choices": ["first", "all"],
+         "choice_labels": {"first": N_("Take the first of them"), "all": N_("An item for each of them")}, "default": "first",
+         "shown_when": {"mode": ["field"]}},
+        {"name": "unpaired", "label": N_("Items without a partner"), "kind": "choice", "choices": ["drop", "a", "b", "both"],
+         "choice_labels": {"drop": N_("Leave them out"), "a": N_("Keep those of A"), "b": N_("Keep those of B"),
+                           "both": N_("Keep them all")}, "default": "drop", "shown_when": {"mode": ["position", "field"]}},
+        {"name": "objects", "label": N_("Put objects of the same name together"), "kind": "switch", "default": False,
+         "shown_when": {"mode": ["position", "field"]}, "hint": N_("Off: the one of B takes the place of A's.")},
         {"name": "require_both", "label": N_("Only when both branches give items"), "kind": "switch", "default": False},
     ]
 
@@ -176,14 +216,16 @@ class Merge(NodeType):
             return {"main": []}
         mode = ctx.param("mode", 0)
         if mode == "position":
-            return {"main": (_joined(one, other) for one, other in zip(first, second, strict=False))}
-        if mode == "field":
+            pairs: Pairs = itertools.zip_longest(first, second)
+        elif mode == "field":
             field = ctx.text("field")
             if not field:
                 raise StepFailed(NO_FIELD)
             tell_unknown(ctx, [field])
-            return {"main": _by_field(first, second, field)}
-        return {"main": [*first, *second]}
+            pairs = _by_field(first, second, field, ctx.param("matches", 0) == "all")
+        else:
+            return {"main": [*first, *second]}
+        return {"main": _paired(pairs, ctx.param("unpaired", 0), bool(ctx.param("objects", 0)))}
 
 
 class Loop(NodeType):

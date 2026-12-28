@@ -23,7 +23,8 @@ from ..secrets import connections, keys, placing
 from ..secrets.base import StoreFailed, words
 from .asking import ASKS
 from .base import DB, client_ip, posted, render, require_csrf, require_user
-from .credential_form import (AS_IT_IS, FIELD_HINTS, FIELD_NAMES, HOSTS_OF, TYPE_NAMES, VALUE_FIELDS, choice_list)
+from .credential_form import (AS_IT_IS, FIELD_HINTS, FIELD_NAMES, HOSTS_OF, KIND_HINTS, TYPE_NAMES, VALUE_FIELDS, choice_list,
+                              hint_of)
 from .forms import Problem, opened_dialog, problems_of
 from .members import _choices, chosen_member
 from .overview import exact_time, number, project_choices, project_options
@@ -165,6 +166,8 @@ def list_page(request: Request, db: Session, user: User, *, problems: list[Probl
         "types": [(kind, i18n.translate(label)) for kind, label in TYPE_NAMES.items()],
         "value_fields_all": [(name, i18n.translate(FIELD_NAMES[name])) for name in VALUE_FIELDS],
         "hints": {name: i18n.translate(hint) for name, hint in FIELD_HINTS.items()}, "hosts_of": " ".join(HOSTS_OF),
+        "kind_hints": {name: [(kind, i18n.translate(TYPE_NAMES[kind]), hint_of(kind, name)) for kind, field in KIND_HINTS if field == name]
+                       for _kind, name in KIND_HINTS},
         "value_types": {name: [kind for kind, names in kinds.FIELDS.items() if name in names] for name in VALUE_FIELDS},
         "choices": {name: [(kind, choice_list(kind, name)) for kind, field in kinds.CHOICES if field == name]
                     for name in {field for _kind, field in kinds.CHOICES}},
@@ -193,7 +196,7 @@ def one_page(request: Request, db: Session, user: User, credential_id: int, *, p
         "project": service.project_label(db, user, project.id),
         "type_name": TYPE_NAMES.get(credential.type, credential.type),
         "fields": [(name, i18n.translate(FIELD_NAMES[name])) for name in kinds.FIELDS.get(credential.type, ())],
-        "hints": {name: i18n.translate(hint) for name, hint in FIELD_HINTS.items()},
+        "hints": {name: hint_of(credential.type, name) for name in kinds.FIELDS.get(credential.type, ())},
         "choices": {name: [("", i18n.translate(AS_IT_IS)), *choice_list(kind, name)] for kind, name in kinds.CHOICES
                     if kind == credential.type},
         "clearable": {environment: [name for name in (shown["set"] or {}).get(environment, ())

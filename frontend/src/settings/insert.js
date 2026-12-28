@@ -18,6 +18,14 @@ export function asJson(expression, json, at) {
   return inText(json, at) ? written.slice(1, -1) : written;
 }
 
+// `expression` as the Code step's program reads it (nodes/code.py): the item and its files by their names there, an earlier
+// step by its first item, as a program has no origin.
+export function asCode(expression, mode) {
+  const [item, files] = mode === "each" ? ["item", "files"] : ["items[0]", "files[0]"];
+  return expression.slice("{{ ".length, -" }}".length).replace(/^json\b/, item).replace(/^binary\b/, files)
+    .replace(/^origin(\["(?:[^"\\]|\\.)*"\])/, "steps$1[0]");
+}
+
 // Put `text` over what is chosen in the field and tell its component; the caret after it.
 export function putInto(field, text) {
   const start = field.selectionStart ?? field.value.length;

@@ -69,6 +69,8 @@
 .dialog > .problems { margin: -2px 0 16px; }
 .dialog .toast.is-in-dialog { position: static; width: auto; max-width: none; margin: -2px 0 16px; box-shadow: none; }
 
+.dialog::-webkit-scrollbar-track { margin-block: calc(var(--radius-dialog) - 4px); }  /* rounder than most */
+
 @media (max-width: 860px) {
   .dialog { padding: 18px 18px 20px; }
   .dialog:modal { margin-top: 16px; max-height: calc(100dvh - 32px); }

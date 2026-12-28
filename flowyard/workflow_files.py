@@ -17,12 +17,13 @@ instance), anything outside the definition (runs, versions, members, tags, the p
 from __future__ import annotations
 
 import copy
+import itertools
 import re
 import string
 from typing import Any
 
 from . import __version__, definitions, foreign, nodes, step_versions
-from .engine import listed, settings_of
+from .engine import listed, notes, settings_of
 from .engine.expressions import split
 from .i18n_keys import N_
 from .projects import FieldProblem, Invalid
@@ -270,6 +271,16 @@ def to_file(name: str, definition: dict[str, Any], *, structure_only: bool) -> d
             "name": name, "definition": exported(definition, structure_only=structure_only)}
 
 
+def add_note(definition: dict[str, Any], step: str, text: str) -> None:
+    """One more note at a step of a file that is brought in, unless there are as many as there may be."""
+    there = definition.setdefault("notes", [])
+    if not isinstance(there, list) or len(there) >= notes.MAX_NOTES:  # a file written by hand may hold anything there
+        return
+    taken = [note.get("id") for note in there if isinstance(note, dict)]
+    free = next(name for number in itertools.count(1) if (name := f"note{number}") not in taken)
+    there.append({"id": free, "step": step, "side": "top", "text": text[:notes.MAX_TEXT]})
+
+
 def _without_emptied_choices(node: dict[str, Any]) -> None:
     """The files of 1.2.2 and before have the choices named as a secret empty, which no choice is: each its default, but no
     Auth is known to have been none, so the start asks for the first there is."""
@@ -280,12 +291,12 @@ def _without_emptied_choices(node: dict[str, Any]) -> None:
                 node["params"]["auth"] = param["choices"][1]
 
 
-def read_file(data: Any) -> tuple[str, dict[str, Any]]:
+def read_file(data: Any, zone: str = "UTC") -> tuple[str, dict[str, Any]]:
     """(the name, the definition) of a workflow's file; Invalid says why it is none (a step this Flowyard does not
-    know is named)."""
+    know is named). `zone`: the instance's time zone, for the dates of a file from n8n."""
     refused = Invalid([FieldProblem("file", NOT_A_FILE)])
     if foreign.is_foreign(data):  # exported from n8n, or steps copied there (plan 79)
-        name, definition = foreign.convert(data)
+        name, definition = foreign.convert(data, zone)
     elif not isinstance(data, dict) or data.get("kind") != KIND or data.get("format") != FORMAT:
         raise refused
     else:

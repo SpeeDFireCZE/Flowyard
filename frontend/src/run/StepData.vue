@@ -19,13 +19,14 @@ const props = defineProps({
   words: { type: Object, default: () => ({}) }, // its outputs' names in words, by name (graph.outputWords)
   insertable: { type: Boolean, default: false }, // the input's fields go into a parameter (plan 18)
   names: { type: Object, default: () => ({}) }, // the steps' names now, by id (a step renamed since the run)
+  readerOf: { type: Function, default: () => "origin" }, // for the input: how an earlier step is read (EarlierData)
 });
 // `items`: the input it shows, for the window to offer the names of its fields (plan 65)
-const emit = defineEmits(["insert", "items"]);
+const emit = defineEmits(["insert", "insert-file", "items"]);
 const data = ref(null);
 const failed = ref(false);
-// The input, or (plan 18, Task 10) the output of an earlier step of the run (EarlierData): its fields are read as
-// steps["Name"][0]... in a parameter.
+// The input, or (plan 18, Task 10) the output of an earlier step of the run (EarlierData), whose fields are read by its
+// name in a parameter.
 const earlier = computed(() => {
   const { position } = props.steps.find((one) => one.node_id === props.node);
   return earlierChoices(props.steps, (one) => one.position < position && one.status !== "skipped", props.names);
@@ -51,10 +52,10 @@ onMounted(async () => {
   <div class="step-data" :data-step-data="node">
     <p v-if="failed" class="settings-note" role="alert">{{ t("The data could not be loaded.") }}</p>
     <template v-else-if="data && part === 'input'">
-      <EarlierData :run="run" :choices="earlier" :files="files" :insertable="insertable" @chosen="(id) => (chosen = id)"
-                   @insert="(text) => emit('insert', text)" />
+      <EarlierData :run="run" :choices="earlier" :files="files" :insertable="insertable" :reader-of="readerOf"
+                   @chosen="(id) => (chosen = id)" @insert="(text) => emit('insert', text)" />
       <ItemsView v-if="!chosen" :items="data.input" :count="data.input_count" :shown="data.input_shown" :files="files"
-                 :insertable="insertable" @insert="(text) => emit('insert', text)" />
+                 :insertable="insertable" @insert="(text) => emit('insert', text)" @insert-file="(key) => emit('insert-file', key)" />
     </template>
     <template v-else-if="data">
       <p v-if="data.error" class="settings-problem" role="alert">{{ data.error.message }}<template v-if="data.error.item !== null"> ({{ t("item {number}", { number: data.error.item + 1 }) }}, {{ t("attempt {number}", { number: data.error.attempt }) }})</template>

@@ -112,15 +112,21 @@ CSP_WATCH = (
 )
 
 
-class Browser:
-    """Headless Chromium driven over CDP. Collects JS exceptions, console errors and CSP reports."""
+# hover and a fine pointer, as with a mouse: headless Chromium says it has none
+MOUSE = "primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4"
 
-    def __init__(self, width: int = 1400, height: int = 900) -> None:
+
+class Browser:
+    """Headless Chromium driven over CDP. Collects JS exceptions, console errors and CSP reports. `scrollbars`: it shows them,
+    as a computer with a mouse does."""
+
+    def __init__(self, width: int = 1400, height: int = 900, *, scrollbars: bool = False) -> None:
         port = free_port()
         self.profile = tempfile.mkdtemp(prefix="fy-chrome-")
         # --no-sandbox: the dev container's seccomp profile forbids the namespaces the sandbox needs.
         self.process = subprocess.Popen(
-            ["chromium", "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars",
+            ["chromium", "--headless=new", "--no-sandbox", "--disable-gpu",
+             *(["--blink-settings=" + MOUSE] if scrollbars else ["--hide-scrollbars"]),
              "--no-first-run", "--no-default-browser-check", f"--remote-debugging-port={port}",
              # an address over http:// that is no localhost: the browser gives such a page less (walkthrough.PLAIN_HOST)
              "--host-resolver-rules=MAP flowyard.test 127.0.0.1",

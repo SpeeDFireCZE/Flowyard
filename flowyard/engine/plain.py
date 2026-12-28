@@ -6,9 +6,11 @@ from __future__ import annotations
 import itertools
 import json
 import math
+import re
 import sys
 from collections.abc import ItemsView, Iterable, Iterator, KeysView, Mapping, ValuesView
 from datetime import date
+from decimal import Decimal
 from json.encoder import encode_basestring
 from types import BuiltinMethodType, FunctionType, GeneratorType, MethodType
 from typing import Any
@@ -25,6 +27,9 @@ AT_ONCE = 32
 ESCAPED = '"\\\b\f\n\r\t'  # two letters each in JSON
 CONTROLS = "".join(one for one in map(chr, range(32)) if one not in ESCAPED)  # six
 SHORT = 1000  # letters of a text written once more only to see how long it gets
+# in a JSON text: whether it may hold a number Python writes in a way of its own (10.0, 1e-05); such a one, or a text to pass over
+OWN_NUMBER = re.compile(r"[0-9](?:\.0(?![0-9])|e[+-])")
+NUMBER_OR_TEXT = re.compile(r'"(?:[^"\\]|\\.)*"|-?[0-9]+(?:\.[0-9]+)?e[+-][0-9]+|-?[0-9]+\.0(?![0-9])')
 
 
 def each(values: Iterable[Any], size: int = NEW) -> Iterator[Any]:
@@ -168,8 +173,20 @@ def _measured(value: Any, indent: int) -> tuple[int, bool]:
     return letters * wide + (pieces * NEW if indent else 0), odd
 
 
-def as_json(value: Any, *, indent: int | None = None, sort_keys: bool = False) -> str:
-    """The value as JSON text, for the caller to count (own)."""
+def written_number(value: float) -> str:
+    """A number as everybody but Python writes it: 10 for 10.0, 0.00001 for 1e-05, 1e-7 for 1e-07."""
+    if not math.isfinite(value):
+        return str(value)
+    if value.is_integer() and abs(value) < 1e21:
+        return str(int(value))
+    mantissa, _sign, exponent = repr(value).partition("e")
+    if not exponent:
+        return mantissa
+    return format(Decimal(repr(value)), "f") if 1e-6 <= abs(value) < 1 else f"{mantissa}e{int(exponent):+d}"
+
+
+def as_json(value: Any, *, indent: int | None = None, sort_keys: bool = False, close: bool = False) -> str:
+    """The value as JSON text, for the caller to count (own); `close`: without a blank where there is no indent."""
     size, odd = _measured(value, indent or 0)
     taken = letters = 0
     if odd:
@@ -177,11 +194,20 @@ def as_json(value: Any, *, indent: int | None = None, sort_keys: bool = False) -
         size, _ = _measured(value, indent or 0)
     room(size)
     give_back(taken + letters)  # the copy goes with this call
-    return json.dumps(value, ensure_ascii=False, indent=indent, sort_keys=sort_keys)
+    return json.dumps(value, ensure_ascii=False, indent=indent, sort_keys=sort_keys, separators=(",", ":") if close and indent is None else None)
+
+
+def stringified(value: Any, indent: int | None) -> str:
+    """The value as JSON.stringify of JavaScript writes it, for the caller to count."""
+    text = as_json(value, indent=indent, close=True)
+    if not OWN_NUMBER.search(text):
+        return text
+    room(sys.getsizeof(text))
+    return NUMBER_OR_TEXT.sub(lambda found: found[0] if found[0][0] == '"' else written_number(float(found[0])), text)
 
 
 def finalize(value: Any) -> Any:
-    """A value in a text: nothing for none, true and false as JSON writes them, lists and objects as JSON."""
+    """A value in a text: nothing for none, true and false as JSON writes them, lists and objects as JSON, 10 for 10.0."""
     if value is None or isinstance(value, (Undefined, *METHOD)):
         return ""
     if isinstance(value, bool):
@@ -194,4 +220,4 @@ def finalize(value: Any) -> Any:
         return own(as_json(value))
     if isinstance(value, date):
         return value.isoformat()
-    return value
+    return written_number(value) if isinstance(value, float) else value

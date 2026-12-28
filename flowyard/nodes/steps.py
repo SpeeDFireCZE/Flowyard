@@ -194,6 +194,10 @@ class HttpRequest(NodeType):
         {"name": "response", "label": N_("Answer"), "kind": "choice", "choices": list(http.ANSWER_FORMS),
          "choice_labels": {"auto": N_("Automatically"), "json": N_("JSON"), "text": N_("Text"), "file": N_("File")},
          "default": "auto", "hint": N_("Automatically: a file when the answer is neither JSON nor text.")},
+        {"name": "give", "label": N_("Pass on"), "kind": "choice", "choices": ["answer", "body"],
+         "choice_labels": {"answer": N_("The whole answer: status, headers and body"),
+                           "body": N_("Only the body: its fields, or an item for each element of a list")}, "default": "answer",
+         "hint": N_("A body that is only a text or a number stands in the field data.")},  # plan 89
         {"name": "send_file", "from_input": "file",
          "label": N_("Send a file of the item"), "kind": "text", "default": "",
          "hint": N_("The name of the item's file, e.g. file; empty sends none.")},
@@ -201,6 +205,8 @@ class HttpRequest(NodeType):
          "choice_labels": {"body": N_("JSON body, or the file as the body"),
                            "form": N_("A form: the JSON body's fields, and the file as a part")}, "default": "body",
          "hint": N_("A form without a file goes urlencoded, with one as multipart.")},  # plan 80
+        {"name": "file_part", "label": N_("Name of the file in the form"), "kind": "text", "default": "",
+         "shown_when": {"send_as": ["form"]}, "hint": N_("Empty: its name in the item.")},  # plan 89, task 8
         {"name": "ignore_certificate", "label": N_("Do not check the server's certificate"), "kind": "switch",
          "default": False, "hint": N_("Only for a server of your own with a self-signed certificate: anybody on the "
                                       "way could read and change the call.")},  # plan 80
@@ -224,7 +230,7 @@ class HttpRequest(NodeType):
             if as_form:  # urlencoded, or with a file multipart (plan 80)
                 sending = {"data": {str(key): text(value) for key, value in (body or {}).items()}}
                 if name:
-                    sending["files"] = {name: (ref.name, opened, ref.mime)}
+                    sending["files"] = {ctx.text("file_part", index, name): (ref.name, opened, ref.mime)}
             elif name:
                 sending = {"content": opened}
                 if not any(key.lower() == "content-type" for key, _value in headers):
@@ -242,10 +248,18 @@ class HttpRequest(NodeType):
                               **sending)
         if fail_status and answer.status >= 400:
             raise StepFailed(HTTP_STATUS, status=answer.status, snippet=mask(text(answer.body), hidden)[:200])
-        made: dict[str, Any] = {"json": {"status": answer.status, "headers": answer.headers, "body": answer.body}}
-        if answer.file is not None:
-            made["binary"] = {"file": answer.file}
-        return [made]
+        files = {"binary": {"file": answer.file}} if answer.file is not None else {}
+        if ctx.param("give", index) == "body":
+            return [{"json": one, **files} for one in _as_items(None if files else answer.body)]
+        return [{"json": {"status": answer.status, "headers": answer.headers, "body": answer.body}, **files}]
+
+
+def _as_items(body: Any) -> list[dict[str, Any]]:
+    """The body as data of items (plan 89): an object as it is, a list as an item for each element, what is neither under
+    "data"; nothing is one empty item."""
+    if body in (None, ""):
+        return [{}]
+    return [one if isinstance(one, dict) else {"data": one} for one in (body if isinstance(body, list) else [body])]
 
 
 class If(NodeType):

@@ -22,13 +22,15 @@ from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import RedirectResponse, Response
 from sqlalchemy.orm import Session
 
-from .. import (authors, instance_settings, projects, roles, strict_json, workflow_files, workflow_members,
+from .. import (authors, definitions, i18n, instance_settings, projects, roles, strict_json, workflow_files, workflow_members,
                 workflows)
+from ..i18n_keys import N_, Nn_
 from ..projects import FieldProblem
 from ..runs import service as runs_service
 from ..models import MAX_WORKFLOW_DESCRIPTION, User, Workflow
 from ..models.workflows import PATH_KINDS
 from ..secrets import keys as secrets_keys
+from ..whole_numbers import WHOLE_NUMBER, whole
 from . import insights as insights_pages
 from .api import workflow_files as workflow_file_routes
 from .base import DB, client_ip, render, require_csrf, require_user, safe_next
@@ -78,7 +80,9 @@ def workflow_page(request: Request, db: Session, viewer: User, workflow_id: int,
         "updated": _by(relative_time(workflow.updated_at, zone), workflow.updated_by_user),
         "form": dict(typed) if typed is not None else {"name": workflow.name, "description": workflow.description,
                                                        "tags": tags,
-                                                       "time_saved_minutes": str(workflow.time_saved_minutes)},
+                                                       "time_saved_minutes": str(workflow.time_saved_minutes),
+                                                       **_files_form(workflow.files_kept_hours)},
+        "files_said": _files_said(workflow.files_kept_hours), "run_days": instance_settings.run_keep_days(db),
         "time_saved": insights_pages.minutes_text(workflow.time_saved_minutes),
         "move_options": project_options(project_choices(db, viewer, workflow.project), viewer) if may_manage else [],
         "max_description": MAX_WORKFLOW_DESCRIPTION, "problems": problems or [], "runs": runs,
@@ -107,7 +111,44 @@ def _by(when: str, who: User | None) -> str:
 def _details(workflow: Workflow) -> tuple:
     """What the card Details changes, as stored: a save that leaves it as it was changed nothing."""
     return workflow.name, workflow.description, sorted(tag.name_key for tag in workflow.tags), \
-        workflow.time_saved_minutes
+        workflow.time_saved_minutes, workflow.files_kept_hours
+
+
+FILES_UNITS = {"hours": 1, "days": 24}  # of the time the files of runs stay (plan 90), each in hours
+FILES_WITHOUT_TIME = {"run": None, "end": 0, None: workflows.KEEP}  # what is chosen without one; None: a page that does not have it
+
+
+def _files_form(hours: int | None) -> dict[str, str]:
+    """How long the files stay, as the card Details has it: with the run, to its end, or a time after it."""
+    if not hours:
+        return {"files_kept": "run" if hours is None else "end", "files_time": "", "files_unit": "days"}
+    unit = "hours" if hours % FILES_UNITS["days"] else "days"
+    return {"files_kept": "time", "files_time": str(hours // FILES_UNITS[unit]), "files_unit": unit}
+
+
+def _files_hours(typed: Mapping[str, str | None]) -> tuple[int | None, list[FieldProblem]]:
+    """(the same in hours as it was typed; workflows.KEEP from a page that does not have it, what is wrong with it)."""
+    kept = typed["files_kept"]
+    if kept in FILES_WITHOUT_TIME:
+        return FILES_WITHOUT_TIME[kept], []
+    unit = FILES_UNITS.get(str(typed["files_unit"]))
+    if kept != "time" or unit is None:
+        return workflows.KEEP, [FieldProblem("files_kept" if unit else "files_time", definitions.BAD_VALUE)]
+    allowed = (1, workflows.FILES_KEPT_RANGE[1] // unit)
+    count = whole(typed["files_time"], *allowed)
+    if count is None:
+        return workflows.KEEP, [FieldProblem("files_time", WHOLE_NUMBER, {"low": allowed[0], "high": allowed[1]})]
+    return count * unit, []
+
+
+def _files_said(hours: int | None) -> str:
+    form = _files_form(hours)
+    if form["files_kept"] != "time":
+        return i18n.translate(N_("As long as the run") if hours is None else N_("Until the run ends"))
+    count = int(form["files_time"])
+    if form["files_unit"] == "hours":
+        return i18n.translate_plural(Nn_("{count} hour after the run ended"), count)
+    return i18n.translate_plural(Nn_("{count} day after the run ended"), count)
 
 
 def _refused_new(request: Request, db: Session, viewer: User, back: str, problems: list[Problem],
@@ -196,9 +237,13 @@ def import_workflow(request: Request, _csrf: None = Depends(require_csrf), file:
 @router.post("/workflows/{workflow_id}")
 def save_workflow(request: Request, workflow_id: int, _csrf: None = Depends(require_csrf), name: str = Form(""),
                   description: str = Form(""), tags: str = Form(""), time_saved_minutes: str | None = Form(None),
+                  files_kept: str | None = Form(None), files_time: str = Form(""), files_unit: str = Form(""),
                   user: User = Depends(require_user), db: Session = DB) -> Response:
-    """The details: name, description, the tags as text separated by commas and the minutes a run
-    saves (left out: kept; empty: 0; anything but a whole number in its range: refused at it)."""
+    """The details: name, description, the tags as text separated by commas, the minutes a run
+    saves (left out: kept; empty: 0; anything but a whole number in its range: refused at it) and how long the files of its
+    runs stay (left out: as it was)."""
+    files = {"files_kept": files_kept, "files_time": files_time, "files_unit": files_unit}
+    hours, wrong = _files_hours(files)
     before = _details(workflows.get_visible(db, user, workflow_id))
     if time_saved_minutes is None:
         minutes = None
@@ -210,12 +255,12 @@ def save_workflow(request: Request, workflow_id: int, _csrf: None = Depends(requ
             minutes = -1  # not a whole number: refused at its field as one out of the range
     try:
         saved = workflows.update(db, user, workflow_id, name=name, description=description, tags=tags.split(","),
-                                 time_saved_minutes=minutes, ip=client_ip(request))
+                                 time_saved_minutes=minutes, files_kept_hours=hours, also=wrong, ip=client_ip(request))
     except workflows.Invalid as refused:
         db.rollback()
         return workflow_page(request, db, user, workflow_id, problems=problems_of(refused),
                              typed={"name": name, "description": description, "tags": tags,
-                                    "time_saved_minutes": time_saved_minutes or ""}, status_code=422)
+                                    "time_saved_minutes": time_saved_minutes or "", **files}, status_code=422)
     db.commit()
     code = "workflow_saved" if _details(saved) != before else NOTHING_CHANGED
     return RedirectResponse(f"/workflows/{workflow_id}?saved={code}", status_code=303)

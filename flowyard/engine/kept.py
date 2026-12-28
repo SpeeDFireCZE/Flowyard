@@ -26,7 +26,7 @@ class Kept:
             if size > self.left:  # once one is left out, none after it: the items from the start
                 self.left = 0
                 break
-            self.items.append(one)
+            self.items.append(dict(one))  # without the items it was made of (links.py), which would stay with it
             self.left -= size
         return self
 

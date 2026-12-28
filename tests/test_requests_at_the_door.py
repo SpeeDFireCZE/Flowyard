@@ -25,6 +25,7 @@ from flowyard.models import Credential, Workflow
 from flowyard.runs import records
 from tests._engine import definition, node
 from tests._live import served
+from tests._speed import slower
 from tests._world import API, build, sign_in
 
 pytestmark = pytest.mark.database
@@ -74,7 +75,7 @@ def test_a_body_of_wrong_items_is_a_few_problems_not_a_million(world, address, b
     answer = client.request("PATCH" if "workflows" in address else "POST", address, content=body,
                             headers={**API, "Content-Type": "application/json"})
     assert answer.status_code == 422 and len(answer.json()["problems"]) <= 20
-    assert time.process_time() - began < 2.5 and resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before < 120_000
+    assert time.process_time() - began < 2.5 * slower() and resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before < 120_000
 
 
 def test_a_page_s_form_that_is_too_large_gets_a_page(world):

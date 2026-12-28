@@ -11,7 +11,7 @@ from typing import Any
 
 from ..i18n_keys import N_
 from . import items as item_tools
-from . import loops, packages
+from . import links, loops, packages
 
 MAX_BYTES = 64 * 2**20  # the walk's own cap of a step's output
 TOO_MUCH_TO_WAIT = N_("Too much data to wait with: at most about 64 MB.")
@@ -24,8 +24,20 @@ def snapshot(walk: Any, node_id: str, kept: dict[str, Any]) -> dict[str, Any]:
     position kept comes after them (review of plan 38, I3)."""
     packages.flush(walk)
     kept = {key: sorted(value) if isinstance(value, (set, frozenset)) else value for key, value in kept.items()}
+    inside = _in_loops(walk)
+    made_of = {one: links.numbers(outputs, _given(walk, one)) for one, outputs in walk.produced.items() if one not in inside}
     return {"node_id": node_id, "produced": walk.produced, "skipped": sorted(walk.skipped), "position": walk.position,
-            "last": walk.last, "kept": kept}
+            "last": walk.last, "kept": kept, "made_of": made_of}
+
+
+def _given(walk: Any, node_id: str) -> list[Any]:
+    """The items that came to a step of the walk."""
+    return [one for name, items in walk.given(walk.nodes[node_id]).items() if name != loops.BACK for one in items]
+
+
+def _in_loops(walk: Any) -> set[str]:
+    """The steps of the loops' batches: what they gave is the last batch's."""
+    return set().union(*(loops.body(one, walk.forward) for one in loops.loop_ids(walk.definition)))
 
 
 def problem(walk: Any, made: dict[str, Any]) -> str | None:
@@ -36,13 +48,18 @@ def problem(walk: Any, made: dict[str, Any]) -> str | None:
     return TOO_MUCH_TO_WAIT if size > MAX_BYTES else None
 
 
-def restore(walk: Any, waking: dict[str, Any] | None) -> set[str]:
-    """Put a resumed walk's snapshot back into it; the ids of the steps that finished before the pause (none for a walk
-    that is not resumed)."""
+def restore(walk: Any, waking: dict[str, Any] | None, order: list[str]) -> set[str]:
+    """Put a resumed walk's snapshot back into it, its steps in `order`; the ids of the steps that finished before the pause
+    (none for a walk that is not resumed)."""
     if waking is None:
         return set()
-    paused = waking["paused"]
-    produced = walk.produced = dict(paused["produced"])
+    paused, inside = waking["paused"], _in_loops(walk)
+    produced, made_of = dict(paused["produced"]), paused.get("made_of") or {}
+    walk.produced = produced
+    for node_id in [one for one in order if one in produced]:  # each behind those it got its items from
+        given = [] if node_id in inside else _given(walk, node_id)
+        produced[node_id] = links.again(produced[node_id], given, made_of.get(node_id))
+    walk.stale = {walk.nodes[one]["name"] for one in inside}
     walk.skipped = set(paused.get("skipped", ()))
     # the data by the steps' names, from their outputs; a run that waits since before 1.2.3 kept them beside those
     walk.by_name.update(paused.get("by_name") or {

@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 import logging
-import secrets
 
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse, Response
@@ -31,7 +30,7 @@ from ..login_throttle import ClientLimit
 from ..models import OidcProvider
 from ..projects import by_id
 from ..text_keys import has_control_characters
-from .base import DB, client_ip, cookie_name, cookie_secure, safe_next
+from .base import DB, browser_secret, client_ip, cookie_name, cookie_secure, safe_next
 from .login import TOO_MANY_ATTEMPTS, login_form, start_session
 
 # As the session's: over https "__Host-…", which no other site of the domain can set. One could plant the cookie of a
@@ -110,7 +109,7 @@ def start(request: Request, provider_id: int, next: str = "/", login_hint: str =
         _say(provider, error)
         return _failed(request, db, "provider %s: %s", provider_id, error, next_path=next)
     name = cookie_name(request, COOKIE)
-    browser = request.cookies.get(name) or secrets.token_urlsafe(32)
+    browser = browser_secret(request, name)
     oidc.hold_login(state, browser, json.dumps({"provider": provider_id, "nonce": nonce, "verifier": verifier,
                                                 "next": safe_next(next)}))
     response = RedirectResponse(target, status_code=302)

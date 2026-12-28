@@ -99,6 +99,28 @@ def test_a_service_credential_from_the_page(world):
     assert "Hosts it may go to" not in shown and "No hosts" not in shown
 
 
+def test_a_telegram_bot_s_token_says_where_its_chat_goes(world):
+    """The token is all of a bot: where the chat's and the bot's numbers go, no page said (the owner, 27. 12.)."""
+    from flowyard.web.credential_form import describe_kinds
+
+    client, people, ids = world
+    sign_in(client, people["mia"])
+    said = "The chat is given in the step"
+    page = client.get("/credentials").text  # the field Token is one for many kinds: the words are for this one alone
+    for environment in ("production", "uat"):
+        assert re.search(rf'<p class="hint" id="field-{environment}_token-telegram-hint" data-value-of="telegram"'
+                         rf' data-hint-of="field-{environment}_token"><noscript>[^<:]+: </noscript>[^<]*{said}', page)  # whose it is, where all show
+    made = {}
+    with client.app.state.database.session() as db:
+        for kind, token in (("telegram", "123456789:" + "a" * 35), ("bearer", "t0ken")):
+            made[kind] = service.create(db, people["mia"], client.app.state.secret_box, project_id=ids["finance"], name=kind,
+                                        type=kind, production={"token": token},
+                                        production_hosts="api.example.com" if kind == "bearer" else "").id
+    assert said in client.get(f"/credentials/{made['telegram']}").text and said not in client.get(f"/credentials/{made['bearer']}").text
+    hints = {kind["kind"]: kind["fields"][0]["hint"] for kind in describe_kinds(["telegram", "bearer"])}
+    assert said in hints["telegram"] and hints["bearer"] is None
+
+
 def test_the_forms_of_a_service_choose_from_lists_and_remove_a_value(world):
     """Review of plan 22: security and TLS chosen from each kind's own list (the hidden ones not sent), the
     hints on Edit too, an optional value removed by a box of its own, a service's hosts not counted."""

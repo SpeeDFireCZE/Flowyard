@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections import deque
 from typing import Any
 
+from ..engine.items import Linked
 from ..i18n_keys import N_
 from .base import NodeType, StepContext
 from .data import data_of, tell_unknown
@@ -61,27 +62,28 @@ class Compare(NodeType):
         out: dict[str, list[Any]] = {name: [] for name in OUTPUTS}
         pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
         if keys:
-            waiting: dict[tuple[Any, ...], deque[dict[str, Any]]] = {}
-            for other in second:
+            waiting: dict[tuple[Any, ...], deque[int]] = {}  # places in B: the very same item may come by two ways
+            for place, other in enumerate(second):
                 key = _key(other, keys)
                 if key is not None:  # one without a key has no partner: Only in B below
-                    waiting.setdefault(key, deque()).append(other)
+                    waiting.setdefault(key, deque()).append(place)
+            paired = set()
             for one in first:
                 key = _key(one, keys)
                 partners = waiting.get(key)  # None for an item without a key field: no partner
                 if partners:
-                    pairs.append((one, partners.popleft()))
+                    paired.add(partners[0])
+                    pairs.append((one, second[partners.popleft()]))
                 else:
                     out["only_a"].append(one)
-            paired = {id(other) for _one, other in pairs}  # in B's own order (review M3)
-            out["only_b"] = [other for other in second if id(other) not in paired]
+            out["only_b"] = [other for place, other in enumerate(second) if place not in paired]  # in B's own order (review M3)
         else:
             pairs = list(zip(first, second, strict=False))
             out["only_a"], out["only_b"] = first[len(pairs):], second[len(pairs):]
         for one, other in pairs:
             differ = _differences(one, other, fields)
             if differ:
-                out["different"].append({"json": {"a": data_of(one), "b": data_of(other), "different": differ}})
+                out["different"].append(Linked({"json": {"a": data_of(one), "b": data_of(other), "different": differ}}, of=(one, other)))
             else:
                 out["same"].append(one)
         return out

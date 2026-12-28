@@ -128,7 +128,7 @@ def _folder(settings: Any, name: str) -> Path:
 
 def _put_aside_at(name: str, file: str) -> datetime | None:
     """When the older log `file` was put aside, as its name says; None for what is none."""
-    said = re.fullmatch(rf"{name}-([0-9]{{8}}-[0-9]{{6}})\.txt", file)
+    said = re.fullmatch(rf"{re.escape(name)}-([0-9]{{8}}-[0-9]{{6}})\.txt", file)
     try:
         return datetime.strptime(said[1], STAMP).replace(tzinfo=UTC) if said else None
     except ValueError:

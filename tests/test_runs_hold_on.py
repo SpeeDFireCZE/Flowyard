@@ -75,9 +75,9 @@ def test_what_a_step_asks_of_the_database_is_asked_again(world, monkeypatch, kin
         assert queue.claim(db, "w", utcnow()) == run_id
     real, attempt = database._sessions, walk._Walk.attempt
 
-    def begun(self, work, settings, index, node_id, tally):
+    def begun(self, work, settings, index, node_id, *more):
         coming.extend(refused if node_id == "s" else [])
-        return attempt(self, work, settings, index, node_id, tally)
+        return attempt(self, work, settings, index, node_id, *more)
 
     def sessions(**more):
         if coming:

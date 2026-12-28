@@ -84,6 +84,7 @@ _WORDS = {
         "workflow.failure_action_set": N_("Action on failure changed"),
         "workflow.run_started": N_("Run started by hand"),
         "workflow.run_canceled": N_("Run canceled"),
+        "workflow.run_file_downloaded": N_("File of a run downloaded"),
         "workflow.pinned": N_("Data pinned to a step"),
         "workflow.unpinned": N_("Pinned data taken off"),
         "workflow.member_added": N_("Member added to the workflow"),
@@ -124,6 +125,7 @@ _WORDS = {
     "settings": {
         "settings.changed": N_("Settings changed"),
         "settings.runs_changed": N_("Settings of runs changed"),
+        "files.deleted": N_("Files of runs deleted"),
         "settings.api_changed": N_("Settings of the API changed"),
         "settings.default_language_changed": N_("Default language changed"),
         "settings.sidebar_changed": N_("Default of the side panel changed"),
@@ -212,4 +214,5 @@ DETAILS = {"role": N_("role#a detail"), "via": N_("by way of#a detail"), "reason
            "workflow": N_("workflow#a detail"), "address": N_("address#a detail"), "user": N_("user#a detail"),
            "level": N_("lowest level#a detail"), "scopes": N_("rights#a detail"), "workflows": N_("workflows#a detail"),
            "description": N_("description#a detail"), "name": N_("name#a detail"), "color": N_("colour#a detail"),
-           "enabled": N_("on#a detail")}
+           "enabled": N_("on#a detail"), "bytes": N_("bytes#a detail"), "unused_days": N_("days not worked with#a detail"),
+           "files_kept_hours": N_("hours the files stay#a detail")}

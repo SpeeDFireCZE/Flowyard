@@ -20,7 +20,7 @@ NO_TEXT = N_("Fill in the text.")
 NO_CHAT = N_("Fill in the chat ID.")
 REFUSED = N_("{service} refused the message: {detail}")
 NOT_ITS_HOST = N_("The credential “{name}” goes only to {service}.")
-FORMATS = {"markdown": "MarkdownV2", "html": "HTML"}
+FORMATS = {"markdown": "MarkdownV2", "markdown_old": "Markdown", "html": "HTML"}
 
 
 def _send(ctx: StepContext, values: Any, service: str, url: str, body: dict[str, Any], seconds: Any, taken: str) -> Any:
@@ -59,8 +59,9 @@ class TelegramSend(NodeType):
         {"name": "chat_id", "label": N_("Chat ID"), "kind": "text", "default": "", "required": True,
          "hint": N_("A chat's or channel's number (a group's starts with -100), or @channelname.")},
         {"name": "text", "label": N_("Text"), "kind": "text", "default": "", "required": True, "lines": 4},
-        {"name": "format", "label": N_("Formatting"), "kind": "choice", "choices": ["none", "markdown", "html"],
-         "choice_labels": {"none": N_("Plain text"), "markdown": N_("Markdown"), "html": N_("HTML")}, "default": "none",
+        {"name": "format", "label": N_("Formatting"), "kind": "choice", "choices": ["none", "markdown", "markdown_old", "html"],
+         "choice_labels": {"none": N_("Plain text"), "markdown": N_("Markdown"), "markdown_old": N_("Markdown, the older one"),
+                           "html": N_("HTML")}, "default": "none",
          "hint": N_("A value from an item goes into HTML as it is: put a stranger's through the filter e.")},
         {"name": "silent", "label": N_("Without a sound"), "kind": "switch", "default": False},
         {"name": "timeout_seconds", "label": N_("Timeout (seconds)"), "kind": "number", "default": 30},

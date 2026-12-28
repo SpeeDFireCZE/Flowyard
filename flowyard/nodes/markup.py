@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as ElementTree
+import xml.parsers.expat as expat
 from pathlib import Path
 from typing import Any
 
@@ -65,6 +66,18 @@ def _from_element(element: Any) -> Any:
     return found
 
 
+def _as_written(content: str) -> Any:
+    """The element on top, its names as they are written: soap:Envelope, where the parser has {http://…}Envelope."""
+    builder, parser = ElementTree.TreeBuilder(), expat.ParserCreate()
+    parser.buffer_text = True
+    parser.StartElementHandler, parser.EndElementHandler, parser.CharacterDataHandler = builder.start, builder.end, builder.data
+    try:
+        parser.Parse(content, True)
+    except expat.ExpatError as error:
+        raise ElementTree.ParseError(str(error)) from None
+    return builder.close()
+
+
 def _to_element(tag: str, value: Any) -> Any:
     element = ElementTree.Element(_xml_name(tag))
     if isinstance(value, dict):
@@ -92,6 +105,10 @@ class Xml(NodeType):
          "choice_labels": {"to_json": N_("XML into JSON"), "to_xml": N_("JSON into XML")}, "default": "to_json"},
         {"name": "field", "from_input": "field", "label": N_("From the field"), "kind": "text", "default": "data"},
         {"name": "into", "label": N_("Into the field"), "kind": "text", "default": "data"},
+        {"name": "names", "label": N_("Names with a namespace"), "kind": "choice", "choices": ["full", "written"],
+         "choice_labels": {"full": N_("With the address of the namespace before the name"),
+                           "written": N_("As they are written, e.g. soap:Envelope")}, "default": "full",
+         "shown_when": {"mode": ["to_json"]}},  # plan 89, task 8
     ]
 
     @classmethod
@@ -109,7 +126,7 @@ class Xml(NodeType):
                     raise StepFailed(XML_TOO_BIG)
                 if "<!doctype" in content.lower() or "<!entity" in content.lower():
                     raise StepFailed(XML_REFUSED)
-                root = ElementTree.fromstring(content)
+                root = _as_written(content) if ctx.param("names", index) == "written" else ElementTree.fromstring(content)
                 result = {root.tag: _from_element(root)}
         except ElementTree.ParseError as error:
             raise StepFailed(NO_XML, detail=str(error)) from None

@@ -16,19 +16,23 @@ True when it takes names separated by commas: the window offers the names the st
 "shown_when" ({"mode": ["at"], ...}, or a list of such, any of which shows it: plan 70): the editor shows the field
 only while each of those choices (or switches, plan 35) of the step holds one of the values (3. 12.); its value stays
 as it was.
-A text written over lines has "lines" (its field's rows, 4 to 12) and, when it is code, "code": true."""
+A text written over lines has "lines" (its field's rows, 4 to 12) and "code" when it is no prose: true for a command, a
+query or a page, whose {{ }} are expressions as in any text; "javascript" for the Code step's, a language of its own, which
+the editor checks as it is written."""
 # Adapted from Flowyard's prototype (same author): a step as a class with its parameters described for the editor's form.
 from __future__ import annotations
 
 import dataclasses
 import functools
 import time
+from collections.abc import Container
 from typing import Any, ClassVar
 
 from ..credentials.runtime import request_failed
 from ..engine import StepFailed, settings_of
 from ..engine import items as item_tools
 from ..engine.expressions import ExpressionError, SafeMapping, default_engine
+from ..engine.links import Origins
 from ..files import FileRef, FileTooLarge, RunFilesFull
 from ..i18n_keys import N_
 from ..net import client as http
@@ -170,6 +174,9 @@ class StepContext:
     wake: dict[str, Any] | None = None
     # Run package (plan 38): (package id, items) -> what reaches its Package output
     package: Any = None
+    # The names of the steps whose data are of another batch of a loop (engine/links.py), and what `origin` keeps meanwhile
+    stale: Container[str] = ()
+    places: dict[str, Any] = dataclasses.field(default_factory=dict)
 
     def credential(self, slot: str) -> Any:
         """The values of the credential chosen for `slot` (the node's "credentials"), for this run's
@@ -260,7 +267,7 @@ class StepContext:
         one = self.items[index] if 0 <= index < len(self.items) else {"json": {}}
         run = self.run
         return {"json": one.get("json", {}), "binary": item_tools.files_of(one), "index": index,
-                "items": self.items_data, "steps": self.steps,
+                "items": self.items_data, "steps": self.steps, "origin": Origins(one, self.steps, self.stale, self.places),
                 "workflow": {"id": run.workflow_id, "name": run.workflow_name},
                 "execution": {"id": run.execution_id, "environment": run.environment,
                               "started_at": run.started_at.isoformat()},

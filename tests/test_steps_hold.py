@@ -301,9 +301,9 @@ def test_merge_keeps_the_files_of_both():
 
     files = MemoryFiles()
     order, invoice = _file(files, as_name="order.pdf"), _file(files, as_name="invoice.pdf")
-    made = _joined({"json": {}, "binary": order}, {"json": {}, "binary": invoice})
+    made = _joined({"json": {}, "binary": order}, {"json": {}, "binary": invoice}, False)
     assert {name: ref["name"] for name, ref in made["binary"].items()} == {"file": "invoice.pdf", "file_2": "order.pdf"}
-    assert _joined({"json": {}, "binary": order}, {"json": {}, "binary": dict(order)})["binary"] == order  # the same one
+    assert _joined({"json": {}, "binary": order}, {"json": {}, "binary": dict(order)}, False)["binary"] == order  # the same one
 
 
 def test_two_fields_change_places():

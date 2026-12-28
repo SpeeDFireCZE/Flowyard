@@ -1,0 +1,70 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- Settings → Files (web/settings/files.py; plan 90): the room the files of runs take, the files, the chosen of which are
+    deleted after a question, and deleting all nobody has worked with for so many days. Nothing here opens a file. The
+    question comes from the server, which counts what goes (form.question). -#}
+{%- from "_macros.html" import dialog, field, pager %}
+{%- from "_list_parts.html" import cancel %}
+<section class="card table-card" id="files">
+  <div class="card-head">
+    <div class="card-title"><h2>{{ _("Files of runs") }}</h2><span class="card-note">{{ _n("{count} file", cleaning.count) }} · {{ cleaning.size }}{% if cleaning.free %} · {{ _("{size} free on the disk", size=cleaning.free) }}{% endif %}</span></div>
+  </div>
+  <p class="card-text">{{ _n("What forms, calls and steps brought. It goes with its run after {count} day (Settings → Runs), or sooner where its workflow says so (Files of its runs, in its Details). One that several runs share counts for each of them. Here you delete files for good, never their runs; nothing here opens one.", cleaning.run_days) }}</p>
+  {%- if cleaning.rows %}
+  <form method="get" action="/settings" class="files-order">
+    <input type="hidden" name="section" value="files">
+    <label for="files-order">{{ _("Order#of a list") }}</label>
+    <select id="files-order" name="order">
+      {%- for key, label in cleaning.orders %}
+      <option value="{{ key }}"{% if key == cleaning.order %} selected{% endif %}>{{ label }}</option>
+      {%- endfor %}
+    </select>
+    <button type="submit" class="btn">{{ _("Show") }}</button>
+  </form>
+  <form method="post" action="/settings/files/delete{{ cleaning.place }}" data-tick-list>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <table class="table table-stack">
+      <thead>
+        <tr><th scope="col" class="cell-tick"><span class="sr-only">{{ _("Chosen") }}</span><input type="checkbox" data-tick-all hidden aria-label="{{ _('Choose all on this page') }}"></th><th scope="col">{{ _("File") }}</th><th scope="col" class="num">{{ _("Size") }}</th><th scope="col">{{ _("Workflow") }}</th><th scope="col">{{ _("Came#a file") }}</th><th scope="col">{{ _("Last worked with") }}</th></tr>
+      </thead>
+      <tbody>
+        {%- for row in cleaning.rows %}
+        <tr data-file-row>
+          <td class="cell-tick"><input type="checkbox" name="file" value="{{ row.id }}" aria-label="{{ _('Choose {name}', name=row.name) }}"{% if row.id in form.get("chosen", ()) %} checked{% endif %}{% if not row.may_go %} disabled title="{{ _('Its run has not ended.') }}"{% endif %}></td>
+          <td class="cell-main"><span class="cell-strong">{{ row.name }}</span> <span class="muted">{{ row.mime }}</span></td>
+          <td data-label="{{ _('Size') }}" class="num nowrap">{{ row.size }}</td>
+          <td data-label="{{ _('Workflow') }}">{{ row.workflow }} <span class="muted">{{ _("run {number}", number=row.run) }}{% if row.trashed %}, {{ _("in the trash") }}{% endif %}</span></td>
+          <td data-label="{{ _('Came#a file') }}" class="nowrap">{{ row.came }}</td>
+          <td data-label="{{ _('Last worked with') }}" class="nowrap{% if not row.used %} cell-empty{% endif %}">{{ row.used or _("Not yet#worked with") }}</td>
+        </tr>
+        {%- endfor %}
+      </tbody>
+    </table>
+    <div class="form-actions"><button type="submit" class="btn danger">{{ _("Delete the chosen…") }}</button></div>
+  </form>
+  {{ pager(cleaning.page, cleaning.previous, cleaning.next) }}
+  {%- else %}
+  <p class="card-text muted">{{ _("No run has a file.") }}</p>
+  {%- endif %}
+</section>
+<section class="card form-card" id="files-unused">
+  <div class="card-head"><div class="card-title"><h2>{{ _("Delete what nobody works with") }}</h2></div></div>
+  <form method="post" action="/settings/files/delete-unused{{ cleaning.place }}" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{- field("days", _("Not worked with for (days)"), type="number", value=form.get("days", cleaning.days), problems=problems,
+              min=cleaning.range[0], max=cleaning.range[1], required=true, inputmode="numeric",
+              hint=_("Counted from when a step last read the file or somebody downloaded it, else from when it came. How many go is said first.")) }}
+    <div class="form-actions"><button type="submit" class="btn danger">{{ _("Delete…") }}</button></div>
+  </form>
+</section>
+{%- if form.get("question") %}
+{% call dialog("delete-files", form.question.title, open=true, text=_("They cannot be brought back. Their runs stay, with the names and the sizes of the files.")) %}
+  <form method="post" action="{{ form.question.action }}{{ cleaning.place }}" class="dialog-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="sure" value="1">
+    {%- for name, value in form.question.sent %}
+    <input type="hidden" name="{{ name }}" value="{{ value }}">
+    {%- endfor %}
+    <div class="dialog-foot">{{ cancel() }}<button type="submit" class="btn danger">{{ _("Delete for good") }}</button></div>
+  </form>
+{% endcall %}
+{%- endif %}

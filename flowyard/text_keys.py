@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Container, Iterable
 from typing import Any
 
 # What a text of more than one line (a description) may hold that a name may not.
@@ -52,6 +52,16 @@ def one_line_break(text: str) -> str:
 def folded_path(value: Any) -> str:
     """A webhook's or a form's path as it is stored and matched."""
     return value.strip().strip("/").lower() if isinstance(value, str) else ""
+
+
+def free_path(path: str, taken: Container[str], longest: int) -> str:
+    """`path`, or the first of path-2, path-3… that `taken`, which holds them folded, does not have; `longest`: how many
+    characters it may have."""
+    free, number = path, 1
+    while folded_path(free) in taken:
+        number += 1
+        free = f"{path[:longest - len(str(number)) - 1]}-{number}"
+    return free
 
 
 def fold(text: str) -> str:

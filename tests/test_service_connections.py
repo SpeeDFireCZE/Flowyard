@@ -597,13 +597,28 @@ def test_what_held_gives_back_and_how_it_counts():
     assert not [one for one in threading.enumerate() if one.name == "flowyard-held" and one.is_alive() and not one.daemon]
 
 
+def _nobody_beside(ways, family):
+    """(a server of the family, the same port of the other one taken by somebody who does not listen): another program had it
+    once, and the call went there."""
+    [other] = [one for one in ways if one != family]
+    for _ in range(50):
+        server, taken = socket.create_server((ways[family], 0), family=family), socket.socket(other, socket.SOCK_STREAM)
+        try:
+            taken.bind((ways[other], server.getsockname()[1]))
+            return server, taken
+        except OSError:
+            server.close()
+            taken.close()
+    pytest.fail("no port that is free on both")
+
+
 @pytest.mark.parametrize("family", [socket.AF_INET, socket.AF_INET6])
 def test_a_connection_by_name_goes_to_whichever_address_answers(monkeypatch, family):
     """Settings → Email gives the server's name: one with an IPv6 address alone, or whose first address does not answer."""
     if family == socket.AF_INET6 and not socket.has_ipv6:
         pytest.skip("no IPv6 here")
     ways = {socket.AF_INET: "127.0.0.1", socket.AF_INET6: "::1"}
-    server = socket.create_server((ways[family], 0), family=family)
+    server, taken = _nobody_beside(ways, family)
     port, real = server.getsockname()[1], socket.getaddrinfo
 
     def both(host, at, *given, **more):
@@ -616,6 +631,7 @@ def test_a_connection_by_name_goes_to_whichever_address_answers(monkeypatch, fam
         server.close()
         with pytest.raises(ConnectionRefusedError):
             kept.connect("mail.example.com", port, 5)
+    taken.close()
 
 
 def test_cancel_ends_a_call_to_a_host_whose_two_addresses_say_nothing(monkeypatch):

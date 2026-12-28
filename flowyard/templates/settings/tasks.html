@@ -30,14 +30,14 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <button type="submit" class="btn" data-task-run{% if task.state.running %} disabled{% endif %}>{{ _("Back up now") if name == "backup" else _("Run now") }}</button>
   </form>
-  <form method="post" action="/settings/tasks/{{ name }}" class="form" data-task-form>
+  <form method="post" action="/settings/tasks/{{ name }}" class="form" data-fields-by-choice>
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     {{- check_cards("on", _("Schedule"), [("1", _("Run by the schedule"), None)], ["1"] if values.on else [],
                     problems=problems, key=name ~ "-on") }}
     {{- select_field("every", _("How often"), [("hours", _("Every few hours")), ("day", _("Every day")),
                                                 ("days", _("Every few days")), ("week", _("Once a week"))],
-                     value=values.every, problems=problems, key=name ~ "-every", data_every="") }}
-    {#- each field for the "how often" it is of; tasks.js shows only those (the review of the GUI, 4. 12.) #}
+                     value=values.every, problems=problems, key=name ~ "-every", data_choice="") }}
+    {#- each field for the "how often" it is of; fields-by-choice.js shows only those (the review of the GUI, 4. 12.) #}
     <div data-shown-for="hours">
     {{- field("hours", _("Every how many hours"), type="number", value=values.hours, problems=problems, min=1, max=24,
               key=name ~ "-hours", hint=_("With “Every few hours”, counted from midnight. From {low} to {high}.", low=1, high=24)) }}

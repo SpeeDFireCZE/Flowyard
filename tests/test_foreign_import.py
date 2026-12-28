@@ -8,9 +8,9 @@ import time
 
 import pytest
 
-from flowyard import definitions, foreign, workflow_files
+from flowyard import definitions, foreign, instance_settings, workflow_files
 from flowyard.engine.expressions import default_engine
-from flowyard.foreign import steps as foreign_steps
+from flowyard.foreign.typed import names_a_secret
 from flowyard.projects import Invalid
 from tests._world import API, sign_in
 
@@ -52,7 +52,7 @@ def test_a_webhook_to_a_chat_comes_with_its_values_and_expressions_and_no_creden
     assert steps["Hook"]["params"]["path"] == "orders-hook" and steps["Hook"]["params"]["method"] == "POST"
     chat = steps["Tell the team"]
     assert chat["type"] == "telegramSend" and chat["credentials"] == {}
-    assert chat["params"] == {"chat_id": "-100123", "text": "New order from {{ json.body.name }} of "
+    assert chat["params"] == {"format": "markdown_old", "chat_id": "-100123", "text": "New order from {{ json.body.name }} of "
                               "{{ json.body.total }}{{ json.body.currency }}"}
     assert definition["edges"] == [{"from": steps["Hook"]["id"], "output": "main", "to": chat["id"], "input": "main"}]
     assert not any(problem.message == definitions.NOT_A_DEFINITION
@@ -84,7 +84,7 @@ def test_a_switch_of_one_rule_on_one_value_is_flowyard_s_switch_without_other():
     steps = _steps(definition)
     assert steps["Status"]["type"] == "ssh" and steps["Status"]["params"]["command"] == "service-tool status queue"
     up = steps["If up"]
-    assert up["type"] == "switch" and up["params"]["value"] == "{{ json.stdout }}"
+    assert up["type"] == "switch" and up["params"]["value"] == "{{ json.command.output }}"  # here a command's output is there
     assert up["params"]["cases"] == [{"id": "1", "operator": "contains", "value": "UP"}]
     assert up["params"]["other"] is False  # n8n's fallback output is off unless asked
     edges = {(edge["from"], edge["output"], edge["to"]) for edge in definition["edges"]}
@@ -115,9 +115,9 @@ def test_a_loop_s_way_back_a_schedule_a_file_and_a_step_without_counterpart():  
     assert {key: steps["Every night"]["params"][key] for key in ("mode", "at", "days")} == {
         "mode": "at", "at": "03:00", "days": "every_day"}
     loop, stranger, keep = steps["One by one"], steps["List them"], steps["Keep it"]
-    assert loop["type"] == "loop" and stranger["type"] == "noOp" and keep["type"] == "noOp"
+    assert loop["type"] == "loop" and stranger["type"] == "code" and keep["type"] == "code"
     assert steps["As a file"]["type"] == "toFile" and steps["As a file"]["params"]["format"] == "json"
-    assert steps["As a file"]["params"]["file_name"] == "{{ json.name + \".json\" }}"
+    assert steps["As a file"]["params"]["file_name"] == "{{ json.name }}.json"
     edges = {(edge["from"], edge["output"], edge["to"], edge["input"]) for edge in definition["edges"]}
     assert (loop["id"], "batch", steps["As a file"]["id"], "main") in edges
     assert (keep["id"], "main", loop["id"], "back") in edges  # the way back of its batch
@@ -158,7 +158,7 @@ def test_step_settings_come_along_and_an_error_output_is_flowyard_s():
     steps = _steps(definition)
     made = steps["Call"]
     assert made["type"] == "httpRequest" and made["params"]["method"] == "POST"
-    assert made["params"]["url"] == "{{ json.address }}" and made["params"]["body"] == "{{ json.body }}"
+    assert made["params"]["url"] == "{{ json.address }}" and made["params"]["body"] == "{{ json.body|fromjson }}"
     assert made["params"]["headers"] == [{"name": "X-Kind", "value": "test"}]
     assert made["params"]["timeout_seconds"] == 20
     assert made["settings"] == {"retry": {"max": 5, "wait_seconds": 3}, "on_error": "error_output", "disabled": True}
@@ -171,15 +171,18 @@ def test_an_if_with_a_condition_of_no_counterpart_says_it():
     check = _node("Big", "if", {"conditions": {"conditions": [
         {"leftValue": "={{ $json.total }}", "rightValue": 100, "operator": {"type": "number", "operation": "gte"}},
         {"leftValue": "={{ $json.note }}", "rightValue": "", "operator": {"type": "string", "operation": "notEmpty",
-                                                                          "singleValue": True}}],
+                                                                          "singleValue": True}},
+        {"leftValue": "={{ $json.when }}", "rightValue": "2026-12-28", "operator": {"type": "dateTime", "operation": "after"}}],
         "combinator": "or"}}, 2.2)
     _name, definition = workflow_files.read_file(_file([_node("Start", "manualTrigger"), check],
                                                        {"Start": {"main": _to("Big")}}))
     big = _steps(definition)["Big"]
     assert big["type"] == "if" and big["params"]["combine"] == "any"
-    assert big["params"]["conditions"] == [{"left": "{{ json.total }}", "operator": "greater", "right": "100"},
-                                           {"left": "{{ json.note }}", "operator": "is_not_empty", "right": ""}]
-    assert any(note.get("step") == big["id"] and "gte" in note["text"] for note in definition["notes"])
+    assert big["params"]["conditions"] == [{"left": "{{ json.total }}", "operator": "at_least", "right": "100"},
+                                           {"left": "{{ json.note }}", "operator": "is_not_empty", "right": ""},
+                                           {"left": "{{ json.when }}", "operator": "greater", "right": "2026-12-28"}]
+    [note] = [note["text"] for note in definition["notes"] if note.get("step") == big["id"]]
+    assert "the condition after has no counterpart" in note and "gte" not in note
 
 
 def test_odd_files_are_converted_or_refused_in_words():  # Review Focus 4
@@ -213,6 +216,43 @@ def test_the_editor_and_the_overview_take_a_foreign_file(world):
     assert made.status_code == 201, made.text
 
 
+def _import(client, file):
+    """The steps of a new workflow made of the file, by their names, and its notes."""
+    made = client.post("/api/v1/workflows/import", headers=API, json={"file": file})
+    assert made.status_code == 201, made.text
+    there = client.get(f"/api/v1/workflows/{made.json()['id']}/definition").json()["definition"]
+    return _steps(there), " ".join(note["text"] for note in there.get("notes", []))
+
+
+def test_a_file_whose_path_another_workflow_has_gets_one_of_its_own(world):
+    """The second import of one file was refused: its webhook and its form had their paths already (review of plan 89)."""
+    client, people, ids = world
+    sign_in(client, people["mia"])
+    form = _node("Ask", "formTrigger", {"formTitle": "Orders", "formFields": {"values": [_field("Name")]}}, 2.3)
+    file = _file([_hook_to_chat()["nodes"][0], form], {})
+    for number, last in enumerate(("", "-2", "-3"), start=1):
+        steps, notes = _import(client, file)
+        assert (steps["Hook"]["params"]["path"], steps["Ask"]["params"]["path"]) == (f"orders-hook{last}", f"orders{last}"), number
+        assert ("orders-hook-2" in notes) == (number == 2)
+    # and so does one written by hand, whatever the case of its path
+    own = {"kind": workflow_files.KIND, "format": workflow_files.FORMAT, "name": "Again", "definition": {"engine_version": 1, "edges": [], "nodes": [
+        {"id": "a", "name": "Hook", "type": "webhookTrigger", "type_version": 1, "position": [0, 0], "params": {"path": "/Orders-Hook/"}}]}}
+    steps, notes = _import(client, own)
+    assert steps["Hook"]["params"]["path"] == "Orders-Hook-4" and "Orders-Hook-4" in notes
+
+
+def test_the_dates_of_a_file_are_in_the_zone_of_the_instance(world):
+    client, people, ids = world
+    sign_in(client, people["mia"])
+    file = _file([_node("Day", "dateTime", {"operation": "formatDate", "date": "x"}, 2)], {})
+    for zone, said in (("Europe/Prague", "Europe/Prague"), ("UTC", None)):
+        with client.app.state.database.session() as db:
+            instance_settings.set_time_zone(db, zone, actor=people["owner"], ip=None)
+        assert _import(client, file)[0]["Day"]["params"].get("zone") == said
+        read = client.post("/api/v1/steps-file/read", headers=API, json={"file": file}).json()["definition"]
+        assert read["nodes"][0]["params"].get("zone") == said
+
+
 def test_nothing_of_a_node_goes_unsaid():
     chat = _node("Tell", "telegram", {"chatId": "-100123", "text": "hi",
                                       "additionalFields": {"some_option": True}}, 1.2,
@@ -221,14 +261,15 @@ def test_nothing_of_a_node_goes_unsaid():
                                                        {"Start": {"main": _to("Tell")}}))
     tell = _steps(definition)["Tell"]
     [said] = [note["text"] for note in definition["notes"] if note.get("step") == tell["id"]]
-    assert "alwaysOutputData" in said and "executeOnce" in said and "additionalFields.some_option" in said
+    assert "alwaysOutputData" in said and "additionalFields.some_option" in said
+    assert tell["type"] == "limit" and _steps(definition)["Tell 2"]["type"] == "telegramSend"  # once: with its first item alone
 
 
 def _call(name, url, position=(0, 0), **parameters):
     return _node(name, "httpRequest", {"url": url, "options": {}, **parameters}, 4.4, position)
 
 
-def test_after_a_call_the_answer_s_data_is_its_body_and_its_file_is_file():
+def test_after_a_call_the_item_is_its_answer_and_its_file_is_file():
     token = _call("Token", "https://login.example.com/token", authentication="genericCredentialType",
                   genericAuthType="httpBasicAuth", sendBody=True, contentType="form-urlencoded",
                   bodyParameters={"parameters": [{"name": "grant_type", "value": "client_credentials"}]})
@@ -251,20 +292,19 @@ def test_after_a_call_the_answer_s_data_is_its_body_and_its_file_is_file():
          "Fetch": {"main": _to("Send", "Unpack")}}))
     steps = _steps(definition)
     made = steps["Use"]["params"]
-    assert made["url"] == 'https://api.example.com/items/{{ steps["Token"][0].body.id }}'
-    assert made["headers"] == [{"name": "Authorization", "value": "Bearer {{ json.body.access_token }}"}]
-    assert made["body"] == {"name": "{{ json.body.name }}", "count": "{{ json.body.count }}", "on": True}
-    assert steps["Raw"]["params"]["body"] == {"who": "{{ json.body.status }}"}
+    assert made["url"] == 'https://api.example.com/items/{{ origin["Token"].id }}'
+    assert made["headers"] == [{"name": "Authorization", "value": "Bearer {{ json.access_token }}"}]
+    assert made["body"] == {"name": "{{ json.name|text }}", "count": "{{ json.count|fromjson }}", "on": True}
+    assert steps["Raw"]["params"]["body"] == {"who": "{{ json.status|text }}"}
     assert steps["Fetch"]["params"]["response"] == "file" and steps["Fetch"]["params"]["timeout_seconds"] == 10
     assert steps["Send"]["params"]["send_file"] == "file"
-    assert steps["Send"]["params"]["url"] == "https://store.example.com/{{binary.file.name}}"
+    assert steps["Send"]["params"]["url"] == "https://store.example.com/{{ binary.file.name }}"
     assert steps["Unpack"]["type"] == "compression" and steps["Unpack"]["params"] == {"operation": "unzip",
                                                                                       "files": "file"}
     said = {note["step"]: note["text"] for note in definition["notes"] if "step" in note}
     assert "httpBasicAuth “Login of a test”" in said[steps["Token"]["id"]]
     assert steps["Token"]["params"]["send_as"] == "form"
     assert steps["Token"]["params"]["body"] == {"grant_type": "client_credentials"}
-    assert "outputPrefix" in said[steps["Unpack"]["id"]]
     assert "cred-of-a-test" not in json.dumps(definition)
 
 
@@ -286,14 +326,14 @@ def test_a_step_is_named_in_an_expression_as_it_is_called_here(name, written):
     names = [step["name"] for step in definition["nodes"]]
     value = definition["nodes"][-1]["params"]["fields"][0]["value"]
     given = {one: [{"id": 8 if one == names[2] else 7}] for one in names}
-    assert default_engine.evaluate(value, {"steps": given, "json": {}}) == 8, value
+    assert default_engine.evaluate(value, {"steps": given, "origin": {name: rows[0] for name, rows in given.items()}, "json": {}}) == "8", value
 
 
 def test_only_what_names_a_secret_is_one():
     """?passengers=2 became {{ secret }}, and the 2 was gone (review of the audit's changes)."""
     secret = ["password", "userPass", "dbpass", "PASS", "pass", "smtp_pass", "accessToken", "token", "clientSecret", "X-Api-Key", "passphrase"]
     plain = ["passengers", "bypass", "compass", "tokenize", "page_token", "nextPageToken", "max_tokens", "passport", "page", "key"]
-    assert [name for name in [*secret, *plain] if foreign_steps.names_a_secret(name)] == secret
+    assert [name for name in [*secret, *plain] if names_a_secret(name)] == secret
     call = _call("Search", "https://flights.example.com/search?passengers=2&api_key=typed-one&token=typed-two")
     _name, definition = workflow_files.read_file(_file([_node("Start", "manualTrigger"), call], {"Start": {"main": _to("Search")}}))
     [step] = [one for one in definition["nodes"] if one["name"] == "Search"]
@@ -327,7 +367,7 @@ def test_a_typed_password_goes_out_of_the_workflow_and_files_as_base64():  # pla
     assert steps["As text"]["type"] == "fromFile"
     assert steps["As text"]["params"] == {"format": "base64", "file": "file", "into": "certbinary"}
     made = steps["Upload"]["params"]
-    assert made["body"] == {"value": '{{ steps["As text"][0].certbinary }}', "pwd": "{{ secret }}",
+    assert made["body"] == {"value": '{{ origin["As text"].certbinary|text }}', "pwd": "{{ secret }}",
                             "nested": {"password": "{{ secret }}"}}
     assert made["headers"] == [{"name": "X-Api-Key", "value": "other-key"}]  # another secret: left, said
     assert made["ignore_certificate"] is True
@@ -335,7 +375,7 @@ def test_a_typed_password_goes_out_of_the_workflow_and_files_as_base64():  # pla
     said = {note["step"]: note["text"] for note in definition["notes"] if "step" in note}
     assert "pwd, password" in said[steps["Upload"]["id"]] and "X-Api-Key" in said[steps["Upload"]["id"]]
     assert {key: steps["Multi"]["params"][key] for key in ("send_as", "send_file", "body")} == {
-        "send_as": "form", "send_file": "data", "body": {"kind": "pfx"}}
+        "send_as": "form", "send_file": "file", "body": {"kind": "pfx"}}
     assert steps["Back"]["params"] == {"format": "base64", "field": "certbinary", "into": "data",
                                       "file_name": "cert.pfx"}
 
@@ -358,7 +398,7 @@ def test_odd_names_and_quoted_text_after_a_call_never_break_the_import():  # cod
         [_node("Start", "manualTrigger"), _call("Call", "https://api.example.com/x"), shape],
         {"Start": {"main": _to("Call")}, "Call": {"main": _to("Shape")}}))
     fields = {row["name"]: row["value"] for row in _steps(definition)["Shape"]["params"]["fields"]}
-    assert fields["kind"] == "{{ json.body.type == 'application/json' }}"
+    assert fields["kind"] == '{{ (json.type == "application/json")|text(none) }}'
 
 
 def test_names_equal_but_for_case_or_spaces_are_made_apart():  # code review of 1.2.0, small 4
@@ -376,7 +416,7 @@ def test_a_switch_of_more_rules_than_flowyard_s_cases_is_a_placeholder():  # cod
     many = _node("Many", "switch", {"rules": {"values": [rule] * 26}, "options": {}}, 3.4)
     _name, definition = workflow_files.read_file(_file([_node("Start", "manualTrigger"), many],
                                                        {"Start": {"main": _to("Many")}}))
-    assert _steps(definition)["Many"]["type"] == "noOp"
+    assert _steps(definition)["Many"]["type"] == "code"
 
 
 # --- audit of 24. 12. 2026 (area A3): anybody's file, and what nobody would write ------------------------------------
@@ -419,12 +459,14 @@ def test_a_file_of_many_loops_and_connections_is_refused_at_once():
     ("if", {"conditions": {"string": [{"value1": "a", "operation": {"a": 1}, "value2": "b"}]}}),
     ("limit", {"maxItems": 10**400}), ("merge", {"mode": {}}), ("httpRequest", {"options": {"response": {"response": {
         "responseFormat": ["file"]}}}}), ("scheduleTrigger", {"rule": {"interval": [{"field": ["days"]}]}}),
-    ("respondToWebhook", {"respondWith": {}}), ("convertToFile", {"operation": []}), ("extractFromFile", {"operation": {}})])
+    ("respondToWebhook", {"respondWith": {}}), ("convertToFile", {"operation": []}), ("extractFromFile", {"operation": {}}),
+    ("webhook", {"authentication": {}}), ("formTrigger", {"formFields": {"values": [None, {"fieldType": ["x"], "fieldOptions": {"values": 5}}]}}),
+    ("form", {"operation": "completion", "respondWith": ["text"]})])
 @pytest.mark.parametrize("version", [1, 4])
 def test_a_node_whose_settings_are_not_as_it_writes_them_is_still_a_step(kind, parameters, version):
     """The page said "server error" of the whole file."""
     step, said = _one(kind, parameters, version)
-    assert step["type"] == "noOp" and kind in said or step["type"] != "noOp"
+    assert (kind in said) == ("throw" in step["params"].get("code", "")) or step["type"] != "code"
 
 
 def test_odd_marks_of_a_node_and_of_a_connection_break_nothing():
@@ -432,7 +474,7 @@ def test_odd_marks_of_a_node_and_of_a_connection_break_nothing():
     assert step["settings"] == {"retry": {"max": 2, "wait_seconds": 1}}
     connections = {"A": {"main": [[{"node": ["A"]}, {"node": None}, "A", {"node": "A", "index": True}]]}, "B": 5, "C": {"main": 1}}
     made = foreign.convert(_file([_node("A", "noOp")], connections))[1]
-    assert [edge["to"] for edge in made["edges"]] == ["n1"]
+    assert not made["edges"] and "“A”" in made["notes"][0]["text"]  # it led to itself
 
 
 def test_a_file_nested_too_deep_is_none():
@@ -442,22 +484,22 @@ def test_a_file_nested_too_deep_is_none():
     with pytest.raises(Invalid) as refused:
         foreign.convert(_file([_node("A", "nothingHere", {"a": deep})], {}))
     assert refused.value.problems[0].message == foreign.NOT_ONE
-    body = "[" * 5000 + "]" * 5000  # a body in JSON written as a text stays a text
-    assert _one("httpRequest", {"url": "x", "sendBody": True, "specifyBody": "json", "jsonBody": body})[0]["params"]["body"] == body
-    assert _one("respondToWebhook", {"respondWith": "json", "responseBody": "[" * 200_000})[0]["params"]["json"][:2] == "[["
+    body = "[" * 5000 + "]" * 5000  # no step takes a body so deep
+    assert _one("httpRequest", {"url": "x", "sendBody": True, "specifyBody": "json", "jsonBody": body})[0]["type"] == "code"
+    assert _one("respondToWebhook", {"respondWith": "json", "responseBody": "[" * 200_000})[0]["type"] == "code"
 
 
 def test_a_text_that_looks_like_our_own_mark_stays():
     step, _said = _one("httpRequest", {"url": "x", "sendBody": True, "specifyBody": "json",
                                        "jsonBody": '={"a": "@@5@@ @@0@@", "b": {{ $json.n }}, "c": "{{ $json.t }}!"}'})
-    assert step["params"]["body"] == {"a": "@@5@@ @@0@@", "b": "{{ json.n }}", "c": "{{ json.t }}!"}
+    assert step["params"]["body"] == {"a": "@@5@@ @@0@@", "b": "{{ json.n|fromjson }}", "c": "{{ json.t }}!"}
 
 
 def test_a_text_in_quotes_is_no_expression():
     """`'fish && chips'` became 'fish and chips', and a "$" in a text was JavaScript left over."""
     step, said = _one("set", {"assignments": {"assignments": [
         {"name": "a", "value": "={{ $json.a === 'fish && chips || $json.b' && $json[\"x === y\"] }}"}]}})
-    assert step["params"]["fields"][0]["value"] == "{{ json.a == 'fish && chips || $json.b' and json[\"x === y\"] }}" and not said
+    assert step["params"]["fields"][0]["value"] == '{{ (json.a == "fish && chips || $json.b" and json["x === y"])|text(none) }}' and not said
     _step, said = _one("set", {"assignments": {"assignments": [{"name": "a", "value": "={{ $json.a + 'no end }}"}]}})
     assert "a" in said  # an expression nobody can read is said
 
@@ -486,5 +528,166 @@ def test_no_secret_stands_in_a_note_or_an_address():
     _step, said = _one("someService", rows)
     assert "made-up" not in said and "Authorization" in said and "text/plain" in said
     step, said = _one("httpRequest", {"url": "https://api.example.com/x?page=1&api_key=made-up-4&q={{ $json.a }}"})
-    assert step["params"]["url"] == "https://api.example.com/x?page=1&api_key={{ secret }}&q={{ $json.a }}"
+    assert step["params"]["url"] == "https://api.example.com/x?page=1&api_key={{ secret }}&q={{ \"{{\" }} $json.a }}"  # typed so: no expression there
     assert "made-up" not in said and "api_key" in said
+
+
+# --- a form at the start, and data that goes on through other steps (the owner, 27. 12. 2026) -----------------------------------------
+
+def _links(*pairs):
+    found = {}
+    for one, two in pairs:
+        found.setdefault(one, {"main": [[]]})["main"][0].append({"node": two, "type": "main", "index": 0})
+    return found
+
+
+def _field(label, **more):
+    return {"fieldLabel": label, **more}
+
+
+def test_a_form_at_the_start_is_flowyard_s_form():
+    """It was a step that does nothing, with a note that Flowyard has no form: the workflow had no start."""
+    form = _node("Order form", "formTrigger", {
+        "authentication": "basicAuth", "formTitle": "Objednávka zboží", "formDescription": "Two minutes of your time.",
+        "formFields": {"values": [
+            _field("Direct link", fieldName="URL", requiredField=True, placeholder="https://…"), _field("Počet kusů", fieldType="number"),
+            _field("Note", fieldType="textarea"), _field("Mail", fieldType="email", requiredField=True), _field("Day", fieldType="date"),
+            _field("Size", fieldType="dropdown", fieldOptions={"values": [{"option": "small"}, {"option": "large"}]}),
+            _field("Paper", fieldType="file", multipleFiles=False), _field("Way", fieldType="radio", fieldOptions={"values": [{"option": "post"}]})]},
+        "responseMode": "lastNode", "options": {"buttonLabel": "Send it", "appendAttribution": False}}, 2.3, webhookId="hook-id-of-a-test",
+        credentials={"httpBasicAuth": {"id": "cred-of-a-test", "name": "The form's"}})
+    said = _node("Say", "telegram", {"chatId": "1", "text": "={{ $json.URL }} {{ $json['Počet kusů'] }} {{ $('Order form').item.json.Mail }}"
+                                                            " {{ $input.first().json[\"Note\"] }} {{ $binary.Paper.fileName }}",
+                                     "additionalFields": {}}, 1.2)
+    _name, definition = foreign.convert(_file([form, said], _links(("Order form", "Say"))))
+    steps = _steps(definition)
+    made = steps["Order form"]
+    assert made["type"] == "formTrigger" and made["credentials"] == {}
+    fields = made["params"].pop("fields")
+    assert made["params"] == {"path": "objednavka-zbozi", "title": "Objednávka zboží", "description": "Two minutes of your time.",
+                              "auth": "password", "send_label": "Send it"}
+    assert [(one["kind"], one["label"], one["name"], one["required"]) for one in fields] == [
+        ("text", "Direct link", "url", True), ("number", "Počet kusů", "pocet_kusu", False), ("long_text", "Note", "note", False),
+        ("email", "Mail", "mail", True), ("date", "Day", "day", False), ("choice", "Size", "size", False), ("file", "Paper", "paper", False),
+        ("choice", "Way", "way", False)]
+    assert fields[0]["hint"] == "https://…" and fields[5]["options"] == ["small", "large"]
+    # what reads the form's answers reads them by their names here
+    assert steps["Say"]["params"]["text"] == ('{{ json.url }} {{ json.pocet_kusu }} {{ origin["Order form"].mail }} '
+                                              "{{ items[0].note }} {{ binary.paper.name }}")
+    [note] = [one["text"] for one in definition["notes"]]
+    assert "URL → url" in note and "Počet kusů → pocet_kusu" in note and "The form's" in note and "password" in note
+    assert "responseMode" not in note and "appendAttribution" not in note and "hook-id-of-a-test" not in json.dumps(definition)
+    assert made["id"] not in {problem.node_id for problem in definitions.check(definition, full=False)[0]}  # nothing wrong with the form
+
+
+def test_what_a_form_has_no_field_for_is_said():
+    form = _node("Ask", "formTrigger", {"formTitle": "", "path": "/Ask me/", "formFields": {"values": [
+        _field("One", fieldType="checkbox", fieldOptions={"values": [{"option": "a"}, {"option": "b"}]}),
+        _field("I agree", fieldType="checkbox", fieldOptions={"values": [{"option": "Yes, I do"}]}), _field("Pass", fieldType="password"),
+        {"fieldType": "hiddenField", "fieldName": "campaign"}, {"fieldType": "html", "html": "<b>hello</b>"},
+        _field("One"), _field("csrf_token"), _field("2 of them"), _field("✨"), _field("Files", fieldType="file", acceptFileTypes=".pdf")]},
+        "responseMode": "responseNode", "options": {"respondWithOptions": {"values": {"respondWith": "redirect"}}, "ignoreBots": True}}, 1)
+    _name, definition = foreign.convert(_file([form], {}))
+    [made], [note] = definition["nodes"], [one["text"] for one in definition["notes"]]
+    assert made["params"]["path"] == "Ask-me" and made["params"]["auth"] == "none"
+    assert [(one["kind"], one["name"], one["options"]) for one in made["params"]["fields"]] == [
+        ("choice", "one", ["a", "b"]), ("checkbox", "i_agree", []), ("text", "pass", []), ("text", "one_2", []),
+        ("text", "csrf_token_2", []), ("text", "field_2_of_them", []), ("text", "field", []), ("file", "files", [])]
+    for left_out in ("checkbox", "password", "hiddenField", "html", "acceptFileTypes", "responseMode", "options.respondWithOptions",
+                     "options.ignoreBots"):
+        assert left_out in note
+    assert not [one for one in definitions.check(definition, full=False)[0] if one.message == definitions.BAD_VALUE]
+
+
+def test_the_page_after_a_form_is_its_ending():
+    form = _node("Ask", "formTrigger", {"formTitle": "Ask", "formFields": {"values": [_field("Name")]}}, 2.3)
+    thanks = _node("Thanks", "form", {"operation": "completion", "completionTitle": "=Thank you, {{ $json.Name }}",
+                                      "completionMessage": "It is on its way.", "options": {}}, 1)
+    away = _node("Away", "form", {"operation": "completion", "respondWith": "redirect", "redirectUrl": "https://example.com/done"}, 1)
+    page = _node("Another page", "form", {"formFields": {"values": [_field("More")]}, "options": {}}, 1)
+    _name, definition = foreign.convert(_file([form, thanks, away, page], _links(("Ask", "Thanks"), ("Ask", "Away"), ("Ask", "Another page"))))
+    steps = _steps(definition)
+    assert (steps["Thanks"]["type"], steps["Thanks"]["params"]) == ("formEnding", {
+        "mode": "page", "title": "Thank you, {{ json.name }}", "text": "It is on its way."})
+    assert (steps["Away"]["type"], steps["Away"]["params"]) == ("formEnding", {"mode": "redirect", "url": "https://example.com/done"})
+    assert steps["Another page"]["type"] == "code"  # a page between two steps: what stands there is in its note
+
+
+def test_data_is_read_where_it_is_after_steps_that_only_pass_it_on():
+    """After a start and a condition the step behind read json.total, and Split Out looked for items: both stand elsewhere."""
+    rule = {"conditions": {"options": {}, "combinator": "and", "conditions": [
+        {"id": "c", "leftValue": "={{ $json.total }}", "rightValue": 5, "operator": {"type": "number", "operation": "gt"}}]}}
+    text = {"chatId": "1", "text": "={{ $json.total }} {{ $input.first().json.total }} {{ $json['the sum'] }} {{ \"json.total\" }}", "additionalFields": {}}
+    nodes = [_node("Chat", "telegramTrigger", {}, 1.2),
+             _node("Big", "if", rule, 2.2), _node("Wait", "wait", {"amount": 1, "unit": "seconds"}, 1.1), _node("Say", "telegram", text, 1.2),
+             _node("Each", "splitOut", {"fieldToSplitOut": "items", "options": {}}), _node("After each", "telegram", text, 1.2),
+             _node("Unknown", "someService"), _node("After it", "telegram", text, 1.2)]
+    _name, definition = foreign.convert(_file(nodes, _links(
+        ("Chat", "Big"), ("Big", "Wait"), ("Wait", "Say"), ("Chat", "Each"), ("Each", "After each"),
+        ("Chat", "Unknown"), ("Unknown", "After it"))))
+    steps = _steps(definition)
+    read = "{{ json.telegram.total }} {{ items[0].telegram.total }} {{ json.telegram[\"the sum\"] }} {{ \"json.total\" }}"
+    assert steps["Big"]["params"]["conditions"][0]["left"] == "{{ json.telegram.total }}" and steps["Say"]["params"]["text"] == read
+    assert steps["Each"]["params"]["field"] == "telegram.items"
+    # a step that makes items of its own, and one Flowyard does not know, end it
+    assert steps["After each"]["params"]["text"] == steps["After it"]["params"]["text"] == read.replace(".telegram", "")
+
+
+def test_two_forms_into_one_step_are_said_when_they_do_not_agree():
+    def one(name, field):
+        return _node(name, "formTrigger", {"formTitle": name, "formFields": {"values": [_field(field)]}}, 2.3)
+    text = {"chatId": "1", "text": "={{ $json.City }} {{ $('Left').item.json.City }}", "additionalFields": {}}
+    links = _links(("Left", "Say"), ("Right", "Say"))
+    for other in ("City", "Town"):
+        _name, definition = foreign.convert(_file([one("Left", "City"), one("Right", other), _node("Say", "telegram", text, 1.2)], links))
+        assert _steps(definition)["Say"]["params"]["text"] == '{{ json.city }} {{ origin["Left"].city }}'
+        assert any("reads City" in note["text"] for note in definition["notes"]) == (other == "Town")
+
+
+@pytest.mark.parametrize(("there", "here"), [("none", "none"), ("basicAuth", "basic"), ("headerAuth", "token"), ("jwtAuth", "token"), ("new one", "token")])
+def test_a_webhook_or_a_form_that_asked_who_calls_is_never_open_here(there, here):
+    """Its webhook came open to anybody, and a word in a note said so."""
+    hook = _node("Hook", "webhook", {"path": "orders", "authentication": there, "options": {}}, 2.1)
+    form = _node("Form", "formTrigger", {"formTitle": "Orders", "authentication": there, "formFields": {"values": [_field("Name")]}}, 2.3)
+    _name, definition = foreign.convert(_file([hook, form], {}))
+    steps, notes = _steps(definition), " ".join(one["text"] for one in definition["notes"])
+    assert steps["Hook"]["params"]["auth"] == here
+    assert steps["Form"]["params"]["auth"] == {"none": "none", "basic": "password"}.get(here, "users")
+    assert ("authentication" in notes) == (here == "token")
+
+
+@pytest.mark.parametrize("name", list(HARD))
+def test_no_query_of_a_file_keeps_everybody_waiting(name):
+    query = {"operation": "executeQuery", "query": "=SELECT $1 " + HARD[name], "options": {"queryReplacement": "=" + HARD[name]}}
+    started = time.monotonic()
+    foreign.convert(_file([_node("A", "postgres", query, 2.5)], {}))
+    assert time.monotonic() - started < 2
+
+
+def test_a_call_that_gives_the_whole_answer_is_read_as_it_is():
+    whole = _call("Call", "https://api.example.com/x", options={"response": {"response": {"fullResponse": True}}})
+    text = {"chatId": "1", "text": "={{ $json.statusCode }} {{ $json.body.id }} {{ $('Call').item.json.headers }}", "additionalFields": {}}
+    _name, definition = foreign.convert(_file([whole, _node("Say", "telegram", text, 1.2)], _links(("Call", "Say"))))
+    assert _steps(definition)["Say"]["params"]["text"] == '{{ json.status }} {{ json.body.id }} {{ origin["Call"].headers }}'
+    assert not definition["notes"]
+
+
+def test_what_a_set_adds_stays_and_the_rest_is_read_where_it_is():
+    """Set with the other fields kept, a Merge that appends and Respond to Webhook give on what they got, too."""
+    text = {"chatId": "1", "text": "={{ $json.sum }} {{ $json.total }} {{ $('Add').item.json.total }}", "additionalFields": {}}
+    adds = {"assignments": {"assignments": [{"name": "sum", "value": "={{ $json.total * 2 }}", "type": "number"}]}, "options": {}}
+    nodes = [_node("Call", "telegramTrigger", {}, 1.2), _node("Other", "telegramTrigger", {}, 1.2),
+             _node("Add", "set", {**adds, "includeOtherFields": True}, 3.4), _node("Only", "set", adds, 3.4),
+             _node("Both", "merge", {"mode": "append"}, 3), _node("Answer", "respondToWebhook", {"options": {}}, 1.1),
+             _node("Say", "telegram", text, 1.2), _node("After only", "telegram", text, 1.2), _node("At the end", "telegram", text, 1.2)]
+    _name, definition = foreign.convert(_file(nodes, {
+        **_links(("Call", "Add"), ("Call", "Only"), ("Add", "Say"), ("Only", "After only"),
+                 ("Both", "Answer"), ("Answer", "At the end")),
+        "Call": {"main": [[{"node": "Add", "type": "main", "index": 0}, {"node": "Only", "type": "main", "index": 0},
+                           {"node": "Both", "type": "main", "index": 0}]]},
+        "Other": {"main": [[{"node": "Both", "type": "main", "index": 1}]]}}))
+    steps = _steps(definition)
+    assert steps["Add"]["params"]["fields"][0]["value"] == "{{ (json.telegram.total|number * 2)|number }}"
+    assert steps["Say"]["params"]["text"] == '{{ json.sum }} {{ json.telegram.total }} {{ origin["Add"].telegram.total }}'
+    assert steps["After only"]["params"]["text"] == '{{ json.sum }} {{ json.total }} {{ origin["Add"].telegram.total }}'
+    assert steps["At the end"]["params"]["text"] == '{{ json.telegram.sum }} {{ json.telegram.total }} {{ origin["Add"].telegram.total }}'

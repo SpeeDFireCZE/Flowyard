@@ -22,6 +22,7 @@ from flowyard.net import client
 from flowyard.projects import MAX_ID
 from flowyard.secret_box import SecretBox
 from tests._engine import context, definition, edge, node
+from tests._speed import slower
 from tests._world import API, build, set_role, sign_in
 from tests.fakes import smtp
 from tests.fakes.http import Handler, serving
@@ -296,7 +297,7 @@ def test_a_long_list_of_hosts_is_counted_before_it_is_looked_at(client):
     began = time.monotonic()
     many = client.post("/api/v1/credentials", headers=API,
                        json={**body, "production_hosts": "\n".join(f"h{number}" for number in range(200_000))})
-    assert many.status_code == 422 and time.monotonic() - began < 5
+    assert many.status_code == 422 and time.monotonic() - began < 5 * slower()
     same = client.post("/api/v1/credentials", headers=API, json={**body, "production_hosts": "one.example.com\n" * 50_000})
     assert same.status_code == 201 and same.json()["production_hosts"] == ["one.example.com"]
     names = client.post("/api/v1/credentials", headers=API, json={

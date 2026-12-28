@@ -7,6 +7,7 @@
     ["{{ steps['Order'][0].id }} and {{ steps[ \"Order\" ][1].id }}", false, ["Order", "Order"], "{{ steps[\"New \\\"name\\\"\"][0].id }} and {{ steps[ \"New \\\"name\\\"\" ][1].id }}"],
     ["{{ steps.Order[0].id }}", false, ["Order"], "{{ steps[\"New \\\"name\\\"\"][0].id }}"],
     ["{{ steps.get(\"Order\", []) }}", false, ["Order"], "{{ steps.get(\"New \\\"name\\\"\", []) }}"],
+    ["{{ origin[\"Order\"].id }} {{ origin.Order.id ~ origin.get('Order') }} {{ json.origin[\"Order\"] }}", false, ["Order", "Order", "Order"], "{{ origin[\"New \\\"name\\\"\"].id }} {{ origin[\"New \\\"name\\\"\"].id ~ origin.get(\"New \\\"name\\\"\") }} {{ json.origin[\"Order\"] }}"],
     ["{{ steps.items() | list | length }}", false, [], "{{ steps.items() | list | length }}"],
     ["{{ steps[\"Order 2\"][0].id }} {{ steps[\"order\"] }}", false, ["Order 2", "order"], "{{ steps[\"Order 2\"][0].id }} {{ steps[\"order\"] }}"],
     ["{{ json.steps[\"Order\"] }} {{ json[\"steps\"][\"Order\"] }} {{ mysteps[\"Order\"] }}", false, [], "{{ json.steps[\"Order\"] }} {{ json[\"steps\"][\"Order\"] }} {{ mysteps[\"Order\"] }}"],

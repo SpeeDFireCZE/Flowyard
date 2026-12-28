@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The steps an expression or the Code step's JavaScript reads by their names: steps["Order"][0].id, steps['Order'],
-// steps.Order and steps.get("Order"). A step renamed, or copied under a new name, takes them with it: they gave nothing
-// afterwards, and the run was a success (audit of 24. 12. 2026: a call went to another address). The server's check finds
-// the names nobody has (flowyard/step_names.py); stepNames.cases.json holds the cases both read.
+// steps.Order and steps.get("Order"); so with origin, the item of a step this one was made of. A step renamed, or copied
+// under a new name, takes them with it: they gave nothing afterwards, and the run was a success (audit of 24. 12. 2026: a
+// call went to another address). The server's check finds the names nobody has (flowyard/step_names.py);
+// stepNames.cases.json holds the cases both read.
 import { LongNumber } from "./exact.js";
 import { QUOTED, parts } from "./settings/expressions.js";
 
 const TEXT = QUOTED + "|`[^`\\\\$]*(?:\\\\[^][^`\\\\$]*)*`";  // also Code's in backticks, with nothing worked out in it
 // Never a field called steps of something else (json.steps); { ...steps["Order"][0] } is no field. No lookbehind: a browser
 // that does not know it (Safari before 16.4) would not read this file.
-const READ = new RegExp(String.raw`(^|\.\.\.|[^\p{L}\p{N}_$.\])])(steps\s*)(?:((?:\?\.\s*)?\[\s*)(${TEXT})(\s*\])`
+const READ = new RegExp(String.raw`(^|\.\.\.|[^\p{L}\p{N}_$.\])])((?:steps|origin)\s*)(?:((?:\?\.\s*)?\[\s*)(${TEXT})(\s*\])`
   + String.raw`|(\??\.\s*get\(\s*)(${TEXT})|(\?)?\.\s*([\p{L}_][\p{L}\p{N}_]*))`, "gu");
 const OF_THE_MAPPING = ["get", "items", "keys", "values", "copy"]; // steps.items(): no step
 
@@ -43,7 +44,7 @@ export function renamedIn(text, names, code = false) {
 
 // The same in every text of a parameter's value.
 function renamedWithin(value, names, code) {
-  if (typeof value === "string") return value.includes("steps") ? renamedIn(value, names, code) : value;
+  if (typeof value === "string") return value.includes("steps") || value.includes("origin") ? renamedIn(value, names, code) : value;
   if (Array.isArray(value)) return value.map((one) => renamedWithin(one, names, code));
   if (value === null || typeof value !== "object" || value instanceof LongNumber) return value;
   return Object.fromEntries(Object.entries(value).map(([key, one]) => [key, renamedWithin(one, names, code)]));

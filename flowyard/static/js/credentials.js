@@ -11,6 +11,13 @@
         field.hidden = !field.dataset.valueOf.split(" ").includes(kind.value);
         for (const control of field.querySelectorAll("input, select, textarea")) control.disabled = field.hidden;
       }
+      for (const hint of form.querySelectorAll("[data-hint-of]")) {  // read with its field only while its kind is chosen
+        const field = document.getElementById(hint.dataset.hintOf);
+        const others = (field.getAttribute("aria-describedby") || "").split(" ").filter((id) => id && id !== hint.id);
+        const said = hint.hidden ? others : [...others, hint.id];
+        if (said.length) field.setAttribute("aria-describedby", said.join(" "));
+        else field.removeAttribute("aria-describedby");
+      }
     };
     kind.addEventListener("change", show);
     show();

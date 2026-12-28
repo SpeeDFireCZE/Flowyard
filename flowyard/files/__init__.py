@@ -5,6 +5,8 @@ An item holds only a reference to a file (FileRef: id, name, type, size, SHA-256
 content under the data folder, as files/<run id>/<file id>. The id is random, never the file's name, which is
 only data.
 
+One deleted before its run (plan 90: runs/file_cleaning.py) leaves its row, which says when.
+
 A file is written as a stream, in chunks, to a temporary file that becomes the file only once it
 is whole and within its caps; a file is never changed afterwards. Its row (RunFile) goes with its
 run in the database; sweep() then takes the folders of runs that are gone off the disk (after
@@ -204,9 +206,13 @@ class DiskFileStore:
     def remove(self, execution_id: int, file_id: str) -> None:
         """One file of a run off the disk (a form's send that was not taken; plan 49): its row goes with the
         caller's rolled back transaction."""
+        with contextlib.suppress(OSError):
+            self.take_off(execution_id, file_id)
+
+    def take_off(self, execution_id: int, file_id: str) -> None:
+        """One file of a run off the disk; OSError when the disk does not let it go, nothing when it is not there."""
         if file_id and "/" not in file_id and not file_id.startswith("."):
-            with contextlib.suppress(OSError):
-                (self._folder(execution_id) / file_id).unlink()
+            (self._folder(execution_id) / file_id).unlink(missing_ok=True)
             with contextlib.suppress(OSError):
                 self._folder(execution_id).rmdir()  # only when it is empty
 
@@ -217,4 +223,4 @@ class DiskFileStore:
         shutil.rmtree(self._folder(execution_id), ignore_errors=True)
 
     def used_bytes(self, db: Session) -> int:
-        return int(db.scalar(select(func.coalesce(func.sum(RunFile.size), 0))) or 0)
+        return int(db.scalar(select(func.coalesce(func.sum(RunFile.size), 0)).where(RunFile.deleted_at.is_(None))) or 0)

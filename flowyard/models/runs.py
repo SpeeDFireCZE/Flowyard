@@ -101,6 +101,7 @@ class ExecutionStep(Base):
     reused: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     times: Mapped[int] = mapped_column(Integer, default=1, server_default="1")  # the batches of a loop it ran (plan 20)
     log: Mapped[list[Any] | None] = mapped_column(JSON, default=None)  # its console (plan 39; nodes/base.StepContext.log)
+    made_of: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)  # which items of its input (engine/links.numbers)
 
 
 class ScheduleState(Base):
@@ -152,7 +153,8 @@ class MailState(Base):
 
 
 class RunFile(Base):
-    """A file an item of a run carried (B12); its content lives in the file store under its id."""
+    """A file an item of a run carried (B12); its content lives in the file store under its id. Deleted before its run
+    (plan 90), it says when; `last_used_at`: a step read it, another run took it or somebody downloaded it."""
     __tablename__ = "run_files"
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
@@ -161,6 +163,9 @@ class RunFile(Base):
     mime: Mapped[str] = mapped_column(String(255))
     size: Mapped[int] = mapped_column(BigInteger)
     sha256: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    last_used_at: Mapped[datetime | None] = mapped_column(UTCDateTime, default=None)
+    deleted_at: Mapped[datetime | None] = mapped_column(UTCDateTime, default=None)
 
 
 class WebhookToken(Base):

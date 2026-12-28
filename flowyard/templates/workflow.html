@@ -8,10 +8,11 @@
     the project read the details instead. -#}
 {%- extends "base.html" %}
 {%- from "_icons.html" import icon %}
-{%- from "_macros.html" import badge, built_app, field, textarea_field, dialog_button, dialog, toast, radio_cards %}
+{%- from "_macros.html" import badge, built_app, field, number_with_unit, select_field, textarea_field, dialog_button, dialog, toast, radio_cards %}
 {%- from "_list_parts.html" import cancel, delete_workflow, env_pills, move_workflow %}
 {% block title %}{{ workflow.name }}{% endblock %}
-{% block scripts %}{{ built_app(editor_built) }}{% endblock %}
+{% block scripts %}{{ built_app(editor_built) }}
+{%- if may_edit %}<script src="{{ asset('/static/js/fields-by-choice.js') }}" defer></script>{% endif %}{% endblock %}
 {% block content %}
 <div class="page-head">
   <div class="page-identity">
@@ -134,7 +135,7 @@
   <section class="card" aria-labelledby="details-title">
     <div class="card-head"><h2 id="details-title">{{ _("Details") }}</h2></div>
     {%- if may_edit %}
-    <form method="post" action="/workflows/{{ workflow.id }}" class="form">
+    <form method="post" action="/workflows/{{ workflow.id }}" class="form" data-fields-by-choice>
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       {{- field("name", _("Name#of a project or workflow"), value=form.name, problems=problems, required=true, maxlength=200, autocomplete="off") }}
       {{- textarea_field("description", _("Description"), value=form.description, problems=problems, maxlength=max_description, rows=3) }}
@@ -143,6 +144,15 @@
       {{- field("time_saved_minutes", _("Minutes a run saves"), type="number", value=form.time_saved_minutes,
                 problems=problems, min=0, max=1440, inputmode="numeric",
                 hint=_("What a successful production run saves somebody; insights add it up.")) }}
+      {{- select_field("files_kept", _("Files of its runs"), [("run", _("Keep them as long as the run")), ("end", _("Delete them when the run ends")),
+                                                             ("time", _("Delete them after a time"))],
+                       value=form.files_kept, problems=problems, data_choice="",
+                       hint=_n("What forms, calls and steps brought, of the runs there are too. A run itself stays for {count} day and says what files it had. In UAT they stay for an hour at least, for the next steps you try.", run_days)) }}
+      <div data-shown-for="time">
+      {{- number_with_unit("files_time", _("Delete them after"), form.files_time, "files_unit", _("Hours or days"),
+                           [("hours", _("hours#a unit")), ("days", _("days#a unit"))], form.files_unit, problems=problems, min=1, max=8760,
+                           hint=_("Counted from the end of the run, for “Delete them after a time”. The upkeep of runs deletes them, usually every hour.")) }}
+      </div>
       <div class="form-actions"><button type="submit" class="btn primary">{{ _("Save details") }}</button></div>
     </form>
     {%- else %}
@@ -150,6 +160,7 @@
       <div><dt>{{ _("Description") }}</dt><dd{% if not workflow.description %} class="muted"{% endif %}>{{ workflow.description or _("No description") }}</dd></div>
       <div><dt>{{ _("Tags") }}</dt><dd{% if not form.tags %} class="muted"{% endif %}>{{ form.tags or _("No tags") }}</dd></div>
       <div><dt>{{ _("Minutes a run saves") }}</dt><dd>{{ time_saved }}</dd></div>
+      <div><dt>{{ _("Files of its runs") }}</dt><dd>{{ files_said }}</dd></div>
     </dl>
     <p class="hint facts-note">{{ _("The editors and owners of its project change it.") }}</p>
     {%- endif %}

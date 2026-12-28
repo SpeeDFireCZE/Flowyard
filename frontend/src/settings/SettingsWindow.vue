@@ -23,7 +23,8 @@ import ChoicesPicker from "./ChoicesPicker.vue";
 import OfferedField from "./OfferedField.vue";
 import RowsField from "./RowsField.vue";
 import { patternSample } from "./datePattern.js";
-import { fieldNames } from "./inputFields.js";
+import { fileExpression } from "../run/schema.js";
+import { addName, fieldNames } from "./inputFields.js";
 import { loadKey, missingFor, neededValues, slotOf } from "./loaded.js";
 import { stepKey } from "./stepNav.js";
 import StepData from "../run/StepData.vue";
@@ -45,13 +46,13 @@ import DataFields from "./DataFields.vue";
 import PeoplePicker from "./PeoplePicker.vue";
 import VariablesPicker from "./VariablesPicker.vue";
 import FormLogin from "./FormLogin.vue";
-import { nowOf, previewed } from "./preview.js";
+import { nowOf, previewed, readerFor } from "./preview.js";
 import ExprField from "./ExprField.vue";
 import { api } from "../api.js";
 import { PACKAGE_ENDS, neighbours, outputWords } from "../graph.js";
 import { whyRefused } from "../saving.js";
 import { copyText } from "./clipboard.js";
-import { asJson, putInto } from "./insert.js";
+import { asCode, asJson, putInto } from "./insert.js";
 import { coverInert } from "./inert.js";
 import { backToCaret, vStored } from "./stored.js";
 import { dropText, keepText, unkept } from "./unkept.js";
@@ -144,6 +145,12 @@ const TAKES_TEXT = "input[type=text]:not([readonly]), input:not([type]):not([rea
 function onFieldFocus(event) {
   if (event.target.matches?.(TAKES_TEXT)) lastField = event.target;
 }
+const inCode = (field) => field.closest("[data-code-field]") !== null; // the Code step's program (CodeField)
+// An expression as the field takes it at its caret: a JSON in its text, a program in its own words.
+function asTaken(text, field) {
+  if (inCode(field)) return asCode(text, props.node.params.mode);
+  return field.dataset.json === undefined ? text : asJson(text, field.value, field.selectionStart ?? field.value.length);
+}
 function insertExpression(text) {
   const seen = (field) => field.offsetParent !== null;
   const field = lastField && box.value?.contains(lastField) && seen(lastField) ? lastField
@@ -151,16 +158,29 @@ function insertExpression(text) {
   notice.value = field ? "" : t("Click into a field that takes text first.");
   if (!field) return;
   backToCaret(field);
-  putInto(field, field.dataset.json === undefined ? text : asJson(text, field.value, field.selectionStart ?? field.value.length));
+  putInto(field, asTaken(text, field));
   field.dispatchEvent(new Event("change", { bubbles: true }));
   field.focus();
 }
-// A field dropped into a JSON: the browser has put its expression there and chosen it.
+// A file of the input into the setting that takes one, by its key (the owner, 27. 12.); a step without such a setting gets the
+// file's name where the focus was last.
+async function insertFile(key) {
+  const param = props.type.params.find((one) => one.from_input === "file" && shown(one, props.type.params, props.node.params));
+  if (!param) {
+    insertExpression(fileExpression(key));
+    return;
+  }
+  commit(param, param.several ? addName(props.node.params[param.name], key) : key);
+  await nextTick();
+  box.value?.querySelector(`#param-${param.name}`)?.focus();
+}
+// A field dropped into a JSON or a program: the browser has put its expression there and chosen it.
 function onDropped(event) {
   const { target: field, inputType } = event;
-  if (inputType !== "insertFromDrop") return;
+  if (inputType !== "insertFromDrop" || (field.dataset.json === undefined && !inCode(field))) return;
   const dropped = field.value.slice(field.selectionStart, field.selectionEnd);
-  if (dropped.includes("{{")) putInto(field, asJson(dropped, field.value, field.selectionStart));
+  const whole = dropped.startsWith("{{ ") && dropped.endsWith(" }}"); // a program takes nothing else that has {{ in it
+  if (inCode(field) ? whole : dropped.includes("{{")) putInto(field, asTaken(dropped, field));
 }
 
 // The preview of expressions (plan 18, Task 9): what a parameter with {{ }} gives for the first item
@@ -188,6 +208,9 @@ async function refreshPreviews() {
   }
   previews.value = next;
 }
+// How the fields of an earlier step go into a parameter (EarlierData): tried on the run that is shown.
+const readerOf = (name) => readerFor(name, async (value) => (props.mayPreview
+  ? api.preview(props.workflow, { value, run: props.run?.id ?? null, node: props.node.id, now: now.value }) : null));
 watch([() => JSON.stringify(wanted.value), () => props.run?.id, () => props.run?.steps.length,
   () => JSON.stringify(now.value), () => JSON.stringify(props.pins)], () => {
   window.clearTimeout(previewTimer);
@@ -497,14 +520,14 @@ onBeforeUnmount(() => {
         <section class="settings-pane settings-data" aria-labelledby="settings-input-title">
           <h3 id="settings-input-title">{{ t("Input") }}</h3>
           <StepData v-if="ran" :key="`in-${run.id}-${run.status}-${run.steps.length}`" :run="run.id" :node="node.id"
-                    :steps="run.steps" :files="files" part="input" :insertable="!locked" :names="stepNames"
-                    @insert="insertExpression" @items="(items) => (inputItems = items)" />
+                    :steps="run.steps" :files="files" part="input" :insertable="!locked" :names="stepNames" :reader-of="readerOf"
+                    @insert="insertExpression" @insert-file="insertFile" @items="(items) => (inputItems = items)" />
           <!-- not run yet: what the steps before it gave in the last run (plan 26) -->
           <InputBefore v-else-if="mode === 'edit' && type.group !== 'trigger' && workflow" :run="run" :node="node.id"
                        :edges="edges" :inputs="type.inputs?.length ? type.inputs : ['main']" :input-labels="type.input_labels || {}"
                        :files="files" :insertable="!locked" :may-run="mayListen" :names="stepNames" :pins="pins"
-                       :steps="steps"
-                       @insert="insertExpression"
+                       :steps="steps" :reader-of="readerOf"
+                       @insert="insertExpression" @insert-file="insertFile"
                        @run-before="emit('run-before')" @items="(items) => (inputItems = items)" />
           <p v-else class="settings-note">{{ notRun }}</p>
         </section>
@@ -519,7 +542,7 @@ onBeforeUnmount(() => {
                     @click="tab = 'settings'">{{ t("Settings#of a step") }}</button>
           </div>
           <div v-show="tab === 'parameters'" id="step-panel-parameters" role="tabpanel" aria-labelledby="step-tab-parameters"
-               @focusin="onFieldFocus" @input="$event.target.dataset.json !== undefined && onDropped($event)"
+               @focusin="onFieldFocus" @input="onDropped"
                data-step-panel="parameters">
           <p v-if="!type.params.length" class="settings-note">{{ t("This step has nothing to set.") }}</p>
           <div v-for="param in type.params" v-show="shown(param, type.params, node.params)" :key="param.name"
@@ -625,13 +648,14 @@ onBeforeUnmount(() => {
                          :value="held(param)" :locked="locked"
                          @update="commit(param, $event)" />
               <!-- the Code step's JavaScript: line numbers, what is wrong underlined and listed (plan 81) -->
-              <CodeField v-else-if="param.kind === 'text' && param.lines && param.code" v-bind="attrsOf(param)"
+              <CodeField v-else-if="param.code === 'javascript'" v-bind="attrsOf(param)"
                          :rows="param.lines" :value="String(held(param))"
                          :locked="locked" :mode="String(node.params.mode || 'all')"
                          :problems="placedProblems(param.name)" :run-error="runErrorOf(param.name)"
                          @change="commit(param, $event)" />
-              <!-- {{ }} marked in colour (plan 43); code (JavaScript) is its own language: never marked -->
+              <!-- {{ }} marked in colour (plan 43), also in a command, a query and a page -->
               <ExprField v-else-if="param.kind === 'text' && param.lines" v-bind="attrsOf(param)" :rows="param.lines"
+                         :class="{ code: param.code }" :spellcheck="param.code ? 'false' : null"
                          :value="held(param)" :readonly="locked"
                          @change="commit(param, $event.target.value)" />
               <!-- a time picked with the browser's own picker, kept as HH:MM (plan 64: Schedule's At) -->
@@ -680,7 +704,7 @@ onBeforeUnmount(() => {
               <template v-else>{{ previews[param.name].note }}</template>
             </p>
             <div v-if="problemsOf(param.name).length" :id="`problem-${param.name}`">
-              <p v-for="message in (param.code ? unplacedProblems(param.name) : problemsOf(param.name))" :key="message"
+              <p v-for="message in (param.code === 'javascript' ? unplacedProblems(param.name) : problemsOf(param.name))" :key="message"
                  class="settings-problem" role="alert">{{ message }}</p></div>
           </div>
           <!-- A step's credentials (plan 21): what the person may use there; the values never come here. -->

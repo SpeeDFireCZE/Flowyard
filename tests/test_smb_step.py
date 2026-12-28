@@ -177,7 +177,7 @@ def test_the_pool_below_smbclient_gives_each_run_its_own_session(monkeypatch):
         def __init__(self, session, share):
             self.session = session
 
-        def connect(self, require_secure_negotiate=True):
+        def connect(self, **_how):  # smbprotocol 1.18 says use_dfs too
             log.append(("tree", self.session.connection.port, self.session.username, self.session.password))
             raise OSError("no tree in the test")
 

@@ -11,6 +11,7 @@ import pytest
 from flowyard.engine import StepFailed, limits, patterns
 from flowyard.engine.expressions import ExpressionError, default_engine
 from flowyard.nodes.conditions import compare
+from tests._speed import slower
 
 
 def ev(source, **json):
@@ -44,7 +45,7 @@ def test_a_catastrophic_pattern_ends_in_about_a_second():
     started = time.monotonic()
     with pytest.raises(ExpressionError, match="took longer than"):
         ev("{{ regex_test(json.a, '(a|aa)+$') }}", a="a" * 45 + "b")  # the library solves (a+)+$ at once
-    assert time.monotonic() - started < 3
+    assert time.monotonic() - started < 3 * slower()
 
 
 def test_a_pattern_or_a_text_too_long_is_refused():

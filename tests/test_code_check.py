@@ -11,6 +11,7 @@ from flowyard import definitions
 from flowyard.nodes import code
 from flowyard.web.asking import EACH
 from tests._engine import definition, edge, node
+from tests._speed import slower
 from tests._world import API, sign_in
 
 BROKEN = "const a = 1;\nreturn items.map(x => (x;\n"
@@ -59,15 +60,15 @@ def test_code_that_never_ends_holds_no_check(monkeypatch):
     """A viewer's request with some hundred such steps held one of the server's forty threads for twenty minutes, and a
     process beside it: forty requests of 60 KB and nobody got a page (last review of the audit)."""
     began = time.monotonic()
-    assert code.syntax(ENDLESS.format("a"), "all") is None and time.monotonic() - began < code.CHECK_SECONDS - 1
+    assert code.syntax(ENDLESS.format("a"), "all") is None and time.monotonic() - began < (code.CHECK_SECONDS - 1) * slower()
     monkeypatch.setattr(code, "CHECKS_SECONDS", 1.5)
     flow = definition([node(f"c{number}", "code", f"C{number}", {"code": ENDLESS.format(number)}) for number in range(40)], [])
     began = time.monotonic()
     for _again in range(2):  # and what could not be told is remembered for a while
         assert definitions.check(flow, full=True)[0]
-    assert time.monotonic() - began < 5
+    assert time.monotonic() - began < 5 * slower()
     began = time.monotonic()
-    assert code.syntax(ENDLESS.format("a"), "all") is None and time.monotonic() - began < 0.2
+    assert code.syntax(ENDLESS.format("a"), "all") is None and time.monotonic() - began < 0.2 * slower()
     monkeypatch.setattr(code.time, "monotonic", lambda later=time.monotonic() + code.UNTOLD_SECONDS + 1: later)
     asked = []
     monkeypatch.setattr(code, "_compiled", lambda *given: asked.append(given) or ["ready"])

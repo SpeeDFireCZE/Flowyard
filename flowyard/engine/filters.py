@@ -6,21 +6,24 @@ from __future__ import annotations
 import functools
 import html
 import itertools
+import math
 import pprint
 import re
 import shlex
 import textwrap
 from collections.abc import Iterable, Iterator, Mapping
+from decimal import ROUND_HALF_UP, Context, Decimal
 from sys import getsizeof
 from typing import Any
 
-from jinja2 import ChainableUndefined, pass_context, pass_environment, pass_eval_context
+from jinja2 import ChainableUndefined, Undefined, pass_context, pass_environment, pass_eval_context
 from jinja2.filters import make_attrgetter, make_multi_attrgetter, sync_do_join
 from jinja2.sandbox import SecurityError
 
+from .. import strict_json
 from . import limits
 from .limits import MAX_SEQUENCE_RESULT, NEW, charge, estimated_size, own, room
-from .plain import METHOD, as_json, each, listed, width
+from .plain import METHOD, as_json, each, finalize, listed, stringified, width, written_number
 
 MAX_PAD_WIDTH = 10_000  # of center, ljust, rjust, zfill, indent and a format's widths
 MAX_NEEDLE = 1000  # characters looked for from the right, or taken off a text's ends
@@ -31,6 +34,8 @@ MAX_LINKED = 10_000  # characters of a text urlize looks through: some of its wo
 MAX_SORTED = 200_000  # elements put in order at once
 MAX_PRECISION = 300  # decimal places of round
 MAX_INDENT = 8  # of tojson
+MAX_DECIMALS = 100
+ON_A_BILL = Context(prec=MAX_DECIMALS + 30, rounding=ROUND_HALF_UP)
 MAX_DIGITS = 4300  # of a number read from text, as Python itself takes them
 # Jinja's filters that give what they were given, or a part of it: nothing is made
 PICKING = ("abs", "attr", "count", "d", "default", "filesizeformat", "first", "float", "last", "length", "random")
@@ -105,6 +110,8 @@ def text_of(value: Any) -> str:
     """A value as a plain text; that of a list or an object is asked for before it is made."""
     if isinstance(value, str):
         return str(value)
+    if isinstance(value, float):
+        return written_number(value)
     room(_as_text(value))
     return own(str(value))
 
@@ -315,8 +322,11 @@ def _format(value: Any, *args: Any, **kwargs: Any) -> str:
 @pass_eval_context
 def _join(eval_ctx: Any, value: Any, d: str = "", attribute: Any = None) -> str:
     parts, d = listed(value), text_of(d)
+    if attribute is not None:
+        parts = [*map(make_attrgetter(eval_ctx.environment, attribute), parts)]
+    parts = [written_number(one) if isinstance(one, float) else one for one in parts]
     check_join(d, parts)
-    return sync_do_join(eval_ctx, parts, d, attribute)
+    return sync_do_join(eval_ctx, parts, d)
 
 
 def _replace(value: Any, old: Any, new: Any, count: Any = None) -> str:
@@ -371,11 +381,21 @@ def _tojson(value: Any, indent: Any = None) -> str:
     """JSON as a plain text. Jinja's own is one for HTML pages: `&` written as a code, and whatever was put to it with +
     escaped (audit of 24. 12.). Two things of it stay: the keys in order, so two equal objects are one text, and an
     apostrophe as a code: in a command or a query between '…' no data ends the quotes (review of the audit's changes)."""
-    if indent is not None and not (isinstance(indent, int) and 0 <= indent <= MAX_INDENT):
-        raise SecurityError(f"tojson indents by at most {MAX_INDENT}")
-    text = as_json(value, indent=indent, sort_keys=True)
+    text = as_json(value, indent=_json_indent(indent), sort_keys=True)
     longer(text, 5 * text.count("'"))
     return text.replace("'", "\\u0027")
+
+
+def _json_indent(given: Any) -> Any:
+    if given is not None and not (isinstance(given, int) and 0 <= given <= MAX_INDENT):
+        raise SecurityError(f"JSON is indented by at most {MAX_INDENT}")
+    return given
+
+
+def _stringify(value: Any, indent: Any = None) -> str:
+    """JSON as JSON.stringify of JavaScript writes it, for a signature or somebody to read: the keys in their order, no blanks
+    without an indent, 10 for 10.0, every letter as it is; nothing for a field that is not there."""
+    return "" if isinstance(value, Undefined) else stringified(value, _json_indent(indent) or None)
 
 
 def _escape(value: Any) -> str:
@@ -392,6 +412,67 @@ def _wordcount(value: Any) -> int:
         if start and WORD.fullmatch(text, start - 1, start + 1):  # one word of both pieces
             found -= 1
     return found
+
+
+PARSED = 32  # how many times the letters of a JSON text its data take at most: [{},{},…]
+# A number a text writes, for the steps too (nodes/values.py). Read in one way only: a field of a webhook with a hundred
+# thousand digits and a letter kept the whole server for minutes
+NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,4})?")
+
+
+def _is_nothing(value: Any) -> bool:
+    return value is None or isinstance(value, Undefined)
+
+
+def _number(value: Any, nothing: Any = Undefined()) -> Any:
+    """The number a value is, or writes as a text ("12.50"), a whole one without decimals. int and float make 0 of what is none,
+    and a sum with it was wrong without a word: here it is refused; `nothing`: what nothing gives instead, as number(none)."""
+    if _is_nothing(value) and not isinstance(nothing, Undefined):
+        return nothing
+    found = value
+    if isinstance(value, str) and NUMBER.fullmatch(written := value.strip()):
+        found = float(written) if set(written) & set(".eE") else int(written)
+    if isinstance(found, bool) or not isinstance(found, (int, float)) or isinstance(found, float) and not math.isfinite(found):
+        said = "nothing" if _is_nothing(value) else repr(text_of(value))[:50]
+        raise ValueError(f"{said} is no number")
+    return int(found) if isinstance(found, float) and found.is_integer() and abs(found) < 1e21 else found
+
+
+def _written(value: Any, nothing: Any = "") -> Any:
+    """The value as it stands in a text: nothing is empty (or `nothing`, as text(none)), yes is true, a list or an object is
+    JSON. What Jinja makes a text of itself (~, upper, replace) has None and True in it."""
+    return nothing if _is_nothing(value) else str(finalize(value))
+
+
+def _decimals(value: Any, places: Any = 0) -> str:
+    """The number with so many decimals, a half rounded up as on a bill: 0.125 with two is 0.13, where "%.2f" makes 0.12."""
+    if isinstance(places, bool) or not isinstance(places, int) or not 0 <= places <= MAX_DECIMALS:
+        raise SecurityError(f"decimals takes 0 to {MAX_DECIMALS}")
+    number = _number(value) or 0  # no -0.0
+    if abs(number) >= 1e21:
+        return text_of(number)
+    return format(ON_A_BILL.quantize(Decimal(number), Decimal(1).scaleb(-places)), "f")
+
+
+def _from_json(value: Any) -> Any:
+    """The data a JSON text writes; what is no text is data already."""
+    if not isinstance(value, str):
+        return value
+    room(PARSED * len(value))
+    return strict_json.loads(value)
+
+
+def alike(value: Any, other: Any) -> bool:
+    """The test `alike`: whether the two are the same, also when one is a number and the other a text that writes it (5 and "5",
+    yes and 1); nothing is alike only nothing."""
+    value, other = (None if _is_nothing(one) else one for one in (value, other))
+    if value is None or other is None or isinstance(value, str) == isinstance(other, str):
+        return value == other
+    text, number = (value, other) if isinstance(value, str) else (other, value)
+    if not isinstance(number, (int, float)):
+        return False
+    text = text.strip()
+    return not number if not text else NUMBER.fullmatch(text) is not None and _number(text) == number
 
 
 def _shell_quote(value: Any) -> str:
@@ -477,12 +558,12 @@ def own_filters(jinja: dict[str, Any]) -> dict[str, Any]:
              "shell_quote": _shell_quote, "striptags": _without_tags, "sum": _sum, "title": title, "tojson": _tojson,
              "trim": _trim, "urlencode": urlencode, "urlize": urlize, "wordwrap": _wordwrap, "xmlattr": xmlattr, CONCAT: _concat,
              PART: lambda value, start, stop, step: value[slice(start, stop, step)],
-             "dictsort": _dictsort, "groupby": _groupby, "sort": _sort, "unique": _unique,
+             "text": _written, "decimals": _decimals, "fromjson": _from_json, "stringify": _stringify, "dictsort": _dictsort, "groupby": _groupby, "sort": _sort, "unique": _unique,
              **{name: jinja[name] for name in MAKING},
              **{name: cased(name) for name in ("capitalize", "lower", "upper")},
              **{name: ticking(name, pass_context) for name in ("reject", "rejectattr", "select", "selectattr")}}
     found = {**{name: jinja[name] for name in PICKING}, "safe": text_of, "string": text_of, VALUE: field, MADE: _referred,
-             "wordcount": _wordcount,
+             "wordcount": _wordcount, "number": _number,
              **{name: ticking(name, pass_environment) for name in ("max", "min")},
              **{name: _making(filter_) for name, filter_ in makes.items()}}
     return {**found, **{name: _looking(found[name], at) for name, at in ATTRIBUTE.items()}}

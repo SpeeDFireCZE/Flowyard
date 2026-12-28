@@ -19,7 +19,7 @@ from flowyard.models import Execution, ExecutionStep, RunFile, Workflow, utcnow
 from flowyard.nodes.base import NodeType, StepContext
 from flowyard.runs import preview, records, service
 from tests._engine import context, definition, edge, fields, node
-from tests._world import API, set_role, sign_in
+from tests._world import API, set_role, sign_in, until
 from tests.test_calls import called, caller, children, doubling, run_now, start
 
 
@@ -198,7 +198,7 @@ def test_previews_of_a_person_are_worked_out_one_at_a_time_without_a_connection(
         with lock:
             at_once[0] += 1
             most[0] = max(most[0], at_once[0])
-        go.wait(5)
+        go.wait(60)
         with lock:
             at_once[0] -= 1
         return real(expression, given)
@@ -218,11 +218,12 @@ def test_previews_of_a_person_are_worked_out_one_at_a_time_without_a_connection(
     threads = [threading.Thread(target=ask) for _ in range(7)]
     for thread in threads:
         thread.start()
-    time.sleep(0.5)
+    until(lambda: len(answers) == 3, 60)
+    time.sleep(0.2)  # a fourth would be one too many
     refused = list(answers)
     go.set()
     for thread in threads:
-        thread.join(10)
+        thread.join(60)
     assert refused == [preview.TOO_MANY] * 3 and answers.count("2") == 4 and most[0] == 1
     assert held == [False] * 4 and preview._asking == {}
 

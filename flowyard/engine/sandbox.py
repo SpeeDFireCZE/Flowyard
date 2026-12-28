@@ -30,7 +30,7 @@ from jinja2.visitor import NodeTransformer
 
 from .. import charsets
 from . import patterns
-from .filters import (CONCAT, MADE, PART, VALUE, check_cases, check_format, check_join, check_needle, check_result, check_short,
+from .filters import (CONCAT, MADE, PART, VALUE, alike, check_cases, check_format, check_join, check_needle, check_result, check_short,
                       check_width, field, own_filters, percent_format, pieces, replace_size, str_format)
 from .limits import MAX_SEQUENCE_RESULT, NEW, charge, estimated_size, own, room
 from .plain import finalize, listed
@@ -149,6 +149,7 @@ class FlowyardSandbox(ImmutableSandboxedEnvironment):
         # Regular expressions with a time limit (engine/patterns.py; plan 18).
         self.globals.update(patterns.GLOBALS)
         self.filters = own_filters(self.filters)
+        self.tests["alike"] = alike
 
     def _generate(self, source: nodes.Template, *args: Any, **kwargs: Any) -> str:
         return super()._generate(_Rewritten().visit(source), *args, **kwargs)

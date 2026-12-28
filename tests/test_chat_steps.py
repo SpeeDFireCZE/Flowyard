@@ -66,6 +66,8 @@ def test_telegram_formatting_is_sent_as_chosen(server, monkeypatch):
     monkeypatch.setattr(chat, "TELEGRAM_API", server)
     run("telegramSend", {"chat_id": "1", "text": "*bold*", "format": "markdown"}, "telegram", {"token": TOKEN})
     assert SEEN[0]["body"] == {"chat_id": "1", "text": "*bold*", "parse_mode": "MarkdownV2"}
+    run("telegramSend", {"chat_id": "1", "text": "*bold* (1.5)", "format": "markdown_old"}, "telegram", {"token": TOKEN})
+    assert SEEN[-1]["body"] == {"chat_id": "1", "text": "*bold* (1.5)", "parse_mode": "Markdown"}  # any sign may stand in it
 
 
 def test_a_refusal_says_the_service_s_words_never_the_token(server, monkeypatch):

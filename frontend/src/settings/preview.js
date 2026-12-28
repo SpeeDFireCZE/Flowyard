@@ -20,3 +20,11 @@ export function nowOf(node, inputs, edges, steps) {
     .filter((edge) => edge.to === node.id && edge.input === input && !edge.disabled).map((edge) => [edge.from, edge.output]));
   return { into, names: Object.fromEntries(steps.map((step) => [step.id, step.name])) };
 }
+
+// How a field of an earlier step is read (schema.js, expressionOf): "origin", the item of it this one was made of, or
+// "steps", its first item, where the run that is shown says that nobody can tell which: a step between puts the items
+// together. `ask` gives the preview's answer to an expression ({status, body}); without one, as it is right for most.
+export async function readerFor(name, ask) {
+  const answer = await ask(`{{ origin[${JSON.stringify(name)}] is defined }}`).catch(() => null);
+  return answer?.status === 200 && answer.body.ran && answer.body.error ? "steps" : "origin";
+}

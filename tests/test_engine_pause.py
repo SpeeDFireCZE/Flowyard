@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import time
 from typing import Any, ClassVar
 
 import pytest
@@ -12,6 +13,7 @@ from flowyard import nodes
 from flowyard.engine import WaitForAnswer, pause, walk
 from flowyard.nodes.base import NodeType
 from tests._engine import context, definition, edge, fields, node
+from tests._speed import slower
 
 
 class _Asks(NodeType):
@@ -136,3 +138,16 @@ def test_the_snapshot_keeps_sets_as_lists():
     """Review of plans 34-36, minor: a set in kept became its text through JSON."""
     made = pause.snapshot(walk._Walk(_flow(), context(), lambda _record: None), "a", {"sent": {"ntfy", "email"}})
     assert made["kept"] == {"sent": ["email", "ntfy"]}
+
+
+def test_a_run_of_many_loops_waits_at_once():
+    """The bodies of all loops were worked out again for each step: a run of 249 loops held everybody for nine seconds."""
+    steps, ways, before = [node("m", "manualTrigger", "Start")], [], ("m", "main")
+    for number in range(249):
+        steps += [node(f"l{number}", "loop", f"Each {number}", {"batch_size": 10}, number * 10), node(f"s{number}", "noOp", f"In {number}", None, number * 10 + 5)]
+        ways += [edge(before[0], f"l{number}", before[1]), edge(f"l{number}", f"s{number}", "batch"), {**edge(f"s{number}", f"l{number}"), "input": "back"}]
+        before = (f"l{number}", "done")
+    steps.append(node("a", "testAsks", "Ask", None, 9000))
+    began = time.monotonic()
+    outcome = walk.run(definition(steps, [*ways, edge(before[0], "a", before[1])]), start_node_id="m", first_items=[{"json": {}}], context=context(), on_step=lambda _record: None)
+    assert outcome.status == "waiting" and time.monotonic() - began < 3 * slower()

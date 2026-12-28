@@ -162,11 +162,11 @@ def test_a_task_s_schedule_is_saved_in_settings(client, owner):
 
 
 def test_a_task_s_card_shows_the_fields_of_its_how_often(client, owner):
-    """The review of the GUI, 4. 12.: each field of a schedule says for which "how often" it is (tasks.js shows only
+    """The review of the GUI, 4. 12.: each field of a schedule says for which "how often" it is (fields-by-choice.js shows only
     those; without JavaScript all of them), and the day of a week is labelled as one."""
     login(client, OWNER_EMAIL, OWNER_PASSWORD)
     page = client.get("/settings?section=tasks").text
     for every in ("hours", "day days week", "days", "week"):
         assert f'data-shown-for="{every}"' in page
-    assert re.search(r'<script src="/static/js/tasks\.js\?v=[0-9a-f]{12}" defer></script>', page)  # plan 52: versioned
+    assert re.search(r'<script src="/static/js/fields-by-choice\.js\?v=[0-9a-f]{12}" defer></script>', page)  # plan 52: versioned
     assert ">On the day<" in page

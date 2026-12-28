@@ -6,6 +6,68 @@ Versions: a new feature raises the minor version, an improvement of an existing 
 
 ## Unreleased
 
+## 1.3.1
+
+Fixes and improvements from the first days with 1.3.0. A workflow from n8n comes over as it was there, or says what is left
+to finish, and the files of runs can go while their runs stay.
+
+**Before you upgrade:** The database converts itself at the start. Import workflows from n8n again: what 1.3.0 made of them
+reads the first item of another step for every item, and passes everything on at a node without a step here. In a text a
+number is written `10` now, not `10.0`.
+
+### 🐛 Fixes
+
+- Security: Keep imported webhooks, forms and Telegram starts closed as in n8n
+- Security: Find passwords typed anywhere into n8n's nodes
+- Check only the *Code* step as JavaScript, no command, query or HTML
+- Let each imported item read its own of another step
+- Stop the run at a node of n8n without a step here
+- Stop the run at an imported call without its query or body
+- Import the form that starts a workflow of n8n, and its last page
+- Import every version of n8n's *Set*, *Merge*, *IF* and *HTTP Request*
+- Work out n8n's expressions and conditions as n8n does
+- Send an imported JSON body as JSON, not as one text
+- Read a command's output and a mail's sender by their names here
+- Leave out connections a turned-off node of n8n never used
+- Take the first batch of an imported loop nothing leads back to
+- Import a file of n8n even when one node of it does not fit
+- Keep both items in *Merge* and *Compare* when the same one comes twice
+- Take the last run's data though a file of them is deleted
+- Keep a file pinned in the editor
+- Insert a field into the *Code* step as JavaScript
+- Mark `{{ }}` in colour in commands, queries and HTML too
+- Fit the dark ground of a field with `{{ }}` to its frame
+- Replace a broken sign-in cookie in place of an error
+
+### 🔧 Changes
+
+- Delete the files of a workflow's runs at their end or later
+- Add *Settings → Files*: the largest and longest unused, and deleting them
+- Say when a run's file was last worked with
+- Write each download of a run's file into the audit log
+- Show a file by the name a step takes it by, with *Insert*
+- Read each item's own of an earlier step: `origin["Customers"].email`
+- Let *Insert* read each item's own of an earlier step
+- Import n8n's nodes of data, dates, databases, FTP, Jira, Discord and GraphQL
+- Add *is at least*, *is at most*, *does not start with* and *does not end with* to conditions
+- Let *Merge* give every match and keep items without a partner
+- Let *HTTP Request* pass on only the body of the answer
+- Name the file's part of a form in *HTTP Request*
+- Add `number`, `text`, `decimals(2)`, `stringify`, `fromjson` and `is alike` to expressions
+- Read the dates of mails and feeds in *Date and time*
+- Read XML by the names written, and a file's JSON whole
+- Send Telegram's older Markdown
+- Draw the scroll bars in Flowyard's own look
+- Say of a Telegram bot's token where its chat goes
+- Say at once that Node.js is too old for the editor
+- Update FastAPI, Starlette, psycopg, python-multipart, regex and smbprotocol (#13 by @dependabot)
+
+### 📚 Documentation
+
+- Say where Node.js 24 comes from on Ubuntu and Debian
+
+**Full Changelog**: https://github.com/SpeeDFireCZE/Flowyard/compare/1.3.0...1.3.1
+
 ## 1.3.0
 
 An audit log, and all three logs rotate and can be sent on. And a review of the whole code: no single request, mail or file

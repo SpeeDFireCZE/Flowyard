@@ -67,7 +67,9 @@
         <div class="run-file">
           {%- if one.preview %}<img class="run-file-preview" src="{{ one.preview }}" alt="{{ one.file }}">{% endif %}
           <span>{{ one.name|seen }}: {{ one.file|seen }} <span class="muted">({{ one.mime }}, {{ _n("{count} byte", one.size) }})</span></span>
-          <a class="btn small" href="{{ one.href }}" download>{{ _("Download") }}</a>
+          {%- if one.deleted %}<span class="muted">{{ _("deleted {when}", when=one.deleted) }}</span>
+          {%- else %}<a class="btn small" href="{{ one.href }}" download>{{ _("Download") }}</a>{% endif %}
+          {%- if one.used %} <span class="muted">{{ _("last worked with {when}", when=one.used) }}</span>{% endif %}
         </div>
         {%- endfor %}
         {%- endfor %}

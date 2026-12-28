@@ -128,6 +128,7 @@ def call(parent: Any, package_id: str, items: list[Any], caller: str | None = No
     # the run's pins and data taken from the last run reach the package's steps too (review of plan 38, I5), in each call
     nested = walk._Walk(definition, dataclasses.replace(parent.context, package_out=out), parent.on_step, dict(parent.reuse))
     nested.by_name = dict(parent.by_name)  # steps["Webhook"] in a package (the owner, 11. 12.: it was empty there)
+    nested.stale = set(parent.stale)
     nested.position = max(1, parent.position)  # its time out names its step (review of plan 38)
     joined = parent.package_records.setdefault(package_id, {})
     nested.collectors.append((inside, joined))  # every record of a call joins the package's (as a loop's batches)

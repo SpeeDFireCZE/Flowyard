@@ -211,8 +211,8 @@ def _settings_shape(node: dict[str, Any]) -> list[Problem]:
     return problems
 
 
-def _node_shape(node: dict[str, Any]) -> list[Problem]:
-    """The shape of one step: its place, id, name, version and the values of its settings."""
+def of_step(node: dict[str, Any]) -> list[Problem]:
+    """What a save anywhere would refuse of one step by itself: its place, id, name, version and the values of its settings."""
     problems = []
     position = node.get("position")
     if not (isinstance(position, list) and len(position) == 2 and all(is_number(value) for value in position)):
@@ -386,7 +386,7 @@ def _structure(definition: dict[str, Any]) -> list[Problem]:
         names.add(node["name"].strip().lower())
         if node["type"] not in nodes.REGISTRY:
             problems.append(Problem(node["id"], None, UNKNOWN_STEP))
-        problems += _node_shape(node)
+        problems += of_step(node)
     links = []
     loop_ids = loops.loop_ids(definition)
     keys: set[tuple[str, str, str, str]] = set()
@@ -423,19 +423,12 @@ def _loops(definition: dict[str, Any], loop_ids: set[str]) -> list[Problem]:
     edges = loops.forward(definition)
     waits = {node["id"] for node in definition["nodes"] if node["type"] in pause.WAITS}
     bodies = {loop_id: loops.body(loop_id, edges) for loop_id in sorted(loop_ids)}
-
-    def comes_back(loop_id: str, step: str) -> bool:
-        """Whether the step's way back into the loop may be: from its batch, and not from a loop inside it, which runs
-        the step for each of its own batches (the way back would skip them, I2)."""
-        return step in bodies[loop_id] and not any(step in bodies[inner] for inner in bodies if inner in bodies[loop_id])
-
     for loop_id, inside in bodies.items():
-        if any(loops.is_back(edge, {loop_id}) and not comes_back(loop_id, edge["from"]) for edge in definition["edges"]):
+        into, back = loops.strays(loop_id, definition["edges"], bodies)
+        if back:
             problems.append(Problem(loop_id, None, BACK_FROM_OUTSIDE))
         problems += [Problem(step, None, pause.IN_A_LOOP) for step in sorted(inside & waits)]  # no pause in a batch (35)
-        problems += [Problem(step, None, BODY_FROM_OUTSIDE) for step in sorted(
-            {edge["to"] for edge in edges if edge["to"] in inside and edge["from"] not in inside
-             and not (edge["from"] == loop_id and edge["output"] == loops.BATCH)})]
+        problems += [Problem(step, None, BODY_FROM_OUTSIDE) for step in sorted({edge["to"] for edge in into})]
     return problems
 
 

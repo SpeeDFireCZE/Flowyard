@@ -16,6 +16,7 @@ from flowyard.files import FileTooLarge
 from flowyard.net import client, guard
 from flowyard.nodes import base, steps
 from tests._engine import MemoryFiles, context, definition, edge, node
+from tests.fakes.http import Handler, serving
 
 PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4
 
@@ -200,3 +201,34 @@ def test_an_error_code_keeps_no_file(server):
     files = MemoryFiles()
     outcome, _record = call(server + "/missing-picture", files=files)
     assert (outcome.status, outcome.error_message, files.files) == ("error", steps.HTTP_STATUS, {})
+
+
+
+# --- the body as the items (plan 89, D1) ------------------------------------------------------------------------------
+
+def _given(answer, kind="application/json", **params):
+    """The items the call gives for an answer."""
+    class Answers(Handler):
+        def do_GET(self):  # noqa: N802
+            self.answer(200, answer, kind)
+
+    files = MemoryFiles()
+    with serving(Answers) as host:
+        outcome, record = call(f"http://{host}/", files=files, **params)
+    assert outcome.status == "success", record.error
+    return record.outputs["main"]
+
+
+@pytest.mark.parametrize(("answer", "items"), [
+    (b'{"id": 1}', [{"id": 1}]), (b'[{"id": 1}, {"id": 2}]', [{"id": 1}, {"id": 2}]), (b"[1, null, [2]]", [{"data": 1}, {"data": None}, {"data": [2]}]),
+    (b"[]", []), (b"5", [{"data": 5}]), (b"null", [{}]), (b"", [{}])])
+def test_the_body_is_the_items_when_asked(answer, items):
+    """An item for each element of a list: Sort, Merge or a database behind the call work with the data themselves."""
+    assert [item["json"] for item in _given(answer, give="body")] == items
+    assert [set(item["json"]) for item in _given(answer)] == [{"status", "headers", "body"}]
+
+
+def test_a_text_and_a_file_when_the_body_is_asked():
+    assert [item["json"] for item in _given(b"plain words", "text/plain", give="body")] == [{"data": "plain words"}]
+    [item] = _given(PNG, "image/png", give="body")
+    assert item["json"] == {} and item["binary"]["file"]["size"] == len(PNG)

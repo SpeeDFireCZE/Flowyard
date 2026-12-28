@@ -24,7 +24,7 @@ router = APIRouter()
 # The sections of the page in the order of their tabs (/settings?section=<key>); the template
 # names them. An unknown or missing section shows the first one.
 SECTIONS = ("interface", "users", "groups", "sign-in", "email", "notifications", "api", "secret-stores",
-            "runs", "tasks", "database", "log", "updates", "trash")
+            "runs", "files", "tasks", "database", "log", "updates", "trash")
 Context = Callable[[Request, Session, User], dict[str, Any]]
 _contexts: dict[str, Context] = {}
 

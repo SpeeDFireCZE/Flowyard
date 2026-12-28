@@ -14,7 +14,7 @@ import contextlib
 import dataclasses
 import json
 import threading
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Any
 
 from sqlalchemy import select
@@ -22,9 +22,10 @@ from sqlalchemy.orm import Session, defer
 
 from .. import nodes, workflows
 from .. import variables as project_vars
+from ..engine import StepFailed, links, loops
 from ..engine import items as item_tools
 from ..engine.expressions import ExpressionError, SafeMapping, default_engine
-from ..i18n import translate
+from ..i18n import translate, translate_with
 from ..i18n_keys import N_
 from ..models import Execution, ExecutionStep, PinnedStep, utcnow
 from ..projects import FieldProblem, Invalid, NotFound, by_id
@@ -99,24 +100,52 @@ class _NoVariables(SafeMapping):
         return self._refuse()
 
 
-def _outputs(steps: Sequence[ExecutionStep], pins: Mapping[str, Any], now: Now, *, before: int) -> Iterator[tuple[str, list[Any]]]:
+Gave = Callable[[str], Mapping[str, list[Any]]]  # a step's id -> its outputs
+
+
+def _linked(definition: dict[str, Any], steps: Sequence[ExecutionStep], pins: Mapping[str, Any]) -> Gave:
+    """What the steps gave, each item knowing which it was made of, as the run of this definition had them (engine/links.py)."""
+    made: dict[str, dict[str, list[Any]]] = {}
+    for step in steps:
+        given = [one for source, output in _as_it_ran(definition, step.node_id).into for one in made.get(source, {}).get(output, [])]
+        if len(given) != step.input_count:  # cut in the records, or pinned since: their numbers say nothing
+            given = []
+        outputs, made_of = (pins[step.node_id], None) if step.node_id in pins else (step.outputs or {}, step.made_of)
+        made[step.node_id] = links.again(outputs, given, made_of)
+    alone = {node_id: links.again(outputs, [], None) for node_id, outputs in pins.items() if node_id not in made}
+    return {**alone, **made}.__getitem__
+
+
+def _as_kept(steps: Sequence[ExecutionStep], pins: Mapping[str, Any]) -> Gave:
+    """The same as the run's records have it, each read when it is asked for."""
+    records = {step.node_id: step for step in steps}
+    return lambda node_id: pins[node_id] if node_id in pins else records[node_id].outputs or {}
+
+
+def _outputs(steps: Sequence[ExecutionStep], pins: Mapping[str, Any], gave: Gave, now: Now, *, before: int) -> Iterator[tuple[str, list[Any]]]:
     """(step's id, the items an expression reads under its name) of the steps that ran before the position `before`, and
     of the pinned ones of the workflow now: a pin overrides what the step gave."""
     for step in steps:
         if step.position < before and step.node_id not in pins:
-            yield step.node_id, item_tools.by_name(step.node_type, step.outputs or {}, step.status == "skipped")
+            yield step.node_id, item_tools.by_name(step.node_type, gave(step.node_id), step.status == "skipped")
     kinds = {step.node_id: step.node_type for step in steps}
-    for node_id, outputs in pins.items():
+    for node_id in pins:
         if node_id in now.names:
-            yield node_id, item_tools.by_name(kinds.get(node_id), outputs, False)
+            yield node_id, item_tools.by_name(kinds.get(node_id), gave(node_id), False)
 
 
-def _input(steps: Sequence[ExecutionStep], pins: Mapping[str, Any], now: Now) -> list[Any] | None:
+def _input(steps: Sequence[ExecutionStep], pins: Mapping[str, Any], gave: Gave, now: Now) -> list[Any] | None:
     """The items a step that did not run would get from the steps before it; None when none of them gave anything there."""
-    gave = {step.node_id: step for step in steps if step.status in ("success", "skipped")}
-    found = [(pins[one] if one in pins else gave[one].outputs or {}).get(output, []) for one, output in now.into
-             if one in pins or one in gave]
+    there = {*pins, *(step.node_id for step in steps if step.status in ("success", "skipped"))}
+    found = [gave(one).get(output, []) for one, output in now.into if one in there]
     return [item for items in found for item in items] if found else None
+
+
+def _of_other_batches(definition: dict[str, Any], node_id: str) -> set[str]:
+    """The steps (their ids) of the loops the step stands behind: what they gave is of batches that ended."""
+    forward = loops.forward(definition)
+    bodies = [loops.body(one, forward) for one in loops.loop_ids(definition)]
+    return {one for body in bodies if node_id not in body for one in body}
 
 
 def preview(db: Session, viewer: Any, workflow_id: int, *, value: Any, run_id: int | None, node_id: str,
@@ -132,24 +161,30 @@ def preview(db: Session, viewer: Any, workflow_id: int, *, value: Any, run_id: i
     run = by_id(db, Execution, run_id)
     if (run is None and run_id is not None) or (run is not None and run.workflow_id != workflow.id):
         raise NotFound()
-    by_name = "steps" in written  # else the other steps' outputs are not read: a run holds megabytes of them
+    of_origin = "origin" in written
+    by_name = of_origin or "steps" in written  # else the other steps' outputs are not read: a run holds megabytes of them
     steps = db.scalars(select(ExecutionStep).options(defer(ExecutionStep.input), defer(ExecutionStep.log),
                                                      *([] if by_name else [defer(ExecutionStep.outputs)]))
                        .where(ExecutionStep.execution_id == run.id).order_by(ExecutionStep.position)).all() if run else []
     pins = {} if now is None else {row.node_id: row.outputs for row in db.scalars(
         select(PinnedStep).where(PinnedStep.workflow_id == workflow.id, PinnedStep.node_id != node_id))}
-    now = now or _as_it_ran(run.definition or {} if run else {}, node_id)
+    definition = run.definition or {} if run else {}
+    now = now or _as_it_ran(definition, node_id)
     this = next((step for step in steps if step.node_id == node_id), None)
+    gave = _linked(definition, steps, pins) if of_origin else _as_kept(steps, pins)
     # not run yet: what the steps before it gave (review of plan 26, M4)
-    given, position = (_input(steps, pins, now), len(steps)) if this is None else (this.input or [], this.position)
+    before = _input(steps, pins, gave, now) if this is None or of_origin else None
+    given, position = (before, len(steps)) if this is None else (this.input or [], this.position)
     if given is None:
         return {"ran": False, "result": None, "error": None}
     first = given[0] if given else {"json": {}}
+    others = {now.names[one]: item_tools.data_of(items) for one, items in _outputs(steps, pins, gave, now, before=position)
+              if one in now.names} if by_name else {}
+    itself = before[0] if before and dict(before[0]) == first else first  # as the steps before it gave it
+    stale = {now.names[one] for one in _of_other_batches(definition, node_id) if one in now.names} if of_origin else ()
     environment = run.environment if run else "uat"
     context = {"json": first.get("json", {}), "binary": item_tools.files_of(first), "index": 0,
-               "items": item_tools.data_of(given),
-               "steps": {now.names[one]: item_tools.data_of(items) for one, items
-                         in _outputs(steps, pins, now, before=position) if one in now.names} if by_name else {},
+               "items": item_tools.data_of(given), "steps": others, "origin": links.Origins(itself, others, stale),
                "workflow": {"id": workflow.id, "name": workflow.name},
                "execution": {"id": run.id if run else None, "environment": environment,
                              "started_at": ((run.started_at or run.queued_at) if run else utcnow()).isoformat()},
@@ -162,5 +197,6 @@ def preview(db: Session, viewer: Any, workflow_id: int, *, value: Any, run_id: i
     try:
         with _turn(person):
             return {"ran": True, "result": _shown(default_engine.evaluate(value, context)), "error": None}
-    except ExpressionError as error:
-        return {"ran": True, "result": None, "error": str(error)[:500]}
+    except (ExpressionError, StepFailed) as error:
+        said = translate_with(error.message, None, **error.values) if isinstance(error, StepFailed) else str(error)
+        return {"ran": True, "result": None, "error": said[:500]}

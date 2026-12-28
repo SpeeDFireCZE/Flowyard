@@ -11,7 +11,7 @@ import pytest
 
 from flowyard.models import Workflow, utcnow
 from flowyard.runs import records
-from tests._engine import definition, node
+from tests._engine import definition, edge, fields, node
 from tests._world import API, build, sign_in
 
 FLOW = definition([node("m", "manualTrigger", "Start"), node("s", "set", "Set", None, 200)], [])
@@ -145,3 +145,47 @@ def test_the_inputs_of_a_step_come_in_the_order_the_editor_joins_them(world):
     now = {"into": [["n", "error"], ["m", "main"], ["n", "main"], ["gone", "main"]], "names": names}
     shown = preview(client, ids["Invoices"], "{{ items | map(attribute='id') | list }}", run_id, "new", now=now).json()
     assert shown["result"] == "[2, 7, 1]"
+
+
+# --- origin: the item of a step this one was made of (plan 89, task 8) ----------------------------------------------------
+
+def _run_of(client, people, workflow_id, flow):
+    from tests.test_run_to_a_step import run_now, start
+
+    run_id = start(client, people["mia"], workflow_id, flow)
+    assert run_now(client, run_id)[0] == "success"
+    return run_id
+
+
+def test_the_item_a_step_s_first_one_was_made_of(world):
+    client, people, ids, _run_id = world
+    rows = "{{ [{'id': 1, 'name': 'Ada'}, {'id': 2, 'name': 'Bob'}] }}"
+    keep = {"keep_others": False}
+    flow = definition([node("m", "manualTrigger", "Start"), node("l", "set", "List", fields(("all", rows)), 100), node("p", "splitOut", "People", {"field": "all"}, 200),
+                       node("f", "filter", "Not Ada", {"conditions": [{"left": "{{ json.id }}", "operator": "greater", "right": "1"}]}, 300),
+                       node("n", "set", "New", {**fields(("n", "{{ json.id }}")), **keep}, 400), node("w", "aggregate", "All", {"mode": "items", "name": "rows"}, 500),
+                       node("e", "loop", "Each", {"batch_size": 1}, 600), node("i", "set", "In", fields(("x", "1")), 700), node("b", "set", "Behind", None, 800)],
+                      [edge("m", "l"), edge("l", "p"), edge("p", "f"), edge("f", "n"), edge("p", "w"), edge("n", "e"), edge("e", "i", "batch"),
+                       {**edge("i", "e"), "input": "back"}, edge("e", "b", "done")])
+    sign_in(client, people["mia"])
+    where = ids["Invoices"]
+    run_id = _run_of(client, people, where, flow)
+
+    def shown(value, node_id, **more):
+        found = preview(client, where, value, run_id, node_id, **more).json()
+        return found["result"] if found["error"] is None else found["error"]
+
+    asked = '{{ origin["People"].name }}'
+    assert [shown(asked, one) for one in ("f", "n", "e", "i", "b")] == ["Ada", "Bob", "Bob", "Bob", "Bob"]
+    assert shown('{{ origin["Start"] }}', "w") == "{}"
+    names = {one["id"]: one["name"] for one in flow["nodes"]} | {"new": "Added"}
+    assert shown(asked, "new", now={"into": [["n", "main"]], "names": names}) == "Bob"  # a step added since
+    behind_all = shown(asked, "new", now={"into": [["w", "main"]], "names": names})
+    assert "does not come from one item of “People”" in behind_all
+    assert "does not come from one item of “In”" in shown('{{ origin["In"].x }}', "b") and shown('{{ origin["In"].x }}', "new", now={"into": [["i", "main"]], "names": names}) == "1"
+    renamed = {"into": [["e", "done"]], "names": names | {"i": "Renamed"}}  # in the editor, since the run
+    assert "does not come from one item of “Renamed”" in shown('{{ origin["Renamed"].x }}', "b", now=renamed)
+    assert "gave nothing before this step" in shown('{{ origin["Nobody"].x }}', "n")
+    pin = {"outputs": {"main": [{"json": {"n": 9}}]}}  # as many as came: each of the one with its number
+    assert client.put(f"/api/v1/workflows/{where}/pins/n", json=pin, headers=API).status_code == 200
+    assert shown('{{ json.n }} {{ origin["People"].name }}', "new", now={"into": [["n", "main"]], "names": names}) == "9 Bob"

@@ -41,12 +41,14 @@ class NewWorkflow(Body):
 
 
 class WorkflowChanges(Body):
-    """What a change sets; a key left out (or null) keeps its value. `tags` is the whole list."""
+    """What a change sets; a key left out (or null) keeps its value. `tags` is the whole list. `files_kept_hours`: how long the
+    files of its runs stay once a run ended, 0: they go at once, null: as long as the run (left out: as it was)."""
 
     name: str | None = None
     description: str | None = None
     tags: Names | None = None
     time_saved_minutes: int | None = None
+    files_kept_hours: int | None = None
 
 
 class MoveTarget(Body):
@@ -64,7 +66,7 @@ def workflow_json(workflow: Workflow, viewer: Viewer) -> dict[str, Any]:
     project = workflow.project
     return {
         "id": workflow.id, "name": workflow.name, "description": workflow.description,
-        "time_saved_minutes": workflow.time_saved_minutes,
+        "time_saved_minutes": workflow.time_saved_minutes, "files_kept_hours": workflow.files_kept_hours,
         "project": {"id": project.id, "label": projects.label(project, viewer), "color": project.color},
         "tags": [tag.name for tag in workflow.tags],
         "uat_version": workflow.uat_version.number if workflow.uat_version else None,
@@ -115,7 +117,8 @@ def change_workflow(request: Request, workflow_id: int, body: WorkflowChanges, u
         db, user, workflow_id, name=current.name if body.name is None else body.name,
         description=current.description if body.description is None else body.description,
         tags=[tag.name for tag in current.tags] if body.tags is None else body.tags,
-        time_saved_minutes=body.time_saved_minutes, ip=client_ip(request))
+        time_saved_minutes=body.time_saved_minutes,
+        files_kept_hours=body.files_kept_hours if "files_kept_hours" in body.model_fields_set else workflows.KEEP, ip=client_ip(request))
     db.commit()
     return workflow_json(workflow, user)
 

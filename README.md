@@ -61,14 +61,22 @@ what it writes into `/data` stays Flowyard's: `docker compose exec -u 10001 flow
 ### A server without Docker
 
 It takes Python 3.12 or newer (Debian 13 and Ubuntu 24.04 have it), git, and [Node.js 24](https://nodejs.org/en/download),
-which only builds the workflow editor (install it for every user: that of nvm is one user's). Flowyard gets a user of its
-own, the code in `/opt/flowyard/app` and its data beside it:
+which only builds the workflow editor. The Node.js of these systems is older (18 in Ubuntu 24.04), so it comes from
+[NodeSource](https://github.com/nodesource/distributions), for every user (that of nvm is one user's):
 
 ```sh
-sudo apt install git python3 python3-venv
+sudo apt install git curl python3 python3-venv
+curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
+sudo apt install nodejs                     # node --version says v24
+```
+
+Flowyard gets a user of its own, the code in `/opt/flowyard/app` and its data beside it:
+
+```sh
 sudo useradd --system --create-home --home-dir /opt/flowyard --shell /usr/sbin/nologin flowyard
-sudo -u flowyard -H bash                    # the next lines as this user
-cd ~ && git clone https://github.com/SpeeDFireCZE/Flowyard.git app && cd app
+sudo -u flowyard -H bash                    # all the next lines as this user, none of them with sudo
+git clone https://github.com/SpeeDFireCZE/Flowyard.git /opt/flowyard/app    # the code; the data goes beside it
+cd /opt/flowyard/app                        # everything below belongs into this folder
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 bash frontend/install.sh                    # the editor's packages, from frontend/vendor/
@@ -359,7 +367,7 @@ instance then adds an owner in the project's Permissions.
 ### Settings
 
 *Settings* (admins) has the tabs *Interface*, *Users*, *Groups*, *Sign-in*, *Email*, *Notifications*, *API*,
-*Secret stores*, *Runs*, *Tasks and backups*, *Database*, *Log*, *Updates* and *Trash*:
+*Secret stores*, *Runs*, *Files*, *Tasks and backups*, *Database*, *Log*, *Updates* and *Trash*:
 
 - **Users** lists every account with its role, source, state and last sign-in. *Add user* makes a
   local account with a first password, which the user changes under *My account*, or without one: with a mail server
@@ -416,7 +424,7 @@ instance then adds an owner in the project's Permissions.
   with `***`. What Flowyard prints on the console stays where the service manager puts it
   (`journalctl`, `docker compose logs`). The *audit log* lists what people did, the newest first, 25 a page:
   who signed in and from where, who gave whom which rights, who changed a credential, a workflow or the
-  settings. Filter it by who (a part of a name or an e-mail), what, the start of the address and the days;
+  settings, who downloaded a file of a run. Filter it by who (a part of a name or an e-mail), what, the start of the address and the days;
   it downloads as text with every detail. It never holds a password or another secret. Refused sign-ins stay
   for 90 days, everything else until the log rotates.
 - **Log → Rotation**: each of the three logs is put aside at a number you choose, of MB (1 to 100) or of days (1
@@ -573,19 +581,39 @@ reaches its *Package output*. *Unpack* puts them back. A package holds no start,
 package*.
 
 **From n8n.** *Import* on the overview and *Import steps* in the editor also take a workflow exported from n8n (or
-steps copied in its editor). Its nodes become Flowyard's steps where there is one: the manual, webhook and schedule
-starts, Telegram, SSH, IF, Filter, Switch (rules on one value), Set, HTTP Request, Code, No operation, Wait, Merge,
-Respond to Webhook, Send Email, Stop and Error, Split Out, Limit, Convert to File, Extract from File, Compression, Loop,
-the error start and the start called by a workflow; with their connections, their retry, failure and off settings, their notes, and the sticky notes.
-Expressions become Flowyard's (`$json.a` → `json.a`, `$('Fetch').item.json.id` → `steps["Fetch"][0].id`, …); as
-HTTP Request here gives `{status, headers, body}`, what read n8n's answer reads its `body`, and the answer's file is
-`file`. A JSON body written as text with `{{ }}` becomes JSON. A node
-without a step here becomes *No operation* of the same name with a note saying what it was and its settings, and a
-note on a step says what did not come along (a setting, an expression still in JavaScript, the code to check). No
-credential comes in: a note names the one the node used in n8n, to choose here again; a password typed into a call
-(under a name such as `password`, `pwd` or `token`) leaves the workflow for `{{ secret }}`, and its note asks for a
-*Secret* credential. A webhook's address here differs from n8n's: change it
-where it is called.
+steps copied in its editor). Its nodes become Flowyard's steps where there is one: the starts (manual, webhook, form,
+schedule, a mailbox, Telegram, Jira, an error, another workflow); IF, Filter, Switch (rules on one value), Merge, Wait, Loop,
+Compare Datasets, Execute Workflow, Stop and Error; Set, Code, Split Out, Limit, Sort, Remove Duplicates, Rename Keys,
+Aggregate, Summarize, Date & Time, Crypto, XML, HTML, Markdown, Convert to File, Extract from File, Compression; HTTP Request,
+Respond to Webhook, the page that ends a form, GraphQL, Send Email, Telegram, Discord, SSH, FTP, Jira, PostgreSQL and MySQL
+(a query, and the statement that reading, inserting, updating or deleting rows stands for); with their connections, their
+retry, failure and off settings, their notes, and the sticky notes. Where one node does what two steps do here, it becomes
+two.
+Expressions become Flowyard's: `$json.a` → `json.a`, `$('Fetch').item.json.id` → `origin["Fetch"].id`, `"No. " + $json.id`
+→ `No. {{ json.id }}`, `$json.paid ? "yes" : "no"` → `"yes" if json.paid else "no"`; `??`, `||`, `` `a ${b}` ``, the usual
+methods of texts and lists (`split`, `replace`, `join`, `includes`, `toFixed`, …) and `Math`, `JSON`, `Number`, `String`
+and `Object.keys` too. They give what they gave there: a number written as a text counts as one, `==` takes `5` and `"5"`
+for the same, a field is of the kind the node says. A few things are Flowyard's own way: nothing in a text is empty (there
+`undefined`), a list or an object in a text is JSON (there `a,b`), an empty list or object counts as nothing in `||`, `&&`
+and `? :`, an emoji is one letter (there two), and `.` in a regular expression takes a carriage return too. Functions
+(`map(x => …)`), patterns (`/a/g`) and dates stay in JavaScript, and the note says so. Of a loop that nothing leads back
+to only the first batch runs, and a step that is off gives on by its first output, both as there.
+HTTP Request comes set to give *only the body*, as n8n does, so what is behind it works with the answer itself; its file is
+`file`, and whatever else has another name here is read by it (a command's `stdout` → `command.output`, `concatenated_name`
+→ `join_name`). A form's fields get names of small letters, digits and `_` (`URL` → `url`), and what reads them reads those;
+a webhook or a form that asked who calls stays closed until you set that up here. A JSON body written as text with `{{ }}`
+becomes JSON. Dates count in the time zone of the workflow, or of your instance when the file says none.
+
+A node without a step here, or with settings its step does not take, becomes a step of the same name that **stops the run**
+until you set it up, so nothing behind it works with the wrong items; its note says what it was, which of its outputs led
+where, and its settings. So does a call that would go out without its query, headers or body. A note on
+any other step says what did not come along: a setting, an expression still in JavaScript, a field nothing here gives, the code
+to check, a whole item that is not the same here. Only a Loop goes round here: a connection that led back by itself is left
+out, and said. No credential comes in: a
+note names the one the node used in n8n, to choose here again; a password typed into a call (under a name such as `password`,
+`pwd` or `token`, in its address or a header) leaves the workflow for `{{ secret }}`, and its note asks for a *Secret*
+credential; one typed into any other step stays there, and is said. A webhook's address here
+differs from n8n's: change it where it is called; a path another workflow has already gets a number.
 
 **Runs.** *Run* in the editor runs what the editor holds, even unsaved, in UAT; *Run* on a workflow's
 page runs its UAT or its production version (a runner and up): a menu when both have a start
@@ -706,14 +734,15 @@ sums older than two years go.
 the API chosen by the credential's kind; text written plainly, Cloud's rich text read back as
 `<field>_text`); *Akamai* (purge the cache, an activation's state, or any call of Akamai's API, signed with
 EdgeGrid: the path after the credential's address, common paths offered, Property Manager's IDs with their prefixes,
-the answer's headers when asked); *HTTP Request* (a JSON body, a file of the item as the body, or a form:
+the answer's headers when asked); *HTTP Request* (gives `{status, headers, body}`, or only the body: its fields, or an item for
+each element of a list; a JSON body, a file of the item as the body, or a form:
 the JSON body's fields, urlencoded, with a file as multipart; a body goes with every method that has one, `GET` too;
 *Authentication* by a credential, and a *Secret* credential
 put where `{{ secret }}` stands behind the address's `?`, in a header, the query or the body as the call goes, only to
 the secret's hosts, as it is (an expression that changes it is refused), never in clear once the call was encrypted, never in the run's records; *Do not check the server's certificate*, off, for a server of your own with a
 self-signed one), *IF* (conditions: equals, does not equal, contains, does
-not contain, starts with, ends with, greater, less, is empty, is not empty, matches or does not match a regular
-expression; all or any of them) and *Set fields*; *Filter* (keeps the items that meet IF's conditions); *Switch* (an item
+not contain, starts with, does not start with, ends with, does not end with, greater, at least, less, at most, is empty,
+is not empty, matches or does not match a regular expression; all or any of them) and *Set fields*; *Filter* (keeps the items that meet IF's conditions); *Switch* (an item
 to the first of its cases, up to 25, whose condition on its value holds, else to *Other*, which can be turned off: such
 an item then goes nowhere; is empty and is not empty need no value, any other with an empty value holds for nothing; on
 the canvas each output is named by its case's text, with its condition when it is not equals, or its number when the
@@ -793,19 +822,38 @@ the step without it.
 
 **Expressions.** `{{ }}` in a step's parameters reads the item (`json.a.b`, `binary`, `index`), all
 the step's items (`items`), the outputs of the steps that ran before it by name
-(`steps["Fetch"][0].id`), the project's variables (`vars.region`), `workflow`, `execution` and `now`, in a sandbox. Regular expressions:
+(`steps["Fetch"][0].id` is the first item), the item of such a step this one was made of (`origin["Customers"].email`: for
+each item its own, whatever steps stand between; where they put items together and nobody can tell, the run stops and says
+so), the project's variables (`vars.region`), `workflow`, `execution` and `now`, in a sandbox. `json.price | number` is the
+number a text writes; one that writes none stops the step. `json.price | decimals(2)` has two decimals, a half rounded up as on
+a bill. `json.paid | text` is a value as it stands in a text: nothing is empty (`text(none)` leaves it as it is), yes is `true`,
+`10.0` is `10`, a list is JSON. `json.order | stringify` is its JSON as JavaScript writes it, `| tojson` one with the names in order and
+no apostrophe, for a command, `json.answer | fromjson` the data such a text holds. `json.id is alike "5"` takes a number and its
+text for the same. Regular expressions:
 `regex_test(text, pattern)`, `regex_extract(text, pattern, group)`, `regex_extract_all`,
 `regex_replace(text, pattern, replacement)` (`\1`, `\g<name>`) and `regex_split`; IF and Filter
 have *matches* and *does not match* the regular expression. A match may take one second and give 100 000 matches, a
 pattern has at most 1000 characters and a text 1 MB. In a step's window a field of its input (or, by *Data of*, of an
-earlier step, as `steps["Name"][0].field`; a step that has not run yet offers the steps leading to it) goes into a
-parameter by dragging it or by *Insert*, and a parameter with `{{ }}` shows its result for the first item of the run
+earlier step: `origin["Name"].field`, for each item its own, or the first one, `steps["Name"][0].field`, where a step
+between has put the items together; a step that has not run yet offers the steps leading to it) goes into a
+parameter by dragging it or by *Insert*, into *Code* as JavaScript, and a parameter with `{{ }}` shows its result for the first item of the run
 shown.
 
 The switches *UAT on* and *Production on* are on the workflow's page (an editor and up); whether a
 Schedule or Email received runs in UAT too is its step's switch *Run in UAT too*. *Settings → Runs* (admins) sets how much of a step's data a run keeps, how long a run
 may take, the caps of files, how long and how many runs are kept (30 days and the last 1000 of a workflow unless you
 change it: an hourly upkeep deletes the older finished ones with their data and files), and the internal hosts HTTP Request may call.
+
+**Files of runs.** What a form, a call or a step brings as a file stays with its run, in the folder `files` of the data, and
+goes with it. A workflow may delete the files sooner and keep the run: *Files of its runs* in its *Details* says as soon as a
+run ends, or so many hours or days after it. A run then says which files it had and that they are deleted. A run that waits
+(for an approval, a form) keeps them, so does one that another run called and still needs, and a run in UAT for an hour, so
+that you can try the next step with its data. A workflow that it runs keeps its own copy of a file, as long as that one's
+*Details* say. *Settings → Files* (admins) shows how much room all of them take, the largest,
+the oldest or the longest unused first, with when a step last read a file or somebody downloaded it, and deletes the chosen
+ones or all nobody has worked with for so many days, after a question that counts them. It opens none of them: a file is
+opened from its run, by whoever sees the run. An admin of the instance sees every one, so that somebody can look after the
+workflow of a person who left; each download is in the audit log, with who it was and which run.
 
 Every workflow belongs to one project:
 
@@ -849,7 +897,7 @@ JSON: one problem without a field).
 | `GET`, `PATCH`, `DELETE /api/v1/projects/{id}` | one project; a change sets only the keys it names |
 | `GET /api/v1/workflows` | one page of workflows: `q`, `project`, `tag` (each at most 200 characters), `sort` (`updated`, `name`, `created`), `page` |
 | `POST /api/v1/workflows` | a new workflow: `name`, `project_id` (none: your personal project) |
-| `GET`, `PATCH`, `DELETE /api/v1/workflows/{id}` | one workflow; a change sets `name`, `description`, `tags` (the whole list) and `time_saved_minutes` (0-1440) |
+| `GET`, `PATCH`, `DELETE /api/v1/workflows/{id}` | one workflow; a change sets `name`, `description`, `tags` (the whole list), `time_saved_minutes` (0-1440) and `files_kept_hours` (how long the files of its runs stay once a run ended, 0-8760; `null`: as long as the run) |
 | `GET /api/v1/workflows/{id}/definition`, `GET /api/v1/workflows/{id}/versions`, `GET /api/v1/workflows/{id}/versions/{number}` | what its steps do: the newest saved version (with the numbers of those in UAT and production), who saved which version when, and one of them |
 | `POST /api/v1/workflows/{id}/duplicate` | a copy named "… (copy)" in the instance's language, in the same project |
 | `POST /api/v1/workflows/{id}/move` | to another project you see: `project_id` |

@@ -16,6 +16,7 @@ import string
 import uuid
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
@@ -350,18 +351,28 @@ def _directives(pattern: str) -> str:
 
 
 def _date(value: Any, zone: Any, pattern: str = "") -> datetime:
-    """A date of a value: ISO text (20261224 too), a pattern's text, or a number of seconds or milliseconds since 1970;
-    a date without its zone is in `zone`."""
+    """A date of a value: ISO text (20261224 too), a pattern's text, the date of a mail or a feed ("Sun, 27 Dec 2026 23:30:00
+    GMT"), or a number of seconds or milliseconds since 1970; a date without its zone is in `zone`."""
     said = text(value).strip()
     try:
         since = None if pattern or DAY.fullmatch(said) and _is_day(said) else number(value)
         if since is not None:
             found = datetime.fromtimestamp(since / 1000 if abs(since) > 1e11 else since, UTC)
         else:
-            found = datetime.strptime(said, _directives(pattern)) if pattern else datetime.fromisoformat(said)
+            found = datetime.strptime(said, _directives(pattern)) if pattern else _written_date(said)
     except (OverflowError, OSError, ValueError):
         raise StepFailed(NO_DATE, value=said) from None
     return found.replace(tzinfo=zone) if found.tzinfo is None else found
+
+
+def _written_date(said: str) -> datetime:
+    try:
+        return datetime.fromisoformat(said)
+    except ValueError:
+        found = parsedate_to_datetime(said)
+        if found.tzinfo is None and re.search(r":[0-9]{2}\s+[A-Za-z]+$", said):  # a zone nobody knows, or p.m.: hours apart
+            raise
+        return found.replace(tzinfo=UTC) if said.endswith("-0000") else found  # its way of UTC (RFC 2822)
 
 
 def _is_day(digits: str) -> bool:

@@ -15,6 +15,18 @@ from ..strict_json import whole
 from . import StepFailed
 
 Item = dict[str, Any]
+
+
+class Linked(dict):
+    """An item a step gave in a run, and `of`: the item it was made of, or several (engine/links.py); None: nobody knows."""
+
+    __slots__ = ("of",)
+
+    def __init__(self, *given: Any, of: Any = None) -> None:
+        super().__init__(*given)
+        self.of = of
+
+
 MAX_DEPTH = 64
 TOO_DEEP = N_("The data is nested too deeply (more than 64 levels).")
 MAX_BITS = 14_000  # of a whole number: about 4200 digits, a little under what Python writes and reads
@@ -46,16 +58,16 @@ def to_data(value: Any, depth: int = 0) -> Any:
     return whole(str(value))
 
 
-def item(data: Any, binary: Mapping[str, Any] | None = None) -> Item:
+def item(data: Any, binary: Mapping[str, Any] | None = None) -> Linked:
     """An item of `data` (an object; anything else becomes {"value": data}) and its files."""
     data = to_data(data)
-    made: Item = {"json": data if isinstance(data, dict) else {"value": data}}
+    made = Linked({"json": data if isinstance(data, dict) else {"value": data}})
     if binary:
         made["binary"] = {str(name): dict(ref) for name, ref in binary.items() if isinstance(ref, Mapping)}
     return made
 
 
-def checked(value: Any) -> Item:
+def checked(value: Any) -> Linked:
     """An item as a step gave it, made sure: {"json": ..., "binary"?: ...}."""
     if isinstance(value, Mapping) and "json" in value:
         return item(value.get("json"), value.get("binary"))

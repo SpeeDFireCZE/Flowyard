@@ -183,4 +183,8 @@ def test_a_form_with_a_file_writes_its_fields_as_one_without(server):  # code re
     walk.run(flow, start_node_id="m", first_items=[{"json": {}, "binary": {"doc": ref.to_json()}}],
              context=context(allowed_hosts=["127.0.0.1"], files=files), on_step=lambda record: None)
     body = SEEN[-1]["body"]
-    assert 'name="flag"\r\n\r\ntrue\r\n' in body and 'name="n"\r\n\r\n2\r\n' in body
+    assert 'name="flag"\r\n\r\ntrue\r\n' in body and 'name="n"\r\n\r\n2\r\n' in body and 'name="doc"; filename="cert.pfx"' in body
+    flow["nodes"][1]["params"]["file_part"] = "document"
+    walk.run(flow, start_node_id="m", first_items=[{"json": {}, "binary": {"doc": ref.to_json()}}],
+             context=context(allowed_hosts=["127.0.0.1"], files=files), on_step=lambda record: None)
+    assert 'name="document"; filename="cert.pfx"' in SEEN[-1]["body"]

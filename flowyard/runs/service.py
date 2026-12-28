@@ -354,9 +354,19 @@ def step_data(db: Session, viewer: Viewer, run_id: int, node_id: str) -> Executi
 def file(db: Session, viewer: Viewer, run_id: int, file_id: str) -> RunFile:
     get_run(db, viewer, run_id)
     found = db.get(RunFile, file_id) if file_id.isascii() and len(file_id) <= 32 else None
-    if found is None or found.execution_id != run_id:
+    if found is None or found.execution_id != run_id or found.deleted_at is not None:
         raise NotFound()
     return found
+
+
+def downloaded(db: Session, viewer: Viewer, found: RunFile, *, ip: str | None = None) -> None:
+    """A person takes a file out of a run: the audit log says who and from which one, an admin of the instance too, who
+    opens any run (the owner, 28. 12.: somebody has to look after the flow of a person who left). A service key is nobody:
+    the API log has what it asked for."""
+    if isinstance(viewer, User):
+        workflow_id = db.scalar(select(Execution.workflow_id).where(Execution.id == found.execution_id))
+        audit.record(db, "workflow.run_file_downloaded", actor=viewer, target_type="workflow", target_id=workflow_id,
+                     details={"run": found.execution_id, "file": found.id}, ip=ip)
 
 
 def cancel(db: Session, actor: User, run_id: int, *, ip: str | None = None) -> Execution:

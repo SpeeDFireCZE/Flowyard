@@ -105,6 +105,7 @@ SAVED_MESSAGES: dict[str, str] = {
     "own_key_rights_saved": N_("Rights of the key saved."),
     "trash_restored": N_("Restored."),
     "trash_purged": N_("Deleted for good."),
+    "files_deleted": N_("The files are deleted. Their runs stay."),
     "sign_in_saved": N_("Sign-in saved."),
     "email_saved": N_("Mail server saved."),
     "user_invited": N_("The invitation was sent."),

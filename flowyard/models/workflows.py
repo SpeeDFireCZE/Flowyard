@@ -75,6 +75,9 @@ class Workflow(Base):
     # Minutes a successful production run saves somebody (design of runs, B8): insights count the
     # time saved with the value as it is now. 0-1440.
     time_saved_minutes: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Hours the files of its runs stay once a run ended (plan 90; runs/file_cleaning.py); 0: they go at once; None: as
+    # long as the run
+    files_kept_hours: Mapped[int | None] = mapped_column(Integer, default=None)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), default=None)
     updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), default=None)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)

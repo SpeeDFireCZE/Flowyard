@@ -129,6 +129,24 @@ def test_merge_by_a_field_joins_with_the_first_partner_and_drops_the_lonely():
         {"user": {"id": 1}, "a": True, "b": 1}, {"user": {"id": [1, 2]}, "b": 3}]
 
 
+def test_merge_with_every_match_and_those_without_a_partner():
+    a, b = [{"json": {"id": 1, "a": 1}}, {"json": {"a": 2}}], [{"json": {"id": 1, "b": 1}}, {"json": {"id": "1", "b": 2}}, {"json": {"id": 3}}, {"json": {"b": 4}}]
+    pairs = {"mode": "field", "field": "id"}
+    assert _merged({**pairs, "matches": "all"}, a, b) == [{"id": 1, "a": 1, "b": 1}, {"id": "1", "a": 1, "b": 2}]
+    assert _merged({**pairs, "unpaired": "a"}, a, b) == [{"id": 1, "a": 1, "b": 1}, {"a": 2}]
+    assert _merged({**pairs, "unpaired": "b"}, a, b) == [{"id": 1, "a": 1, "b": 1}, {"id": "1", "b": 2}, {"id": 3}, {"b": 4}]
+    assert _merged({**pairs, "matches": "all", "unpaired": "both"}, a, b) == [{"id": 1, "a": 1, "b": 1}, {"id": "1", "a": 1, "b": 2}, {"a": 2}, {"id": 3}, {"b": 4}]
+    assert _merged({"mode": "position", "unpaired": "both"}, a, b)[2:] == [{"id": 3}, {"b": 4}] and len(_merged({"mode": "position", "unpaired": "a"}, a, b)) == 2
+    assert _merged({"mode": "position", "unpaired": "a"}, b, a)[2:] == [{"id": 3}, {"b": 4}] and _merged({"mode": "append", "unpaired": "both"}, a[:1], []) == [{"id": 1, "a": 1}]
+
+
+def test_merge_puts_objects_together_when_asked():
+    a, b = [{"json": {"x": {"a": 1, "y": {"c": 1}}, "l": [1], "n": {"a": 1}}}], [{"json": {"x": {"b": 2, "y": {"d": 2}}, "l": [2], "n": None}}]
+    assert _merged({"mode": "position"}, a, b) == [b[0]["json"]]
+    assert _merged({"mode": "position", "objects": True}, a, b) == [{"x": {"a": 1, "b": 2, "y": {"c": 1, "d": 2}}, "l": [2], "n": None}]
+    assert a[0]["json"]["x"] == {"a": 1, "y": {"c": 1}}  # the items that came stay as they were
+
+
 def test_merge_by_a_field_needs_its_field():
     from flowyard.engine import StepFailed
 
