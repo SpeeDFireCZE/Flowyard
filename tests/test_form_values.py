@@ -11,6 +11,7 @@ import pytest
 
 from flowyard.runs import form_sends
 from tests._engine import definition, edge, node
+from tests._speed import slower
 from tests._world import build
 from tests.test_fill_pages import waiting
 from tests.test_form_pages import token
@@ -30,7 +31,7 @@ def test_an_email_address_is_judged_at_once_however_long_it_is():
     """`a@` and 20 000 dots took 2.5 s, in which nothing else of the server went on."""
     before = time.perf_counter()
     assert _value("email", "a@" + "." * 200_000 + "@") == form_sends.NOT_AN_EMAIL
-    assert time.perf_counter() - before < 0.5
+    assert time.perf_counter() - before < 0.5 * slower()
     assert _value("email", "a" * 243 + "@example.co") == "a" * 243 + "@example.co"  # 254 characters, the most there are
     assert _value("email", "a" * 244 + "@example.co") == form_sends.NOT_AN_EMAIL
 

@@ -11,6 +11,7 @@ import pytest
 from flowyard import definitions, nodes, workflow_files
 from flowyard.projects import Invalid
 from tests._engine import definition, edge, node
+from tests._speed import slower
 
 
 def _flow():
@@ -189,13 +190,13 @@ def test_a_structure_only_export_keeps_the_notes_without_their_text():
 def test_a_long_crafted_text_is_cleaned_in_linear_time(text):  # GitHub's code scanning of 1.2.0 (polynomial ReDoS)
     started = time.monotonic()
     workflow_files._without_addresses(text)
-    assert time.monotonic() - started < 2
+    assert time.monotonic() - started < 2 * slower()
 
 
 def test_a_long_crafted_address_field_is_cleaned_in_linear_time():  # GitHub's code scanning of 1.2.0
     started = time.monotonic()
     workflow_files._scrubbed("{{" * 100_000, "url")
-    assert time.monotonic() - started < 2
+    assert time.monotonic() - started < 2 * slower()
 
 
 @pytest.mark.parametrize("text", [
@@ -240,7 +241,7 @@ def test_addresses_in_lists_and_glued_together_all_go(text, gone):  # security r
 def test_more_crafted_texts_are_cleaned_in_linear_time(text):
     started = time.monotonic()
     workflow_files._without_addresses(text)
-    assert time.monotonic() - started < 2
+    assert time.monotonic() - started < 2 * slower()
 
 
 # 1.1.2's cleaning, kept here as what the cleaning must take at least (security review of 1.2.1): every character it

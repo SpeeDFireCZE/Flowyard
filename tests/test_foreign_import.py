@@ -12,6 +12,7 @@ from flowyard import definitions, foreign, instance_settings, workflow_files
 from flowyard.engine.expressions import default_engine
 from flowyard.foreign.typed import names_a_secret
 from flowyard.projects import Invalid
+from tests._speed import slower
 from tests._world import API, sign_in
 
 
@@ -439,7 +440,7 @@ def test_no_text_of_a_file_keeps_everybody_waiting(name):
     started = time.monotonic()
     _one("httpRequest", {"url": "=" + HARD[name], "sendBody": True, "specifyBody": "json", "jsonBody": "=" + HARD[name]})
     _one("set", {"assignments": {"assignments": [{"name": "x", "value": "=" + HARD[name]}]}})
-    assert time.monotonic() - started < 3
+    assert time.monotonic() - started < 3 * slower()
 
 
 def test_a_file_of_many_loops_and_connections_is_refused_at_once():
@@ -448,10 +449,10 @@ def test_a_file_of_many_loops_and_connections_is_refused_at_once():
     started = time.monotonic()
     with pytest.raises(Invalid) as refused:
         foreign.convert(_file(nodes, {name: {"main": [*_to(*names), *_to(*names)]} for name in names}))
-    assert refused.value.problems[0].message == definitions.TOO_MANY and time.monotonic() - started < 3
+    assert refused.value.problems[0].message == definitions.TOO_MANY and time.monotonic() - started < 3 * slower()
     ring = {name: {"main": [[], *_to(names[(at + 1) % 400])]} for at, name in enumerate(names)}
     foreign.convert(_file(nodes, ring))
-    assert time.monotonic() - started < 6
+    assert time.monotonic() - started < 6 * slower()
 
 
 @pytest.mark.parametrize(("kind", "parameters"), [
@@ -661,7 +662,7 @@ def test_no_query_of_a_file_keeps_everybody_waiting(name):
     query = {"operation": "executeQuery", "query": "=SELECT $1 " + HARD[name], "options": {"queryReplacement": "=" + HARD[name]}}
     started = time.monotonic()
     foreign.convert(_file([_node("A", "postgres", query, 2.5)], {}))
-    assert time.monotonic() - started < 2
+    assert time.monotonic() - started < 2 * slower()
 
 
 def test_a_call_that_gives_the_whole_answer_is_read_as_it_is():

@@ -99,7 +99,7 @@ def test_a_server_that_sends_a_byte_at_a_time_is_left_at_the_end_of_the_time():
     finally:
         stop.set()
         listening.close()
-    assert failed.value.kind == "timeout" and time.monotonic() - began < 5
+    assert failed.value.kind == "timeout" and time.monotonic() - began < 5 * slower()
 
 
 # --- who has what -----------------------------------------------------------------------------------------------------

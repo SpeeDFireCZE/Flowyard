@@ -11,6 +11,7 @@ import pytest
 from flowyard.credentials.runtime import Values
 from flowyard.engine import walk
 from tests._engine import context, definition, edge, node
+from tests._speed import slower
 from tests.fakes.ssh import PASSWORD, USER, SshServer
 
 CLIENT_KEY = paramiko.RSAKey.generate(2048)
@@ -59,7 +60,7 @@ def test_a_private_key_signs_in(server):
 def test_a_command_that_never_ends_is_cut_by_the_run_s_time(server):
     started = time.monotonic()
     outcome, record = run(server, {"command": "sleep"}, seconds=2)
-    assert outcome.status == "error" and time.monotonic() - started < 10
+    assert outcome.status == "error" and time.monotonic() - started < 10 * slower()
     assert record.error["message"] in ("The command did not end in time.", "The run took longer than {minutes} minutes.")
 
 

@@ -8,6 +8,7 @@ import logging
 import threading
 import time
 from datetime import timedelta
+from tests._speed import slower
 from types import SimpleNamespace
 
 import pytest
@@ -166,7 +167,7 @@ def test_only_a_database_that_comes_back_is_tried_again(database):
     began = time.monotonic()
     with pytest.raises(OperationalError):
         Database("postgresql://nobody@127.0.0.1:9/none").insist(lambda db: db.execute(text("SELECT 1")), seconds=1)
-    assert 0.9 < time.monotonic() - began < 6
+    assert 0.9 < time.monotonic() - began < 6 * slower()
 
 
 def test_a_run_that_broke_says_why_without_the_statement(world, monkeypatch):

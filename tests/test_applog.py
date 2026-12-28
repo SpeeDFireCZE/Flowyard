@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 
 from flowyard import applog, instance_settings, log_rotation
 from flowyard.secret_box import SecretBox
+from tests._speed import slower
 
 
 @pytest.fixture
@@ -129,7 +130,7 @@ def test_a_long_line_does_not_hang_the_page():
     line = "x://a:" * 14_000 + "end"
     started = time.thread_time()
     applog.masker(["some-secret"])(line)
-    assert time.thread_time() - started < 0.5
+    assert time.thread_time() - started < 0.5 * slower()
 
 
 def test_known_secrets_without_a_database_still_cover_the_environment(settings):
@@ -375,7 +376,7 @@ def test_a_long_run_of_word_characters_does_not_hang_the_mask():
     started = time.thread_time()
     applog.masker([])("a" * 80_000 + "token")
     applog.masker([])("_" * 80_000 + "secret=x")
-    assert time.thread_time() - started < 0.5
+    assert time.thread_time() - started < 0.5 * slower()
 
 
 def test_no_older_logs_still_keeps_the_file_small(log_file):
@@ -411,7 +412,7 @@ def test_a_huge_line_does_not_slow_the_page(tmp_path):
         file.writelines(f"2026-11-27 10:00:01,000 INFO    flowyard: line {n}\n" for n in range(50))
     started = time.perf_counter()
     lines = applog.read_lines(path, limit=200, level=None, secrets=[])
-    assert time.perf_counter() - started < 1.0
+    assert time.perf_counter() - started < 1.0 * slower()
     assert lines[-1].text.endswith("line 49") and len(lines) >= 50
 
 

@@ -14,6 +14,7 @@ from flowyard.models import Execution, RunFile, WorkflowVersion
 from flowyard.runs import start
 from flowyard.web import call_bodies, webhooks
 from tests._engine import definition, edge, fields, node
+from tests._speed import slower
 
 HOOK = node("w", "webhookTrigger", "Hook", {"path": "orders/new", "method": "POST", "respond": "immediately"})
 FLOW = definition([HOOK, node("s", "set", "Set", fields(("seen", "{{ json.body.n }}")), 200)], [edge("w", "s")])
@@ -286,7 +287,7 @@ def test_the_wait_for_the_last_step_is_timed(world, monkeypatch):
     assert client.post("/webhook/orders/new", json={"n": 1}).status_code == 202
     # the looks say it is timed by the clock (by steps of the sleep there would be ten); the time only catches a hang:
     # 2 s failed on a loaded machine (GitHub's runner, 8. 12.: it stopped release 1.0.1)
-    assert time.monotonic() - began < 6.0 and len(looks) <= 4
+    assert time.monotonic() - began < 6.0 * slower() and len(looks) <= 4
 
 
 @pytest.mark.parametrize("body", [b'{"n": NaN}', b'{"n": Infinity}', b"[" * 100_000 + b"]" * 100_000])

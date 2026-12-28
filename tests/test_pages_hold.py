@@ -443,11 +443,12 @@ def test_every_class_of_a_page_has_a_rule_or_somebody_who_looks_for_it():
         *(FLOWYARD / "static" / "js").glob("*.js"), *(ROOT / "tests").rglob("*.py"), *(ROOT / "frontend" / "src").rglob("*.css")))
     used: dict[str, set[str]] = collections.defaultdict(set)
     for path in sorted((FLOWYARD / "templates").rglob("*.html")):
-        text = _without(path.read_text(encoding="utf-8"), "{#", "#}")
-        for one in re.findall(r'class="((?:[^"{]|\{\{(?:(?!\}\}).)*\}\}|\{%(?:(?!%\}).)*%\})*)"', text, flags=re.S):
-            words = re.sub(r"\{\{.*?\}\}|\{%.*?%\}", "\0", one, flags=re.S).split()
-            for inner in re.findall(r"\{[{%](.*?)[%}]\}", one, flags=re.S):
-                words += " ".join(re.findall(r"""(?<![\w.=] )['"]([\w -]+)['"]""", inner)).split()
+        text, held = _without(path.read_text(encoding="utf-8"), "{#", "#}"), []  # what stands in {{ }} and {% %}, quotes and all
+        plain = re.sub(r"\{\{(.*?)\}\}|\{%(.*?)%\}", lambda one: held.append(one[1] or one[2]) or f"\0{len(held) - 1}\0", text, flags=re.S)
+        for one in re.findall(r'class="([^"]*)"', plain):
+            words = one.split()
+            for number in re.findall("\0([0-9]+)\0", one):
+                words += " ".join(re.findall(r"""(?<![\w.=] )['"]([\w -]+)['"]""", held[int(number)])).split()
             for word in words:
                 if "\0" not in word:  # a part of a name made on the page
                     used[word].add(path.name)

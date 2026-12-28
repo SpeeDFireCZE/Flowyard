@@ -24,6 +24,7 @@ from flowyard import api_keys, api_log, users_admin, workflows
 from flowyard.models import ApiKey, ApiRequest, User, utcnow
 from flowyard.roles import Forbidden
 from flowyard.web.api_log_middleware import ApiLogMiddleware
+from tests._speed import slower
 from tests._world import API, build, personal_key, service_key, sign_in
 from tests.conftest import write_lock
 
@@ -365,7 +366,7 @@ def test_a_locked_database_does_not_hold_the_answer(world):
         response = client.get("/api/v1/tags", headers=bearer(token))
         elapsed = time.monotonic() - started
     assert response.status_code == 200
-    assert elapsed < 5  # stuck on the lock it is 10 s; a busy machine took 2.04 s
+    assert elapsed < 5 * slower()  # stuck on the lock it is 10 s; a busy machine took 2.04 s
     assert client.get("/api/v1/tags", headers=bearer(token)).status_code == 200
     assert rows(client)[-1].path == "/api/v1/tags"
 

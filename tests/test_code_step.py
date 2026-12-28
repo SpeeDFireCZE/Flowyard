@@ -8,6 +8,7 @@ import pytest
 from flowyard.engine import walk
 from flowyard.nodes import code as code_step
 from tests._engine import context, definition, edge, fields, node
+from tests._speed import slower
 
 ITEMS = [{"json": {"name": "Ada", "amount": 7}}, {"json": {"name": "Bob", "amount": 3}}]
 
@@ -114,7 +115,7 @@ def test_a_getter_that_never_ends_is_stopped_by_its_time_limit():
     began = time.monotonic()
     outcome, _record = _run("return [{get x() { while (true) {} }}];", time_limit=1)
     assert outcome.status == "error" and outcome.error_message == code_step.TOO_LONG
-    assert time.monotonic() - began < 10
+    assert time.monotonic() - began < 10 * slower()
 
 
 def test_the_time_limit_is_the_wall_clock_not_the_process_s_cpu():

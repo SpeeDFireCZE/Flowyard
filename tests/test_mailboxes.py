@@ -21,6 +21,7 @@ from flowyard.runs import mailboxes
 from flowyard.secret_box import SecretBox
 from tests._engine import definition, edge, node
 from tests._looks import one_round
+from tests._speed import slower
 from tests._world import add_user
 from tests.fakes import imap
 
@@ -319,7 +320,7 @@ def test_a_server_that_drips_or_sends_too_much_ends_the_look(database, server, m
     started = time.monotonic()
     with caplog.at_level(logging.WARNING, logger="flowyard.runs"):
         assert look(database, files, START + timedelta(minutes=10)) == []
-    assert time.monotonic() - started < 6 and any("in time" in record.getMessage() for record in caplog.records)
+    assert time.monotonic() - started < 6 * slower() and any("in time" in record.getMessage() for record in caplog.records)
 
 
 def test_a_credential_of_another_kind_or_another_mailbox(database, server, made):

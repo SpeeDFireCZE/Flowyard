@@ -17,6 +17,7 @@ from flowyard.db import (PG_CONNECT_TIMEOUT_SECONDS, DatabaseUnavailable, added,
 from flowyard.dbmigrate import upgrade_to_head
 from flowyard.models import User
 from flowyard.web import create_app
+from tests._speed import slower
 from tests.conftest import write_lock
 
 
@@ -181,7 +182,7 @@ def test_quick_session_gives_up_fast(database):
         started = time.monotonic()
         with pytest.raises(OperationalError):
             worker.submit(rename).result(timeout=10)
-        assert time.monotonic() - started < 1
+        assert time.monotonic() - started < 1 * slower()
     with database.session() as session:
         assert session.scalar(select(User.name)) == "Ann"
 
@@ -224,7 +225,7 @@ def test_unreachable_postgres_fails_within_seconds(request, tmp_path):
         pytest.skip("PostgreSQL runs only: it waits for the connect timeout")
     started = time.monotonic()
     error = _start(tmp_path, f"postgresql://fyuser:{PASSWORD}@10.255.255.1:5432/x")
-    assert time.monotonic() - started < 15
+    assert time.monotonic() - started < 15 * slower()
     assert error.retryable
     for shown in _texts(error):
         assert "10.255.255.1:5432" in shown and "FLOWYARD_DATABASE_URL" in shown

@@ -10,6 +10,7 @@ from sqlalchemy import select
 
 from flowyard import web_sessions
 from flowyard.models import User, UserSession, utcnow
+from tests._speed import slower
 from tests.conftest import OWNER_EMAIL, OWNER_PASSWORD, login, sign_in_cookie, write_lock
 
 AGE = timedelta(hours=1)
@@ -68,7 +69,7 @@ def test_page_is_served_signed_in_while_the_database_is_locked(client, owner):
         response = worker.submit(client.get, "/account").result(timeout=10)
         elapsed = time.monotonic() - started
     assert response.status_code == 200, response.headers.get("location")  # signed in, not sent to /login
-    assert elapsed < 5  # stuck on the lock it is 10 s; a slow runner of GitHub took 2.1 s to serve it (1.2.0)
+    assert elapsed < 5 * slower()  # stuck on the lock it is 10 s; a slow runner of GitHub took 2.1 s to serve it (1.2.0)
 
 
 def test_another_cookie_goes_on_as_the_old_one_would_have(database):

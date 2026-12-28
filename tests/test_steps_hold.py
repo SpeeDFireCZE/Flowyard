@@ -21,6 +21,7 @@ from flowyard.engine import StepFailed, walk
 from flowyard.nodes import REGISTRY, code, markup, values
 from flowyard.nodes.conditions import compare
 from tests._engine import MemoryFiles, context, definition, edge, node
+from tests._speed import slower
 
 
 def run(kind, params, items=None, *, other=None, files=None, settings=None, credentials=None, **more):
@@ -405,7 +406,7 @@ def test_every_column_of_a_csv_has_a_name_of_its_own():
     assert _read("csv", b",,a\n1,2,3\n") == [{"column1": "1", "column2": "2", "a": "3"}]
     assert _read("csv", b"a,column3\n1,2,3\n4\n") == [{"a": "1", "column3": "2", "column3_1": "3"}, {"a": "4", "column3": ""}]
     began = time.process_time()
-    assert len(_read("csv", b"," * 200_000 + b"\n1\n")[0]) == 200_001 and time.process_time() - began < 5
+    assert len(_read("csv", b"," * 200_000 + b"\n1\n")[0]) == 200_001 and time.process_time() - began < 5 * slower()
 
 
 def test_what_one_step_writes_the_other_reads():
@@ -504,7 +505,7 @@ def test_a_long_list_in_xml_takes_time_with_its_length():
     """100 000 entries took six seconds, 2 MB of them five minutes in which nobody was served."""
     began = time.process_time()
     [made] = out("xml", {}, rows({"data": "<a>" + "<b/>" * 300_000 + "</a>"}))
-    assert len(made["data"]["a"]["b"]) == 300_000 and time.process_time() - began < 12
+    assert len(made["data"]["a"]["b"]) == 300_000 and time.process_time() - began < 12 * slower()
 
 
 def html(page, selector, **params):
@@ -599,10 +600,10 @@ def test_a_page_of_a_stranger_is_read_apart():
     began, before = time.monotonic(), peak()
     outcome, _record = run("html", {"pairs": [{"name": "x", "value": "div"}], "all": True, "return": "html"},
                            rows({"data": nested}), cancelled=lambda: time.monotonic() - began > 1.5)
-    assert outcome.status in ("canceled", "error") and time.monotonic() - began < 8 and peak() - before < 100
+    assert outcome.status in ("canceled", "error") and time.monotonic() - began < 8 * slower() and peak() - before < 100
     items = "<ol>" + "<li>a</li>" * 30_000 + "</ol>"
     [made] = out("markdown", {"mode": "to_markdown"}, rows({"data": items}))
-    assert made["data"].endswith("30000. a") and time.monotonic() - began < 30
+    assert made["data"].endswith("30000. a") and time.monotonic() - began < 30 * slower()
     assert "nested too deep" in why("markdown", {"mode": "to_markdown"}, rows({"data": "<blockquote>" * 2000}))
 
 
@@ -718,4 +719,4 @@ def test_a_text_of_many_digits_is_no_number_at_once():
         assert values.number(given) is None
     assert [values.number(given) for given in ("1.", ".5", "-1.5e3", "1e5", "+7", "1.2.3", ".", "e5", "1e")] == \
         [1.0, 0.5, -1500.0, 100000.0, 7, None, None, None, None]
-    assert time.monotonic() - started < 2
+    assert time.monotonic() - started < 2 * slower()

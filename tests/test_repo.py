@@ -6,6 +6,7 @@ docs/) starts with the SPDX license line in the comment syntax of its type. A ne
 type of file fails test_every_file_type_is_decided until it gets a header in HEADERS or a place in
 EXEMPT.
 """
+import re
 import subprocess
 import sys
 from pathlib import Path, PurePosixPath
@@ -112,3 +113,13 @@ def test_ruff_finds_nothing():
          "flowyard", "tests", "tools", "run.py", "manage.py"],
         cwd=REPO_ROOT, capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+FIXED_LIMIT = re.compile(r"(?:(?:monotonic|perf_counter|process_time|thread_time)\(\) - \w+|\b(?:took|elapsed)) <=? [0-9.]+(?![0-9.]| \* slower)")
+
+
+def test_a_limit_of_time_goes_by_the_speed_of_the_machine():
+    """GitHub's are several times slower at times: two releases failed there by a second or less (tests/_speed.py)."""
+    fixed = [f"{path.name}:{number}" for path in sorted((REPO_ROOT / "tests").glob("test_*.py"))
+             for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1) if FIXED_LIMIT.search(line)]
+    assert not fixed, "write it as < seconds * slower()"

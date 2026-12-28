@@ -22,6 +22,7 @@ from flowyard.models import ApiKey, AuditEvent, GroupMember, OidcProvider, User,
 from flowyard.notifications import channels, events
 from flowyard.projects import Invalid
 from tests._live import served
+from tests._speed import slower
 from tests.conftest import OWNER_EMAIL, OWNER_PASSWORD, form_token, sign_in_cookie
 from tests.fake_idp import CLIENT_ID, CLIENT_SECRET, ISSUER, FakeIdP, query
 from tests.fake_ldap import INSUFFICIENT_RIGHTS, Directory, parts, person, result, serving, turn_on
@@ -115,11 +116,11 @@ def test_a_silent_directory_is_asked_once(client, owner, monkeypatch):
     turn_on(client.app, owner[0].id, f"ldap://{answering(None)}")
     began = time.monotonic()
     assert try_as(client, "jan", "whatever-1").status_code == 401
-    assert 0.9 < time.monotonic() - began < 3
+    assert 0.9 < time.monotonic() - began < 3 * slower()
     began = time.monotonic()
     assert try_as(client, "eva", "whatever-1").status_code == 401
     assert try_as(client, OWNER_EMAIL, OWNER_PASSWORD).status_code == 303
-    assert time.monotonic() - began < 1.5
+    assert time.monotonic() - began < 1.5 * slower()
     clock = time.monotonic() + ldap.SILENT_FOR + 2
     monkeypatch.setattr(ldap, "now", lambda: clock)
     began = time.monotonic()
@@ -666,14 +667,16 @@ def test_a_cookie_of_another_site_of_the_domain_is_not_taken(site):
     assert client.get(way_back).status_code == 303  # and the victim used nothing up
 
 
-@pytest.mark.parametrize("planted", ['"line\\012break"', "short", "a" * 65, '"; Domain=example.com"', "x" * 3000], ids=[
-    "a sign no cookie may hold", "too short", "too long", "with an attribute", "very long"])
+@pytest.mark.parametrize("planted", ['"line\\012break"', "short", "a" * 65, '"; Domain=example.com"', "x" * 3000, "x" * 43], ids=[
+    "a sign no cookie may hold", "too short", "too long", "with an attribute", "very long", "as one of ours, but nobody's"])
 def test_a_cookie_flowyard_did_not_make_is_replaced(site, planted):
-    """It was set again as it came: one with a line break in it ended in an error of the server (CodeQL's look at 1.3.0)."""
+    """It was set again as it came: one with a line break in it ended in an error of the server (CodeQL's look at 1.3.0), and one
+    somebody had put into the browser would have let their sign-in end there (its look at 1.3.1)."""
     client, _idp, number = site
     client.cookies.clear()
     began = client.get(f"/auth/oidc/{number}/start", headers={"Cookie": f"__Host-flowyard_oidc={planted}"})
-    assert began.status_code == 302 and re.fullmatch(r"[\w-]{43}", began.cookies["__Host-flowyard_oidc"])
+    now = began.cookies["__Host-flowyard_oidc"]
+    assert began.status_code == 302 and re.fullmatch(r"[\w-]{43}", now) and now != planted
 
 
 def test_two_tabs_at_the_provider_both_get_in(site):
@@ -956,4 +959,4 @@ def test_many_strangers_open_the_sign_in_page_at_once(client, owner):
 
         with concurrent.futures.ThreadPoolExecutor(32) as pool:
             found = list(pool.map(look, range(32)))
-    assert {code for code, _time in found} == {200} and max(took for _code, took in found) < 8
+    assert {code for code, _time in found} == {200} and max(took for _code, took in found) < 8 * slower()

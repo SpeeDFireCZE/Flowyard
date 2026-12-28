@@ -19,6 +19,7 @@ from flowyard.engine import walk
 from flowyard.nodes import REGISTRY
 from flowyard.nodes.services import sql
 from tests._engine import context, definition, edge, node
+from tests._speed import slower
 from tests.conftest import _pg_host, _pg_user, needs_pg, pg_password
 from tests.fakes import odd
 
@@ -85,12 +86,12 @@ def _told(kind, values, params):
 def test_a_query_that_hangs_ends_with_its_own_time_not_the_run(pg):
     """It took all the run had: neither Retry nor the output Error came any more (review of the audit's changes)."""
     ran, said, took = _told("postgres", pg, {"query": "SELECT pg_sleep(20)", "timeout_seconds": 1})
-    assert (ran, said) == (["Start", "Query", "Tell somebody"], "The query did not end in time.") and took < 5
+    assert (ran, said) == (["Start", "Query", "Tell somebody"], "The query did not end in time.") and took < 5 * slower()
     way = odd.Proxy(_pg_host(), 5432)  # and with a server that says nothing any more, not even that
     with odd.listening(way) as port:
         threading.Timer(0.7, way.mute.set).start()
         ran, said, took = _told("postgres", {**pg, "host": "127.0.0.1", "port": str(port)}, {"query": "SELECT pg_sleep(20)", "timeout_seconds": 1})
-    assert (ran, said) == (["Start", "Query", "Tell somebody"], "The query did not end in time.") and took < 8
+    assert (ran, said) == (["Start", "Query", "Tell somebody"], "The query did not end in time.") and took < 8 * slower()
     assert [REGISTRY[kind].default("timeout_seconds") for kind in ("postgres", "mysql")] == [60, 60]  # as it has been
 
 
@@ -98,7 +99,7 @@ def test_a_mysql_that_says_nothing_ends_with_the_step_s_time():
     with odd.listening(odd.silent) as port:
         values = {"host": "127.0.0.1", "port": str(port), "user": "u", "password": "p", "database": "d", "ssl": "disabled"}
         ran, said, took = _told("mysql", values, {"query": "SELECT 1", "timeout_seconds": 1})
-    assert (ran, said) == (["Start", "Query", "Tell somebody"], "The query did not end in time.") and took < 5
+    assert (ran, said) == (["Start", "Query", "Tell somebody"], "The query did not end in time.") and took < 5 * slower()
 
 
 def test_what_mysql_changed_is_confirmed_in_a_time_of_its_own():

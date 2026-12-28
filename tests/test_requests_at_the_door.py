@@ -139,7 +139,7 @@ def test_more_pages_at_once_than_the_pool_has_connections(world):
         with concurrent.futures.ThreadPoolExecutor(many) as threads:
             found = list(threads.map(one, range(many)))
     assert {(status, projects) for _took, status, projects in found} == {(200, True)}
-    assert max(took for took, _status, _projects in found) < 9
+    assert max(took for took, _status, _projects in found) < 9 * slower()
 
 
 def test_a_file_nobody_reads_holds_no_connection(world):

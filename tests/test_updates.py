@@ -17,6 +17,7 @@ import pytest
 
 from flowyard import instance_settings, update_steps, updates
 from flowyard.models import AuditEvent
+from tests._speed import slower
 
 GIT = ["git", "-c", "user.name=Test", "-c", "user.email=test@example.org", "-c", "init.defaultBranch=main"]
 
@@ -403,7 +404,7 @@ def test_a_command_that_hangs_is_stopped(tmp_path):
     started = time.monotonic()
     outcome = update_steps.run([sys.executable, "-c", "import time; time.sleep(30)"], cwd=tmp_path, limit=1)
     assert outcome.code != 0 and "did not finish" in outcome.output
-    assert time.monotonic() - started < 10
+    assert time.monotonic() - started < 10 * slower()
 
 
 def test_the_commands_know_none_of_flowyards_own_settings(tmp_path, monkeypatch):

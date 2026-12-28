@@ -450,15 +450,24 @@ _logins: dict[str, _Login] = {}  # by their state
 _logins_lock = threading.Lock()
 
 
-def hold_login(state: str, browser: str, value: str) -> None:
-    """Keep what a sign-in needs when the provider sends the person back."""
+def _same_browser(held: _Login, cookie: str | None) -> bool:
+    return secrets.compare_digest(held.browser.encode(), (cookie or "").encode("utf-8", "surrogatepass"))
+
+
+def hold_login(state: str, cookie: str | None, value: str) -> str:
+    """Keep what a sign-in needs when the provider sends the person back; what the browser's cookie is to hold until then: what
+    it holds, where another sign-in of it waits here (a second tab), else something new. What somebody else put into the browser is
+    never taken: their sign-in could end there (CodeQL's look at 1.3.1)."""
     moment = now()
     with _logins_lock:
         for expired in [key for key, held in _logins.items() if held.until <= moment]:
             del _logins[expired]
+        browser = next((held.browser for held in _logins.values() if _same_browser(held, cookie)), "") if cookie else ""
         while len(_logins) >= LOGIN_MAX:
             del _logins[next(iter(_logins))]
+        browser = browser or secrets.token_urlsafe(32)
         _logins[state] = _Login(browser, value, moment + LOGIN_LIFETIME)
+        return browser
 
 
 def take_login(state: str, browser: str | None) -> str | None:
@@ -466,7 +475,7 @@ def take_login(state: str, browser: str | None) -> str | None:
     for another browser, which takes nothing away from the right one."""
     with _logins_lock:
         held = _logins.get(state)
-        if held is None or not secrets.compare_digest(held.browser.encode(), (browser or "").encode()):
+        if held is None or not _same_browser(held, browser):
             return None
         del _logins[state]
     return held.value if held.until > now() else None

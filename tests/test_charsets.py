@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import pytest
 
+from tests._speed import slower
+
 
 def body(text: bytes) -> bytes:
     return b'--x\r\nContent-Disposition: form-data; name="a"\r\n\r\n' + text + b"\r\n--x--\r\n"
@@ -86,7 +88,7 @@ def test_the_encodings_let_in_are_all_fast():
         for text in (b"b" * 50_000, b"a-" + b"b" * 50_000, b"\xff" * 50_000, b"a." * 25_000):
             started = time.thread_time()  # the work alone: a busy machine lets a test wait
             text.decode(name, errors="replace")
-            assert time.thread_time() - started < 0.2, name
+            assert time.thread_time() - started < 0.2 * slower(), name
 
 
 def test_a_mail_and_an_answer_in_punycode_are_read_at_once():
@@ -100,7 +102,7 @@ def test_a_mail_and_an_answer_in_punycode_are_read_at_once():
     started = time.perf_counter()
     fields, _ = mailitem.read(b"From: a@example.com\r\nSubject: Hi\r\nContent-Type: text/plain; charset=punycode\r\n\r\n" + text)
     answer = client._decoded(text, "punycode")
-    assert fields["text"] == answer == text.decode() and time.perf_counter() - started < 1.0
+    assert fields["text"] == answer == text.decode() and time.perf_counter() - started < 1.0 * slower()
 
 
 @pytest.mark.parametrize(("charset", "codec"), [("iso-2022-jp", "iso2022_jp"), ("windows-1250", "cp1250"), ("utf-7", "utf-7"),

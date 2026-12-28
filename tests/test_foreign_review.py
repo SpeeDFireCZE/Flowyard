@@ -11,6 +11,7 @@ import pytest
 from flowyard import definitions, foreign, workflow_files
 from flowyard.engine import walk
 from tests._engine import context
+from tests._speed import slower
 from tests.fakes.http import Handler, serving
 from tests.test_foreign_import import _file, _links, _node
 from tests.test_foreign_steps import one
@@ -257,7 +258,7 @@ def test_a_file_of_one_page_read_in_thousands_of_ways_is_no_work():
         order = [one["name"] for one in found]
         steps, _notes, _definition = came(found, _links(*zip(order, order[1:])))
         assert len(steps) == len(found)
-    assert time.monotonic() - began < 10
+    assert time.monotonic() - began < 10 * slower()
 
 
 # --- schedules, dates, numbers ----------------------------------------------------------------------------------------

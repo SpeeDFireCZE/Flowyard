@@ -17,6 +17,7 @@ from flowyard.lookups import mail
 from flowyard.nodes.services import imapconnect
 from flowyard.runs import mailboxes
 from flowyard.secret_box import SecretBox
+from tests._speed import slower
 from tests._world import build
 from tests.fakes import imap, tls
 
@@ -134,7 +135,7 @@ def test_what_a_server_writes_is_read_in_time_with_its_length():
     client = type("Client", (), {"uid": lambda *_args: ("OK", [b"UID 1 " * 100_000, b"1 (UID 7 RFC822.SIZE 42)",
                                                               b"2 (RFC822.SIZE 9 UID 8)"])})()
     assert mailboxes._sizes(client, [7, 8]) == {7: 42, 8: 9}
-    assert time.process_time() - began < 2
+    assert time.process_time() - began < 2 * slower()
 
 
 def test_a_folder_that_cannot_be_opened_is_not_offered_however_its_flag_is_written():
@@ -150,7 +151,7 @@ def test_a_list_of_folders_that_never_ends_is_cut():
         began = time.monotonic()
         with pytest.raises(StepFailed) as failed:
             mail.folders(values(port), {}, ["127.0.0.1"], 5)
-        assert failed.value.message in (imapconnect.TOO_MUCH, imapconnect.TOO_LONG) and time.monotonic() - began < 10
+        assert failed.value.message in (imapconnect.TOO_MUCH, imapconnect.TOO_LONG) and time.monotonic() - began < 10 * slower()
     finally:
         server.shutdown()
         server.server_close()

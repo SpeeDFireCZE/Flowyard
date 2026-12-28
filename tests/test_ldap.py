@@ -29,6 +29,7 @@ from flowyard.auth import external, ldap, settings
 from flowyard.models import AuditEvent, GroupMember, User
 from flowyard.roles import Forbidden
 from flowyard.secret_box import SecretBox
+from tests._speed import slower
 from tests.test_users_admin import _user
 
 BOX = SecretBox(Fernet.generate_key().decode())
@@ -175,7 +176,7 @@ def test_a_directory_that_cannot_be_reached_is_unavailable_quickly(database, wor
         started = time.monotonic()
         with pytest.raises(ldap.Unavailable):
             found.find_user("lena")
-        assert time.monotonic() - started < ldap.TIMEOUT + 1
+        assert time.monotonic() - started < ldap.TIMEOUT + slower()
         assert found.server().connect_timeout == ldap.TIMEOUT == 5
 
 

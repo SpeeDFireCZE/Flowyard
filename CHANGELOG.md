@@ -19,6 +19,7 @@ number is written `10` now, not `10.0`.
 
 - Security: Keep imported webhooks, forms and Telegram starts closed as in n8n
 - Security: Find passwords typed anywhere into n8n's nodes
+- Security: Take no sign-in cookie that somebody else put into the browser
 - Check only the *Code* step as JavaScript, no command, query or HTML
 - Let each imported item read its own of another step
 - Stop the run at a node of n8n without a step here

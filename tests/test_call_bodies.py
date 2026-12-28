@@ -11,6 +11,7 @@ from starlette.testclient import TestClient
 
 from flowyard.engine import StepFailed
 from flowyard.web import webhooks
+from tests._speed import slower
 from tests._world import build
 from tests.test_webhook_auth import _signed, credential, hooked
 from tests.test_webhook_misses import lines
@@ -122,7 +123,7 @@ def test_a_name_given_thousands_of_times_costs_no_square(world):
     asked = Request({"type": "http", "query_string": b"&".join([b"a=1"] * 60_000), "headers": []})
     before = time.perf_counter()
     assert webhooks._query(asked) == {"a": ["1"] * 60_000}
-    assert time.perf_counter() - before < 1.0
+    assert time.perf_counter() - before < 1.0 * slower()
 
 
 def test_an_error_nobody_foresaw_is_answered_as_a_webhook_answers(world, monkeypatch, caplog):

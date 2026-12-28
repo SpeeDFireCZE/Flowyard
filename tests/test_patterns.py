@@ -82,7 +82,7 @@ def test_one_evaluation_has_a_budget_of_time_for_its_regular_expressions(monkeyp
     started = time.thread_time()
     with pytest.raises(ExpressionError, match="took longer than"):
         ev("{{ regex_test(json.a, '(a|aa)+$') or regex_test(json.a, '(a|aa)+$') }}", a="a" * 45 + "b")
-    assert time.thread_time() - started < 0.9  # without the budget, the 1 s of each match
+    assert time.thread_time() - started < 0.9 * slower()  # without the budget, the 1 s of each match
 
 
 def test_a_list_or_an_object_is_matched_as_json():

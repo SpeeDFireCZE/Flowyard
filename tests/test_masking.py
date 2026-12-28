@@ -8,6 +8,7 @@ import random
 import re
 import string
 import time
+from tests._speed import slower
 from urllib.parse import quote, quote_plus
 from xml.sax.saxutils import escape, quoteattr
 
@@ -54,7 +55,7 @@ def test_what_is_no_secret_stays():
 def test_no_text_makes_the_search_slow(secret, text):
     began = time.thread_time()
     masking.hide(text + "x", [secret])
-    assert time.thread_time() - began < 1.5
+    assert time.thread_time() - began < 1.5 * slower()
 
 
 @pytest.mark.parametrize("run", ["\\", "%5c", "%5C", "&#92;", "%25", "&amp;", "&#0", "\\u005c", "\\x5c", "\\U", "+", "%2", "&#x", "%E2%82", "&#0041;"])
@@ -65,7 +66,7 @@ def test_a_long_run_of_one_sign_is_read_once(run):
     began = time.thread_time()
     for secret in ("_Xk9mQ2", "\\Xk9mQ2", "\\\\\\z9", "%Xk9mQ2", "&z9;", "+z9+", '"z9"', "Xk9\\mQ2", "é_z9"):
         masking.hide(text, [secret])
-    assert time.thread_time() - began < 5
+    assert time.thread_time() - began < 5 * slower()
 
 
 def test_a_thousand_secrets_are_looked_for_in_every_line_of_a_log():
@@ -76,7 +77,7 @@ def test_a_thousand_secrets_are_looked_for_in_every_line_of_a_log():
     began = time.thread_time()
     assert [masking.hider(secrets)(line) for _ in range(20)] == [line] * 20
     assert masking.hide(f"key={json.dumps(secrets[7])}", secrets) == 'key="••••"'
-    assert time.thread_time() - began < 3
+    assert time.thread_time() - began < 3 * slower()
 
 
 def test_any_secret_is_hidden_whoever_wrote_it_one_after_another():
@@ -99,4 +100,4 @@ def test_large_data_is_looked_through_quickly():
     rows = [{"id": number, "name": f"Žofie {number}", "note": 'He said "a & b" / 100%'} for number in range(20_000)]
     began = time.thread_time()
     assert runtime.mask(rows, ['Zq7"/+=&%-s3cret', "another-token-0123456789"]) == rows
-    assert time.thread_time() - began < 1.5
+    assert time.thread_time() - began < 1.5 * slower()

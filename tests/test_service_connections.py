@@ -24,6 +24,7 @@ from flowyard.net import held
 from flowyard.nodes.base import TRANSFER_TOO_LONG
 from flowyard.nodes.services import FAILED, ftp, smb, sql, ssh, sshconnect
 from tests._engine import MemoryFiles, context, definition, edge, node
+from tests._speed import slower
 from tests.conftest import _pg_host, _pg_user, needs_pg, pg_password
 from tests.fakes import odd, tls
 from tests.fakes.ssh import PASSWORD, USER, SshServer
@@ -264,7 +265,7 @@ def test_who_takes_back_what_was_begun_has_a_few_seconds_more(monkeypatch):
                     began = time.monotonic()
                     while kept._sockets[0].recv(5):
                         pass
-                    assert waited <= time.monotonic() - began + 0.05 and time.monotonic() - began < waited + 0.6
+                    assert waited <= time.monotonic() - began + 0.05 and time.monotonic() - began < waited + 0.6 * slower()
 
 
 @pytest.mark.parametrize(("most", "word"), [(2**30, "552 Quota exceeded"), (2**17, "452 No space left on the disk")])
@@ -281,7 +282,7 @@ def test_a_file_the_server_refuses_is_taken_back_and_its_word_said(most, word):
     with odd.listening(odd.ftp(takes=takes, moved=moved)) as port:
         outcome, record, _files = _upload(port, 2**23)
     assert outcome.status == "error" and word in record.error["values"]["detail"]
-    assert moved == ["DELE /in/big.csv"] and time.monotonic() - began < 4
+    assert moved == ["DELE /in/big.csv"] and time.monotonic() - began < 4 * slower()
 
 
 def test_cancel_over_a_slow_line_leaves_no_half_of_a_file():
@@ -427,7 +428,7 @@ def test_a_process_left_in_the_background_holds_the_step_up_no_longer(monkeypatc
     with odd.listening(odd.ssh(command)) as port:
         outcome, record, _files = in_time(8, "ssh", port, store_bytes=2**26)
     assert outcome.status == "success" and main(record)[0]["command"]["output"].startswith("started\n.")
-    assert time.monotonic() - began < 6
+    assert time.monotonic() - began < 6 * slower()
 
 
 def test_output_that_is_cut_says_so():
@@ -563,7 +564,7 @@ class TestPostgres:
     def test_a_query_past_the_run_s_time_is_ended_on_the_server_too(self):
         started = time.monotonic()
         record = self.ask("SELECT pg_sleep(20)", seconds=1.2)
-        assert record.error["message"] == sql.TOO_LONG and time.monotonic() - started < 5
+        assert record.error["message"] == sql.TOO_LONG and time.monotonic() - started < 5 * slower()
 
 
 # --- mail -------------------------------------------------------------------------------------------------------------
@@ -643,14 +644,14 @@ def test_cancel_ends_a_call_to_a_host_whose_two_addresses_say_nothing(monkeypatc
         cancel = time.monotonic() + 0.5
         with held.Held(cancel + 60, lambda: time.monotonic() > cancel) as kept, pytest.raises(OSError):
             kept.connect("files.example.com", port, 30)
-        assert time.monotonic() - cancel < 3
+        assert time.monotonic() - cancel < 3 * slower()
         cancel = time.monotonic() + 0.5
         flow = definition([node("m", "manualTrigger", "Start"), node("h", "httpRequest", "Call", {
             "method": "GET", "url": f"http://files.example.com:{port}/"}, 200)], [edge("m", "h")])
         outcome = walk.run(flow, start_node_id="m", first_items=[{"json": {}}], context=context(
             allowed_hosts=[*ways, "files.example.com"], deadline=cancel + 60, cancelled=lambda: time.monotonic() > cancel),
             on_step=lambda _record: None)
-    assert outcome.status == "canceled" and time.monotonic() - cancel < 3
+    assert outcome.status == "canceled" and time.monotonic() - cancel < 3 * slower()
 
 
 def test_a_tls_connection_that_is_cut_stays_one(tmp_path):

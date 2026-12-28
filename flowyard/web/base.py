@@ -462,8 +462,8 @@ def cookie_name(request: Any, name: str) -> str:
 
 
 def browser_secret(request: Request, name: str) -> str:
-    """The browser's secret in the cookie `name`, to be set again; a new one when it has none of the shape Flowyard makes
-    (what CodeQL found in 1.0.1 and 1.3.0: a line break in one was an error of the server)."""
+    """The browser's secret in the cookie `name` of a form, to be set again; a new one when it has none of the shape Flowyard
+    makes (what CodeQL found in 1.0.1: a line break in one was an error of the server)."""
     kept = request.cookies.get(name) or ""
     return kept if BROWSER_SECRET.fullmatch(kept) else secrets.token_urlsafe(32)
 

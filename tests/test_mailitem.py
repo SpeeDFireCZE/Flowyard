@@ -158,21 +158,21 @@ def test_a_long_header_is_cut_before_it_is_read():
     """1 MB of a subject took 12 s, by the square of its length."""
     head = b"From: a@example.com\r\nTo: " + b"b@example.com,\r\n " * 20_000 + b"c@example.com\r\nSubject: " + b"word " * 100_000
     took, fields, _ = _timed(head + b"\r\n\r\nThe text")
-    assert took < 2.0 and fields["text"] == "The text" and fields["from"]["address"] == "a@example.com"
+    assert took < 2.0 * slower() and fields["text"] == "The text" and fields["from"]["address"] == "a@example.com"
     assert fields["subject"].startswith("word word") and len(fields["to"]) == mailitem.MAX_ADDRESSES
     part = b"--b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=" + b"a" * 900_000 + b"\r\n\r\nx\r\n"
     took, _, attachments = _timed(b"From: a@example.com\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n" + part + b"--b--\r\n")
-    assert took < 2.0 and [one.data for one in attachments] == [b"x"]
+    assert took < 2.0 * slower() and [one.data for one in attachments] == [b"x"]
 
 
 def test_a_mail_of_thousands_of_parts_gives_its_headers_only():
     """A mail of 2 MB in 285 714 empty parts took 19 s and as many files."""
     took, fields, attachments = _timed(b"From: a@example.com\r\nSubject: Hi\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n"
                                        + b"--b\r\n\r\n" * 200_000 + b"--b--\r\n")
-    assert took < 2.0 and attachments == [] and (fields["subject"], fields["unreadable"]) == ("Hi", True)
+    assert took < 2.0 * slower() and attachments == [] and (fields["subject"], fields["unreadable"]) == ("Hi", True)
     long = b"From: a@example.com\r\nSubject: Hi\r\n" + b"To: " + b"b@example.com, " * 1000 + b"\r\n"
     took, fields, _ = _timed(b"From: a@example.com\r\nSubject: Hi\r\nContent-Type: message/rfc822\r\n\r\n" + long * 200)
-    assert took < 2.0 and fields["unreadable"] is True  # an attached mail of thousands of long headers
+    assert took < 2.0 * slower() and fields["unreadable"] is True  # an attached mail of thousands of long headers
 
 
 def test_only_so_many_attachments_become_files():

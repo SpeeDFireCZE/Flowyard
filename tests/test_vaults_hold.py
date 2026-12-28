@@ -20,6 +20,7 @@ from flowyard.engine import StepFailed
 from flowyard.models import AuditEvent, Credential, Project, Workflow, utcnow
 from flowyard.secret_box import SecretBox
 from flowyard.secrets import base, connections, keys, values as kept
+from tests._speed import slower
 from tests._world import API, Beside, build, set_role, sign_in
 from tests.fakes import vaults
 
@@ -535,7 +536,7 @@ def test_a_stranger_does_not_wait_for_what_somebody_else_asks(vault):
     began = time.monotonic()
     with pytest.raises(StepFailed) as failed:
         read()
-    assert failed.value.message == base.DID_NOT_ANSWER and time.monotonic() - began < 1.5
+    assert failed.value.message == base.DID_NOT_ANSWER and time.monotonic() - began < 1.5 * slower()
     first.join(20)
     assert read() == {"token": "s3cret-tok"}  # what the first one read is there for all
 

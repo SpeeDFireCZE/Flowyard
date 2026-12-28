@@ -12,6 +12,7 @@ import threading
 import time
 import zlib
 from contextlib import contextmanager
+from tests._speed import slower
 from urllib.parse import parse_qsl, urlsplit
 
 import pytest
@@ -138,7 +139,7 @@ def test_a_file_in_small_pieces_is_not_copied_for_each_of_them():
     began, size = time.process_time(), 0
     while piece := stream.read(2**20):
         size += len(piece)
-    assert size == 2**21 and time.process_time() - began < 0.5  # 4.6 s
+    assert size == 2**21 and time.process_time() - began < 0.5 * slower()  # 4.6 s
 
 
 # --- how long ----------------------------------------------------------------------------------------------------------
@@ -178,7 +179,7 @@ def test_an_answer_byte_by_byte_ends_with_its_time(status):
         began = time.monotonic()
         outcome, record = run({"url": url, "timeout_seconds": 1})
     assert outcome.status == "error" and record.error["message"] == client.MESSAGES["timeout"]
-    assert time.monotonic() - began < 4
+    assert time.monotonic() - began < 4 * slower()
 
 
 @pytest.mark.parametrize("head", [b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n", b"HTTP/1.1 200 OK\r\nX-Slow: "])
@@ -187,7 +188,7 @@ def test_cancel_ends_a_call_that_waits(head):
     with dripping(head) as url:
         began = time.monotonic()
         outcome, _record = run({"url": url, "timeout_seconds": 60}, cancelled=lambda: time.monotonic() - began > 1)
-    assert outcome.status == "canceled" and time.monotonic() - began < 8
+    assert outcome.status == "canceled" and time.monotonic() - began < 8 * slower()
 
 
 def _reads_no_more(connection):
@@ -213,7 +214,7 @@ def test_cancel_ends_a_call_wherever_it_waits(where):
         outcome, _record = run({**params, "timeout_seconds": 60}, cancelled=lambda: time.monotonic() - began > 0.5)
     for one in (full, *waiting):
         one.close()
-    assert outcome.status == "canceled" and time.monotonic() - began < 6
+    assert outcome.status == "canceled" and time.monotonic() - began < 6 * slower()
 
 
 @pytest.mark.parametrize("goes_on", [True, False])
@@ -240,7 +241,7 @@ def test_an_upload_takes_as_long_as_its_pieces_go(goes_on):
     with odd.listening(slow) as port:
         outcome, record = run({"method": "PUT", "url": f"http://127.0.0.1:{port}/", "send_file": "data", "timeout_seconds": 1},
                               files=files, item={"json": {}, "binary": {"data": ref.to_json()}})
-    assert outcome.status == ("success" if goes_on else "error") and time.monotonic() - began < 8
+    assert outcome.status == ("success" if goes_on else "error") and time.monotonic() - began < 8 * slower()
     assert goes_on or record.error["message"] == client.MESSAGES["timeout"]
 
 
@@ -393,7 +394,7 @@ def test_a_long_name_of_a_file_takes_no_time(script):
     script.answers["/x"] = (200, b"%PDF", {"kind": "application/pdf", "Content_Disposition": 'attachment; filename="' + ";" * 60_000})
     began = time.process_time()
     ask(script.address + "/x", to_file=lambda *_: None)
-    assert time.process_time() - began < 1
+    assert time.process_time() - began < 1 * slower()
 
 
 CZECH = {"name": "Příliš žluťoučký"}

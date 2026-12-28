@@ -372,7 +372,7 @@ def test_a_text_of_too_many_expressions_is_refused_in_words():
         began = time.thread_time()
         with pytest.raises(ExpressionError, match="at most 5000 expressions, of 100000 characters"):
             worked_out(source, json={"s": "a"})
-        assert time.thread_time() - began < 0.5
+        assert time.thread_time() - began < 0.5 * slower()
     assert worked_out("{{ json.s }}" * 5000, json={"s": "a"}) == "a" * 5000
     assert worked_out("x" * 1_000_000 + "{{ json.s }}", json={"s": "a"}).endswith("xa")
 

@@ -7,6 +7,7 @@ import io
 import json
 import threading
 import time
+from tests._speed import slower
 from typing import Any, ClassVar
 
 import pytest
@@ -252,7 +253,7 @@ def test_a_step_s_time_grows_with_its_items_not_with_their_square():
                         run=context(), steps={})
     began = time.monotonic()
     made = [step.run_item(given, index, one) for index, one in enumerate(items)]
-    assert len(made) == 20_000 and time.monotonic() - began < 12  # it took 33 s
+    assert len(made) == 20_000 and time.monotonic() - began < 12 * slower()  # it took 33 s
 
 
 def test_a_run_of_before_the_audit_shows_its_error(world):
