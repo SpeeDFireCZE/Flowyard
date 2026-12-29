@@ -5,6 +5,7 @@ export const PLAY = "M8 5.5v13l10.5-6.5z"; // filled
 export const POWER = "M12 3v8M7.1 6.6a7 7 0 1 0 9.8 0";
 export const PACK = "M4 7l8-4 8 4v10l-8 4-8-4zM4 7l8 4 8-4M12 11v10";  // a package (Run package's)
 export const BIN = "M4 7h16M10 4h4M6 7l1 13h10l1-13M10 11v6M14 11v6";
+export const BUILD = "M4 7h9M17 7h3M4 17h3M11 17h9M13 7a2 2 0 1 0 4 0a2 2 0 1 0-4 0M7 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0"; // two sliders: a value set by clicking
 export const PENCIL = "M4 20h4L19 9l-4-4L4 16zM14 6l4 4";
 export const OPEN = "M14 4h6v6M20 4l-9 9M18 14v5H5V6h5";
 // the canvas's own controls (the review of the GUI, 4. 12.: icons, not characters)

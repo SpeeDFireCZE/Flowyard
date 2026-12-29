@@ -19,7 +19,7 @@ SQLite or a PostgreSQL of your own.
 | ![The overview of every workflow you may see](screenshots/overview.webp) | ![A run: what every step received and gave on](screenshots/run.webp) |
 | **Overview**: every workflow from every project you may see. | **Runs**: each step shows how many items it gave on; a click shows them. |
 | ![A step's window with its input, parameters and output](screenshots/step-window.webp) | ![Insights: runs and failures by day](screenshots/insights.webp) |
-| **A step's window**: its input, its parameters and its output side by side. | **Insights**: runs, failures and average time by day. |
+| **A step's window**: its input, its parameters and its output side by side, and how many items meet each condition. | **Insights**: runs, failures and average time by day. |
 | ![The custom step maker, five steps from a name to an installed step](screenshots/custom-step-maker.webp) | ![The editor in the light theme](screenshots/editor-light.webp) |
 | **Custom steps**: your own step for a service's API, made in a guide of five parts. | **Light theme**: one click in the side panel switches it. |
 
@@ -147,7 +147,16 @@ It runs under your own account too, without the user `flowyard`: clone it into y
 `User=`, the folder as `WorkingDirectory=` and in `ExecStart=`. Without `FLOWYARD_DATA_DIR` the data goes into `~/.flowyard`,
 where `manage.py` finds it by itself. Whoever breaks into Flowyard then has your account.
 
-With PostgreSQL the backups need `pg_dump` of at least the server's version (`postgresql-client`).
+With PostgreSQL the backups need `pg_dump` of at least the server's version, and *Update and restart* makes one first. Ubuntu
+24.04 has only 16 of its own (Debian 12 has 15), so for a newer server take it from PostgreSQL's repository:
+
+```sh
+sudo apt install postgresql-common
+sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh   # adds the repository
+sudo apt install postgresql-client-17                          # the major version of your server
+```
+
+It may stand beside an older one: Flowyard takes the right one, without a restart.
 
 ### The first visit
 
@@ -742,7 +751,7 @@ put where `{{ secret }}` stands behind the address's `?`, in a header, the query
 the secret's hosts, as it is (an expression that changes it is refused), never in clear once the call was encrypted, never in the run's records; *Do not check the server's certificate*, off, for a server of your own with a
 self-signed one), *IF* (conditions: equals, does not equal, contains, does
 not contain, starts with, does not start with, ends with, does not end with, greater, at least, less, at most, is empty,
-is not empty, matches or does not match a regular expression; all or any of them) and *Set fields*; *Filter* (keeps the items that meet IF's conditions); *Switch* (an item
+is not empty, matches or does not match a regular expression; all or any of them, also in groups) and *Set fields*; *Filter* (keeps the items that meet IF's conditions); *Switch* (an item
 to the first of its cases, up to 25, whose condition on its value holds, else to *Other*, which can be turned off: such
 an item then goes nowhere; is empty and is not empty need no value, any other with an empty value holds for nothing; on
 the canvas each output is named by its case's text, with its condition when it is not equals, or its number when the
@@ -829,15 +838,47 @@ number a text writes; one that writes none stops the step. `json.price | decimal
 a bill. `json.paid | text` is a value as it stands in a text: nothing is empty (`text(none)` leaves it as it is), yes is `true`,
 `10.0` is `10`, a list is JSON. `json.order | stringify` is its JSON as JavaScript writes it, `| tojson` one with the names in order and
 no apostrophe, for a command, `json.answer | fromjson` the data such a text holds. `json.id is alike "5"` takes a number and its
-text for the same. Regular expressions:
+text for the same.
+What is to be done with a value stands behind it, one change after another: `json.url | split("/") | last` is the last part of a text,
+`| at(2)` the third, `| at("customer.email")` a field of an object; `| cut(0, 5)` takes characters, `| pad(4)` makes `0007`,
+`| wrap("No. ", ".pdf")` puts texts around, `| if_empty("?")` stands in for nothing and an empty text, `| extract("number")` finds the first one (or an `"email"`, a `"url"`, what a pattern fits).
+`| amount` reads a number as people write it (`1 250,50`), and so do `| plus(1)`, `| minus(1)`, `| times(1.21)`, `| divided_by(3)` and
+`| rounded(2)` (or always `| rounded(0, "up")`), which count in decimals: 0.1 and 0.2 are 0.3. `| date("DD.MM.YYYY HH:mm", "Europe/Prague")`
+writes a date, `| date("YYYY-MM-DD", written_as="DD.MM.YYYY")` one that is written so. Of a list, `json.rows | pluck("customer.email")` takes a
+field of each element, `| ordered("price", reverse=true)` puts them in order and `| distinct("id")` leaves each once, as the steps *Sort* and
+*Remove duplicates* do. Methods go by their names in JavaScript too, and never change the data: `json.url.split("/").pop()` is the last part,
+`json.tags.length`, `json.name.trim().toUpperCase()`, `json.name.includes("a")`, `json.tags.join(", ")`, `json.price.toFixed(2)`. An
+expression that asks for what is not there says what that was. Regular expressions:
 `regex_test(text, pattern)`, `regex_extract(text, pattern, group)`, `regex_extract_all`,
 `regex_replace(text, pattern, replacement)` (`\1`, `\g<name>`) and `regex_split`; IF and Filter
-have *matches* and *does not match* the regular expression. A match may take one second and give 100 000 matches, a
-pattern has at most 1000 characters and a text 1 MB. In a step's window a field of its input (or, by *Data of*, of an
-earlier step: `origin["Name"].field`, for each item its own, or the first one, `steps["Name"][0].field`, where a step
+have *matches* and *does not match* the regular expression. A match may take one second, a quarter of
+it with a group that repeats (write such a one as `(?:…)`), and give 100 000 matches; a pattern has at most 1000 characters, 30 000 parts with
+what has to come `{n}` times written out, a text 1 MB. In a step's window a field of its input (or,
+by *Data of*, of an earlier step: `origin["Name"].field`, for each item its own, or the first one, `steps["Name"][0].field`, where a step
 between has put the items together; a step that has not run yet offers the steps leading to it) goes into a
 parameter by dragging it or by *Insert*, into *Code* as JavaScript, and a parameter with `{{ }}` shows its result for the first item of the run
-shown.
+shown, each row of a name and a value and each condition too.
+
+**A value built by clicking.** *Build a value* in *Set fields*, and beside every row of a name and a value (the headers and the query of
+HTTP Request among them), opens a window: the name, what the value is made from (a field of the input or of an earlier step, the whole item, a
+variable of the project, a text of your own, the time now), then one change after another from a menu: split and take a part, replace, trim, find a
+number or an address in a text, calculate, round, write a date as, an element or a field of a list, join, when it is empty use… After
+each stands the value as it is by then, the result at the bottom, for any item of the last run's input. *Join another value* puts more of them
+into one text, with texts of your own between them and each with its own changes: `{{ json.first }} {{ json.last }}`. The window writes an
+expression, the line of filters above, and reads one back, also one written by hand; one that is more than it can show stays as it is.
+
+*Build a condition* in *IF* and *Filter*, and beside each of their conditions, opens the same window for what is compared: how, and with what (a
+text or a number, or another field). It says whether the condition is met, for any item, with the values it compared, and by how many of the
+items; the rows of the step's window say it for the first one. The value of *Switch* is built there too, and each of its cases says how many
+items go to it. Items a condition cannot be worked out for, such as an empty price compared with 100, are counted apart, in red: a run fails at
+them, unless the step's *On error* says otherwise. Of thousands of items the first ones are counted, as many as half a second allows. Where the
+data kept of the run do not say it, no number stands there: for the place of an item in a batch of a loop inside a loop, say, or for all
+the items when some were too many to keep. (Where both loops ran more than once, a step in the inner one shows `index`, `items` and the
+other steps of all its batches together.)
+
+**Conditions in groups.** *Add a group* in *IF* and *Filter* makes "(the price over 100 and paid) or VIP" of one step: within a group the
+conditions are joined as *Combine* says, all or any, and the groups the other way round; the word stands between them. In a workflow's file a
+condition of another group than the first says its number, `"group": 2`; an older Flowyard refuses such a file.
 
 The switches *UAT on* and *Production on* are on the workflow's page (an editor and up); whether a
 Schedule or Email received runs in UAT too is its step's switch *Run in UAT too*. *Settings → Runs* (admins) sets how much of a step's data a run keeps, how long a run

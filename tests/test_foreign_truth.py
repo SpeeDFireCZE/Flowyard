@@ -322,9 +322,9 @@ def test_xml_with_namespaces_is_read_by_the_names_written(text, read, says):
 
 def test_json_of_a_file_stands_in_its_field():
     for text, read, says in (('{"a": {"b": 1}}', "={{ $json.data.a.b }}", "1"), ("[1, 2, 3]", "={{ $json.data.length }}", "3")):
-        write = _node("Write", "convertToFile", {"operation": "toText", "sourceProperty": "t", "options": {}}, 1.1)
+        write = _node("Write as", "convertToFile", {"operation": "toText", "sourceProperty": "t", "options": {}}, 1.1)
         found = [START, write, _node("Read", "extractFromFile", {"operation": "fromJson", "options": {}}, 1), shown("Say", read)]
-        _steps, _notes, definition = came(found, _links(("Start", "Write"), ("Write", "Read"), ("Read", "Say")))
+        _steps, _notes, definition = came(found, _links(("Start", "Write as"), ("Write as", "Read"), ("Read", "Say")))
         outcome, gave = ran(definition, [{"t": text}])
         assert outcome.status == "success" and gave["Say"]["main"] == [{"text": says}], (outcome.error_message, outcome.error_values)
 

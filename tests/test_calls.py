@@ -153,7 +153,7 @@ def test_the_files_go_into_the_called_run_and_back(world):
     client, people, ids = world
     target = called(client, people, ids, "Files", [node("c", "calledByWorkflow", "Called", {"callers": "project"}),
                                                   node("g", "fromFile", "Read", {"format": "json"}, 200),
-                                                  node("t", "toFile", "Write", {"format": "json", "file_name": "back.json"}, 400)],
+                                                  node("t", "toFile", "Write as", {"format": "json", "file_name": "back.json"}, 400)],
                     [edge("c", "g"), edge("g", "t")])
     content = definition([node("m", "manualTrigger", "Start"), node("s", "set", "One", fields(("x", "1")), 200),
                           node("t", "toFile", "File", {"format": "json", "file_name": "one.json"}, 400),

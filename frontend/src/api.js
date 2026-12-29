@@ -62,7 +62,7 @@ export const api = {
   version: (workflow, number) => read(`/api/v1/workflows/${workflow}/versions/${number}`),
   versions: (workflow) => read(`/api/v1/workflows/${workflow}/versions`),  // the saved ones, the newest first (plan 30)
   // What a field's value gives for the first item of a step's input in a run (plan 18): {ran, result, error}; `asked`:
-  // {value, run, node, now} (preview.js).
+  // {value, run, node, now} (preview.js). Of {values, conditions, item} in place of the value (plans 91, 92): {ran, items, results, conditions}.
   preview: (workflow, asked) => send("POST", `/api/v1/workflows/${workflow}/expression-preview`, asked),
   // A start step's Action on failure (plan 17): {choices: [{id, name}], chosen: {step: {workflow, name, problem}}}.
   failureWorkflows: (workflow) => read(`/api/v1/workflows/${workflow}/failure-workflows`),

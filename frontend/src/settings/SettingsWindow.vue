@@ -13,10 +13,12 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { focusBeside } from "../focusBack.js";
+import { oneAtATime } from "../oneAtATime.js";
 import { t, tn } from "../texts.js";
 import Icon from "../canvas/Icon.vue";
 import { iconOfType } from "../canvas/stepIcons.js";
-import { NOT_A_NUMBER, addRow, addressOf, fillInsAt, fromField, removeRow, setRow, shown, toField } from "./fields.js";
+import { NOT_A_NUMBER, addressOf, fillInsAt, fromField, removeRow, shown, toField } from "./fields.js";
+import { groupsOf, placed, placeOf, tidied, without } from "./groups.js";
 import { ticked } from "./ticked.js";
 import { usesPicker } from "./choicesPicker.js";
 import ChoicesPicker from "./ChoicesPicker.vue";
@@ -46,7 +48,10 @@ import DataFields from "./DataFields.vue";
 import PeoplePicker from "./PeoplePicker.vue";
 import VariablesPicker from "./VariablesPicker.vue";
 import FormLogin from "./FormLogin.vue";
-import { nowOf, previewed, readerFor } from "./preview.js";
+import ConditionRows from "./ConditionRows.vue";
+import HowMany from "../build/HowMany.vue";
+import NamedRows from "./NamedRows.vue";
+import { combineOf, conditionIn, isOlder, nowOf, questions, readerFor, switchIn } from "./preview.js";
 import ExprField from "./ExprField.vue";
 import { api } from "../api.js";
 import { PACKAGE_ENDS, neighbours, outputWords } from "../graph.js";
@@ -57,6 +62,9 @@ import { coverInert } from "./inert.js";
 import { backToCaret, vStored } from "./stored.js";
 import { dropText, keepText, unkept } from "./unkept.js";
 import Unlisted from "./Unlisted.vue";
+import BuildWindow from "../build/BuildWindow.vue";
+import { useBuilding } from "../build/useBuilding.js";
+import { BUILD } from "../canvas/icons.js";
 
 const props = defineProps({
   node: { type: Object, required: true },
@@ -185,37 +193,64 @@ function onDropped(event) {
 
 // The preview of expressions (plan 18, Task 9): what a parameter with {{ }} gives for the first item
 // of the step's input in the run shown (the editor's last run, or the tab Runs' run), in the editor for the workflow as
-// it is now. Of answers that overtake each other the last ask's counts.
-const previews = ref({}); // name -> {text} | {error} | {note}
-let previewTimer = null;
-let previewAsked = 0;
+// it is now.
+const previews = ref({}); // name -> {text} | {error} | {note} | {count} | {rows, together} (preview.js)
 const now = computed(() => (props.mode === "edit" ? nowOf(props.node, props.type.inputs || [], props.edges, props.steps) : null));
-const wanted = computed(() => (props.mayPreview ? previewed(props.type.params, props.node.params) : []));
-async function refreshPreviews() {
-  const mine = ++previewAsked;
+const wanted = computed(() => (props.mayPreview ? questions(props.type, props.node.params) : []));
+// `asked`: {value}, or {values, conditions, item…} (web/api/workflows.py PreviewBody)
+const preview = (asked) => api.preview(props.workflow, { ...asked, run: props.run?.id ?? null, node: props.node.id, now: now.value });
+const previewing = oneAtATime(async ({ isStale }) => {
   const next = {};
-  for (const [name, value] of wanted.value) {
+  let areHere = true;
+  for (const { name, body: asked, read, quiet } of wanted.value) {
+    const say = (note) => { if (!quiet) next[name] = { note }; };
     if (!props.run && !Object.keys(props.pins).length) {
-      next[name] = { note: t("Run the workflow to see the result.") };
+      say(t("Run the workflow to see the result."));
       continue;
     }
-    const { status, body } = await api.preview(props.workflow, { value, run: props.run?.id ?? null, node: props.node.id,
-      now: now.value });
-    if (mine !== previewAsked) return;
-    if (status !== 200) next[name] = { note: whyRefused(status, body) };
-    else if (!body.ran) next[name] = { note: notRun.value };
-    else next[name] = body.error ? { error: body.error } : { text: body.result };
+    const { status, body } = await preview(asked);
+    if (isStale()) return true;
+    if (status !== 200) say(whyRefused(status, body));
+    else if (!body.ran) say(notRun.value);
+    else Object.assign(next, read(body));
+    areHere &&= status === 200;
   }
   previews.value = next;
-}
+  return areHere;
+});
 // How the fields of an earlier step go into a parameter (EarlierData): tried on the run that is shown.
-const readerOf = (name) => readerFor(name, async (value) => (props.mayPreview
-  ? api.preview(props.workflow, { value, run: props.run?.id ?? null, node: props.node.id, now: now.value }) : null));
+const readerOf = (name) => readerFor(name, async (value) => (props.mayPreview ? preview({ value }) : null));
 watch([() => JSON.stringify(wanted.value), () => props.run?.id, () => props.run?.steps.length,
-  () => JSON.stringify(now.value), () => JSON.stringify(props.pins)], () => {
-  window.clearTimeout(previewTimer);
-  previewTimer = window.setTimeout(refreshPreviews, 300);
-}, { immediate: true });
+  () => JSON.stringify(now.value), () => JSON.stringify(props.pins)], () => previewing.ask(300), { immediate: true });
+
+// The value of a row put together by clicking (plan 91), in a window over this one; what it gives goes into the row, or a new one.
+const { building, stepsBefore, itemsOf, variables } = useBuilding(props, { names: stepNames, readerOf,
+  focusOn: ({ param, index, landed = index }) => box.value?.querySelectorAll(`[data-param="${param.name}"] [data-build-row]`)[landed]?.focus() });
+const isBuilt = (param) => (param.built || param.kind === "conditions" || (param.kind === "pairs" && !param.plain_values))
+  && !locked.value && props.mayPreview;
+// What the window opens with: a row of a name and a value, a condition, or a value alone (Switch's)
+const opened = computed(() => {
+  const { param, index, group } = building.value;
+  if (param.kind === "text") return { value: String(held(param)) };
+  const rows = held(param);
+  const row = rows[index];
+  if (param.kind === "pairs") return { name: row?.name ?? "", value: String(row?.value ?? "") };
+  const { left, ...condition } = conditionIn(row);
+  const groups = removeRow(rows, index).length ? groupsOf(rows).length : 0; // the only condition has none to choose
+  return { value: String(left), condition, operators: param.choices, group, groups };
+});
+function useBuilt(made) {
+  const { param, index } = building.value;
+  const rows = held(param);
+  const row = { ...rows[index], ...made };
+  if (param.kind === "text") commit(param, made.value);
+  else if (param.kind === "conditions") {
+    const landed = placeOf(rows, index, row);
+    Object.assign(building.value, { landed, isMoved: index < rows.length && landed !== index });
+    commit(param, placed(rows, index, row));
+  } else commit(param, [...rows.slice(0, index), row, ...rows.slice(index + 1)]);
+  building.value = null;
+}
 
 // The addresses of a Webhook step (plan 18, Task 2): test, UAT and production, and Copy.
 const ADDRESS_LABELS = { test: "Test", uat: "UAT", production: "Production" };
@@ -301,7 +336,10 @@ const topProblems = computed(() => {
   });
 });
 // What the step holds of a parameter, as its field shows it.
-const held = (param) => toField(param, props.node.params[param.name]);
+function held(param) {
+  const value = toField(param, props.node.params[param.name]);
+  return param.kind === "conditions" ? tidied(value) : value; // an API client may have numbered the groups with a gap
+}
 // Its hint and problems tied to a field for a screen reader; and the attributes of a field of its own.
 function saidOf(param) {
   const wrong = problemsOf(param.name).length > 0;
@@ -381,7 +419,7 @@ function sampleOf(param) {
 }
 
 function removeAt(param, index) {
-  commit(param, removeRow(held(param), index));
+  commit(param, (param.kind === "conditions" ? without : removeRow)(held(param), index));
   focusBeside(box.value.querySelector(`[data-param="${param.name}"]`), index);
 }
 
@@ -431,7 +469,7 @@ async function close() {
 // Escape closes the window wherever the focus is (on the page behind it too); the window's own key
 // handler stops it first when the focus is in the window.
 function onEscape(event) {
-  if (creating.value) return; // the window of a new credential is over it: its Escape is that window's (plan 25)
+  if (creating.value || building.value) return; // another window is over it: its Escape is that one's (plans 25, 91)
   if (event.key === "Escape" && !event.defaultPrevented) close();
 }
 // The lists of the window: the credentials the person may use in each slot (read again after one is made: another slot
@@ -483,9 +521,8 @@ onMounted(() => {
 });
 onBeforeUnmount(() => {
   uncover();
-  previewAsked += 1;  // an answer on its way starts nothing more
   window.removeEventListener("keydown", onEscape);
-  window.clearTimeout(previewTimer);
+  previewing.stop();
 });
 </script>
 
@@ -590,35 +627,16 @@ onBeforeUnmount(() => {
             <!-- rows of the step's own columns (plan 66: Sort, Summarize, Switch, the SQL steps) -->
             <template v-else-if="param.kind === 'rows'">
               <span class="field-label">{{ param.label }}<span v-if="param.required" aria-hidden="true"> *</span></span>
-              <RowsField :param="param" :rows="held(param)" :locked="locked" :names="columnNames(param)"
-                         @change="commit(param, $event)" />
+              <RowsField :param="param" :rows="held(param)" :locked="locked" :names="columnNames(param)" :said="previews[param.name]?.rows"
+                         :waiting="isOlder(previews[param.name], switchIn(type, node.params))" @change="commit(param, $event)" />
             </template>
-            <template v-else-if="param.kind === 'pairs' || param.kind === 'conditions'">
-              <span class="field-label">{{ param.label }}<span v-if="param.required" aria-hidden="true"> *</span></span>
-              <div v-for="(row, index) in held(param)" :key="index" class="settings-row">
-                <template v-if="param.kind === 'pairs'">
-                  <input v-stored="row.name" :aria-label="`${t('Name')} ${index + 1}`" :readonly="locked" :placeholder="t('Name')"
-                         @change="commit(param, setRow(held(param), index, 'name', $event.target.value))">
-                  <ExprField :aria-label="`${t('Value')} ${index + 1}`" :value="row.value" :readonly="locked" :placeholder="t('Value')"
-                             @change="commit(param, setRow(held(param), index, 'value', $event.target.value))" />
-                </template>
-                <template v-else>
-                  <ExprField :aria-label="`${t('Value')} ${index + 1}`" :value="row.left" :readonly="locked" :placeholder="t('Value')"
-                             @change="commit(param, setRow(held(param), index, 'left', $event.target.value))" />
-                  <select :aria-label="`${t('Comparison')} ${index + 1}`" :value="row.operator" :disabled="locked"
-                          @change="commit(param, setRow(held(param), index, 'operator', $event.target.value))">
-                    <option v-for="choice in param.choices" :key="choice.value" :value="choice.value">{{ choice.label }}</option>
-                  </select>
-                  <ExprField :aria-label="`${t('Compare with')} ${index + 1}`" :value="row.right" :readonly="locked"
-                             :placeholder="t('Compare with')"
-                             @change="commit(param, setRow(held(param), index, 'right', $event.target.value))" />
-                </template>
-                <button v-if="!locked" type="button" class="btn icon ghost" data-remove-row
-                        :aria-label="t('Remove row {number}', { number: index + 1 })" @click="removeAt(param, index)">×</button>
-              </div>
-              <button v-if="!locked" type="button" class="btn small" data-add-row @click="commit(param, addRow(param, held(param)))">
-                + {{ param.kind === "conditions" ? t("Add a condition") : t("Add a row") }}</button>
-            </template>
+            <NamedRows v-else-if="param.kind === 'pairs'" :param="param" :rows="held(param)" :locked="locked" :built="isBuilt(param)"
+                       :said="previews[param.name]?.rows" @change="commit(param, $event)" @remove="(index) => removeAt(param, index)"
+                       @build="(index) => { building = { param, index }; }" />
+            <ConditionRows v-else-if="param.kind === 'conditions'" :param="param" :rows="held(param)" :locked="locked" :built="isBuilt(param)"
+                           :combine="combineOf(type.params, param.name, node.params)" :said="previews[param.name]"
+                           @change="commit(param, $event)" @remove="(index) => removeAt(param, index)"
+                           @build="(index, group) => { building = { param, index, group }; }" />
             <template v-else>
               <label :for="`param-${param.name}`">{{ param.label }}<span v-if="param.required" aria-hidden="true"> *</span></label>
               <select v-if="param.kind === 'choice'" v-bind="attrsOf(param)" :value="held(param)"
@@ -675,6 +693,11 @@ onBeforeUnmount(() => {
                 <ExprField v-else v-bind="attrsOf(param)" :value="held(param)"
                            :readonly="locked" autocomplete="off" @change="commit(param, $event.target.value)" />
               </span>
+              <span v-else-if="isBuilt(param)" class="settings-built">
+                <ExprField v-bind="attrsOf(param)" :value="held(param)" autocomplete="off" @change="commit(param, $event.target.value)" />
+                <button type="button" class="btn icon ghost" data-build-value :title="t('Build by clicking')" aria-haspopup="dialog"
+                        :aria-label="t('Build by clicking')" @click="building = { param }"><Icon :path="BUILD" /></button>
+              </span>
               <ExprField v-else-if="param.kind === 'text'" v-bind="attrsOf(param)"
                          :value="held(param)" :readonly="locked" autocomplete="off"
                          @change="commit(param, $event.target.value)" />
@@ -683,6 +706,9 @@ onBeforeUnmount(() => {
                      @change="commit(param, $event.target.value, Boolean($event.target.validity?.badInput))">
             </template>
             <p v-if="param.hint" :id="`hint-${param.name}`" class="hint">{{ param.hint }}</p>
+            <p v-if="param.joins && groupsOf(node.params[param.joins] || []).length > 1" class="hint" data-groups-said>{{ held(param) === "any"
+              ? t("Within a group one condition that is met is enough; every group has to be met.")
+              : t("Within a group all conditions have to be met; one group that is met is enough.") }}</p>
             <!-- its choices loaded from the service with the step's credential (plan 67) -->
             <div v-if="param.load && !locked" class="settings-load" :data-load="param.name">
               <button type="button" class="btn small" :disabled="Boolean(loadMissing(param)) || loading[param.name]"
@@ -698,9 +724,11 @@ onBeforeUnmount(() => {
             <!-- a date pattern written now, as a run would write it (plan 64) -->
             <p v-if="param.sample === 'date_pattern' && sampleOf(param)" class="hint" data-pattern-sample>{{
               t("Now: {sample}", { sample: sampleOf(param) }) }}</p>
-            <p v-if="previews[param.name] && !typedIn(param.name)" class="settings-preview" :data-preview="param.name">
+            <p v-if="previews[param.name] && !previews[param.name].rows && !typedIn(param.name)" class="settings-preview" :data-preview="param.name"
+               :class="{ 'is-waiting': previews[param.name].of && isOlder(previews[param.name], switchIn(type, node.params)) }">
               <template v-if="previews[param.name].text !== undefined">{{ t("Result: {value}", { value: previews[param.name].text }) }}</template>
               <span v-else-if="previews[param.name].error" class="settings-problem">{{ previews[param.name].error }}</span>
+              <HowMany v-else-if="previews[param.name].count" :count="previews[param.name].count" />
               <template v-else>{{ previews[param.name].note }}</template>
             </p>
             <div v-if="problemsOf(param.name).length" :id="`problem-${param.name}`">
@@ -877,5 +905,7 @@ onBeforeUnmount(() => {
     </template>
     <NewCredential v-if="creating" :workflow="workflow" :types="creating.types" @made="madeCredential"
                  @close="backToSlot(creating.name)" />
+    <BuildWindow v-if="building" v-bind="opened" :items="inputItems" :steps="stepsBefore" :items-of="itemsOf" :variables="variables"
+                 :ask="preview" @use="useBuilt" @close="building = null" />
 </div>
 </template>

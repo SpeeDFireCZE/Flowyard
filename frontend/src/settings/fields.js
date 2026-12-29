@@ -94,11 +94,9 @@ export function fromField(param, typed, old) {
   }
 }
 
-export function addRow(param, rows) {
-  const row = param.kind === "conditions"
-    ? { left: "", operator: (param.choices || [])[0]?.value ?? "equals", right: "" }
-    : { name: "", value: "" };
-  return [...rows, row];
+// One more row of a name and a value (a new condition: preview.js conditionIn).
+export function addRow(rows) {
+  return [...rows, { name: "", value: "" }];
 }
 
 export function setRow(rows, index, key, value) {

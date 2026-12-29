@@ -18,6 +18,13 @@ test("a row of each column's default; no more than its max", () => {
   expect(addRowOf(ORDER, full)).toBe(full);
 });
 
+test("a choice starts with its first one where the step names no default: the server writes that as nothing", () => {
+  const cases = { ...CASES, columns: [{ name: "operator", kind: "choice", choices: [{ value: "equals" }, { value: "contains" }], default: "" }, ...CASES.columns] };
+  expect(addRowOf(cases, [])).toEqual([{ id: "1", operator: "equals", value: "" }]); // it stood blank, and a run was refused
+  const listed = { ...ORDER, columns: [{ name: "kind", kind: "choice", choices: [{ value: "" }, { value: "a" }], default: "" }] };
+  expect(addRowOf(listed, [])).toEqual([{ kind: "" }]);
+});
+
 test("a case gets the next free number as its id; ids stay when rows move or go", () => {
   const cases = [{ id: "1", value: "a" }, { id: "2", value: "b" }, { id: "3", value: "c" }];
   const less = removeRow(cases, 1);

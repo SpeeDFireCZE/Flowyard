@@ -26,3 +26,10 @@ test("a translated text with a count keeps a # of its own", async () => {
   setTexts({ "{count} item_other": "{count} položek #2" }, "cs");
   expect(tn("{count} item", 7)).toBe("7 položek #2");
 });
+
+test("a value stands in a text as it is, also one that looks like a place in it (review of plan 92)", async () => {
+  const { setTexts } = await import("./texts.js");
+  setTexts({}, "en");
+  expect(t("“{left}” {comparison} “{right}”", { left: "{right}{comparison}", right: "$& {left}", comparison: "equals" })).toBe("“{right}{comparison}” equals “$& {left}”");
+  expect(t("{a} and {b}", { a: 1 })).toBe("1 and {b}");
+});

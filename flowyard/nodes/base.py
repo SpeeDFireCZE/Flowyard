@@ -5,8 +5,10 @@ and how it runs (design of runs, B2; M14 of design 0.1): run_item() for each ite
 for the whole input, given a StepContext.
 
 A parameter is {"name", "label", "kind", "default", "required"?, "choices"?, "hint"?}; kind is one
-of KINDS: text, number, switch, choice (one of "choices"), pairs (a list of {"name", "value"}),
-json, conditions (a list of {"left", "operator", "right"}), workflow (the id of a workflow; plan 20), choices
+of KINDS: text, number, switch, choice (one of "choices"), pairs (a list of {"name", "value"}; the window builds their
+values by clicking, plan 91, unless "plain_values" says that they are names or the like; a text says "built": True for the same),
+json, conditions (a list of {"left", "operator", "right"}, and the "group" of one that is not of the first, plan 94; a choice that
+"joins" them says how within a group), workflow (the id of a workflow; plan 20), choices
 (several of "choices", kept as the text "mon, wed" in their order; the chosen days of Schedule, 3. 12.; with
 "choice_groups" [(label, values)] the editor picks them by groups, plan 73). A text or number field may offer
 "suggestions" (values) with "suggestion_labels" (value -> label): picked from a list, anything else typed too; a text
@@ -31,13 +33,14 @@ from typing import Any, ClassVar
 from ..credentials.runtime import request_failed
 from ..engine import StepFailed, settings_of
 from ..engine import items as item_tools
+from ..engine.explained import Explained
 from ..engine.expressions import ExpressionError, SafeMapping, default_engine
 from ..engine.links import Origins
+from ..engine.numbers import number
 from ..files import FileRef, FileTooLarge, RunFilesFull
 from ..i18n_keys import N_
 from ..net import client as http
 from ..param_rows import ROW_ID
-from .values import number
 
 KINDS = ("text", "number", "switch", "choice", "pairs", "json", "conditions", "workflow", "choices",
          "rows",  # rows of a step's own columns (plan 66): {columns: [{name, label, kind, choices?}], max, ids?}
@@ -49,6 +52,7 @@ KINDS = ("text", "number", "switch", "choice", "pairs", "json", "conditions", "w
 # named as the step's window names it (TODO: was the parameter's name, "fields"); a *_label value is a key the reader's
 # language fills in (i18n.translate_with)
 EXPRESSION_FAILED = N_("The setting “{name_label}” could not be worked out: {detail}")
+EXPRESSION_EXPLAINED = N_("The setting “{name_label}” could not be worked out, the expression {source}: {why_said}")
 NO_CREDENTIAL = N_("Choose a credential.")
 NO_FILE = N_("The item has no file “{name}”.")
 FILE_GONE = N_("The file “{name}” of the item is gone.")
@@ -280,6 +284,8 @@ class StepContext:
             return default_engine.evaluate(self.raw(name), {**self.expression_context(index), **(more or {})}, dates=dates)
         except ExpressionError as error:
             label = next((param["label"] for param in self.step.params if param["name"] == name), name)
+            if isinstance(error, Explained):
+                raise StepFailed(EXPRESSION_EXPLAINED, **error.said(), name_label=label) from None
             raise StepFailed(EXPRESSION_FAILED, name_label=label, detail=str(error)) from None
 
     def text(self, name: str, index: int = 0, otherwise: str = "") -> str:

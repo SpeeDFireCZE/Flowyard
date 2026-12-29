@@ -23,7 +23,9 @@ from sqlalchemy.engine import make_url
 
 from .i18n_keys import N_
 
-NO_TOOL = N_("{tool} of PostgreSQL {major} or newer is not installed. Install the PostgreSQL client tools.")
+NO_TOOL = N_("{tool} is not installed here. Install postgresql-client-{major}: the database runs on PostgreSQL {major}.")
+OLD_TOOL = N_("{tool} here is of PostgreSQL {found}, and the database runs on {major}: an older one cannot back it up. "
+              "Install postgresql-client-{major}.")
 TOOL_FAILED = N_("{tool} failed: {output}")
 DAMAGED = N_("The backup is damaged: {output}")
 UNREADABLE = N_("The database cannot be read: {output}")
@@ -128,10 +130,13 @@ def _major(tool: str) -> int | None:
 def pg_tool(name: str, server_major: int) -> str:
     """The oldest installed `name` (pg_dump, pg_restore) of at least the server's major version."""
     candidates = {path for path in (shutil.which(name), *glob.glob(f"/usr/lib/postgresql/*/bin/{name}")) if path}
-    usable = sorted((major, path) for path in candidates if (major := _major(path)) is not None and major >= server_major)
-    if not usable:
-        raise BackupFailed(NO_TOOL, {"tool": name, "major": server_major})
-    return usable[0][1]
+    installed = sorted((major, path) for path in candidates if (major := _major(path)) is not None)
+    usable = [path for major, path in installed if major >= server_major]
+    if usable:
+        return usable[0]
+    if installed:  # as Ubuntu 24.04 gives 16 and its owner has a database of 17
+        raise BackupFailed(OLD_TOOL, {"tool": name, "major": server_major, "found": installed[-1][0]})
+    raise BackupFailed(NO_TOOL, {"tool": name, "major": server_major})
 
 
 def _server_major(engine: Any) -> int:

@@ -139,3 +139,23 @@ def test_a_run_to_a_step_of_the_body_or_after_the_loop():
 def test_the_data_kept_of_a_body_step_stay_within_the_cap():
     _outcome, steps, _records = run(LOOPED, numbers(*range(40)), context={"store_bytes": 200})
     assert steps["a"].input_count == 40 and 0 < steps["a"].input_shown < 40 and len(steps["a"].input) == steps["a"].input_shown
+
+
+def test_the_record_of_a_step_in_a_loop_says_what_its_items_were_made_of():
+    """As one outside of a loop does: the numbers of the batches were left out, and the preview paired the items by their count (1.3.2)."""
+    odd = {"conditions": [{"left": "{{ json.n % 2 }}", "operator": "equals", "right": "1"}], "combine": "all"}
+    flow = definition([node("m", "manualTrigger", "Start"), node("l", "loop", "Loop", {"batch_size": 3}, 200), node("i", "if", "Odd", odd, 400), node("s", "sort", "Down", {"order": [{"field": "n", "direction": "desc"}]}, 400, 200),
+                       node("o", "noOp", "Off", None, 400, 400, settings={"disabled": True}), node("a", "set", "New", fields(("b", "{{ json.n }}!")), 600), node("t", "aggregate", "All", {"mode": "items", "name": "rows"}, 600, 200)],
+                      [edge("m", "l"), edge("l", "i", "batch"), edge("l", "s", "batch"), edge("l", "o", "batch"), edge("i", "a", "true"), edge("s", "t"), {**edge("a", "l"), "input": "back"}])
+    _outcome, by_id, _records = run(flow, numbers(1, 2, 3, 4, 5, 6, 7, 8))
+    assert by_id["i"].made_of == {"true": [0, 2, 4, 6], "false": [1, 3, 5, 7]}
+    assert by_id["s"].made_of == {"main": [2, 1, 0, 5, 4, 3, 7, 6]}
+    assert by_id["o"].made_of == {"main": "=="}  # turned off: each is that very item
+    assert by_id["a"].made_of == {"main": "="} and by_id["a"].times == 3 and by_id["t"].made_of == {"main": [None] * 3}
+    assert by_id["l"].made_of == {"batch": "==", "done": [0, 2, 4, 6]}
+    # a batch nothing came of, and a record that is full: as many numbers as items it keeps
+    _outcome, by_id, _records = run(flow, numbers(2, 4, 6, 1, 3, 5, 7), context={"store_bytes": 60})
+    assert by_id["i"].made_of["true"] == [3, 4, 5, 6][:len(by_id["i"].outputs["true"])] and 0 < len(by_id["i"].outputs["true"]) < 4
+    # one batch is as a loop never was
+    _outcome, by_id, _records = run(flow, numbers(1, 2))
+    assert by_id["i"].made_of == {"true": "=", "false": [1]} and by_id["l"].made_of["batch"] == "=="

@@ -46,14 +46,12 @@ describe("fields", () => {
     expect(toField(param, { a: 1 })).toBe('{\n  "a": 1\n}');
   });
 
-  test("rows of pairs and conditions", () => {
-    let rows = addRow({ kind: "pairs" }, []);
+  test("rows of pairs", () => {
+    let rows = addRow([]);
     expect(rows).toEqual([{ name: "", value: "" }]);
     rows = setRow(rows, 0, "name", "id");
     expect(rows).toEqual([{ name: "id", value: "" }]);
     expect(removeRow(rows, 0)).toEqual([]);
-    const conditions = addRow({ kind: "conditions", choices: [{ value: "equals" }, { value: "contains" }] }, []);
-    expect(conditions).toEqual([{ left: "", operator: "equals", right: "" }]);
   });
 
   test("many choices: ticked in the choices' order, kept as the text the server reads (\"mon, wed\")", () => {

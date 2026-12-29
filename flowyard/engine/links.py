@@ -21,10 +21,17 @@ from .sandbox import SafeMapping
 NO_ORIGIN = N_("This item does not come from one item of “{step}” alone: a step between puts items together, or runs in a loop. "
                "Say which one you mean, as steps[\"{step}\"][0].")
 NOT_RUN = N_("“{step}” gave nothing before this step: there is no item of it to read.")
+NOT_KEPT = N_("This cannot be shown here: the data kept of the run do not say which item of “{step}” this one was made of. A run itself knows more.")
 EACH = "="  # each item of the one with its number, in place of all the numbers
 VERY = "=="  # each is that one itself: of a step turned off, of a loop's batches
 
 Outputs = dict[str, list[Item]]
+OF_NOTHING = -1  # the batch of an item that was made of none of the loop's
+UNTOLD = Linked({})  # in place of what an item was made of, where the records of a run do not say it (runs/preview.py)
+
+
+class Untold(StepFailed):
+    """What a run knows and its records do not say: no fault of the expression."""
 
 
 def _data(one: Any) -> int:
@@ -41,12 +48,12 @@ def _above(one: Any) -> tuple[Any, ...]:
 
 
 def _nearest(one: Any, among: Mapping[int, Any]) -> list[Any]:
-    """What `among` holds (by their data) for the item itself, else for the nearest items it was made of."""
+    """What `among` holds (by their data) for the item itself, else for the nearest items it was made of; UNTOLD where one leads there."""
     seen, todo, found = {id(one)}, [one], {}
     while todo:
         now = todo.pop()
-        if (known := _data(now)) in among:
-            found[known] = among[known]
+        if (known := _data(now)) in among or now is UNTOLD:
+            found[known] = among.get(known, now)
             continue
         for source in _above(now):
             if id(source) not in seen:
@@ -104,51 +111,107 @@ def cut(items: list[Any], batch: Iterable[Any]) -> list[Any]:
 def numbers(outputs: Outputs, given: list[Any]) -> dict[str, Any] | None:
     """{output: for each of its items the number of the one of `given` it was made of, several, or null; ~number where it is that
     one itself; or EACH, or VERY}."""
+    if not given or not any(outputs.values()):
+        return None
     at = {_data(one): number for number, one in enumerate(given)}
     itself = {id(one): number for number, one in enumerate(given)}
-    found: dict[str, Any] = {}
-    for name, items in outputs.items():
-        if not items or not given:
-            continue
-        each = [~itself[id(one)] if id(one) in itself else _one_or_all(sorted(_nearest(one, at))) for one in items]
-        in_order = range(len(items))
-        found[name] = EACH if each == [*in_order] else VERY if each == [~number for number in in_order] else each
-    return found or None
+    return shortened({name: [~itself[id(one)] if id(one) in itself else _one_or_all(sorted(_nearest(one, at))) for one in items]
+                      for name, items in outputs.items() if items})
+
+
+def shortened(made_of: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """The numbers with EACH or VERY in place of all of an output's, where they are that."""
+    return {name: next((mark for mark in (EACH, VERY) if kept == _spelled(mark, len(kept))), kept) for name, kept in (made_of or {}).items()} or None
+
+
+def _spelled(kept: Any, count: int) -> list[Any]:
+    """The numbers of `count` items of an output, each written out; null for those it says nothing of."""
+    if kept in (EACH, VERY):
+        return [number if kept == EACH else ~number for number in range(count)]
+    return [*(kept or ())[:count], *itertools.repeat(None, count - len(kept or ()))]
+
+
+def joined(made_of: dict[str, Any] | None, had: Mapping[str, int], more: Mapping[str, Any] | None, has: Mapping[str, int], given: int) -> dict[str, Any]:
+    """The numbers of two batches of a loop in one record (kept.join): an output `had` so many items of the earlier ones and `has` so many
+    now, and `given` items came to the step before those of this one. The lists grow as they are: a loop has thousands of batches."""
+    found = made_of or {}
+    for name, count in has.items():
+        if (new := count - had.get(name, 0)) > 0:
+            if not isinstance(found.get(name), list) or len(found[name]) != count - new:
+                found[name] = _spelled(found.get(name), count - new)
+            found[name] += [_later(one, given) for one in _spelled((more or {}).get(name), new)]
+    return found
+
+
+def _later(number: Any, by: int) -> Any:
+    """What was number 0 of the batch is number `by` of them all."""
+    if isinstance(number, list):
+        return [one + by for one in number]
+    return number if number is None else number + by if number >= 0 else number - by
 
 
 def _again(one: Any, its: Any, given: list[Any]) -> Any:
     """An item as it was kept, `its` number (numbers) with it."""
-    if isinstance(its, int) and its < 0 and ~its < len(given):
-        return given[~its]
-    made = Linked(one)
-    asked = its if isinstance(its, list) else [its]
-    made.of = _one_or_all(tuple(given[number] for number in asked if isinstance(number, int) and 0 <= number < len(given)))
-    return made
+    asked = [number for number in (its if isinstance(its, list) else [its]) if isinstance(number, int)]
+    found = tuple(given[at] for at in (~number if number < 0 else number for number in asked) if at < len(given))
+    if found and asked[0] < 0 and found[0] is not UNTOLD:
+        return found[0]
+    return Linked(one, of=_one_or_all(found))
 
 
 def again(outputs: Mapping[str, list[Any]], given: list[Any], made_of: Mapping[str, Any] | None) -> Outputs:
     """The outputs as they were kept, their items knowing which of `given` they were made of."""
-    if not made_of:
+    if made_of is None:
         return told({name: [Linked(one) for one in items] for name, items in outputs.items()}, given)
-    made = {}
-    for name, items in outputs.items():
-        kept = made_of.get(name) or []
-        if kept in (EACH, VERY):
-            kept = [number if kept == EACH else ~number for number in range(len(items))]
-        made[name] = [_again(one, its, given) for one, its in itertools.zip_longest(items, kept[:len(items)])]
-    return made
+    return {name: [_again(one, its, given) for one, its in zip(items, _spelled(made_of.get(name), len(items)), strict=True)]
+            for name, items in outputs.items()}
+
+
+def places(loop: Iterable[Any], size: int) -> dict[int, int | None]:
+    """The batch of each item of a loop, `size` of them in one, by its data; None for one that came in two of them."""
+    at: dict[int, int | None] = {}
+    for number, one in enumerate(loop):
+        batch, data = number // size, _data(one)
+        at[data] = batch if at.get(data, batch) == batch else None
+    return at
+
+
+def batches(items: Iterable[Any], at: Mapping[int, int | None], known: dict[int, int | None]) -> list[int | None]:
+    """In which batch each item was, by the items of the loop (`at`: places) it is or was made of; None where nobody can say. `known`: what
+    was found before, by the items' ids: the steps of a loop stand in a row, and each way up is gone once for all of them."""
+    return [None if (batch := _batch(one, at, known)) == OF_NOTHING else batch for one in items]
+
+
+def _batch(one: Any, at: Mapping[int, int | None], known: dict[int, int | None]) -> int | None:
+    todo = [one]
+    while todo:
+        now = todo.pop()
+        if id(now) in known:
+            continue
+        if (data := _data(now)) in at:
+            known[id(now)] = at[data]
+            continue
+        above = _above(now)
+        if waiting := [source for source in above if id(source) not in known]:
+            todo += [now, *waiting]
+            continue
+        found = {known[id(source)] for source in above} - {OF_NOTHING}  # one made anew beside one of the loop says nothing against it
+        known[id(now)] = None if now is UNTOLD or len(found) > 1 else found.pop() if found else OF_NOTHING
+    return known[id(one)]
 
 
 # --- read -------------------------------------------------------------------------------------------------------------
 
 class Origins(SafeMapping):
     """`origin` in expressions: by the name of a step, the data of its item this one was made of. The one item of a step that
-    gave no more is everybody's; not of a step whose data are of another batch (`stale`)."""
+    gave no more is everybody's; not of a step whose data are of another batch (`stale`). `unsure`: the steps of which a preview has other
+    data than the run had there: that an item was made of none of them says nothing."""
 
-    __slots__ = ("_item", "_places", "_stale", "_steps")
+    __slots__ = ("_item", "_places", "_stale", "_steps", "_unsure")
 
-    def __init__(self, item: Any, steps: Mapping[str, list[Any]], stale: Container[str] = (), places: dict[str, Any] | None = None) -> None:
-        self._item, self._steps, self._stale = item, steps, stale
+    def __init__(self, item: Any, steps: Mapping[str, list[Any]], stale: Container[str] = (), places: dict[str, Any] | None = None,
+                 unsure: Container[str] = ()) -> None:
+        self._item, self._steps, self._stale, self._unsure = item, steps, stale, unsure
         self._places = {} if places is None else places  # kept for the other items of the step
 
     def __getitem__(self, name: str) -> Any:
@@ -158,9 +221,13 @@ class Origins(SafeMapping):
         if name not in self._places:
             self._places[name] = {id(row): row for row in rows}
         found = _nearest(self._item, self._places[name])
-        if len(found) == 1:
+        known = [one for one in found if one is not UNTOLD]
+        is_told = len(known) == len(found)
+        if is_told and len(found) == 1:
             return found[0]
-        if found or len(rows) > 1 or name in self._stale:
+        if name in self._unsure or (not is_told and (known or len(rows) > 1 or name in self._stale)):
+            raise Untold(NOT_KEPT, step=str(name))
+        if known or len(rows) > 1 or name in self._stale:
             raise StepFailed(NO_ORIGIN, step=str(name))
         return rows[0]
 

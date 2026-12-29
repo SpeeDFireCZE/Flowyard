@@ -18,6 +18,7 @@ import pytest
 
 from flowyard import definitions
 from flowyard.engine import StepFailed, walk
+from flowyard.engine.numbers import amounts
 from flowyard.nodes import REGISTRY, code, markup, values
 from flowyard.nodes.conditions import compare
 from tests._engine import MemoryFiles, context, definition, edge, node
@@ -193,7 +194,7 @@ def test_a_number_as_people_write_it_is_one(text, value):
     (["2026-12-24", "10 Kč", "980,00", None, "1.250"], [None, None, 980, None, 1250]), (["-1.250", "+0,5"], [-1250, 0.5])])
 def test_what_a_sign_means_is_decided_for_the_whole_column(column, numbers):
     """Value by value, "1.250" was one and a quarter beside "980,00", and a sum was wrong without a word (review of 26. 12.)."""
-    read = values.amounts(column)
+    read = amounts(column)
     assert [read(one) for one in column] == numbers
 
 

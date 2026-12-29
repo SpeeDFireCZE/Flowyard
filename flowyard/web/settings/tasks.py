@@ -105,6 +105,12 @@ def tasks_context(request: Request, db: Session, _user: User) -> dict[str, Any]:
     }}
 
 
+@router.get("/settings/tasks/running")
+def running_now(_user: User = Depends(require_instance_admin), db: Session = DB) -> dict[str, list[str]]:
+    """The tasks that run: the page asks while one does (static/js/tasks.js), and shows how it ended."""
+    return {"running": tasks.running(db)}
+
+
 @router.post("/settings/tasks/{name}")
 def save_schedule(request: Request, name: str, _csrf: None = Depends(require_csrf),
                   user: User = Depends(require_instance_admin), db: Session = DB,

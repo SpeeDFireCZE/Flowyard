@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import items as item_tools
+from . import links
 
 
 class Kept:
@@ -47,9 +48,16 @@ def join(entry: dict[str, Any], more: dict[str, Any]) -> None:
     entry["finished"], entry["duration"] = more["finished"], entry["duration"] + more["duration"]
     entry["error"] = entry["error"] or more["error"]
     entry["times"] += more["times"]
+    given, had = entry["input"].count, _sizes(entry)
     entry["input"].join(more["input"])
     for name, other in more["outputs"].items():
         if name in entry["outputs"]:
             entry["outputs"][name].join(other)
         else:
             entry["outputs"][name] = other
+    entry["made_of"] = links.joined(entry["made_of"], had, more["made_of"], _sizes(entry), given)
+
+
+def _sizes(entry: dict[str, Any]) -> dict[str, int]:
+    """How many items of each output the record keeps."""
+    return {name: len(one.items) for name, one in entry["outputs"].items()}

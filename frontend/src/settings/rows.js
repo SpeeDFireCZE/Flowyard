@@ -12,10 +12,10 @@ function nextId(rows) {
   return String(Math.max(0, ...rows.map((row) => Number(row.id)).filter(Number.isFinite)) + 1);
 }
 
-// A new row's cell: the column's default, else a choice's first choice, else empty.
-function newCell(column) {
-  const first = column.kind === "choice" ? column.choices?.[0]?.value : undefined;
-  return column.default ?? first ?? "";
+// A new row's cell: the column's default, or empty; a choice's first one where it has none (the server says "" then, web node-types).
+function newCell({ kind, choices, default: given = "" }) {
+  const isThere = kind !== "choice" || choices.some(({ value }) => value === given);
+  return isThere ? given : choices[0].value;
 }
 
 export function addRowOf(param, rows) {

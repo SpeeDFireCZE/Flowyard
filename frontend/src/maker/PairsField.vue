@@ -24,6 +24,6 @@ const set = (index, key, value) => emit("change", setRow(props.pairs, index, key
       <button type="button" class="btn small ghost" :aria-label="t('Remove row {number}', { number: index + 1 })"
               @click="emit('change', removeRow(pairs, index))">✕</button>
     </div>
-    <button type="button" class="btn small" @click="emit('change', addRow({ kind: 'pairs' }, pairs))">{{ add }}</button>
+    <button type="button" class="btn small" @click="emit('change', addRow(pairs))">{{ add }}</button>
   </fieldset>
 </template>

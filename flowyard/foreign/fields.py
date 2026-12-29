@@ -6,8 +6,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..engine.numbers import number
 from ..i18n_keys import N_
-from ..nodes.values import as_dict, as_list, number
+from ..nodes.values import as_dict, as_list
 from .expressions import as_expression, by_expression
 from .made import Made, Mapper, NoStep, Said, names_of, rows_of
 from .texts import path_of

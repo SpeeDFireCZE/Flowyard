@@ -335,7 +335,7 @@ def steps(db: Session, run_id: int) -> list[ExecutionStep]:
     """The run's steps, their data read only when somebody asks a step for them (audit of 24. 12.: the editor asks for a
     run every second while it goes on, and got 60 MB out of the database for an answer of 16 KB)."""
     return list(db.scalars(select(ExecutionStep).options(
-        defer(ExecutionStep.input), defer(ExecutionStep.outputs), defer(ExecutionStep.log))
+        defer(ExecutionStep.input), defer(ExecutionStep.outputs), defer(ExecutionStep.log), defer(ExecutionStep.made_of))
         .where(ExecutionStep.execution_id == run_id).order_by(ExecutionStep.position)))
 
 

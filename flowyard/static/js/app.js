@@ -51,7 +51,9 @@
 //    preview changes once it has come; a quick run of choices while dragging asks only for the
 //    last one. Without JavaScript the preview stays hidden and the picker shows the colour.
 //  - a list with a filter above it (filterList: the projects and workflows of a key);
-//  - window.flowyard.setUpToast: overview.js shows its toasts with it.
+//  - A toast that comes while the page is open, from a <template> of the page (showToast): how a run ended; overview.js
+//    and tasks.js show theirs with window.flowyard.showToast. All stand at the same place, so the new one is over the
+//    others: one that would go by itself goes at once, an error waits under it.
 // Adapted from Jellyscope (same author).
 (function () {
   "use strict";
@@ -138,6 +140,35 @@
     toast.addEventListener("focusin", pause);
     toast.addEventListener("focusout", start);
     start();
+  }
+
+  function showToast(template, words) {
+    var content = document.getElementById("content");
+    var made = template && document.importNode(template.content, true);
+    var toast = made && made.querySelector("[data-toast]");
+    if (!content || !toast) {
+      return null;
+    }
+    if (words) {
+      toast.querySelector(".toast-text").textContent = words;
+    }
+    var last = null;  // the region of the last one shown: what follows it is over it
+    content.querySelectorAll("[data-toast]").forEach(function (shown) {
+      if (shown.closest("dialog")) {
+        return;
+      }
+      last = shown.nextElementSibling;
+      if (!stays(shown)) {
+        dismiss(shown, last);
+      }
+    });
+    if (last) {
+      last.after(made);
+    } else {
+      content.prepend(made);
+    }
+    setUpToast(toast);
+    return toast;
   }
 
   // WCAG 2.4.11: the floating toast never covers the control that has the focus. A success or info
@@ -671,19 +702,6 @@
     return { text: run.error ? words(box, "failed", { message: run.error }) : words(box, "failed-plain"), level: "error" };
   }
 
-  function runToast(level, text) {
-    var template = document.querySelector("template[data-run-toast='" + level + "']");
-    var content = document.getElementById("content");
-    if (!template || !content) {
-      return;
-    }
-    var made = template.content.cloneNode(true);
-    made.querySelector(".toast-text").textContent = text;
-    var toast = made.querySelector("[data-toast]");
-    content.insertBefore(made, content.firstChild);
-    setUpToast(toast);
-  }
-
   function say(text, words) {  // a live region speaks again only when its words change (review of plan 28b)
     if (text.textContent !== words) {
       text.textContent = words;
@@ -707,7 +725,7 @@
       if (current()) {
         say(text, words);
       } else {
-        runToast(level, words);
+        showToast(document.querySelector("template[data-run-toast='" + level + "']"), words);
       }
     }
     function look() {
@@ -1090,7 +1108,7 @@
     });
   }
 
-  window.flowyard = { setUpToast: setUpToast };
+  window.flowyard = { showToast: showToast };
   // A page prepared ahead (prerendered: web/speculation.py) starts only once it is shown: it takes the place kept,
   // drops ?saved= from the address and starts its toasts then, not while nobody sees it.
   if (document.prerendering) {

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 from flowyard import backups, task_schedule, tasks
 from flowyard.models import utcnow
+from tests._world import sign_in
 from tests.conftest import OWNER_EMAIL, OWNER_PASSWORD, form_token, login
 
 
@@ -170,3 +171,56 @@ def test_a_task_s_card_shows_the_fields_of_its_how_often(client, owner):
         assert f'data-shown-for="{every}"' in page
     assert re.search(r'<script src="/static/js/fields-by-choice\.js\?v=[0-9a-f]{12}" defer></script>', page)  # plan 52: versioned
     assert ">On the day<" in page
+
+
+def test_the_page_can_ask_which_tasks_run_and_shows_how_one_ended(client, owner):
+    """The owner, 28. 12.: after a backup started by hand the page went on saying Running until it was loaded again."""
+    database = client.app.state.database
+    login(client, OWNER_EMAIL, OWNER_PASSWORD)
+
+    def asked():
+        return client.get("/settings/tasks/running").json()
+
+    assert asked() == {"running": []}
+    assert tasks.claim(database, "backup", "a:1:1", utcnow()) and tasks.claim(database, "trash", "a:1:2", utcnow() - timedelta(days=1))
+    assert asked() == {"running": ["backup"]}  # the other one's lease has run out
+    page = client.get("/settings?section=tasks").text
+    card = page.split('data-task="backup"')[1].split("</section>")[0]
+    assert "data-task-running" in card and "Running" in card and "data-task-ended" not in card and page.count("data-task-running") == 1
+    assert re.search(r'<script src="/static/js/tasks\.js\?v=[0-9a-f]{12}" defer></script>', page) and "data-backups" in page
+    tasks.finish(database, "backup", "a:1:1", "failed", tasks.TASK_FAILED, {})
+    card = client.get("/settings?section=tasks").text.split('data-task="backup"')[1].split("</section>")[0]
+    # what the script says in a toast once it has ended
+    ended = card.split("<template data-task-ended>")[1].split("</template>")[0]
+    assert asked() == {"running": []} and "data-task-running" not in card
+    assert 'data-level="error"' in ended and "Backup: it failed." in " ".join(ended.split()) and "The task failed; see the log." in ended
+
+
+def test_a_run_cut_by_a_restart_is_not_said_to_be_done(client, owner):
+    """Whoever waits for its end is told so, not how the run before it ended."""
+    database, settings = client.app.state.database, client.app.state.settings
+    assert tasks.run(database, settings, "trash") and tasks.claim(database, "trash", tasks.owner_here(), utcnow() + timedelta(seconds=1))
+    tasks.release_own(database, settings)
+    login(client, OWNER_EMAIL, OWNER_PASSWORD)
+    card = client.get("/settings?section=tasks").text.split('data-task="trash"')[1].split("</section>")[0]
+    ended = card.split("<template data-task-ended>")[1].split("</template>")[0]
+    assert 'data-level="error"' in ended and "Empty the trash: it did not finish, Flowyard stopped meanwhile." in ended and "done" not in ended
+
+
+def test_the_list_of_the_backups_says_which_were_made_by_hand(client, owner):
+    """28. 12.: one of Back up now said By the schedule."""
+    database, settings = client.app.state.database, client.app.state.settings
+    assert tasks.start_now(database, settings, "backup", wait=60) and tasks.run(database, settings, "backup")
+    assert sorted(one.meta["kind"] for one in backups.listing(settings.data_dir / "backups")) == ["manual", "scheduled"]
+    login(client, OWNER_EMAIL, OWNER_PASSWORD)
+    page = client.get("/settings?section=tasks").text
+    assert page.count(">By hand<") == 1 and page.count(">By the schedule<") == 1
+
+
+def test_only_an_admin_of_the_instance_asks_which_tasks_run(world):
+    client, people, _ids = world
+    assert client.get("/settings/tasks/running").status_code in (303, 401)
+    sign_in(client, people["mia"])
+    assert client.get("/settings/tasks/running").status_code == 403
+    sign_in(client, people["admin"])
+    assert client.get("/settings/tasks/running").status_code == 200

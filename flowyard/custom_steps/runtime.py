@@ -28,6 +28,7 @@ from urllib.parse import unquote, urlencode, urlsplit
 
 from ..credentials.runtime import mask, request_failed, secrets_of
 from ..engine import StepFailed
+from ..engine.explained import Explained
 from ..engine.expressions import ExpressionError, default_engine
 from ..i18n_keys import N_
 from ..net import client as http
@@ -44,6 +45,7 @@ CLIMBS = N_("The address {url} holds “..”, which leads to another place of t
 NO_OPERATION = N_("This step has no operation {name}.")
 NOT_ITEMS = N_("The items of this step must be a list of objects.")
 BLOCK_FAILED = N_("A part of this step could not be worked out: {detail}")
+BLOCK_EXPLAINED = N_("A part of this step could not be worked out, the expression {source}: {why_said}")
 SCRIPT_SECONDS = 5.0
 NOT_ITS_OWN_HOST = N_("This credential signs only for its own host {own}, not {host}.")
 EDGEGRID_HTTPS = N_("EdgeGrid signs only an https address, not {url}.")
@@ -65,6 +67,8 @@ def _shown(value: Any, secrets: list[str]) -> Any:
 def _worked_out(value: Any, context: dict[str, Any]) -> Any:
     try:
         return default_engine.evaluate(value, context)
+    except Explained as error:
+        raise StepFailed(BLOCK_EXPLAINED, **error.said()) from None
     except ExpressionError as error:
         raise StepFailed(BLOCK_FAILED, detail=str(error)) from None
 
@@ -100,7 +104,7 @@ def _http(step: Any, ctx: StepContext, block: dict[str, Any], context: dict[str,
     if not host_allowed(host, allowed):
         raise StepFailed(NOT_LISTED, host=host or url, hosts=", ".join(allowed) or "-")
     if any(unquote(part) in (".", "..") for part in urlsplit(url).path.split("/")):
-        raise StepFailed(CLIMBS, url=url[:200])
+        raise StepFailed(CLIMBS, url=url)
     method = block.get("method", "GET")
     params, headers = (pairs(_worked_out(block.get(name, []), context)) for name in ("query", "headers"))
     # as the guide has said from the first: files made by an AI hold a body everywhere, and servers refuse a GET with one
@@ -135,7 +139,7 @@ def _edgegrid(ctx: StepContext, values: Any, method: str, url: str, params: list
     """An http block signed with Akamai EdgeGrid (plan 61), as the Akamai step signs: the URL with its query as it is
     sent, the body's bytes; only to the credential's own host (and one of its hosts). (url, headers, content)."""
     if urlsplit(url).scheme.lower() not in EDGEGRID_SCHEMES:
-        raise StepFailed(EDGEGRID_HTTPS, url=url[:200])
+        raise StepFailed(EDGEGRID_HTTPS, url=url)
     own = str(values.get("host") or "").strip().lower().split(":")[0]
     if not own or host != own or own not in [one.lower() for one in values.hosts]:
         raise StepFailed(NOT_ITS_OWN_HOST, own=own or "-", host=host)

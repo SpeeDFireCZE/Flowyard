@@ -1,21 +1,23 @@
 {# SPDX-License-Identifier: AGPL-3.0-or-later #}
 {#- Settings → Tasks and backups (web/settings/tasks.py; plans 30 and 31): a card for each task with its last run, Run
     now and its schedule (Backup's also how many and where), then the backups with Download and Restore (confirmed in
-    a dialog; the restore is done by the restart). A refused form shows what was typed with the problem at its field
-    (field-<task>-<field>). -#}
-{%- from "_macros.html" import field, select_field, check_cards, dialog, dialog_button, badge %}
+    a dialog; the restore is done by the restart). While a task runs, tasks.js waits for its end, puts the card's facts
+    ([data-task-facts]) and the backups in place as they are then, and says how it ended ([data-task-ended]). A refused
+    form shows what was typed with the problem at its field (field-<task>-<field>). -#}
+{%- from "_macros.html" import field, select_field, check_cards, dialog, dialog_button, badge, toast %}
 {%- set outcomes = {"ok": (_("Succeeded"), "ok"), "failed": (_("Failed"), "danger")} %}
 <div class="settings-grid">  {#- side by side where the page is wide (the review of the GUI, 4. 12.) #}
 {%- for task in tasks %}
 {%- set name = task.name %}
+{%- set label = _(task.label) %}
 {%- set values = form if form.task == name else task.schedule %}
 <section class="card form-card{% if name == "backup" %} card-wide{% endif %}" data-task="{{ name }}">
-  <div class="card-head"><h2>{{ _(task.label) }}</h2></div>
+  <div class="card-head"><h2>{{ label }}</h2></div>
   <p class="hint">{{ _(task.description) }}</p>
-  <dl class="facts">
+  <dl class="facts" data-task-facts>
     <div><dt>{{ _("Last run") }}</dt>
-      <dd data-task-last>
-      {%- if task.state.running %}{{ badge(_("Running"), "info") }} {{ task.state.started }}
+      <dd data-task-last{% if task.state.running %} data-task-running{% endif %}>
+      {%- if task.state.running %}{{ badge(_("Running"), "info") }} {{ task.state.started }}<noscript> · {{ _("reload the page to see how it ended") }}</noscript>
       {%- elif task.state.outcome %}{{ badge(*outcomes[task.state.outcome]) }} {{ task.state.ended }}
       {%- if task.state.message %} · {{ problem_text(task.state.message, task.state["values"]) }}{% endif %}
       {%- else %}{{ _("Never") }}{% endif %}</dd></div>
@@ -30,6 +32,14 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <button type="submit" class="btn" data-task-run{% if task.state.running %} disabled{% endif %}>{{ _("Back up now") if name == "backup" else _("Run now") }}</button>
   </form>
+  {%- if task.state.cut %}
+  <template data-task-ended>{{ toast(_("{task}: it did not finish, Flowyard stopped meanwhile.", task=label), "error") }}</template>
+  {%- elif task.state.outcome and not task.state.running %}
+  {%- set ok = task.state.outcome == "ok" %}
+  {%- set ended = _("{task}: done.", task=label) if ok else _("{task}: it failed.", task=label) %}
+  {%- set said = " " ~ problem_text(task.state.message, task.state["values"]) if task.state.message else "" %}
+  <template data-task-ended>{{ toast(ended ~ said, "success" if ok else "error") }}</template>
+  {%- endif %}
   <form method="post" action="/settings/tasks/{{ name }}" class="form" data-fields-by-choice>
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     {{- check_cards("on", _("Schedule"), [("1", _("Run by the schedule"), None)], ["1"] if values.on else [],
@@ -161,10 +171,10 @@
       <td data-label="{{ _('Made') }}" class="nowrap">{{ one.made_at }}</td>
       <td data-label="{{ _('Why') }}">{{ kinds.get(one.kind, one.kind) if one.kind else "—" }}</td>
       <td data-label="{{ _('Size') }}" class="nowrap">{{ one.size }}</td>
-      <td class="row-actions">
+      <td><div class="row-actions">
         <a class="btn small" href="/settings/backups/{{ one.name }}" download>{{ _("Download") }}</a>
         {{ dialog_button("restore-" ~ one.name, _("Restore…"), classes="btn small", aria_label=_("Restore {name}…", name=one.name)) }}
-      </td>
+      </div></td>
     </tr>
     {%- endfor %}
     </tbody>

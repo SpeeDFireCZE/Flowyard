@@ -10,11 +10,12 @@ from pathlib import Path
 from typing import Any
 
 from ..engine import StepFailed
+from ..engine.fields import MISSING, at
 from ..i18n_keys import N_
 from .apart import Apart
 from .base import NodeType, StepContext
 from .data import data_of, with_fields
-from .values import MISSING, at, pairs, text
+from .values import pairs, text
 
 XML_REFUSED = N_("XML with a DOCTYPE or entities is refused.")
 NO_XML = N_("This is no XML: {detail}")
@@ -165,7 +166,7 @@ class Html(NodeType):
     group = "data"
     params = [
         {"name": "field", "from_input": "field", "label": N_("From the field"), "kind": "text", "default": "data"},
-        {"name": "pairs", "label": N_("Field → CSS selector"), "kind": "pairs", "default": [], "required": True},
+        {"name": "pairs", "label": N_("Field → CSS selector"), "kind": "pairs", "default": [], "required": True, "plain_values": True},
         {"name": "return", "label": N_("Give"), "kind": "choice", "choices": ["text", "attribute", "html"],
          "choice_labels": {"text": N_("The text"), "attribute": N_("An attribute"), "html": N_("The HTML")},
          "default": "text"},

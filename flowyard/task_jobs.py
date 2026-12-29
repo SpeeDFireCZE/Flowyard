@@ -28,11 +28,12 @@ log = logging.getLogger("flowyard.tasks")
 
 @dataclass(frozen=True)
 class Tools:
-    """What some tasks need from the server: the files of runs and the box of secrets; and the logs that are to rotate now,
-    whoever asked for it (Settings → Log)."""
+    """What some tasks need from the server: the files of runs and the box of secrets; the logs that are to rotate now,
+    whoever asked for it (Settings → Log); and whether a person started the task (a backup says why it was made)."""
     files: Any = None
     box: Any = None
     asked: Mapping[str, log_rotation.Asked] = field(default_factory=dict)
+    by_hand: bool = False
 
 
 def _counted(key: str, count: int, failed: list[str]) -> tuple[str, dict[str, Any]]:
@@ -51,12 +52,13 @@ def backup(database: Database, settings: Any, tools: Tools) -> tuple[str, dict[s
         chosen = backups.schedule(db)
         place = backup_remote.place_of(db, tools.box) if tools.box is not None else None
         secret = backup_remote.password(db, tools.box) if place is not None else ""
+    kind = "manual" if tools.by_hand else "scheduled"
     if place is None:
-        made = backups.make(settings, database, kind="scheduled")
+        made = backups.make(settings, database, kind=kind)
         backups.prune(backups.folder_of(settings.data_dir, chosen), chosen.keep)
         return backups.MADE, {"name": made.name}
     here = settings.data_dir / "backups"
-    made = backups.make(settings, database, kind="scheduled", folder=here)
+    made = backups.make(settings, database, kind=kind, folder=here)
     try:
         backup_remote.send(place, made, secret)
     except PlaceFailed as failed:

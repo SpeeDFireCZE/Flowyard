@@ -27,11 +27,11 @@ from pathlib import Path
 from typing import Any
 
 from ..engine import StepFailed
+from ..engine.numbers import number
 from ..i18n_keys import N_
 from ..whole_numbers import is_number
 from .apart import Apart
 from .base import MAX_LOG_LINES, NodeType, ProjectVars, StepContext
-from .values import number
 
 CHILD = Path(__file__).with_name("code_child.py")
 MEMORY = 256 * 2**20  # what 64 MB of items take as JavaScript has them, mostly

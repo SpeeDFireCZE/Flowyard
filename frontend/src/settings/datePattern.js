@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The sample under Date and time's pattern (plan 64): now written in the pattern, in the step's time zone, as the
-// server writes it (flowyard/nodes/data.py) — datePattern.cases.json holds the cases both test suites read.
+// server writes it (flowyard/engine/dates.py) — datePattern.cases.json holds the cases both test suites read.
 const TOKENS = { YYYY: "year", MM: "month", DD: "day", HH: "hour", mm: "minute", ss: "second" };
 
 function partsIn(date, zone) {

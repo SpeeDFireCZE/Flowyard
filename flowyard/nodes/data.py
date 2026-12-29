@@ -16,14 +16,17 @@ import string
 import uuid
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
-from email.utils import parsedate_to_datetime
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
+from zoneinfo import available_timezones
 
-from ..engine import StepFailed
+from ..engine import StepFailed, dates
+from ..engine.explained import begun
+from ..engine.fields import MISSING, at
+from ..engine.numbers import Reader, amounts, number
+from ..engine.order import order, written
 from ..i18n_keys import N_
 from .base import NodeType, StepContext
-from .values import MISSING, Reader, amounts, at, last_key, names, nothing, number, order, pairs, put, take, text, written
+from .values import last_key, names, nothing, pairs, put, take, text
 
 MAX_ITEMS = 100_000
 BAD_COUNT = N_("Keep 1 to 100 000 items.")
@@ -158,7 +161,7 @@ class RenameKeys(NodeType):
     label = N_("Rename fields")
     description = N_("Gives fields new names.")
     group = "data"
-    params = [{"name": "pairs", "label": N_("Old name → new name"), "kind": "pairs", "default": [], "required": True}]
+    params = [{"name": "pairs", "label": N_("Old name → new name"), "kind": "pairs", "default": [], "required": True, "plain_values": True}]
 
     @classmethod
     def run_item(cls, ctx: StepContext, index: int, item: dict[str, Any]) -> Any:
@@ -251,9 +254,9 @@ def _numbers(field: str, values: list[Any], left_out: dict[str, str], read: Read
         if (one := read(value)) is not None:
             found.append(one)
         elif any(sign.isdigit() for sign in text(value)):
-            raise StepFailed(NOT_A_NUMBER, value=text(value)[:100], field=field)
+            raise StepFailed(NOT_A_NUMBER, value=begun(text(value), 100), field=field)
         elif text(value).strip():
-            left_out.setdefault(field, text(value)[:100])
+            left_out.setdefault(field, begun(text(value), 100))
     return found
 
 
@@ -321,10 +324,8 @@ class Summarize(NodeType):
 
 
 # -- Task 6 -------------------------------------------------------------------------------------------------
-NO_DATE = N_("“{value}” is no date.")
 OUT_OF_RANGE = N_("The date would be out of range.")
 WHOLE_MONTHS = N_("Only whole months are added; {amount} is no number of them.")
-NO_ZONE = N_("The time zone “{zone}” is unknown.")
 UNITS = ["seconds", "minutes", "hours", "days", "weeks", "months", "years"]
 UNIT_LABELS = {"seconds": N_("Seconds"), "minutes": N_("Minutes"), "hours": N_("Hours"), "days": N_("Days"),
                "weeks": N_("Weeks"), "months": N_("Months"), "years": N_("Years")}
@@ -333,54 +334,6 @@ SECONDS_OF = {"seconds": 1, "minutes": 60, "hours": 3600, "days": 86400, "weeks"
 ZONES = ["UTC", *sorted(available_timezones() - {"UTC"})]
 PATTERNS = ["DD.MM.YYYY", "DD.MM.YYYY HH:mm", "DD.MM.YYYY HH:mm:ss", "YYYY-MM-DD", "YYYY-MM-DD HH:mm:ss",
             "MM/DD/YYYY", "DD/MM/YYYY", "HH:mm", "HH:mm:ss", "YYYYMMDD"]
-# Flowyard's own tokens of a pattern, as strftime's directives; the editor shows a pattern the same way (datePattern.js)
-TOKENS = {"YYYY": "%Y", "MM": "%m", "DD": "%d", "HH": "%H", "mm": "%M", "ss": "%S", "%": "%%"}
-TOKEN = re.compile("|".join(TOKENS))
-DAY = re.compile(r"[0-9]{8}")
-
-
-def _zone(name: Any) -> Any:
-    try:
-        return ZoneInfo(str(name or "UTC").strip() or "UTC")
-    except (ZoneInfoNotFoundError, ValueError):
-        raise StepFailed(NO_ZONE, zone=str(name)[:80]) from None
-
-
-def _directives(pattern: str) -> str:
-    return TOKEN.sub(lambda found: TOKENS[found[0]], pattern)
-
-
-def _date(value: Any, zone: Any, pattern: str = "") -> datetime:
-    """A date of a value: ISO text (20261224 too), a pattern's text, the date of a mail or a feed ("Sun, 27 Dec 2026 23:30:00
-    GMT"), or a number of seconds or milliseconds since 1970; a date without its zone is in `zone`."""
-    said = text(value).strip()
-    try:
-        since = None if pattern or DAY.fullmatch(said) and _is_day(said) else number(value)
-        if since is not None:
-            found = datetime.fromtimestamp(since / 1000 if abs(since) > 1e11 else since, UTC)
-        else:
-            found = datetime.strptime(said, _directives(pattern)) if pattern else _written_date(said)
-    except (OverflowError, OSError, ValueError):
-        raise StepFailed(NO_DATE, value=said) from None
-    return found.replace(tzinfo=zone) if found.tzinfo is None else found
-
-
-def _written_date(said: str) -> datetime:
-    try:
-        return datetime.fromisoformat(said)
-    except ValueError:
-        found = parsedate_to_datetime(said)
-        if found.tzinfo is None and re.search(r":[0-9]{2}\s+[A-Za-z]+$", said):  # a zone nobody knows, or p.m.: hours apart
-            raise
-        return found.replace(tzinfo=UTC) if said.endswith("-0000") else found  # its way of UTC (RFC 2822)
-
-
-def _is_day(digits: str) -> bool:
-    """Whether eight digits are a day, as YYYYMMDD writes one; as seconds they would be a moment of 1970 to 1973."""
-    try:
-        return bool(datetime.fromisoformat(digits))
-    except ValueError:
-        return False
 
 
 def _plus_months(moment: datetime, months: int) -> datetime:
@@ -451,21 +404,20 @@ class DateTime(NodeType):
 
     @classmethod
     def run_item(cls, ctx: StepContext, index: int, item: dict[str, Any]) -> Any:
-        operation, zone = ctx.param("operation", index), _zone(ctx.param("zone", index))
+        operation, zone = ctx.param("operation", index), dates.zone_of(ctx.param("zone", index))
         pattern, unit = text(ctx.param("pattern", index)), ctx.param("unit", index)
         moment = ctx.run.clock() if operation == "now" else \
-            _date(ctx.param("value", index), zone, pattern if operation == "parse" else "")
+            dates.read(ctx.param("value", index), zone, pattern if operation == "parse" else "")
         try:
             if operation == "difference":
-                result: Any = round(_between(moment, _date(ctx.param("second", index), zone), unit, zone), 4)
+                result: Any = round(_between(moment, dates.read(ctx.param("second", index), zone), unit, zone), 4)
                 result = int(result) if result.is_integer() else result
             else:
                 if operation in ("add", "subtract"):
                     amount = number(ctx.param("amount", index)) or 0
                     moment = _added(moment, -amount if operation == "subtract" else amount, unit, zone)
                 moment = moment.astimezone(zone)
-                result = moment.strftime(_directives(pattern)) if pattern and operation != "parse" \
-                    else moment.isoformat(timespec="seconds")
+                result = dates.written(moment, pattern if operation != "parse" else "")
         except (OverflowError, ValueError):
             raise StepFailed(OUT_OF_RANGE) from None
         return {"main": [with_fields(item, (ctx.text("into", index, "date"), result))]}

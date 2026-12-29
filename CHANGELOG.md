@@ -6,6 +6,47 @@ Versions: a new feature raises the minor version, an improvement of an existing 
 
 ## Unreleased
 
+## 1.3.2
+
+Values and conditions can be put together by clicking, and a step's window shows what they give with the data of the last run.
+The rest are the first fixes after 1.3.1.
+
+**Stricter now:** A regular expression may have 30 000 parts, with what has to come `{n}` times written out, and a match with a group
+that repeats may take a quarter of a second: write such a group as `(?:…)`.
+
+### 🐛 Fixes
+
+- Security: Refuse a regular expression that would take all the memory
+- Security: Show no part of a secret in what an error says of a value
+- Security: Read no more of a large run for a preview than there is memory for
+- Start a new case of *Switch* with a comparison, not a blank one
+- Read each item's own when you click a field into a step in a loop
+- Show `index`, `items` and other steps' data in a loop as a run has them
+- Say when a run's kept data do not tell which item one came from
+- Say in your language what an expression did not find
+- Say that the installed `pg_dump` is older than the database, and which to install
+- Show how a task ended in *Tasks and backups* without a reload
+- Show a new message over the earlier one, not under it
+
+### 🔧 Changes
+
+- Build a value by clicking, with the result after each change
+- Join several fields into one value by clicking
+- Build conditions of *IF* and *Filter* by clicking, each met or not
+- Join conditions in groups, such as (a and b) or c
+- Say how many items meet the conditions, or go to each case of *Switch*
+- Show what each row of values gives in a step's window
+- Add filters to expressions, such as `split`, `cut`, `amount`, `date` and `pluck`
+- Take JavaScript's names in expressions, such as `split('/').pop()` and `length`
+- Rewrite `pop`, `shift`, `at`, `concat` and `reverse` in expressions from n8n
+- Say in the list of backups which were made by hand
+
+### 📚 Documentation
+
+- Say how to get PostgreSQL's client tools for a newer server
+
+**Full Changelog**: https://github.com/SpeeDFireCZE/Flowyard/compare/1.3.1...1.3.2
+
 ## 1.3.1
 
 Fixes and improvements from the first days with 1.3.0. A workflow from n8n comes over as it was there, or says what is left

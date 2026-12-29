@@ -7,8 +7,9 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from ..engine.numbers import number
 from ..i18n_keys import N_
-from ..nodes.values import as_dict, as_list, number
+from ..nodes.values import as_dict, as_list
 from . import steps
 from .made import Made, Mapper, Said, names_of, rows_of
 

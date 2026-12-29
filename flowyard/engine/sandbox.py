@@ -6,8 +6,8 @@ It is a list of what is allowed, not of what is not (audits of 12. and 24. 12.):
 - Attributes are read of plain data only (_DATA: text, numbers, lists, dicts, dates and times) and of the mappings it
   trusts (SafeMapping), never one that starts with "_"; `vars` held the run, and {{ vars.run.credential(7) }} gave a
   credential's value.
-- Called are its own functions and the methods METHODS and MAKERS name, by the exact type; every filter is named in
-  filters.py. tests/test_expression_limits.py holds the lists.
+- Called are its own functions and the methods METHODS and MAKERS name, by the exact type, some also as JavaScript names
+  them (habits.py); every filter is named in filters.py or changes.py. tests/test_expression_limits.py holds the lists.
 - Some work on a long text holds the interpreter's lock from its start to its end, so the whole server stands: what
   takes time by the product of two lengths has one of them bounded (filters.MAX_NEEDLE, MAX_FORM), and a number has at most
   MAX_POWER_BITS bits.
@@ -22,14 +22,15 @@ import time as clock
 from collections.abc import Mapping
 from datetime import date, datetime, time, timedelta, timezone
 from sys import getsizeof
+from types import FunctionType
 from typing import Any
 
-from jinja2 import ChainableUndefined, Undefined, nodes, pass_context
-from jinja2.sandbox import ImmutableSandboxedEnvironment, SecurityError
+from jinja2 import Undefined, nodes, pass_context
+from jinja2.sandbox import ImmutableSandboxedEnvironment, SecurityError, modifies_known_mutable
 from jinja2.visitor import NodeTransformer
 
 from .. import charsets
-from . import patterns
+from . import changes, explained, habits, patterns
 from .filters import (CONCAT, MADE, PART, VALUE, alike, check_cases, check_format, check_join, check_needle, check_result, check_short,
                       check_width, field, own_filters, percent_format, pieces, replace_size, str_format)
 from .limits import MAX_SEQUENCE_RESULT, NEW, charge, estimated_size, own, room
@@ -83,7 +84,7 @@ GROWING = {"encode": 4, "decode": 4, "hex": 2}  # how many times the bytes it wa
 # and what stands for a letter the encoding has not: &#233; is six bytes for one ("namereplace" writes 87 for two)
 ERRORS = {"strict": 1, "ignore": 1, "replace": 1, "backslashreplace": 1, "xmlcharrefreplace": 2}
 _NO_OWNER = object()
-_OWN_FORMAT = object()  # on the function the sandbox itself puts in place of a text's format (wrap_str_format)
+_OWN = object()  # on a function the sandbox itself puts in place of a method (_own)
 # where HTTP Request's Secret credential goes (plan 80): a mark of this process, so no item's data can know it and get
 # the secret put into it (code review of 1.2.0, I2)
 SECRET_MARK = f"⟦secret·{secrets.token_urlsafe(12)}⟧"
@@ -142,13 +143,13 @@ class FlowyardSandbox(ImmutableSandboxedEnvironment):
         # Nothing is worked out when a text is compiled: Jinja's optimizer takes time by the third power of a chain of
         # filters, and what it gave stayed in the compiled text for good (review of the audit's changes). A finalize
         # that asks for the context says so too.
-        super().__init__(undefined=ChainableUndefined, optimized=False, autoescape=False,
+        super().__init__(undefined=explained.NotThere, optimized=False, autoescape=False,
                          finalize=pass_context(lambda _context, value: finalize(value)))
         # Only harmless globals; lipsum/cycler/joiner/namespace are not useful here.
         self.globals = {"range": self.globals["range"], "dict": _safe_dict, "secret": SECRET_MARK}
         # Regular expressions with a time limit (engine/patterns.py; plan 18).
         self.globals.update(patterns.GLOBALS)
-        self.filters = own_filters(self.filters)
+        self.filters = {**own_filters(self.filters), **changes.FILTERS}
         self.tests["alike"] = alike
 
     def _generate(self, source: nodes.Template, *args: Any, **kwargs: Any) -> str:
@@ -161,7 +162,7 @@ class FlowyardSandbox(ImmutableSandboxedEnvironment):
     def is_safe_callable(self, obj: Any) -> bool:
         """Only the sandbox's own functions, the methods it names (METHODS, MAKERS) and a text's maketrans are called."""
         if any(obj is one for one in (*self.globals.values(), str.maketrans)) \
-                or getattr(obj, "__dict__", {}).get("sandbox_format") is _OWN_FORMAT:
+                or getattr(obj, "__dict__", {}).get("sandbox_own") is _OWN:
             return super().is_safe_callable(obj)
         owner, name = getattr(obj, "__self__", _NO_OWNER), getattr(obj, "__name__", "")
         if isinstance(owner, type):
@@ -169,6 +170,8 @@ class FlowyardSandbox(ImmutableSandboxedEnvironment):
         return name in (_MAPPING if isinstance(owner, SafeMapping) else METHODS.get(type(owner), ()))
 
     def unsafe_undefined(self, obj: Any, attribute: str) -> Undefined:
+        if modifies_known_mutable(obj, attribute):
+            raise explained.Explained(explained.CHANGES, name=attribute)
         raise SecurityError(
             f"access to attribute {attribute!r} of {type(obj).__name__!r} object is not allowed"
         )
@@ -178,13 +181,22 @@ class FlowyardSandbox(ImmutableSandboxedEnvironment):
             return obj[attribute]
         if attribute.startswith("_"):  # blocked whether or not the attribute exists
             return self.unsafe_undefined(obj, attribute)
-        return super().getattr(obj, attribute)
+        named = habits.of(obj, attribute)
+        if named is None:
+            return super().getattr(obj, attribute)
+        return self._own(named) if isinstance(named, FunctionType) else named
 
     def getitem(self, obj: Any, argument: Any) -> Any:
         if (isinstance(argument, str) and argument.startswith("_")
                 and not (isinstance(obj, Mapping) and argument in obj)):
             return self.unsafe_undefined(obj, argument)
         return field(super().getitem(obj, argument))
+
+    @staticmethod
+    def _own(function: FunctionType) -> FunctionType:
+        """The sandbox's own: it may be called."""
+        function.__dict__["sandbox_own"] = _OWN
+        return function
 
     def wrap_str_format(self, value: Any):
         wrapped = super().wrap_str_format(value)
@@ -196,8 +208,7 @@ class FlowyardSandbox(ImmutableSandboxedEnvironment):
             check_format(template, str_format(template), (*args, *kwargs.values()))
             return wrapped(*args, **kwargs)
 
-        formatted.__dict__["sandbox_format"] = _OWN_FORMAT  # the sandbox's own: it may be called
-        return formatted
+        return self._own(formatted)
 
     def call_binop(self, context, operator: str, left: Any, right: Any) -> Any:
         numbers = isinstance(left, int) and isinstance(right, int)
@@ -221,6 +232,10 @@ class FlowyardSandbox(ImmutableSandboxedEnvironment):
         return own(super().call_binop(context, operator, left, right))
 
     def call(__self, __context, __obj, *args, **kwargs):  # noqa: N805 - Jinja's signature
+        if isinstance(__obj, Undefined):
+            raise explained.of_nothing(__obj)
+        if not callable(__obj):
+            raise explained.Explained(explained.NO_FUNCTION)
         owner, name = getattr(__obj, "__self__", None), getattr(__obj, "__name__", "")
         given = (*args, *kwargs.values())
         if isinstance(owner, (str, bytes)) and name in GROWING:

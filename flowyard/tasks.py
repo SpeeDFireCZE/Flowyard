@@ -18,7 +18,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import or_, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -148,13 +148,18 @@ def _write_end(database: Database, name: str, owner: str, outcome: str, message:
 
 
 def state(db: Session, name: str) -> dict[str, Any]:
-    row = db.get(MaintenanceTask, name)
-    if row is None:
-        return {"running": False, "last_started_at": None, "last_ended_at": None, "outcome": None, "message": None,
-                "values": {}}
-    return {"running": row.lease_until is not None and row.lease_until > utcnow(),
-            "last_started_at": row.last_started_at, "last_ended_at": row.last_ended_at, "outcome": row.outcome,
-            "message": row.message, "values": row.message_values or {}}
+    """How the task last ended and whether it runs; `cut`: the run after that never said how it ended (a restart)."""
+    row = db.get(MaintenanceTask, name) or MaintenanceTask()  # not seen yet: nothing is known of it
+    runs = row.lease_until is not None and row.lease_until > utcnow()
+    cut = not runs and row.last_started_at is not None and (row.last_ended_at is None or row.last_ended_at < row.last_started_at)
+    return {"running": runs, "cut": cut, "last_started_at": row.last_started_at, "last_ended_at": row.last_ended_at,
+            "outcome": row.outcome, "message": row.message, "values": row.message_values or {}}
+
+
+def running(db: Session) -> list[str]:
+    """The names of the tasks that run now, for the page that waits for their end."""
+    found = set(db.scalars(select(MaintenanceTask.name).where(MaintenanceTask.lease_until > utcnow())))
+    return [name for name in TASKS if name in found]
 
 
 def due(db: Session, name: str, now: datetime) -> bool:
@@ -217,7 +222,7 @@ def start_now(database: Database, settings: Any, name: str, tools: Tools | None 
     owner = owner_here()
     if not claim(database, name, owner, utcnow()):
         return False
-    thread = threading.Thread(target=_execute, args=(database, settings, name, owner, tools or Tools()),
+    thread = threading.Thread(target=_execute, args=(database, settings, name, owner, replace(tools or Tools(), by_hand=True)),
                               name=f"flowyard-task-{name}", daemon=True)
     thread.start()
     thread.join(wait)

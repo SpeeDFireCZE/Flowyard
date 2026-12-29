@@ -84,7 +84,7 @@ def test_a_written_variable_is_seen_after_the_write(world):
     database, people, ids = world
     shown = _run(database, ids, people, [
         _set("a", ("before", "{{ vars.limit }}")),
-        node("w", "writeVariable", "Write", {"name": "limit", "value": "9", "type": "number"}, 400),
+        node("w", "writeVariable", "Write as", {"name": "limit", "value": "9", "type": "number"}, 400),
         _set("b", ("after", "{{ vars.limit }}"), ("made", "{{ vars.fresh is defined }}"), x=600),
         node("w2", "writeVariable", "Write fresh", {"name": "fresh", "value": "yes", "type": "text"}, 800),
         _set("c", ("fresh", "{{ vars.fresh }}"), x=1000)])

@@ -225,7 +225,7 @@ class _Walk:
                times: int = 1, made_of: dict[str, Any] | None = None) -> None:
         store = self.context.store_bytes
         kept = {name: Kept(store).add(made) for name, made in outputs.items()}
-        if not reused and not self.collectors:  # the batches of a loop are joined in one record
+        if not reused:
             made_of = links.numbers({name: made[:len(kept[name].items)] for name, made in outputs.items()}, given)
         entry = {"node": node, "status": status, "started": started, "finished": self.context.clock(), "made_of": made_of,
                  "duration": int((time.monotonic() - clock) * 1000), "error": error, "reused": reused, "times": times,
@@ -263,7 +263,7 @@ class _Walk:
             outputs={name: one.items for name, one in entry["outputs"].items()},
             output_counts={name: one.count for name, one in entry["outputs"].items()},
             outputs_shown={name: len(one.items) for name, one in entry["outputs"].items()},
-            error=entry["error"], reused=entry["reused"], times=entry["times"], made_of=entry["made_of"],
+            error=entry["error"], reused=entry["reused"], times=entry["times"], made_of=links.shortened(entry["made_of"]),
             log=take_log(self.context, node["id"])))
         self.position += 1
 

@@ -1,5 +1,5 @@
 {
-  "about": "Plan 64: a date pattern's sample in the editor (settings/datePattern.js) is what the server writes (flowyard/nodes/data.py, TOKENS); both test suites read these cases.",
+  "about": "Plan 64: a date pattern's sample in the editor (settings/datePattern.js) is what the server writes (flowyard/engine/dates.py, TOKENS); both test suites read these cases.",
   "date": "2026-12-08T06:05:09Z",
   "cases": [
     ["DD.MM.YYYY HH:mm", "UTC", "08.12.2026 06:05"],

@@ -7,6 +7,7 @@
 <script setup>
 import { computed } from "vue";
 import { t, tn } from "../texts.js";
+import { vScrolled } from "../scrolled.js";
 import { itemsView as view } from "./itemsView.js";
 import { FIELD_TYPE, FILE_TYPE, MOST_ITEMS, expressionOf, fileExpression, filesIn, schemaOf, sizeText, tableOf } from "./schema.js";
 import { seen } from "./seen.js";
@@ -88,7 +89,8 @@ function filesOf(item) {
       </li>
       <li v-if="!schema.length && !schemaFiles.length" class="settings-note">{{ t("The items have no fields.") }}</li>
     </ul>
-    <div v-else-if="view === 'table' && (table.columns.length || table.files.length)" class="items-table-wrap">
+    <div v-else-if="view === 'table' && (table.columns.length || table.files.length)" v-scrolled class="items-table-wrap"
+         role="group" :aria-label="t('Items: {count}', { count })">
       <table class="items-table">
         <thead><tr><th scope="col">#</th><th v-for="column in table.columns" :key="column" scope="col">{{ seen(column) }}</th>
           <th v-for="key in table.files" :key="`file-${key}`" scope="col">{{ seen(key) }}
@@ -101,7 +103,7 @@ function filesOf(item) {
       </table>
     </div>
     <template v-else>
-      <pre v-for="(item, index) in items.slice(0, MOST_ITEMS)" :key="index" class="items-json">{{ seen(JSON.stringify(item.json, null, 2)) }}</pre>
+      <pre v-for="(item, index) in items.slice(0, MOST_ITEMS)" :key="index" v-scrolled class="items-json">{{ seen(JSON.stringify(item.json, null, 2)) }}</pre>
     </template>
     <p v-if="items.length && view !== 'schema' && table.more" class="settings-note items-more">{{ tn("{count} more item", table.more) }}</p>
     <template v-if="items.slice(0, MOST_ITEMS).some((item) => Object.keys(item?.binary || {}).length)">

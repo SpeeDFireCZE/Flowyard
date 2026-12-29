@@ -16,7 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 from starlette.testclient import TestClient
 
-from flowyard import backups, instance_settings, task_schedule
+from flowyard import backup_engines, backups, instance_settings, task_schedule
 from flowyard.dbmigrate import head_revision
 from flowyard.models import AuditEvent, Workflow
 from flowyard.projects import Invalid
@@ -438,3 +438,22 @@ def test_an_update_s_backup_is_enough_before_its_migration(settings, database_ur
     finally:
         database.dispose()
     assert backups.before_migration(settings) is None
+
+
+@pytest.mark.parametrize(("installed", "found", "words"), [
+    ({}, None, "pg_dump is not installed here. Install postgresql-client-17: the database runs on PostgreSQL 17."),
+    ({"16": 16}, None, "pg_dump here is of PostgreSQL 16, and the database runs on 17: an older one cannot back it up. Install postgresql-client-17."),
+    ({"14": 14, "16": 16}, None, "pg_dump here is of PostgreSQL 16, and the database runs on 17: an older one cannot back it up. Install postgresql-client-17."),
+    ({"16": 16, "17": 17, "18": 18}, "17", None), ({"16": 16, "18": 18}, "18", None)])
+def test_which_pg_dump_backs_the_database_up_or_what_is_missing(monkeypatch, installed, found, words):
+    """The owner's Ubuntu 24.04 has postgresql-client of version 16, the database was 17: "is not installed" was no help."""
+    paths = {f"/usr/lib/postgresql/{name}/bin/pg_dump": major for name, major in installed.items()}
+    monkeypatch.setattr(backup_engines.shutil, "which", lambda _name: next(iter(paths), None))
+    monkeypatch.setattr(backup_engines.glob, "glob", lambda _pattern: list(paths))
+    monkeypatch.setattr(backup_engines, "_major", paths.get)
+    if found:
+        assert backup_engines.pg_tool("pg_dump", 17) == f"/usr/lib/postgresql/{found}/bin/pg_dump"
+        return
+    with pytest.raises(backup_engines.BackupFailed) as refused:
+        backup_engines.pg_tool("pg_dump", 17)
+    assert refused.value.key.format(**refused.value.values) == words

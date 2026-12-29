@@ -149,7 +149,7 @@ SAVED_MESSAGES: dict[str, str] = {
     "backups_saved": N_("Backups saved."),
     "backups_place_saved": N_("Where the backups go is saved."),  # plan 77
     "backups_place_works": N_("The place takes backups (a small file was written there and deleted again): saved."),
-    "task_started": N_("The task started; reload the page to see how it ends."),
+    "task_started": N_("The task started. This page shows how it ends."),
     "task_busy": N_("The task runs already."),
     "task_saved": N_("Schedule saved."),
     "notification_channel_saved": N_("Channel saved."),

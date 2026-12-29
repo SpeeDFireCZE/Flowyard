@@ -19,12 +19,13 @@ from collections.abc import Iterator
 from typing import Any
 
 from ..engine import StepFailed
+from ..engine.fields import MISSING, at
 from ..files import FileRef, clean_name, free_name
 from ..i18n_keys import N_
 from ..streams import Pieces
 from .base import NodeType, StepContext
 from .data import data_of
-from .values import MISSING, Columns, at, names, put, text
+from .values import Columns, names, put, text
 
 NO_JSON = N_("The file is no JSON: {detail}")
 NO_BASE64 = N_("The field {field} holds no base64 text.")  # plan 80

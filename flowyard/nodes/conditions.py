@@ -3,11 +3,13 @@
 and is not empty), in the order the step's window offers them."""
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from ..engine import StepFailed, patterns
+from ..engine.numbers import UNSURE, amounts
 from ..i18n_keys import N_
-from .values import UNSURE, amounts, is_empty, same, text
+from .values import is_empty, same, text
 
 OPERATORS = ["equals", "not_equals", "contains", "not_contains", "starts_with", "not_starts_with", "ends_with", "not_ends_with",
              "greater", "at_least", "less", "at_most", "is_empty", "is_not_empty", "matches", "not_matches"]
@@ -26,7 +28,7 @@ CANNOT_COMPARE = N_("“{left}” and “{right}” cannot be compared with “{
 # The parameters of a step that asks conditions (IF, Filter), and the column of rows that hold one each (Switch, Only when)
 CONDITIONS = {"name": "conditions", "label": N_("Conditions"), "kind": "conditions", "default": [], "choices": OPERATORS,
               "choice_labels": OPERATOR_LABELS}
-COMBINE = {"name": "combine", "label": N_("Combine"), "kind": "choice", "choices": ["all", "any"],
+COMBINE = {"name": "combine", "label": N_("Combine"), "kind": "choice", "choices": ["all", "any"], "joins": "conditions",
            "choice_labels": {"all": N_("All conditions"), "any": N_("Any condition")}, "default": "all"}
 OPERATOR = {"name": "operator", "label": N_("Condition"), "kind": "choice", "choices": OPERATORS,
             "choice_labels": OPERATOR_LABELS}
@@ -67,8 +69,22 @@ def compare(operator: str, left: Any, right: Any, asked: str = "") -> bool:
     return first > second if operator == "greater" else first < second
 
 
+def by_group(rows: Sequence[dict[str, Any]], found: Iterable[bool], combine: Any) -> dict[int, bool]:
+    """{group: whether it holds}, `found` being whether each of the rows does: all of a group, or any of it with `combine` "any" (plan 94).
+    A row that says no group is of the first."""
+    groups: dict[int, list[bool]] = {}
+    for row, one in zip(rows, found, strict=True):
+        groups.setdefault(row.get("group") or 1, []).append(one)
+    return {group: any(some) if combine == "any" else all(some) for group, some in groups.items()}
+
+
+def joined(groups: Mapping[int, bool], combine: Any) -> bool:
+    """Whether the groups hold together, the other way round than what is in them: (a and b) or c, (a or b) and c."""
+    return all(groups.values()) if combine == "any" else any(groups.values())
+
+
 def hold(rows: Any, combine: Any) -> bool:
-    """Whether the conditions {left, operator, right} hold: all of them, or any with `combine` "any"."""
-    found = [compare(row.get("operator") or "equals", row.get("left"), row.get("right")) for row in rows or []
-             if isinstance(row, dict)]
-    return any(found) if combine == "any" else all(found)
+    """Whether the conditions {left, operator, right, group?} hold; none at all do unless any of them had to."""
+    rows = [row for row in rows or [] if isinstance(row, dict)]
+    found = [compare(row.get("operator") or "equals", row.get("left"), row.get("right")) for row in rows]
+    return joined(by_group(rows, found, combine), combine) if rows else combine != "any"

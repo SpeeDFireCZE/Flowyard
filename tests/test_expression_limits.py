@@ -14,7 +14,7 @@ import pytest
 from jinja2.filters import FILTERS
 from jinja2.tests import TESTS
 
-from flowyard.engine import expressions, filters, limits, patterns, sandbox
+from flowyard.engine import changes, expressions, filters, habits, limits, patterns, sandbox
 from flowyard.engine.expressions import ExpressionError, default_engine
 from tests._speed import slower
 
@@ -41,7 +41,11 @@ def worked_out(source, **names):
     '{{ (("ab,"*300000).split(",")|sort)|length }}',
     # a needle as long as is allowed, looked for from the right in the longest text there is; and brackets nobody closes
     '{{ (' + ' ~ '.join(['("a"*1000000)'] * 50) + ').rfind("a"*500 ~ "b" ~ "a"*499) }}', '{{ ("{"*1000000).format(1)|length }}',
-    '{{ ("{"*1000000 ~ "}").format(1)|length }}'])
+    '{{ ("{"*1000000 ~ "}").format(1)|length }}',
+    # as JavaScript calls them (engine/habits.py)
+    '{{ (' + ' ~ '.join(['("a"*1000000)'] * 50) + ').lastIndexOf("a"*500 ~ "b" ~ "a"*499) }}', '{{ ("a"*1000000).includes("a"*500 ~ "b" ~ "a"*499) }}',
+    '{{ range(1000000)|list|length }}{{ (range(300000)|list).indexOf(-1) }}', '{{ (("ab,"*300000).split(",")).sort().length }}',
+    '{{ (("ab,"*300000).split(",")).join("-").length }}', '{{ ("ab,"*300000).split(",").reverse().includes("x") }}'])
 def test_nothing_holds_the_server(source):
     began = time.thread_time()
     try:
@@ -65,7 +69,11 @@ def test_nothing_holds_the_server(source):
     '{{ ' + ' ~ '.join(['("a"*1000000)'] * 70) + ' }}', '{{ ' + ' + '.join(['("a"*1000000)'] * 20) + ' }}',
     '{{ ' + ' + '.join(['([1]*900000)'] * 20) + ' }}',
     '{{ [' + ', '.join(['range(100000)|map("center", 9000)'] * 3) + '] }}',
-    '{{ [' + ', '.join(['("a,"*300000).split(",")'] * 40) + '] }}'])
+    '{{ [' + ', '.join(['("a,"*300000).split(",")'] * 40) + '] }}',
+    # as JavaScript calls them (engine/habits.py)
+    '{{ "a".padStart(50000000) }}', '{{ ("a"*100000).replaceAll("a", "b"*1000) }}', '{{ (1).toFixed(50000000) }}',
+    '{{ ' + '("a"*1000000)' + '.concat("a"*1000000)' * 70 + ' }}', '{{ ' + '([1]*900000)' + '.concat([1]*900000)' * 20 + ' }}',
+    '{{ ([10**4000]*200000).join() }}', '{{ (["a"*1000000]*1000).join("") }}', '{{ [' + ', '.join(['([1]*1000000).reverse()'] * 20) + '] }}'])
 def test_nothing_fills_the_memory(source):
     began = time.thread_time()
     with pytest.raises(ExpressionError):
@@ -250,6 +258,12 @@ def test_a_long_evaluation_ends(monkeypatch):
         worked_out('{{ range(100000)|select("in", range(100000)|list)|list|length }}')
 
 
+def test_the_clock_is_looked_at_where_numbers_are_made(monkeypatch):
+    monkeypatch.setattr(limits, "EVALUATION_SECONDS", 0.002)
+    with pytest.raises(ExpressionError, match="takes longer"):
+        worked_out("{{ 7 | times(3) }}" * 4000)
+
+
 def test_what_may_be_called_is_a_list():
     """A method is added here only after a look at what it costs with a long text."""
     named = {kind.__name__: sorted(names) for kind, names in sandbox.METHODS.items()}
@@ -260,8 +274,13 @@ def test_what_may_be_called_is_a_list():
     assert named["dict"] == ["copy", "get", "items", "keys", "values"] and named["list"] == ["copy", "count", "index"]
     for kind, names in {**sandbox.METHODS, **sandbox.MAKERS}.items():
         assert all(callable(getattr(kind, name)) for name in names), kind  # each is there
+    # as JavaScript names them (engine/habits.py): the same methods, and a few functions of its own
+    assert set(habits.SAME.values()) <= sandbox.METHODS[str] and not set(habits.SAME) & sandbox.METHODS[str]
+    assert {kind.__name__: " ".join(sorted(names)) for kind, names in habits.OWN.items()} == {
+        "str": "at charAt concat includes slice substring toString", "bool": "toString", "int": "toFixed toString", "float": "toFixed toString",
+        **dict.fromkeys(("list", "tuple"), "at concat first includes indexOf join last pop reverse shift slice sort")}
     filters = set(sandbox.FlowyardSandbox().filters)
-    assert filters == set(FILTERS) - {"batch", "slice"} | OWN | {"shell_quote", "number", "text", "fromjson", "decimals", "stringify"}
+    assert filters == set(FILTERS) - {"batch", "slice"} | OWN | {"shell_quote", "number", "text", "fromjson", "decimals", "stringify"} | set(changes.FILTERS)
     assert set(sandbox.FlowyardSandbox().tests) == {*TESTS, "alike"}
 
 
@@ -341,7 +360,7 @@ def test_a_filter_gives_what_jinja_s_gives():
              "indent": "text|indent", "urlize": "text|urlize", "xmlattr": "o|xmlattr", "pprint": "o|pprint", "striptags": "text|striptags"}
     known = {"count": "length", "d": "default", "e": "escape", "escape": "escape", "forceescape": "escape", "random": "", "safe": "string",
              "tojson": "", "number": "", "text": "", "fromjson": "", "decimals": "", "stringify": ""}
-    assert set(asked) | set(known) | {"shell_quote", *OWN} == set(ours.filters)
+    assert set(asked) | set(known) | {"shell_quote", *OWN, *changes.FILTERS} == set(ours.filters)
     for name, source in asked.items():
         given, expected = (env.compile_expression(source, undefined_to_none=False)(**names) for env in (ours, jinja))
         if hasattr(expected, "__next__"):

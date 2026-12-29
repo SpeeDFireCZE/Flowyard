@@ -22,6 +22,7 @@ from ...models import ProjectVariable, User, Workflow, WorkflowVersion, utcnow
 from ...models.workflows import MAX_VERSION_NOTE, MAX_VERSION_TITLE
 from ...principals import Viewer
 from ...nodes import code as code_step
+from ...nodes.conditions import OPERATORS
 from ...runs import failure_actions, form_logins, jira_hooks, mailboxes, preview, webhook_tests, webhook_tokens
 from ...projects import FieldProblem, Invalid
 from ..asking import CHECKS
@@ -383,8 +384,35 @@ class NowBody(Body):
     names: dict[str, str] = Field(max_length=definitions.MAX_STEPS)
 
 
+class ConditionBody(Body):
+    """A row of IF and Filter."""
+    left: Any = ""
+    operator: Literal[*OPERATORS] = "equals"
+    right: Any = ""
+    group: int = Field(default=1, ge=1, le=definitions.MAX_ROWS)
+
+
+class CaseBody(Body):
+    """A row of Switch."""
+    id: str = Field(max_length=10)
+    operator: Literal[*OPERATORS] = "equals"
+    value: Any = ""
+
+
+class SwitchBody(Body):
+    """What Switch sorts its items by."""
+    value: Any = ""
+    cases: list[CaseBody] = Field(default=[], max_length=25)
+    other: bool = True
+
+
 class PreviewBody(Body):
     value: Any = None  # a field's: a text, or JSON with texts in it
+    values: list[Any] | None = Field(default=None, max_length=preview.MOST_VALUES)  # several at once, each with its own answer
+    conditions: list[ConditionBody] | None = Field(default=None, max_length=preview.MOST_VALUES)  # beside `values` (plan 92)
+    combine: Literal["all", "any"] = "all"  # of the conditions, as the step has them
+    switch: SwitchBody | None = None  # beside `values` too (plan 93)
+    item: Annotated[int, Field(ge=0, le=10**6)] = 0  # of the input, for `values`
     expression: str | None = None  # its name in the editor of 1.2.2 (web/editor.of_another_version)
     run: int | None
     node: str
@@ -398,6 +426,9 @@ def expression_preview(workflow_id: int, body: PreviewBody, user: User = Depends
     editor's preview under a field; plan 18): for an editor of the workflow (review of plan 18, I2),
     a POST so that a long value fits (its address would not)."""
     now = body.now and preview.Now(body.now.into, body.now.names)
+    if body.values is not None:
+        asked = body.model_dump(include={"values", "item", "conditions", "combine", "switch"})
+        return preview.preview_each(db, user, workflow_id, run_id=body.run, node_id=body.node, now=now, **asked)
     value = body.value if body.expression is None else body.expression
     return preview.preview(db, user, workflow_id, value=value, run_id=body.run, node_id=body.node, now=now)
 

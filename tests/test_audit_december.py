@@ -550,7 +550,7 @@ def _flow_with(step):
 READS = (node("s", "set", "Use", fields(("region", "{{ vars.REGION }}")), 200),
          node("s", "readVariables", "Read", {"names": []}, 200),
          node("s", "code", "Code", {"code": "return items.map(() => ({ region: vars.REGION }));"}, 200))
-WRITE = node("s", "writeVariable", "Write", {"name": "PLANTED", "value": "x", "type": "text"}, 200)
+WRITE = node("s", "writeVariable", "Write as", {"name": "PLANTED", "value": "x", "type": "text"}, 200)
 
 
 @pytest.mark.parametrize("step", [*READS, WRITE], ids=["expression", "read step", "code", "write step"])

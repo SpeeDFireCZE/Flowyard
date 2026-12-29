@@ -28,12 +28,9 @@ export function setTexts(texts, code) {
   }
 }
 
+// Every place at once, and by a function: a "{name}" or a "$&" in a value stays itself.
 function fill(text, values) {
-  let filled = text;
-  for (const [name, value] of Object.entries(values)) {
-    filled = filled.replaceAll(`{${name}}`, () => String(value)); // a function: "$&" in a value stays itself
-  }
-  return filled;
+  return text.replace(/\{(\w+)\}/g, (place, name) => (Object.hasOwn(values, name) ? String(values[name]) : place));
 }
 
 export function t(key, values = {}) {

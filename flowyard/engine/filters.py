@@ -22,7 +22,9 @@ from jinja2.sandbox import SecurityError
 
 from .. import strict_json
 from . import limits
+from .explained import EMPTY, MOST, NO_JSON, NOT_A_NUMBER, SHOWN, Explained, begun, of_nothing
 from .limits import MAX_SEQUENCE_RESULT, NEW, charge, estimated_size, own, room
+from .numbers import NUMBER
 from .plain import METHOD, as_json, each, finalize, listed, stringified, width, written_number
 
 MAX_PAD_WIDTH = 10_000  # of center, ljust, rjust, zfill, indent and a format's widths
@@ -229,14 +231,14 @@ def _ticking(values: Iterable[Any]) -> Iterator[Any]:
     return each(values, NEW if isinstance(values, str) else 1)
 
 
-def _few(values: Iterable[Any]) -> Iterator[Any]:
+def few(values: Iterable[Any]) -> Iterator[Any]:
     """The values for a filter that puts them in order: no more than MAX_SORTED."""
     yield from itertools.islice(values := each(values), MAX_SORTED)
     for _more in values:
         raise SecurityError(f"at most {MAX_SORTED} elements are put in order")
 
 
-def _small(value: Any) -> Any:
+def small(value: Any) -> Any:
     """What the filters that put in order compare: a text in small letters. All these copies are held until they are done."""
     if not isinstance(value, str):
         return value
@@ -245,18 +247,18 @@ def _small(value: Any) -> Any:
 
 
 def _key(environment: Any, attribute: Any, case_sensitive: bool, make: Any = make_attrgetter, **more: Any) -> Any:
-    return make(environment, attribute, postprocess=None if case_sensitive else _small, **more)
+    return make(environment, attribute, postprocess=None if case_sensitive else small, **more)
 
 
 @pass_environment
 def _sort(environment: Any, value: Any, reverse: bool = False, case_sensitive: bool = False, attribute: Any = None) -> list[Any]:
-    return sorted(_few(value), key=_key(environment, attribute, case_sensitive, make_multi_attrgetter), reverse=reverse)
+    return sorted(few(value), key=_key(environment, attribute, case_sensitive, make_multi_attrgetter), reverse=reverse)
 
 
 @pass_environment
 def _unique(environment: Any, value: Any, case_sensitive: bool = False, attribute: Any = None) -> Iterator[Any]:
     key, seen = _key(environment, attribute, case_sensitive), set()
-    for one in _few(value):
+    for one in few(value):
         if (found := key(one)) not in seen:
             seen.add(found)
             yield one
@@ -266,7 +268,7 @@ def _unique(environment: Any, value: Any, case_sensitive: bool = False, attribut
 def _groupby(environment: Any, value: Any, attribute: Any, default: Any = None, case_sensitive: bool = False) -> list[Any]:
     """(the value of the first of them, the elements that have it) of each value."""
     key, shown = (_key(environment, attribute, one, default=default) for one in (case_sensitive, True))
-    groups = [list(some) for _key_of_all, some in itertools.groupby(sorted(_few(value), key=key), key)]
+    groups = [list(some) for _key_of_all, some in itertools.groupby(sorted(few(value), key=key), key)]
     return [(shown(some[0]), some) for some in groups]
 
 
@@ -274,7 +276,7 @@ def _dictsort(value: Any, case_sensitive: bool = False, by: str = "key", reverse
     if by not in ("key", "value"):
         raise SecurityError("dictsort goes by key or by value")
     at = ("key", "value").index(by)
-    return sorted(_few(value.items()), key=lambda one: one[at] if case_sensitive else _small(one[at]), reverse=reverse)
+    return sorted(few(value.items()), key=lambda one: one[at] if case_sensitive else small(one[at]), reverse=reverse)
 
 
 def _without_tags(value: Any) -> str:
@@ -335,7 +337,7 @@ def _replace(value: Any, old: Any, new: Any, count: Any = None) -> str:
     return text.replace(old, new, -1 if count is None else count)
 
 
-def _concat(parts: Any) -> str:
+def concat(parts: Any) -> str:
     texts = [text_of(one) for one in parts]
     room(sum(map(getsizeof, texts)))
     return "".join(texts)
@@ -415,36 +417,34 @@ def _wordcount(value: Any) -> int:
 
 
 PARSED = 32  # how many times the letters of a JSON text its data take at most: [{},{},…]
-# A number a text writes, for the steps too (nodes/values.py). Read in one way only: a field of a webhook with a hundred
-# thousand digits and a letter kept the whole server for minutes
-NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,4})?")
 
 
-def _is_nothing(value: Any) -> bool:
+def is_nothing(value: Any) -> bool:
     return value is None or isinstance(value, Undefined)
 
 
 def _number(value: Any, nothing: Any = Undefined()) -> Any:
     """The number a value is, or writes as a text ("12.50"), a whole one without decimals. int and float make 0 of what is none,
     and a sum with it was wrong without a word: here it is refused; `nothing`: what nothing gives instead, as number(none)."""
-    if _is_nothing(value) and not isinstance(nothing, Undefined):
+    if is_nothing(value) and not isinstance(nothing, Undefined):
         return nothing
     found = value
-    if isinstance(value, str) and NUMBER.fullmatch(written := value.strip()):
-        found = float(written) if set(written) & set(".eE") else int(written)
+    if isinstance(value, str) and NUMBER.fullmatch(digits := value.strip()):
+        found = float(digits) if set(digits) & set(".eE") else int(digits)
+    if isinstance(value, Undefined):
+        raise of_nothing(value)
     if isinstance(found, bool) or not isinstance(found, (int, float)) or isinstance(found, float) and not math.isfinite(found):
-        said = "nothing" if _is_nothing(value) else repr(text_of(value))[:50]
-        raise ValueError(f"{said} is no number")
+        raise Explained(EMPTY) if value is None else Explained(NOT_A_NUMBER, value=begun(written(value), SHOWN))
     return int(found) if isinstance(found, float) and found.is_integer() and abs(found) < 1e21 else found
 
 
-def _written(value: Any, nothing: Any = "") -> Any:
+def written(value: Any, nothing: Any = "") -> Any:
     """The value as it stands in a text: nothing is empty (or `nothing`, as text(none)), yes is true, a list or an object is
     JSON. What Jinja makes a text of itself (~, upper, replace) has None and True in it."""
-    return nothing if _is_nothing(value) else str(finalize(value))
+    return nothing if is_nothing(value) else str(finalize(value))
 
 
-def _decimals(value: Any, places: Any = 0) -> str:
+def decimals(value: Any, places: Any = 0) -> str:
     """The number with so many decimals, a half rounded up as on a bill: 0.125 with two is 0.13, where "%.2f" makes 0.12."""
     if isinstance(places, bool) or not isinstance(places, int) or not 0 <= places <= MAX_DECIMALS:
         raise SecurityError(f"decimals takes 0 to {MAX_DECIMALS}")
@@ -459,13 +459,16 @@ def _from_json(value: Any) -> Any:
     if not isinstance(value, str):
         return value
     room(PARSED * len(value))
-    return strict_json.loads(value)
+    try:
+        return strict_json.loads(value)
+    except ValueError:
+        raise Explained(NO_JSON, value=begun(value, MOST)) from None
 
 
 def alike(value: Any, other: Any) -> bool:
     """The test `alike`: whether the two are the same, also when one is a number and the other a text that writes it (5 and "5",
     yes and 1); nothing is alike only nothing."""
-    value, other = (None if _is_nothing(one) else one for one in (value, other))
+    value, other = (None if is_nothing(one) else one for one in (value, other))
     if value is None or other is None or isinstance(value, str) == isinstance(other, str):
         return value == other
     text, number = (value, other) if isinstance(value, str) else (other, value)
@@ -556,20 +559,20 @@ def own_filters(jinja: dict[str, Any]) -> dict[str, Any]:
              "indent": _indent, "int": integer, "items": lambda value: each(jinja["items"](value)), "join": _join,
              "list": listed, "map": map_filter, "pprint": _pprint, "replace": _replace, "round": round_filter,
              "shell_quote": _shell_quote, "striptags": _without_tags, "sum": _sum, "title": title, "tojson": _tojson,
-             "trim": _trim, "urlencode": urlencode, "urlize": urlize, "wordwrap": _wordwrap, "xmlattr": xmlattr, CONCAT: _concat,
+             "trim": _trim, "urlencode": urlencode, "urlize": urlize, "wordwrap": _wordwrap, "xmlattr": xmlattr, CONCAT: concat,
              PART: lambda value, start, stop, step: value[slice(start, stop, step)],
-             "text": _written, "decimals": _decimals, "fromjson": _from_json, "stringify": _stringify, "dictsort": _dictsort, "groupby": _groupby, "sort": _sort, "unique": _unique,
+             "text": written, "decimals": decimals, "fromjson": _from_json, "stringify": _stringify, "dictsort": _dictsort, "groupby": _groupby, "sort": _sort, "unique": _unique,
              **{name: jinja[name] for name in MAKING},
              **{name: cased(name) for name in ("capitalize", "lower", "upper")},
              **{name: ticking(name, pass_context) for name in ("reject", "rejectattr", "select", "selectattr")}}
     found = {**{name: jinja[name] for name in PICKING}, "safe": text_of, "string": text_of, VALUE: field, MADE: _referred,
              "wordcount": _wordcount, "number": _number,
              **{name: ticking(name, pass_environment) for name in ("max", "min")},
-             **{name: _making(filter_) for name, filter_ in makes.items()}}
+             **{name: making(filter_) for name, filter_ in makes.items()}}
     return {**found, **{name: _looking(found[name], at) for name, at in ATTRIBUTE.items()}}
 
 
-def _making(filter_: Any) -> Any:
+def making(filter_: Any) -> Any:
     """The filter, what it gives counted."""
     @functools.wraps(filter_)  # what Jinja gives it first is written on the function
     def counted(*args: Any, **kwargs: Any) -> Any:

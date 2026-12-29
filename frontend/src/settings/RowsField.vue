@@ -16,6 +16,8 @@ const props = defineProps({
   locked: { type: Boolean, default: false },
   // by a column's name, the names of the input it offers (plan 65), [] when none
   names: { type: Object, default: () => ({}) },
+  said: { type: Array, default: null }, // [{text}, …]: what is said under each row (preview.js)
+  waiting: { type: Boolean, default: false }, // for a newer one
 });
 const emit = defineEmits(["change"]);
 const root = ref(null);
@@ -59,8 +61,8 @@ function numberOf(row, index) {
 
 <template>
   <div ref="root" class="settings-rows" :data-rows="param.name">
-    <div v-for="(row, index) in rows" :key="row.id ?? index" class="settings-row" :data-row="row.id ?? index"
-         :data-row-at="index">
+    <template v-for="(row, index) in rows" :key="row.id ?? index">
+    <div class="settings-row" :data-row="row.id ?? index" :data-row-at="index">
       <span v-if="param.ids" class="settings-row-id" :title="t('Output {id}', { id: row.id })">{{ row.id }}</span>
       <template v-for="column in param.columns" :key="column.name">
         <select v-if="column.kind === 'choice'" :aria-label="`${column.label} ${numberOf(row, index)}`"
@@ -90,6 +92,9 @@ function numberOf(row, index) {
                 @click="remove(index)">×</button>
       </template>
     </div>
+    <p v-if="said?.[index]" class="settings-preview settings-row-preview" :class="{ 'is-waiting': waiting }" :data-row-preview="index">{{
+      said[index].text }}</p>
+    </template>
     <button v-if="!locked" type="button" class="btn small" data-rows-add :disabled="full"
             @click="add">+ {{ t("Add a row") }}</button>
     <p v-if="full && !locked" class="hint">{{ t("At most {count} rows.", { count: param.max }) }}</p>

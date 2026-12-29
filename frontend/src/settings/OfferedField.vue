@@ -44,6 +44,8 @@ const combobox = computed(() => ({
   "aria-controls": listId.value,
   "aria-activedescendant": shownList.value && active.value >= 0 ? `${listId.value}-${active.value}` : null,
 }));
+const list = ref(null);
+watch(shownList, (open) => open && list.value?.scrollIntoView({ block: "nearest" }), { flush: "post" }); // with its field above it: editor.css
 const shown = computed(() => shownValue(props.param, props.value));
 // A number's field keeps what is typed until it is left (as ExprField does): a redraw (the list opening) never puts
 // the stored value back over it
@@ -142,11 +144,11 @@ function onFocusOut(event) {
            :readonly="locked" @focus="show(false)" @input="onInput" @keydown="onKey" @change="onChange">
     <ExprField v-else :id="id" v-bind="{ ...$attrs, ...combobox }" :value="shown" :readonly="locked"
                @focus="show(false)" @input="onInput" @keydown="onKey" @change="onChange" />
-    <ul v-show="shownList" :id="listId" class="offered-list" role="listbox" :aria-label="param.label">
+    <ul v-show="shownList" ref="list" :id="listId" class="offered-list" role="listbox" :aria-label="param.label">
       <li v-for="(one, index) in found.items" :id="`${listId}-${index}`" :key="String(one.value)" role="option"
           class="offered-option" :class="{ 'offered-active': index === active }"
           :aria-selected="index === active ? 'true' : 'false'" :data-offered-value="String(one.value)"
-          @mousedown.prevent @click="pick(one)">{{ one.label }}</li>
+          @mousedown.prevent @click="pick(one)">{{ one.label }}<template v-if="one.hint"> <span class="offered-hint">{{ one.hint }}</span></template></li>
       <li v-if="found.more" class="offered-more" role="presentation">{{
         t("And {count} more: type to narrow them.", { count: found.more }) }}</li>
     </ul>

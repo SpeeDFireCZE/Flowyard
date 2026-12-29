@@ -31,6 +31,7 @@ from jinja2.sandbox import SecurityError
 
 from ..strict_json import whole
 from . import StepFailed
+from .explained import Explained, begun, of_javascript, of_type
 from .limits import ExpressionError, evaluation_budget, out_of_time
 from .plain import native
 from .sandbox import SECRET_MARK, FlowyardSandbox, SafeMapping
@@ -89,11 +90,17 @@ class ExpressionEngine:
                 return whole(compiled.render(**context))
             found = compiled(**context)
             return found if dates and isinstance(found, date) else native(found)
+        except Explained as exc:
+            exc.source = self._short(source)
+            raise
         except SecurityError as exc:
             raise ExpressionError(f"Not allowed in {self._short(source)}: {exc}") from None
         except (ExpressionError, StepFailed):  # a step's own failure keeps its sentence (vars refused: 13. 12.)
             raise
         except Exception as exc:  # any evaluation failure becomes a node error
+            if isinstance(exc, TypeError) and (why := of_type(exc)) is not None:
+                why.source = self._short(source)
+                raise why from None
             raise ExpressionError(f"Error in {self._short(source)}: {self._detail(exc)}") from None
 
     # --- internals ---------------------------------------------------------------------
@@ -105,8 +112,7 @@ class ExpressionEngine:
     @staticmethod
     def _detail(error: Exception) -> str:
         """What went wrong, cut: some errors hold the whole value (audit of 24. 12.: 900 KB in the list of runs)."""
-        said = f"{type(error).__name__}: {error}"
-        return said if len(said) <= MAX_ERROR_DETAIL else said[:MAX_ERROR_DETAIL] + "…"
+        return begun(f"{type(error).__name__}: {error}", MAX_ERROR_DETAIL)
 
     def _compiled(self, source: str) -> tuple[str, Any]:
         cached = self._cache.get(source)
@@ -143,6 +149,8 @@ class ExpressionEngine:
         except (ExpressionError, SecurityError):  # not allowed: a part of it is worked out here already
             raise
         except Exception as exc:  # TemplateSyntaxError; brackets too deep, a number Python does not read
+            if (sign := of_javascript(source)) is not None:
+                raise sign from None
             raise ExpressionError(f"Syntax error in {self._short(source)}: "
                                   f"{getattr(exc, 'message', None) or self._detail(exc)}") from None
 

@@ -51,6 +51,10 @@ def worked(source):
     ("={{ $json.text.substring(1) }}", "da"), ("={{ $json.text.slice(-2) }}", "da"), ("={{ $json.text.replace('d', 'l') }}", "Ala"), ("={{ 'a-b-c'.replaceAll('-', $json.five) }}", "a5b5c"),
     ("={{ $json.text.includes('d') }}", True), ("={{ $json.list.includes(3) }}", False), ("={{ $json.text.indexOf('x') }}", -1), ("={{ $json.list.join('; ') }}", "1; 2"), ("={{ [null, true, 2.5].join() }}", ",true,2.5"),
     ("={{ $json.half.toFixed(2) }}", "2.50"), ("={{ $json.five_text.padStart(3, '0') }}", "005"), ("={{ $json.whole.toString() + '!' }}", "100!"),
+    ("={{ 'a/b.pdf'.split('/').pop() }}", "b.pdf"), ("={{ 'a/b.pdf'.split('/').shift() + '!' }}", "a!"), ("={{ $json.list.pop() }}", 2), ("={{ $json.list.last() }}", 2), ("={{ $json.list.first() }}", 1),
+    ("={{ 'a/b.pdf'.split('/').at(-1) }}", "b.pdf"), ("={{ $json.list.at(5) }}", None), ("={{ $json.text.at(0) }}", "A"), ("={{ $json.text.charAt(9) + '.' }}", "."), ("={{ $json.text.charAt(0).toLowerCase() }}", "a"),
+    ("={{ 'a.b.c'.split('.').reverse().join('') }}", "cba"), ("={{ $json.text.concat('-', $json.five) }}", "Ada-5"), ("={{ $json.list.concat([3], 4) }}", [1, 2, 3, 4]), ("={{ 'a-b-c'.lastIndexOf('-') }}", 3), ("={{ $json.text.lastIndexOf('a') }}", 2), ("={{ $json.list.indexOf(2) }}", 1),
+    ("={{ ' x '.trimStart() + '|' + ' x '.trimEnd() }}", "x | x"), ("={{ $json.list.concat([3]).length * 2 }}", 6),
     # functions
     ("={{ Math.round($json.half) }}", 3), ("={{ Math.round(-2.5) }}", -2), ("={{ Math.floor($json.half) + Math.ceil($json.half) }}", 5), ("={{ Math.max(1, $json.five_text) }}", 5), ("={{ Number($json.deep.n) }}", 12.5),
     ("={{ parseInt('7.9') }}", 7), ("={{ String($json.yes) }}", "true"), ("={{ encodeURIComponent('a/b c') }}", "a%2Fb%20c"), ("={{ JSON.parse('[1]')[0] }}", 1), ("={{ Object.keys($json.deep).length }}", 2),
@@ -68,14 +72,15 @@ def test_what_it_gives_there(source, gives):
 
 @pytest.mark.parametrize("source", [
     "={{ $json.text.isEmail() }}", "={{ someone }}", "={{ { id, name } }}", "={{ { ...$json, a: 1 } }}",
-    "={{ $json.list.map(one => one.id) }}", "={{ $json.text.split() }}", "={{ $json.text.charAt(0) }}", "={{ $now.toFormat('yyyy') }}", "={{ $json.a + }}", "={{ $json.five % 3 }}", "={{ $json.text.split(' ', 1) }}", "={{ $json.text.endsWith('a', 2) }}", "={{ $json.list[$json.zero - 1] }}", "={{ !$json }}", "={{ $json.text.replace(/a/g, 'b') }}", "={{ (1, 2 }}", "={{ $vars.a }}",
+    "={{ $json.list.map(one => one.id) }}", "={{ $json.text.split() }}", "={{ $json.list.sort() }}", "={{ $json.text.charAt('0') }}", "={{ $json.text.split('/').pop(0) }}", "={{ $now.toFormat('yyyy') }}", "={{ $json.a + }}", "={{ $json.five % 3 }}", "={{ $json.text.split(' ', 1) }}", "={{ $json.text.endsWith('a', 2) }}", "={{ $json.list[$json.zero - 1] }}", "={{ !$json }}", "={{ $json.text.replace(/a/g, 'b') }}", "={{ (1, 2 }}", "={{ $vars.a }}",
     "={{ $execution.mode }}", "={{ $('Get').params.a }}", "={{ $json.text.length() }}", "={{ this.x }}", "={{ $json.a instanceof Date }}", "={{ 'it }}", "={{ $json.five_text++ }}", "={{ NaN }}"])
 def test_what_is_left_is_said(source):
     assert rewrite(source)[1], rewrite(source)
 
 
-@pytest.mark.parametrize("source", ["={{ $json.text * 2 }}", "={{ $json.text - 1 }}", "={{ $json.five + $json.five_text }}"])
-def test_what_is_no_number_stops_the_run(source):
+@pytest.mark.parametrize("source", ["={{ $json.text * 2 }}", "={{ $json.text - 1 }}", "={{ $json.five + $json.five_text }}", "={{ $json.five.pop() }}", "={{ $json.text.last() }}",
+                                    "={{ $json.text.reverse() }}", "={{ $json.list.lastIndexOf('a') }}", "={{ $json.missing.split('/').pop() }}"])
+def test_what_is_no_number_or_no_list_stops_the_run(source):
     with pytest.raises(ExpressionError):
         worked(source)
 

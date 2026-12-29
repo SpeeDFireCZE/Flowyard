@@ -132,6 +132,13 @@ def _rows_fit(value: Any, keys: tuple[str, ...], choices: list[str] | None = Non
         and (choices is None or row.get("operator") in choices) for row in value)
 
 
+def _conditions_fit(value: Any, choices: list[str]) -> bool:
+    """Rows {left, operator, right}, and the group of one that is not of the first (plan 94)."""
+    if not isinstance(value, list) or not all(isinstance(row, dict) and _whole(row.get("group", 1), (1, MAX_ROWS)) for row in value):
+        return False
+    return _rows_fit([{name: one for name, one in row.items() if name != "group"} for row in value], ("left", "operator", "right"), choices)
+
+
 def _misfit(param: dict[str, Any], value: Any) -> tuple[str, dict[str, Any]] | None:
     """Why a value does not fit its parameter, None when it does: the sentence and its values."""
     if _fits(param, value):
@@ -163,7 +170,7 @@ def _fits(param: dict[str, Any], value: Any) -> bool:
     if kind == "rows":  # plan 66: Sort's order, Summarize's sums, Switch's cases, the SQL steps' parameters
         return param_rows.fit(param, value, MAX_ROWS, MAX_TEXT)
     if kind == "conditions":
-        return _rows_fit(value, ("left", "operator", "right"), list(param.get("choices", ())))
+        return _conditions_fit(value, list(param.get("choices", ())))
     if kind == "json":
         return not too_deep(value, MAX_JSON_DEPTH)
     if kind == "form_fields":  # plan 29

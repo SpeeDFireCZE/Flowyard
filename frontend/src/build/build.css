@@ -1,0 +1,146 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* The window a value is built in (plan 91): one line leads down from what it is made from, through the changes, to the result that stays
+   at the bottom. On the line stand the values, as they are by then; the changes hang on it between them. */
+.build-window { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.build-window:not([open]) { display: none; }
+.build-window .dialog-head { padding: 22px 26px 12px; margin: 0; }
+/* Of one height whatever is in it: a button that moves as a value comes is missed, and a list of fields needs its room. */
+.build-form { display: flex; flex-direction: column; flex: 0 1 650px; min-height: 0; }
+.build-body { flex: 1 1 0; min-height: 0; padding: 2px 26px 18px; overflow: auto; }
+.build-window label { color: var(--text-muted); font-size: 13px; font-weight: 550; }
+.build-window input, .build-window select { min-height: 36px; }
+.build-top { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 10px 20px; margin-bottom: 16px; }
+.build-top .field { flex: 1 1 240px; max-width: 340px; margin: 0; }
+.build-top .build-group { flex: 0 1 auto; }
+.build-item { margin-left: auto; display: flex; align-items: center; gap: 2px; color: var(--text-muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+
+/* What a joined value is made of, as it is read; the pressed value is on the line below. */
+.build-parts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 12px; }
+.build-window .build-part-text { width: auto; min-width: 3.2rem; max-width: 100%; min-height: 32px; padding: 7px 9px; overflow: hidden;
+  font: inherit; font-size: 14px; line-height: 20px; resize: none; }
+.build-part { max-width: min(16rem, 100%); min-height: 32px; padding: 3px 13px; border: 1px solid var(--line-strong); border-radius: 999px;
+  background: var(--raised); color: var(--text-muted); font: inherit; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: pre;
+  cursor: pointer; }
+.build-part.is-known { color: var(--text); font-family: var(--font-code); }
+.build-part.is-waiting { opacity: 0.55; }
+.build-part.is-missing { border-style: dashed; }
+.build-part:hover { border-color: var(--text-muted); }
+.build-part[aria-pressed="true"] { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); }
+.build-part.is-wrong { border-color: var(--danger); }
+.build-part[aria-pressed="true"].is-wrong { box-shadow: 0 0 0 1px var(--danger); }
+/* The head of the open value, and of a change on the line: what it is, and the buttons that move it and take it away. */
+.build-part-head, .build-change-head { display: flex; align-items: center; gap: 2px; }
+.build-part-head h3, .build-change-head h3 { flex: 1; min-width: 0; margin: 0; font-size: 14px; font-weight: 600; }
+.build-part-head { margin-bottom: 6px; }
+
+/* The line: a thread down the left, a dot where a value is. */
+.build-line { list-style: none; margin: 0; padding: 0; }
+.build-stop { position: relative; padding: 0 0 16px 26px; }
+.build-stop::before { content: ""; position: absolute; top: 0; bottom: 0; left: 6px; width: 2px; background: var(--line-strong);
+  opacity: 0.55; }
+.build-stop:first-child::before { top: 18px; }
+.build-stop > .build-value { position: relative; display: flex; margin-top: 10px; }
+.build-stop > .build-value::before { content: ""; position: absolute; top: 5px; left: -25px; width: 8px; height: 8px;
+  border: 2px solid var(--primary); border-radius: 50%; background: var(--surface); }
+.build-stop > .build-value.is-wrong::before { border-color: var(--danger); }
+.build-source { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 1.2fr); align-items: center; gap: 6px 10px; }
+.build-source .offered { min-width: 0; }
+.build-add { padding-bottom: 4px; }
+.build-add > .btn + .btn { margin-left: 6px; }
+.build-compared { padding-top: 12px; }
+
+/* A value on the line, and the result below. */
+.build-value { align-items: baseline; gap: 10px; min-width: 0; transition: opacity 0.15s ease-out; }
+.build-value.is-waiting, .condition.is-waiting { opacity: 0.55; }
+.build-shown { min-width: 0; max-height: 3.2em; overflow: hidden; color: var(--text); font-family: var(--font-code); font-size: 13px;
+  line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: isolate; }
+.build-blank { color: var(--focus); }
+.build-kind { flex: none; color: var(--text-muted); font-size: 12px; }
+.build-nothing { color: var(--text-muted); font-size: 13px; font-style: italic; }
+.build-error { margin: 0; color: var(--danger); font-size: 13.5px; overflow-wrap: anywhere; }
+
+/* A change with its settings, read as one sentence. */
+.build-change { padding: 6px 8px 10px 14px; border: 1px solid var(--line); border-radius: var(--radius-control);
+  background: var(--raised); }
+.build-change-head { min-height: 32px; }
+.build-change-head .btn.icon { width: 30px; height: 30px; }
+.build-settings { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 18px; margin-top: 4px; }
+.build-setting { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; max-width: 100%; }
+.build-setting > input { width: 11rem; }
+.build-setting > select { width: auto; max-width: 100%; }
+.build-setting > .offered { width: 15rem; max-width: 100%; }
+.build-short > input { width: 4.5rem; text-align: center; }
+.build-setting .hint, .build-setting .settings-problem { flex-basis: 100%; margin: 0; }
+.build-chips { display: flex; flex-wrap: wrap; flex-basis: 100%; gap: 5px; }
+.build-chip { min-height: 26px; padding: 1px 9px; border: 1px solid var(--line); border-radius: 999px; background: transparent;
+  color: var(--text-muted); font: inherit; font-size: 12.5px; cursor: pointer; }
+.build-chip:hover { border-color: var(--line-strong); color: var(--text); }
+.build-chip[aria-pressed="true"] { border-color: var(--primary); color: var(--text); }
+
+/* The changes to choose from. */
+.build-menu { padding: 12px 14px 14px; border: 1px solid var(--line-strong); border-radius: var(--radius-control);
+  background: var(--surface); }
+.build-menu-head { display: flex; align-items: center; gap: 8px; }
+.build-menu-head input { flex: 1; min-width: 0; }
+.build-groups { columns: 3 190px; column-gap: 14px; margin-top: 12px; }
+.build-groups section { break-inside: avoid; padding-bottom: 12px; }
+.build-groups h3 { margin: 0 0 4px; color: var(--text-muted); font-size: 13px; font-weight: 600; }
+.build-pick { display: flex; flex-direction: column; gap: 1px; width: 100%; min-height: 36px; padding: 5px 9px; border: 0;
+  border-radius: 8px; background: transparent; color: var(--text); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+.build-pick:hover, .build-pick:focus-visible { background: var(--raised); }
+.build-example { color: var(--text-muted); font-family: var(--font-code); font-size: 11.5px; overflow-wrap: anywhere; }
+
+/* A condition: whether it is met, and the sentence that says why; also under its row in the step's window. */
+.condition { display: block; overflow-wrap: anywhere; }
+.condition-says { white-space: pre-wrap; }
+.condition-holds { margin-right: 9px; color: var(--text); font-weight: 600; }
+.condition-holds::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 7px; border: 2px solid var(--text-muted);
+  border-radius: 50%; }
+.condition-holds.is-met::before { border-color: var(--primary); background: var(--primary); }
+.condition-holds.is-unknown { color: var(--danger); }
+.condition-count { color: var(--text-muted); }
+* + .condition-count { margin-left: 10px; }
+.condition-problem { color: var(--danger); }
+.build-result .condition { font-size: 14px; }
+.build-result .condition-holds { display: block; margin-bottom: 3px; font-size: 19px; }
+.build-result .condition-count { display: block; margin: 2px 0 0; font-size: 13px; }
+
+/* Where the line ends: always in sight. */
+.build-result { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 0 20px; padding: 14px 26px 20px;
+  border-top: 1px solid var(--line-strong); background: var(--surface); }
+.build-result h3 { margin: 0 0 4px; color: var(--text-muted); font-size: 13px; font-weight: 600; }
+.build-result .build-value { display: flex; }
+.build-gives { max-height: 134px; overflow: auto; }
+.build-result .build-shown { max-height: none; font-size: 17px; font-weight: 600; }
+.build-result .hint, .build-result .settings-problem { margin: 0; }
+.build-text { display: block; max-height: 5em; margin-top: 6px; overflow: auto; color: var(--uat); font-family: var(--font-code); font-size: 12px; overflow-wrap: anywhere; }
+.build-words { color: var(--text-muted); font-family: var(--font-ui); }
+.build-result .dialog-foot { margin: 0; padding: 0; border: 0; }
+.build-unread { display: flex; flex-direction: column; min-height: 0; padding: 0 26px 22px; }
+.build-unread .build-text { max-height: none; min-height: 3em; margin-bottom: 18px; }
+
+.offered-hint { margin-left: 10px; color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
+
+@media (max-width: 640px) {
+  .build-form { flex-basis: 100dvh; }
+  .build-item { margin-left: 0; }
+  .build-window .dialog-head { padding: 16px 18px 10px; }
+  .build-body, .build-result, .build-unread { padding-left: 18px; padding-right: 18px; }
+  .build-result { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .build-source { grid-template-columns: minmax(0, 1fr); }
+  .build-setting, .build-setting > input, .build-setting > .offered { width: 100%; }
+  .build-short > input { width: 4.5rem; }
+}
+@media (max-height: 520px) { /* a phone on its side, a window made large: all of it scrolls */
+  .build-window[open] { display: block; overflow: auto; }
+  .build-form { display: block; }
+  .build-body { overflow: visible; }
+}
+@media (pointer: coarse) {
+  .build-chip { min-height: 34px; padding: 4px 12px; }
+  .build-pick { min-height: 44px; }
+  .build-change-head .btn.icon { width: 38px; height: 38px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .build-value { transition: none; }
+}

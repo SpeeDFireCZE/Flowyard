@@ -64,7 +64,7 @@ def test_read_adds_the_values_of_the_run_s_environment(world):
 def test_a_uat_run_writes_only_uat(world):
     database, people, ids = world
     _outcome, records = _run(database, ids, people, [
-        node("w", "writeVariable", "Write", {"name": "region", "value": "{{ json.amount }}x", "type": "text"}, 200)])
+        node("w", "writeVariable", "Write as", {"name": "region", "value": "{{ json.amount }}x", "type": "text"}, 200)])
     assert records[-1].outputs["main"][0]["json"]["variable"] == {"name": "region", "value": "7x"}
     with database.session() as db:
         assert variables.read(db, ids["finance"], ["region"], "production") == {"region": "eu"}
@@ -73,7 +73,7 @@ def test_a_uat_run_writes_only_uat(world):
 
 def test_write_makes_a_missing_variable_with_its_origin(world):
     database, people, ids = world
-    _run(database, ids, people, [node("w", "writeVariable", "Write", {"name": "seen", "value": "3", "type": "number"},
+    _run(database, ids, people, [node("w", "writeVariable", "Write as", {"name": "seen", "value": "3", "type": "number"},
                                       200)], "production")
     with database.session() as db:
         (made,) = [one for one in variables.list(db, db.merge(people["mia"]), ids["finance"]) if one.name == "seen"]
@@ -84,7 +84,7 @@ def test_write_makes_a_missing_variable_with_its_origin(world):
 def test_a_value_not_of_its_type_fails_the_step(world):
     database, people, ids = world
     outcome, _records = _run(database, ids, people, [
-        node("w", "writeVariable", "Write", {"name": "limit", "value": "lots", "type": "number"}, 200)])
+        node("w", "writeVariable", "Write as", {"name": "limit", "value": "lots", "type": "number"}, 200)])
     assert outcome.status == "error" and outcome.error_message == variables.NOT_A_NUMBER
 
 
@@ -119,7 +119,7 @@ def test_a_run_of_the_worker_reads_and_writes(database, settings, tmp_path):
 
     people, ids = build(database)
     flow = definition([node("m", "manualTrigger", "Start"),
-                       node("w", "writeVariable", "Write", {"name": "count", "value": "2", "type": "number"}, 200),
+                       node("w", "writeVariable", "Write as", {"name": "count", "value": "2", "type": "number"}, 200),
                        node("r", "readVariables", "Read", {"names": ["count"]}, 400)], [edge("m", "w"), edge("w", "r")])
     with database.session() as db:
         run_id = records.create(db, workflow=db.get(Workflow, ids["Invoices"]), environment="uat",

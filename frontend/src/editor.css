@@ -219,6 +219,17 @@ body.editor-page { margin: 0; min-height: 0; height: 100vh; height: 100dvh; over
 .expr-on > input, .expr-on > textarea { position: relative; color: transparent; caret-color: var(--text);
   background: transparent; }
 .settings-row { display: flex; gap: 6px; margin-bottom: 6px; }
+@media (max-width: 1700px) { /* the value of a condition on a line of its own: three in one were cut on most screens */
+  .settings-condition { flex-wrap: wrap; }
+  .settings-condition > .expr-field:first-child { flex-basis: 100%; }
+}
+/* Conditions in groups (plan 94): the word that joins two of them stands between them, each group in a frame once there are more. */
+.settings-joins { margin: 0 0 8px; color: var(--text-muted); font-size: 12.5px; font-weight: 600; }
+.settings-group { margin: 0 0 8px; padding: 10px 12px 2px; border: 1px solid var(--line-strong); border-radius: var(--radius-card); }
+.settings-group-head { display: flex; justify-content: space-between; gap: 8px; margin: 0 0 8px; font-size: 13px; font-weight: 600; }
+/* A field with the button of the window its value is built in (plan 92). */
+.settings-built { display: flex; align-items: center; gap: 6px; }
+.settings-built .expr-field { flex: 1; }
 /* A row of a rows param (plan 66): a Switch case's id first, the buttons at the end; wraps on a phone. */
 .settings-rows .settings-row { flex-wrap: wrap; align-items: center; }
 .settings-rows .settings-row .offered { flex: 1; min-width: 0; }
@@ -282,7 +293,7 @@ body.editor-page { margin: 0; min-height: 0; height: 100vh; height: 100dvh; over
 .settings-addressed { display: grid; gap: 4px; min-width: 0; }
 /* A field that offers values (plan 64): the list under it, over what follows, scrolled when long. */
 .offered { position: relative; min-width: 0; }
-.offered-list { position: absolute; z-index: 6; top: calc(100% + 4px); left: 0; right: 0; max-height: 260px; margin: 0;
+.offered-list { scroll-margin: 52px 0 10px; position: absolute; z-index: 6; top: calc(100% + 4px); left: 0; right: 0; max-height: 260px; margin: 0;
   padding: 4px; overflow-y: auto; overscroll-behavior: contain; list-style: none; border: 1px solid var(--line-strong);
   border-radius: var(--radius-control); background: var(--surface); box-shadow: var(--shadow-float); }
 .offered-option { min-height: 32px; padding: 7px 10px; border-radius: 6px; cursor: pointer; overflow-wrap: anywhere; }
@@ -433,6 +444,12 @@ body.editor-page { margin: 0; min-height: 0; height: 100vh; height: 100dvh; over
 /* The result of an expression under its field (plan 18). */
 .settings-preview { margin: 4px 0 0; padding: 4px 8px; border-left: 3px solid var(--line-strong); color: var(--text-muted);
   font-family: var(--font-code); font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.settings-preview.is-waiting, .settings-group-head .is-waiting { opacity: 0.55; }
+.settings-row-preview, .settings-condition-preview { margin: 0 0 10px; padding-bottom: 0; }
+.settings-condition-preview .condition-count { display: block; margin: 2px 0 0; }
+/* All of it is in the window of the value. */
+.settings-row-preview, .settings-condition-preview .condition > .condition-problem { display: -webkit-box; overflow: hidden;
+  -webkit-box-orient: vertical; -webkit-line-clamp: 5; }
 /* The addresses of a Webhook step (plan 18). */
 .settings-addresses { margin: 12px 0 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-card); }
 .settings-addresses-title { margin: 0 0 6px; font-size: 13px; color: var(--text-muted); font-weight: 600; }

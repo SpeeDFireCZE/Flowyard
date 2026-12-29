@@ -2,10 +2,13 @@
 """Expressions: native types, string rendering, context, sandbox. Taken from Flowyard's prototype
 (same author)."""
 
+import copy
 from datetime import UTC, datetime
 
 import pytest
 
+from flowyard.engine import explained, patterns
+from flowyard.engine.explained import Explained
 from flowyard.engine.expressions import ExpressionEngine, ExpressionError
 from flowyard.nodes.values import text
 
@@ -116,9 +119,6 @@ def test_errors_become_expression_errors(engine, source):
     "{{ self.__init__.__globals__ }}",
     "{{ undefined_name.__init__ }}",
     "{{ json.address.__dict__ }}",
-    "{{ items.append(1) }}",
-    "{{ json.update({'a': 1}) }}",
-    "{{ json.tags.pop() }}",
     "{{ 'a' * 100000000 }}",
     "{{ 2 ** 10000000 }}",
     "{{ 'a'.center(100000000) }}",
@@ -136,7 +136,7 @@ def test_errors_become_expression_errors(engine, source):
     "{{ range(10000) | join('x' * 100000) }}",
     "{{ ('\\n' * 100000) | indent('x' * 1000) }}",
 ])
-def test_sandbox_blocks_escapes_and_mutation(engine, source):
+def test_sandbox_blocks_escapes(engine, source):
     with pytest.raises(ExpressionError, match="Not allowed"):
         engine.evaluate(source, ctx())
 
@@ -221,10 +221,11 @@ def test_number_is_what_a_text_writes(given, number):
 @pytest.mark.parametrize("given", ["", "abc", None, True, [1], "1_0", "12,50", "nan", "inf", {"a": 1}])
 def test_number_refuses_what_is_none(given):
     """int and float make 0 of it."""
-    with pytest.raises(ExpressionError, match="is no number"):
-        ExpressionEngine().evaluate("{{ json.a|number }}", {"json": {"a": given}})
-    with pytest.raises(ExpressionError, match="nothing is no number"):
-        ExpressionEngine().evaluate("{{ json.b|number }}", {"json": {"a": given}})
+    for change in ("number", "decimals(2)"):  # in the person's language: engine/explained.py
+        with pytest.raises(Explained, match="is not a number" if given is not None else "The value is empty"):
+            ExpressionEngine().evaluate("{{ json.a|%s }}" % change, {"json": {"a": given}})
+        with pytest.raises(Explained, match="There is no “b” in the data"):
+            ExpressionEngine().evaluate("{{ json.b|%s }}" % change, {"json": {"a": given}})
 
 
 @pytest.mark.parametrize(("given", "text"), [(None, ""), (True, "true"), (5.0, "5"), (2.5, "2.5"), (7, "7"), ("a", "a"), ([1, None, "č"], '[1, null, "č"]'), ({"a": 1}, '{"a": 1}'), (1e300, "1e+300")])
@@ -302,3 +303,90 @@ def test_alike_takes_a_number_and_a_text_that_writes_it_for_the_same(one, other,
     engine, context = ExpressionEngine(), {"json": {"a": one, "b": other}}
     assert engine.evaluate("{{ json.a is alike json.b }}", context) is same and engine.evaluate("{{ json.b is not alike(json.a) }}", context) is not same
     assert engine.evaluate("{{ json.gone is alike none and json.gone is not alike 0 }}", context) is True
+
+
+FILE = {"url": "https://example.com/files/report.pdf", "tags": ["c", "a", "b"], "name": "  Ada Lovelace ", "price": 12.5, "paid": True,
+        "nothing": None, "empty": [], "rows": [{"id": 2}, {"id": None}]}
+
+
+@pytest.mark.parametrize("source, expected", [
+    ("json.url.split('/').pop()", "report.pdf"), ("json.url.split('/').shift()", "https:"), ("json.url.split('/').at(-1)", "report.pdf"),
+    ("json.url.split('/').at(9)", None), ("json.url.split('/').first()", "https:"), ("json.url.split('/').last()", "report.pdf"),
+    ("json.url.split('/').slice(-2)", ["files", "report.pdf"]), ("json.url.split('/').slice(3, -1)", ["files"]),
+    ("json.url.split('/').length", 5), ("json.url.length", 36), ("json.url.split('.').reverse()", ["pdf", "com/files/report", "https://example"]),
+    ("json.tags.pop()", "b"), ("json.tags.pop(0)", "c"), ("json.empty.pop()", None), ("json.empty.shift()", None), ("json.empty.length", 0),
+    ("json.tags.sort()", ["a", "b", "c"]), ("json.tags.join(', ')", "c, a, b"), ("json.tags.join()", "c,a,b"),
+    ("json.rows.join('; ')", '{"id": 2}; {"id": null}'), ("[1, none, 2.0].join('-')", "1--2"), ("json.tags.includes('a')", True),
+    ("json.tags.includes('x')", False), ("json.tags.indexOf('b')", 2), ("json.tags.indexOf('x')", -1),
+    ("[true, 1].indexOf(1)", 1), ("[true].includes(1)", False),
+    ("json.tags.concat(['d'], 'e')", ["c", "a", "b", "d", "e"]), ("json.url.includes('example')", True), ("json.url.includes('x.y')", False),
+    ("json.url.indexOf('example')", 8), ("json.url.lastIndexOf('/')", 25), ("json.name.toUpperCase()", "  ADA LOVELACE "),
+    ("json.name.toLowerCase().trim()", "ada lovelace"), ("json.name.trimStart()", "Ada Lovelace "), ("json.name.trimEnd()", "  Ada Lovelace"),
+    ("json.url.replaceAll('/', '-')", "https:--example.com-files-report.pdf"), ("json.url.slice(0, 5)", "https"), ("json.url.slice(-3)", "pdf"),
+    ("json.url.substring(5, 0)", "https"), ("json.url.substring(-4, 5)", "https"), ("json.url.substring(33)", "pdf"),
+    ("json.url.startsWith('https')", True), ("json.url.endsWith('.doc')", False), ("json.url.charAt(0)", "h"), ("json.url.charAt(99)", ""),
+    ("json.url.at(-1)", "f"), ("json.name.trim().concat('!', 1, none)", "Ada Lovelace!1"), ("'7'.padStart(3, '0')", "007"), ("'7'.padEnd(3)", "7  "),
+    ("json.price.toFixed(2)", "12.50"), ("json.price.toString()", "12.5"), ("(3).toFixed()", "3"), ("json.paid.toString()", "true"),
+    ("json.url.toString().length", 36), ("json.tags.pop", None), ("json.url.trim", None)])
+def test_what_javascript_calls_it(engine, source, expected):
+    """The owner, 28. 12.: json.url.split('/').pop() was refused. Whoever comes from n8n writes the names of JavaScript, and an
+    imported expression is rewritten, one typed by hand is not. Nothing of it changes the data."""
+    given = copy.deepcopy(FILE)
+    found = engine.evaluate("{{ " + source + " }}", ctx(given))
+    assert found == expected and type(found) is type(expected) and given == FILE
+
+
+def test_what_is_not_there_has_nothing_in_it_and_nothing_is_done_with_it(engine):
+    for source, expected in (("json.missing", None), ("json.missing.deeper[0].id", None), ("steps['Nope'][0].id", None), ("json.missing.length", None),
+                             ("json.missing ~ '!'", "!"), ("json.missing or 'x'", "x"), ("json.missing | default('x')", "x"), ("json.missing is defined", False),
+                             ("json.missing == none", False), ("json.missing | length", 0), ("[json.missing]", [None]), ("not json.missing", True)):
+        assert engine.evaluate("{{ " + source + " }}", {**ctx(), "steps": {}}) == expected, source
+    for source in ("json.missing + 1", "1 - json.missing", "json.missing * json.count", "-json.missing", "json.missing < 3", "json.missing / 2"):
+        with pytest.raises(explained.Explained, match="There is no “missing” in the data."):
+            engine.evaluate("{{ " + source + " }}", ctx())
+
+
+def test_a_field_of_the_name_comes_first(engine):
+    given = {"length": 7, "pop": "soda", "first": {"last": 1}, "sort": ["x"]}
+    for source, expected in (("json.length", 7), ("json.pop", "soda"), ("json.first.last", 1), ("json.sort.length", 1)):
+        assert engine.evaluate("{{ " + source + " }}", ctx(given)) == expected, source
+
+
+@pytest.mark.parametrize("source, said", [
+    ("json.missing.split('/')", "There is no “missing” in the data."), ("json.missing.deeper.toUpperCase()", "There is no “missing” in the data."),
+    ("jsno.url.split('/')", "“jsno” is not known in an expression."), ("fetch('x')", "“fetch” is not known in an expression."),
+    ("json.nothing.split('/')", "The value before “split” is empty."), ("json.tags[7].trim()", "The list has no element 7."),
+    ("(json.empty|first).trim()", "The value is empty: there is nothing to work with."),
+    ("json.url.foo()", "A text has no “foo”."), ("json.tags.foo()", "A list has no “foo”."), ("json.price.foo()", "A number has no “foo”."),
+    ("json.paid.foo()", "This value has no “foo”."), ("now.foo()", "This value has no “foo”."),
+    ("json.url()", "What is before the parentheses is a value, not a function."),
+    ("json.tags.append(1)", "“append” would change the data; an expression only reads it."),
+    ("items.append(1)", "“append” would change the data; an expression only reads it."),
+    ("json.update({'a': 1})", "“update” would change the data; an expression only reads it."),
+    ("json.tags.push('d')", "“push” would change the data; an expression only reads it."),
+    ("json.rows.map(one => one.id)", "“=>” is JavaScript. Go through a list with a filter, such as json.rows | map(attribute=\"id\"), or with the step Code."),
+    ("json.a === 1", "“===” is JavaScript: write “==” here."), ("json.a !== 1", "“!==” is JavaScript: write “!=” here."),
+    ("json.a && json.b", "“&&” is JavaScript: write “and” here."), ("json.a || 'x'", "“||” is JavaScript: write “or” here."),
+    ("json.a?.b", "“?.” is JavaScript: write “.” here."), ("json.a ?? 'x'", "“??” is JavaScript: write “| default(\"x\", true)” here."),
+    ("json.a ? 1 : 2", "“?” is JavaScript: write “1 if json.a else 2” here."), ("!json.a", "“!” is JavaScript: write “not” here."),
+    ("`a ${json.b}`", "“`” is JavaScript: write “\"a \" ~ json.b” here.")])
+def test_an_expression_that_cannot_be_read_says_why(engine, source, said):
+    """"Undefined is not safely callable" was all it said, also of a field that was not in the data (28. 12.)."""
+    with pytest.raises(explained.Explained) as failed:
+        engine.evaluate("{{ " + source + " }}", ctx(copy.deepcopy(FILE)))
+    assert str(failed.value) == said and failed.value.source == repr("{{ " + source + " }}")
+
+
+def test_other_mistakes_stay_as_they_were_said(engine):
+    for source, said in (("json.a b", "Syntax error in "), ("json.a == '&&' b", "Syntax error in "), ("json.url | nofilter", "No filter named 'nofilter'"),
+                         ("1 / 0", "ZeroDivisionError"), ("json.url.__class__", "Not allowed in ")):
+        with pytest.raises(ExpressionError, match=said) as failed:
+            engine.evaluate("{{ " + source + " }}", ctx(copy.deepcopy(FILE)))
+        assert not isinstance(failed.value, explained.Explained), source
+
+
+def test_a_long_name_is_cut_in_what_is_said(engine):
+    with pytest.raises(explained.Explained) as failed:
+        engine.evaluate("{{ json['" + "x" * 5000 + "'].split('/') }}", ctx({}))
+    assert len(str(failed.value)) < 200
+    assert issubclass(patterns.PatternFailed, explained.Explained)  # a pattern's sentence is read in the reader's language too

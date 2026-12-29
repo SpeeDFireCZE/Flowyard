@@ -182,6 +182,19 @@ def test_a_failed_expression_names_the_parameter_as_the_window_does():
     assert said["cs"].startswith("Nastavení „Pole“ nešlo vyhodnotit:"), said["cs"]
 
 
+def test_what_an_expression_did_not_find_is_said_in_the_reader_s_language():
+    """The owner, 28. 12.: the sentence was Czech only up to the colon, and what followed was meant for a programmer."""
+    from flowyard import i18n
+
+    for source, cs in (("{{ json.url.split('/') }}", "V datech není „url“."),
+                       ("{{ regex_test('a', '(') }}", "Regulární výraz „(“ nešlo použít: ")):
+        flow = definition([node("m", "manualTrigger", "Start"), node("s", "set", "Set", fields(("x", source)), 200)], [edge("m", "s")])
+        outcome, records = _run(flow)
+        said = i18n.translate_with(outcome.error_message, "cs", **outcome.error_values)
+        assert said.startswith(f"Nastavení „Pole“ nešlo vyhodnotit, výraz {source!r}: {cs}"), said
+        assert records[-1].error["item"] == 0
+
+
 class Counting(NodeType):
     """A step that counts the items it worked on (a test-only type)."""
     type = "countingStep"

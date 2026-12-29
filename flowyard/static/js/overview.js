@@ -71,21 +71,10 @@
   }
 
   function showError() {
-    var template = document.getElementById("list-error");
-    var main = document.getElementById("content");
-    if (!template || !main) {
-      return;
-    }
     forgetError();
-    var parts = template.content.cloneNode(true);
-    var toast = parts.querySelector("[data-toast]");
-    if (!toast) {
-      return;
-    }
-    toast.setAttribute("data-list-error-toast", "");
-    main.insertBefore(parts, main.firstChild);
-    if (window.flowyard && window.flowyard.setUpToast) {
-      window.flowyard.setUpToast(toast);
+    var toast = window.flowyard && window.flowyard.showToast(document.getElementById("list-error"));
+    if (toast) {
+      toast.setAttribute("data-list-error-toast", "");
     }
   }
 

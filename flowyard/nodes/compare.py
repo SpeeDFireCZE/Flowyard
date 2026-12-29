@@ -10,11 +10,12 @@ from __future__ import annotations
 from collections import deque
 from typing import Any
 
+from ..engine.fields import MISSING, at
 from ..engine.items import Linked
 from ..i18n_keys import N_
 from .base import NodeType, StepContext
 from .data import data_of, tell_unknown
-from .values import MISSING, at, join_key, names, nothing, same
+from .values import join_key, names, nothing, same
 
 OUTPUTS = ("same", "different", "only_a", "only_b")
 

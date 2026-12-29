@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from flowyard.nodes.data import _directives
+from flowyard.engine import dates
 
 CASES = json.loads((Path(__file__).resolve().parents[1] / "frontend/src/settings/datePattern.cases.json")
                    .read_text(encoding="utf-8"))
@@ -19,4 +19,4 @@ WHEN = datetime.fromisoformat(CASES["date"].replace("Z", "+00:00"))
 
 @pytest.mark.parametrize(("pattern", "zone", "expected"), CASES["cases"])
 def test_the_server_writes_the_pattern_as_the_editor_shows_it(pattern, zone, expected):
-    assert WHEN.astimezone(ZoneInfo(zone)).strftime(_directives(pattern)) == expected
+    assert dates.written(WHEN.astimezone(ZoneInfo(zone)), pattern) == expected

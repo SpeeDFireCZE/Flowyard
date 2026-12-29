@@ -48,6 +48,52 @@ def test_a_catastrophic_pattern_ends_in_about_a_second():
     assert time.monotonic() - started < 3 * slower()
 
 
+NESTED = {"plus": "(" * 18 + "a" + ")+" * 18, "lazy": "(?:" * 22 + "a" + ")+?" * 22, "possessive": "(?:" * 18 + "a" + ")++" * 18, "some": "(?:" * 18 + "a" + "){1,3}" * 18, "groups": "(" * 200 + "a" + ")" * 200 + "{9999}"}
+
+
+@pytest.mark.parametrize("pattern", ("a{99999999}", "x*[ab]{99999999,}", "(?:a{1000}){1000}", "(?:(?:a{50}b|c{30}){40}d){15}", "(?x) (?:ab) { 9 9 9 # of them}\n 9 9 9 9 }", "(?V1)(?:[a[(]]{300}){150}", "(?=a{40000})", "[)]{40000}", *NESTED.values()),
+                         ids=lambda pattern: pattern if len(pattern) < 40 else pattern[:12] + "…" + pattern[-8:])
+def test_a_pattern_that_repeats_too_much_is_refused_before_it_is_compiled(pattern):
+    """What has to come so many times the library writes out so many times: 14 letters took all the memory of the server in a second
+    (review of plans 93 and 94)."""
+    began = time.monotonic()
+    with pytest.raises(patterns.PatternFailed, match="requires too many repetitions"):
+        patterns.test("aaa", pattern)
+    assert time.monotonic() - began < 1 * slower()
+
+
+def test_what_may_come_many_times_is_no_repetition_that_is_required():
+    """Only what has to: the most common of long patterns stay as they were."""
+    text = "a" * 5000
+    for pattern in ("^.{0,100000}$", "^a{1,99999999}$", "^(?:a{0,1000}){0,1000}$", "^.{5000}$", "(?x) ^ a { 5 0 0 0 } $", r"^(?:\w{10}){100}", "(?i)^A{5,}$", "^[A-Za-z0-9 .,]{2000}", "^[A-Za-z0-9+/]{4096}", "^(((a+)+)+)+$", "a{10000}|a"):
+        assert patterns.test(text, pattern), pattern
+    uuid = "-".join(f"[0-9a-f]{{{count}}}" for count in (8, 4, 4, 4, 12))
+    assert patterns.extract("ids 0b0e4a3c-1111-4222-8333-0123456789ab, 1b0e4a3c-1111-4222-8333-0123456789ab", f"({uuid}), ({uuid})", 2).startswith("1b")
+    assert patterns.extract("a;" * 40 + "x", "^(?:[^;]*;){12}[^;]*;(?:[^;]*;){18}(?:[^;]*;){9}(.*)", 1) == "x"
+
+
+def test_a_large_pattern_is_not_kept_hundreds_of_times():
+    """Two caches held each pattern: ours 256, the library's 500; of large ones a few are kept now, and once."""
+    import regex
+
+    patterns._small.cache_clear()
+    patterns._large.cache_clear()
+    before = len(regex._main._cache)
+    for one in range(300):
+        assert patterns.test(chr(0x4E00 + one) * 9, chr(0x4E00 + one) + "{9}") and (one % 30 or not patterns.test("a", chr(0x4E00 + one) + "{9999}"))
+    assert patterns._small.cache_info().currsize <= 256 and patterns._large.cache_info().currsize <= 4 and len(regex._main._cache) == before
+
+
+def test_groups_that_repeat_over_a_long_text_do_not_fill_the_memory():
+    """The library keeps every match of a group that repeats, a gigabyte of them in a second."""
+    text, nested = "a" * 1_000_000, "(?:" + "(" * 30 + "a" + ")" * 30 + ")*b?"
+    began = time.monotonic()
+    with pytest.raises(patterns.PatternFailed, match="took longer than 0.25 s"):
+        patterns.test(text, nested)
+    assert time.monotonic() - began < 0.8 * slower()
+    assert patterns.test(text, "(?:" * 11 + "a" + ")*" * 11) and patterns.extract("k=1;long=22;", r"^(?:(\w+)=(\w+);)+$", 2) == "22"
+
+
 def test_a_pattern_or_a_text_too_long_is_refused():
     with pytest.raises(ExpressionError, match="1000 characters"):
         ev("{{ regex_test(json.a, json.p) }}", a="x", p="a" * 1001)

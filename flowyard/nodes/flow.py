@@ -8,13 +8,15 @@ from collections.abc import Iterator
 from typing import Any
 
 from ..engine import StepFailed
+from ..engine.fields import at
 from ..engine.items import Linked
+from ..engine.numbers import number
 from ..files import free_name
 from ..i18n_keys import N_
 from .base import NodeType, StepContext
 from .conditions import COMBINE, CONDITIONS, OPERATOR, UNARY, compare, hold
 from .data import data_of, tell_unknown
-from .values import at, is_empty, join_key, nothing, number, text
+from .values import is_empty, join_key, nothing, text
 
 STOPPED_WITH = N_("Stopped with the error: {text}")
 BAD_SECONDS = N_("Wait 1 to 300 seconds.")
@@ -79,7 +81,7 @@ class Switch(NodeType):
     counted_outputs = "cases"
     optional_outputs = {"other": "other"}  # plan 74: Other can be turned off
     params = [
-        {"name": "value", "label": N_("Value"), "kind": "text", "default": "", "required": True,
+        {"name": "value", "label": N_("Value"), "kind": "text", "default": "", "required": True, "built": True,
          "hint": N_("What the cases are compared with (usually an expression).")},
         {"name": "cases", "label": N_("Cases"), "kind": "rows", "max": 25, "ids": True,
          "default": [{"id": str(number), "operator": "equals", "value": ""} for number in range(1, 5)],

@@ -9,14 +9,22 @@ import re
 import string
 import time
 from tests._speed import slower
+from typing import Any, ClassVar
 from urllib.parse import quote, quote_plus
 from xml.sax.saxutils import escape, quoteattr
 
 import pytest
 from markupsafe import escape as jinja_escape
+from sqlalchemy import select
 
-from flowyard import masking
+from flowyard import i18n, masking, nodes
 from flowyard.credentials import runtime
+from flowyard.credentials import service as credentials
+from flowyard.models import Execution, ExecutionStep
+from flowyard.nodes.base import NodeType
+from tests._engine import definition, edge, fields, node
+from tests._world import build
+from tests.test_run_to_a_step import run_now, start
 
 SECRETS = ["plain-Token_0.123", 'Zq7"/+=&%-s3cret', "it's <b> & more?", "žluťoučký kůň 100%", "back\\slash\\\\two", "tab\tand\nline", "emoji 🔑 key",
            "%41%2525", "&amp;", "a&b", "&&&", "~!@#$^*()[]{}|;:,", "  spaces  ", "\\\\\\", "🔑🔑🔑", "end\\",
@@ -101,3 +109,51 @@ def test_large_data_is_looked_through_quickly():
     began = time.thread_time()
     assert runtime.mask(rows, ['Zq7"/+=&%-s3cret', "another-token-0123456789"]) == rows
     assert time.thread_time() - began < 1.5 * slower()
+
+
+# --- a value in what an expression says of it (security review before 1.3.2) ---------------------------------------------
+
+TOKEN = "nobody-ever-gave-out-this-one-as-it-is-made-of-plain-words-and-long-enough-that-its-end-is-cut-off-in-a-sentence"
+
+
+class _Echo(NodeType):
+    type, label, description, group = "testEcho", "Echo", "Answers with what it was given.", "action"
+    params: ClassVar[list[dict[str, Any]]] = []
+    credential_slots: ClassVar[list[dict[str, Any]]] = [{"name": "auth", "label": "Auth", "types": ["bearer"]}]
+
+    @staticmethod
+    def run_item(ctx, index, item):
+        token = ctx.credential("auth")["token"]
+        return [{"json": {"body": f"Invalid token {token} given", "token": token, "long": "x " * 30 + token, "url": f"https://api.example.com/a?token={token}&b=1"}}]
+
+
+@pytest.mark.parametrize("asked", ["{{ json.body | fromjson }}", "{{ json.token | amount }}", "{{ json.token | plus(1) }}", "{{ json.token | rounded }}", "{{ json.token | date('YYYY') }}", "{{ json.token | number }}",
+                                   "{{ json.long | number }}", "{{ [1].index(json.long ~ json.long) }}", "{{ json.url | amount }}", "{{ '2026-01-01' | date('YYYY', json.token) }}", "{{ regex_test('a', json.token ~ '(') }}",
+                                   "{{ regex_test('a', '(' ~ json.long) }}", "{{ json[json.token].x() }}", "{{ json[json.long].x() }}", "{{ json.token | date }}", "{{ [json.token] | sum }}", "{{ steps[json.token][0].a.b() }}",
+                                   "{{ origin[json.long].a }}"])
+def test_no_part_of_a_secret_stands_in_what_is_said_of_a_value(client, monkeypatch, asked):
+    """A service told the token back, and an expression that could not read it said the first letters: they were cut before the token was
+    looked for, and a part of it nobody finds. The run kept 66 letters of 82, and what tells of its failure too."""
+    monkeypatch.setitem(nodes.REGISTRY, "testEcho", _Echo)
+    people, ids = build(client.app.state.database)
+    database = client.app.state.database
+    with database.session() as db:
+        key = credentials.create(db, people["mia"], client.app.state.secret_box, project_id=ids["finance"], name="Key", type="bearer", production={"token": TOKEN}, production_hosts="api.example.com",
+                                 uat_uses_production=True).id
+    both = [node(name, "set", name, fields(("x", asked)), 400, settings=settings) for name, settings in (("g", {"on_error": "error_output"}), ("f", {}))]
+    flow = definition([node("m", "manualTrigger", "Start"), {**node("u", "testEcho", "Service", None, 200), "credentials": {"auth": key}}, *both], [edge("m", "u"), edge("u", "g"), edge("g", "f", "error")])
+    run_id = start(client, people["mia"], ids["Invoices"], flow)
+    assert run_now(client, run_id)[0] == "error"
+    with database.session() as db:
+        run = db.get(Execution, run_id)
+        said = [i18n.translate_with(run.error_message, language, **run.error_values) for language in ("en", "cs")]
+        said += [json.dumps([step.error, step.outputs, step.input], ensure_ascii=False) for step in db.scalars(select(ExecutionStep).where(ExecutionStep.execution_id == run_id))]
+    assert not [one for one in said if any(TOKEN[at:at + 9] in one for at in range(len(TOKEN) - 9))], said[0]
+
+
+def test_the_beginning_of_a_value_ends_where_a_word_does():
+    from flowyard.engine.explained import begun
+
+    assert begun("12 500 Kč", 50) == "12 500 Kč" and begun(12.5, 50) == "12.5" and begun("a" * 50, 50) == "a" * 50
+    assert begun("one two three", 9) == "one two…" and begun("one two three", 7) == "one two…" and begun("one two\nthree", 8) == "one two…"
+    assert begun("a" * 51, 50) == "…" and begun(" " + "a" * 60, 50) == "…"

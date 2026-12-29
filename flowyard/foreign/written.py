@@ -12,7 +12,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from ..engine.expressions import MAX_LETTERS
-from ..engine.filters import NUMBER as WRITES_A_NUMBER
+from ..engine.numbers import NUMBER as WRITES_A_NUMBER
 from .javascript import At, Called, Choice, Field, Literal, Many, Missing, Named, NotRead, Pair, Row, Signed, Way, read
 from .texts import Texts, path_of, quoted, unescaped
 
@@ -234,19 +234,17 @@ def _cut(one: Written, given: list[Written]) -> Written:
     """slice: from a place to another, from the end when it is below zero."""
     if not 1 <= len(given) <= 2 or any(not isinstance(place.says, int) or isinstance(place.says, bool) for place in given):
         raise NotRead
-    start, *end = (place.says for place in given)
-    return _slice(one, start, end[0] if end else None)
+    return _slice(one, *(place.says for place in given))
 
 
-def _slice(one: Written, start: int, end: int | None) -> Written:
-    return Written(f"{_known(one, ANY, TEXT, LIST).at_least(WHOLE)}[{start}:{'' if end is None else end}]", kind=one.kind)
+def _slice(one: Written, start: int, end: int | str = "") -> Written:
+    return Written(f"{_known(one, ANY, TEXT, LIST).at_least(WHOLE)}[{start}:{end}]", kind=one.kind)
 
 
 def _substring(one: Written, given: list[Written]) -> Written:
     if not 1 <= len(given) <= 2:
         raise NotRead
-    places = sorted(map(_count, given))
-    return replace(_slice(_known(one, *UNKNOWN), places[0], places[1] if len(places) > 1 else None), kind=TEXT)
+    return replace(_slice(_known(one, *UNKNOWN), *sorted(map(_count, given))), kind=TEXT)
 
 
 def _split(one: Written, given: list[Written]) -> Written:
@@ -290,11 +288,7 @@ def _padded(method: str) -> Callable[[Written, list[Written]], Written]:
 
 def _plain(method: str) -> Callable[[Written, list[Written]], Written]:
     """A method of a text that takes nothing."""
-    def made(one: Written, given: list[Written]) -> Written:
-        if given:
-            raise NotRead
-        return _known(one, *UNKNOWN).called(method, TEXT)
-    return made
+    return _nothing_given(lambda one: _known(one, *UNKNOWN).called(method, TEXT))
 
 
 def _of_ends(method: str) -> Callable[[Written, list[Written]], Written]:
@@ -305,10 +299,40 @@ def _of_ends(method: str) -> Callable[[Written, list[Written]], Written]:
     return made
 
 
-def _found_at(one: Written, given: list[Written]) -> Written:
-    if len(given) != 1 or given[0].kind not in UNKNOWN:
+def _found_at(method: str, there: str) -> Callable[[Written, list[Written]], Written]:
+    """indexOf: of a text its method here; what may be a list is asked by the name it has there (engine/habits.py)."""
+    def made(one: Written, given: list[Written]) -> Written:
+        if len(given) != 1 or given[0].kind not in (UNKNOWN if one.kind == TEXT else (*UNKNOWN, COUNT, NUMBER)):
+            raise NotRead
+        return _known(one, ANY, TEXT, LIST).called(method if one.kind == TEXT else there, NUMBER, given[0].text)
+    return made
+
+
+def _end_of(there: str, filter_: str) -> Callable[[Written, list[Written]], Written]:
+    """The first or the last element. What may be no list is asked by the name there, which stops at a text as it does there."""
+    return _nothing_given(lambda one: one.through(filter_, ANY) if one.kind == LIST else _known(one, ANY).called(there, ANY))
+
+
+def _element(one: Written, given: list[Written]) -> Written:
+    """at: from the end when it is below zero, nothing when there is none."""
+    if len(given) != 1 or not isinstance(place := given[0].says, int) or isinstance(place, bool):
         raise NotRead
-    return _known(one, *UNKNOWN).called("find", NUMBER, given[0].text)
+    return Written(f"{one.at_least(WHOLE)}[{place}]") if one.kind in (LIST, TEXT) else _known(one, ANY).called("at", ANY, str(place))
+
+
+def _letter(one: Written, given: list[Written]) -> Written:
+    if len(given) != 1:
+        raise NotRead
+    return _known(one, *UNKNOWN).called("charAt", TEXT, str(_count(given[0])))
+
+
+def _put_together(one: Written, given: list[Written]) -> Written:
+    """concat of a text or of a list."""
+    if one.kind == TEXT:
+        return joined([one, *given])
+    if any(more.kind == REST for more in given):
+        raise NotRead
+    return _known(one, ANY, LIST).called("concat", one.kind, *(more.text for more in given))
 
 
 def _nothing_given(change: Callable[[Written], Written]) -> Callable[[Written, list[Written]], Written]:
@@ -321,7 +345,11 @@ def _nothing_given(change: Callable[[Written], Written]) -> Callable[[Written, l
 
 METHODS: dict[str, Callable[[Written, list[Written]], Written]] = {
     "toLowerCase": _plain("lower"), "toUpperCase": _plain("upper"), "trim": _plain("strip"), "startsWith": _of_ends("startswith"),
-    "endsWith": _of_ends("endswith"), "split": _split, "includes": _includes, "indexOf": _found_at, "slice": _cut, "substring": _substring,
+    "endsWith": _of_ends("endswith"), "split": _split, "includes": _includes, "indexOf": _found_at("find", "indexOf"),
+    "lastIndexOf": lambda one, given: _found_at("rfind", "lastIndexOf")(_known(one, *UNKNOWN), given), "slice": _cut, "substring": _substring,
+    "trimStart": _plain("lstrip"), "trimEnd": _plain("rstrip"), "charAt": _letter, "at": _element, "concat": _put_together,
+    "pop": _end_of("pop", "last"), "shift": _end_of("shift", "first"), "last": _end_of("last", "last"), "first": _end_of("first", "first"),
+    "reverse": _nothing_given(lambda one: Written(f"{one.at_least(WHOLE)}[::-1]", kind=LIST) if one.kind == LIST else _known(one, ANY).called("reverse", LIST)),
     "replace": lambda one, given: _replaced(one, given, False), "replaceAll": lambda one, given: _replaced(one, given, True),
     "join": _list_as_text, "toFixed": _with_decimals, "toString": _nothing_given(as_text), "padStart": _padded("rjust"), "padEnd": _padded("ljust")}
 

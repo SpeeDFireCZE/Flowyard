@@ -43,11 +43,17 @@ budget: contextvars.ContextVar[Budget | None] = contextvars.ContextVar("flowyard
 
 
 @contextlib.contextmanager
-def evaluation_budget() -> Iterator[None]:
-    """The budget of one evaluation."""
-    token = budget.set(Budget(MAX_EVALUATION_SIZE, time.thread_time() + EVALUATION_SECONDS, PATTERNS_SECONDS))
+def evaluation_budget(seconds: float | None = None) -> Iterator[Budget]:
+    """The budget of one evaluation, or of all that are worked out within the block (a preview of many values); `seconds`: when it has
+    less than an evaluation has."""
+    if (left := budget.get()) is not None:
+        yield left
+        return
+    most = EVALUATION_SECONDS if seconds is None else seconds
+    left = Budget(MAX_EVALUATION_SIZE, time.thread_time() + most, min(PATTERNS_SECONDS, most))
+    token = budget.set(left)
     try:
-        yield
+        yield left
     finally:
         budget.reset(token)
 
@@ -90,9 +96,9 @@ def give_back(size: int) -> None:
 
 
 def own(made: Any) -> Any:
-    """What an operation just made, counted: the bytes a text, a list or an object takes itself, not what it holds."""
-    if isinstance(made, (str, bytes, list, tuple, dict)):
-        charge(sys.getsizeof(made))
+    """What an operation just made, counted: the bytes a text, a list or an object takes itself, not what it holds; of anything else the
+    time (a line of numbers multiplied held the server: review of plan 91)."""
+    charge(sys.getsizeof(made) if isinstance(made, (str, bytes, list, tuple, dict)) else 0)
     return made
 
 

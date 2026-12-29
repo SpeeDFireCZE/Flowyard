@@ -276,7 +276,7 @@ function countedOutputs(node, type) {
   return [...new Set(ids), ...type.outputs];
 }
 
-const UNARY = ["is_empty", "is_not_empty"];  // conditions that need no value (nodes/conditions.UNARY; plan 76)
+export const UNARY = ["is_empty", "is_not_empty"];  // conditions that need no value (nodes/conditions.UNARY; plan 76)
 
 // The names of a step's outputs on the canvas from its rows (the owner, 9. 12. 2026: a Switch's case "auto" names its
 // output auto, not 1), {id: text}; none when the step says its numbers (params.labels), or for an empty case.

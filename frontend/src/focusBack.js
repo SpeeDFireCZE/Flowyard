@@ -8,24 +8,24 @@ function lost() {
   return !document.activeElement || document.activeElement === document.body;
 }
 
-// When `open` (a ref of what shows the window, false or null when it is closed) closes and the focus is lost with it:
-// `to(what it was)` puts it somewhere.
-export function focusAfter(open, to) {
+// When `open` (a ref of what shows the window, false or null when it is closed) closes and the focus is lost with it, or the
+// browser gave it back to what is of something else by now (isOther(what it was)): `to(what it was)` puts it somewhere.
+export function focusAfter(open, to, isOther = () => false) {
   watch(open, (now, before) => {
-    if (!now && before) nextTick(() => lost() && to(before));
+    if (!now && before) nextTick(() => (lost() || isOther(before)) && to(before));
   });
 }
 
 // The same, first of all to what had the focus as it opened.
-export function focusBack(open, otherwise) {
+export function focusBack(open, otherwise, isOther = () => false) {
   let from = null;
   watch(open, (now, before) => {
     if (now && !before) from = document.activeElement;
   }, { flush: "sync" });
   focusAfter(open, (was) => {
-    if (from && from !== document.body && from.isConnected) from.focus({ preventScroll: true });
+    if (from && from !== document.body && from.isConnected && !isOther(was)) from.focus({ preventScroll: true });
     else otherwise(was);
-  });
+  }, isOther);
 }
 
 // The row at `index` of `list` was removed, its button with it: the focus on the button of the row that took its place,
