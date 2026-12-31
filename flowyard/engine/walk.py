@@ -27,7 +27,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from .. import nodes, step_versions
+from .. import masking, nodes, step_versions
 from ..i18n_keys import N_
 from ..nodes.base import ERROR, StepContext, end_kept, take_log
 from . import StepFailed, WaitForAnswer, is_off, settings_of
@@ -45,7 +45,6 @@ LOOP = N_("The connections go round in a circle.")
 UNEXPECTED = N_("The step broke unexpectedly: {detail}")
 STOPPED_HERE = N_("The run was stopped here.")
 STOPPED_IN_BATCH = N_("The run stopped in batch {batch} of this loop.")
-BAD_BATCH = N_("A batch has 1 to 10 000 items.")
 NOT_REACHED = N_("The start does not reach this step.")
 
 
@@ -77,13 +76,18 @@ class RunContext:
     debug: bool = False  # a run of step-by-step debugging (plans 26, 35)
     package_out: list[Any] | None = None  # a package's call (plan 38): what reaches its Package output
     variables: Callable[[str, Any], Any] | None = None  # ("read", [names]) / ("write", {name, value, type}) (plan 36)
-    # the run's: vars read once, the steps' lines (39), the process that reads pages
-    shared: dict[str, Any] = dataclasses.field(default_factory=dict)
+    hide: Callable[[Any], Any] = lambda value: value  # without the secrets of the credentials the run used
+    shared: dict[str, Any] = dataclasses.field(default_factory=dict)  # vars read once, the steps' lines (39), what reads pages
+
+    @property
+    def at(self) -> tuple[str, str, float] | None:
+        """The step it is at, its name, and since when (time.monotonic()); in `shared`, as a package walks with a copy of this."""
+        return self.shared.get("at")
 
 
 def unexpected(error: Exception) -> str:
-    """What a step's own error says; cut short where it is kept, after the mask."""
-    return "".join(traceback.format_exception_only(type(error), error)).strip()[:5000]
+    """What a step's own error says; cut shorter still where it is kept."""
+    return masking.cut("".join(traceback.format_exception_only(type(error), error)).strip(), 5000)
 
 
 @dataclasses.dataclass
@@ -214,6 +218,8 @@ class _Walk:
 
     # -- the clock and cancelling --------------------------------------------------------------
     def check(self, node_id: str | None) -> None:
+        if node_id and (self.context.at is None or self.context.at[0] != node_id):
+            self.context.shared["at"] = node_id, self.nodes[node_id]["name"], time.monotonic()
         if self.context.cancelled():
             raise _Stop(Outcome("canceled"))
         if time.monotonic() > self.context.deadline:
@@ -332,6 +338,7 @@ class _Walk:
                     raise
             except Exception as error:  # noqa: BLE001 - a bug in a step is the step's error, never the run's end
                 problem = StepFailed(UNEXPECTED, detail=unexpected(error))
+            problem.values = self.context.hide(problem.values)  # before a sentence is made of them, and goes on as data
             tally.items, tally.size = before  # what it gave before it failed goes nowhere
             if attempt < tries:
                 self.wait(wait, node_id)
@@ -423,10 +430,12 @@ class _Walk:
         step = nodes.REGISTRY[loops.LOOP]
         context = StepContext(node=node, step=step, items=given, run=self.context, steps=self.by_name,
                               inputs={"main": given, "back": []}, stale=self.stale, pause=lambda seconds: self.wait(seconds, loop_id))
-        size = context.param("batch_size", 0)
-        if not isinstance(size, (int, float)) or size % 1 or not 1 <= size <= loops.MAX_BATCH:
-            return self.failed(node, started, clock, given, step.outputs, StepFailed(BAD_BATCH))
-        size = int(size)
+        try:
+            size = context.param("batch_size")
+        except StepFailed as failed:
+            return self.failed(node, started, clock, given, step.outputs, failed)
+        if isinstance(context.raw("batch_size"), str):
+            context.say(loops.SIZE_SAID, size=size)
         ways_back = [edge for edge in self.edges if edge["to"] == loop_id and edge["input"] == loops.BACK
                      and edge["from"] in self.members and not edge.get("disabled")]
         names = {self.nodes[one]["name"] for one in inside}

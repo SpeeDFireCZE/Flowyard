@@ -49,18 +49,25 @@
     return String(one.value || "").trim();
   }
 
+  // what looks the same is the same (plan 95), as the server has it (flowyard/engine/alike.py)
+  function shaped(text) {
+    return (text.length > 1000 ? text : text.normalize("NFC")).replace(/[\u00a0\u202f\u2007\u2009]/g, " ").replace(/\r\n/g, "\n");
+  }
+
   // a field shown by a condition on an earlier one (plan 76), as the server reads it (flowyard/form_conditions.py;
   // both read form_conditions.cases.json)
   function holds(operator, value, wanted) {
+    value = shaped(value);
+    wanted = shaped(wanted);
     switch (operator) {
-      case "not_equals": return value !== wanted;
+      case "not_equals": return value.trim() !== wanted.trim();
       case "contains": return value.indexOf(wanted) !== -1;
       case "not_contains": return value.indexOf(wanted) === -1;
       case "starts_with": return value.slice(0, wanted.length) === wanted;
       case "ends_with": return wanted.length === 0 || value.slice(-wanted.length) === wanted;
       case "is_empty": return value.trim() === "";
       case "is_not_empty": return value.trim() !== "";
-      default: return value === wanted;
+      default: return value.trim() === wanted.trim();
     }
   }
 

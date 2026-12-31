@@ -45,6 +45,7 @@ from httpcore._backends.sync import SyncStream  # there is no public one over a 
 
 from .. import i18n
 from ..i18n_keys import N_
+from ..masking import cut
 from ..whole_numbers import whole
 from .held import Held
 from .hosts import HOST, ascii_host
@@ -283,7 +284,7 @@ class GuardScope:
         if literal is not None:
             return [literal]
         if not HOST.fullmatch(host):
-            raise BlockedTarget(NO_HOST, host=host[:253])
+            raise BlockedTarget(NO_HOST, host=cut(host, 253))
         try:
             answers = self.resolver(host, port)
         except (OSError, UnicodeError):

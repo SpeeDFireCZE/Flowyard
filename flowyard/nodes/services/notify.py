@@ -12,6 +12,7 @@ from ...credentials.kinds import NTFY_SERVER
 from ...credentials.runtime import secrets_of
 from ...engine import StepFailed
 from ...i18n_keys import N_
+from ...masking import cut
 from ..base import NodeType, StepContext
 from ..values import text as as_text
 from . import FAILED, chat, refusal
@@ -36,7 +37,8 @@ def _email(ctx: StepContext, title: str, text: str) -> str | None:
     if (ctx.node.get("credentials") or {}).get("smtp") is None:
         raise StepFailed(NO_MAIL_ACCOUNT)
     values = ctx.credential("smtp")
-    return ", ".join(deliver(ctx, values, letter(ctx, values, to, title, text), to))[:300] or None
+    refused = ", ".join(deliver(ctx, values, letter(ctx, values, to, title, text), to))
+    return ctx.run.hide(cut(refused, 300)) or None
 
 
 def _telegram(ctx: StepContext, title: str, text: str) -> None:
@@ -124,6 +126,7 @@ def send(ctx: StepContext, ticked: list[str], title: str, text: str,
             if channel not in sent:
                 refused = SENDERS[channel](ctx, title, text)
         except StepFailed as why:
+            why.values = ctx.run.hide(why.values)  # a sentence is made of them below, and a secret that was cut nobody finds in it
             failed[channel] = why
         except Exception as error:  # noqa: BLE001 - said by its kind only: its words could carry a secret
             failed[channel] = StepFailed(FAILED, detail=type(error).__name__)

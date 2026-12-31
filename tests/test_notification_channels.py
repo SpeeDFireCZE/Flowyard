@@ -13,8 +13,9 @@ from sqlalchemy import select
 from flowyard import mail
 from flowyard.models import AuditEvent, Setting
 from flowyard.nodes.services import chat
-from flowyard.notifications import channels
+from flowyard.notifications import channels, events
 from flowyard.projects import Invalid
+from flowyard.secret_box import SecretBox
 from tests.conftest import OWNER_EMAIL, OWNER_PASSWORD, form_token, login
 from tests.fakes import smtp
 from tests.fakes.http import Handler, serving
@@ -186,7 +187,21 @@ def test_the_page_keeps_texts_folded_and_a_channel_s_buttons_together(client, ow
     secret's field lets a password manager be (accesslint: autocomplete off blocks them)."""
     login(client, OWNER_EMAIL, OWNER_PASSWORD)
     page = client.get("/settings?section=notifications").text
-    assert page.count("<details class=\"event-texts\"") == 7  # disk and database: plan 55
+    assert page.count("<details class=\"event-texts\"") == len(events.EVENTS)
     assert 'formaction="/settings/notifications/ntfy/test"' in page
     secrets = re.findall(r'<input type="password"[^>]*>', page)
     assert len(secrets) == 3 and all('autocomplete="new-password"' in one for one in secrets)
+
+
+def test_a_name_makes_no_link_on_discord_and_an_admin_s_own_stays(client, monkeypatch):
+    """A workflow called [Sign in again](https://…) reached the admins as such a link (security review of 30. 12. 2026)."""
+    posted = []
+    monkeypatch.setattr(channels, "_post", lambda name, address, body, hidden: posted.append(body["content"]))
+    with client.app.state.database.session() as db:
+        box = SecretBox(client.app.state.settings.encryption_key)
+        channels.save(db, box, "discord", {"on": "1", "webhook_url": "https://discord.com/api/webhooks/1/x"}, actor=None, ip=None)
+        title, text = (events.render(one, {"workflow": "[Sign in again](https://evil.example)", "link": "https://flowyard.example.com/runs/1"})
+                       for one in ("A step of {workflow} got stuck", "See {link}, and [what to do then](https://wiki.example.com/flowyard)"))
+        channels.prepared(db, box, "discord", title, text)()
+    assert "](https://evil" not in posted[0] and "Sign in again" in posted[0] and "https://flowyard.example.com/runs/1" in posted[0]
+    assert "[what to do then](https://wiki.example.com/flowyard)" in posted[0]

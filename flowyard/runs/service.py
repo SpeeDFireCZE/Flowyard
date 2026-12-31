@@ -372,9 +372,14 @@ def downloaded(db: Session, viewer: Viewer, found: RunFile, *, ip: str | None = 
 def cancel(db: Session, actor: User, run_id: int, *, ip: str | None = None) -> Execution:
     execution, workflow = get_run(db, actor, run_id)
     roles.require_workflow(db, actor, workflow, "runner")
+    return stop(db, actor, execution, ip=ip)
+
+
+def stop(db: Session, actor: User, execution: Execution, *, ip: str | None = None) -> Execution:
+    """Stop a run for one who may (cancel; an admin of the instance: runs/going.py)."""
     if execution.status in queue.FINISHED:  # nothing to stop, nothing to record (review M3)
         raise Invalid([FieldProblem(None, RUN_ENDED)])
     stopped = queue.cancel(db, execution.id, utcnow())
-    audit.record(db, "workflow.run_canceled", actor=actor, target_type="workflow", target_id=workflow.id,
+    audit.record(db, "workflow.run_canceled", actor=actor, target_type="workflow", target_id=execution.workflow_id,
                  details={"run": execution.id}, ip=ip)
     return stopped

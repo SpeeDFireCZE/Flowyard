@@ -467,10 +467,10 @@ instance then adds an owner in the project's Permissions.
   a **secret store failing**, **sign-in through LDAP or SSO** not working (the directory or provider does not
   answer), the **instance's mail server failing**, **Email received** not reading its mailbox in production, a
   **maintenance task failing**, the **disk running out of space** and a **slow database** (the limits of both are set
-  there); and only on a change: the first failure, then "works again" once it has not failed for five minutes. Each event's title and
-  text are yours, with its variables (`{store}`, `{provider}`, `{task}`, `{error}` …; *What the variables mean*
-  lists them), and *Default texts* puts them back. `{link}` is a full address with
-  `FLOWYARD_PUBLIC_URL`.
+  there), and a **step that got stuck** (it did not stop, so its run was ended without it); and only on a change: the
+  first failure, then "works again" once it has not failed for five minutes. Each event's title and text are yours,
+  with its variables (`{store}`, `{provider}`, `{task}`, `{error}` …; *What the variables mean* lists them), and
+  *Default texts* puts them back. `{link}` is a full address with `FLOWYARD_PUBLIC_URL`.
 - **Tasks and backups** runs the instance's maintenance tasks, one at a time even across processes,
   each with its schedule (on or off; every few hours, every day, every few days, once a week; a time), *Run now*, its
   last run and what it did: **Upkeep of runs**, **Empty the trash** and **Rotate the logs** (every hour),
@@ -652,6 +652,11 @@ with the database. A step that reads a file takes one of at most 64 MB, a JSON f
 taken as data has at most 10 MB, one of *Respond to webhook* 1 MB. HTTP Request calls only public addresses (its SSRF
 guard is always on); an answer that is neither JSON nor text becomes a file. Restarting the server ends a run in progress
 as an interrupted error, never as one that runs for good.
+Whoever may run a workflow stops its runs: *Stop* in the editor in the place of *Run* as long as the run goes on, *Stop the run* in the run's view. An admin sees
+what runs now in the whole instance and what waits for a place in *Settings → Runs*, with the step each run is at and for how long, and stops any of them. A
+stopped run ends at its next step, and most steps end what they wait for at once. One that does not react for 15 seconds, or that is 30 seconds past the time
+limit, is ended without its step and gives its place to the next one; the step holds its memory until it ends by itself or the server is started again. A
+server leaves at most 20 such steps behind, and one more keeps its place. A run that called the stopped one and waits for it ends with it.
 
 **Insights.** *Insights* in the menu sums the runs of the workflows you see in *Production*, *UAT* or *All*
 (a choice at the top, production by default), by hand too: runs, failures, the failure rate and average time of the
@@ -758,12 +763,15 @@ the canvas each output is named by its case's text, with its condition when it i
 step says so, and the step is as tall as its outputs);
 *Merge* (inputs A and B: A then B, by position, or by a field: a number meets the text that writes it, two texts only the
 same text, an empty value nothing; the fields of B win, the files of both stay; optionally only when both give items);
+all of them, and *Remove duplicates* and *Summarize*, ignore blanks and line ends around a text and read a no-break space as a
+blank, and a text of blanks alone is empty (capitals and the blanks between words count; a regular expression and `==`
+compare to the letter; yes meets `true` and `TRUE`);
 *Compare two inputs* (A and B paired by key fields or by their order, out by *Same*, *Different* - both, and the
 fields that differ -, *Only in A* and *Only in B*; the fields compared named, or all);
-*Wait* (1-300 seconds; Cancel and the run's time limit cut it); *Stop and error* (ends the run with
+*Wait* (0-300 seconds; a stop and the run's time limit cut it); *Stop and error* (ends the run with
 your words); *No operation*; *Respond to webhook* (above). Data: *Sort*, *Limit*, *Remove duplicates*,
 *Rename fields*, *Split out*, *Aggregate* (a field is named with a dot for depth, and by its own name when that has
-dots), *Summarize* (groups with count, sum, average, minimum,
+dots; in a list of several a name with a comma stands in quotes: `id, "Price, CZK"`), *Summarize* (groups with count, sum, average, minimum,
 maximum, joined texts; a dash or an empty value is left out of a sum, one such as `10 EUR` stops it. A number may be
 written `12,50`, `1 250,50`, `1.250,50` or `1,250.50` too, here as in *Sort* and in conditions. What a comma or a dot means
 is seen in the whole field: beside `980,00` a `1.250` is more than a thousand; where nothing shows it, `1,250` is no
@@ -774,7 +782,8 @@ JavaScript would change it; its field
 numbers its lines and checks it as it is written: the syntax by QuickJS itself, a name nothing declares and n8n's
 names such as `$input` underlined, each finding listed with its line and column, a click puts the caret there; the line
 the last run failed on is marked; a step that does not compile cannot go to production). Files and formats: *Convert to file* and *Extract from
-file* (CSV, JSON as a list or an item a line, text; and base64: a file as base64 text in a field, or a field's base64 text as
+file* (CSV, JSON as a list or an item a line, text; the blanks around a CSV's names and cells, or around a text, go when
+the step says so, as a new one does; and base64: a file as base64 text in a field, or a field's base64 text as
 a file, one an item), *XML* (a DOCTYPE is refused), *HTML* (CSS selectors), *Markdown* (these two apart from the server
 too),
 *Compression* (zip, gzip; at most 100 MB and 1 000 files unpacked). Flow control: *Loop in
@@ -789,7 +798,7 @@ nothing after it that got any items)
 and *When a workflow calls* (who may call: workflows of its project, or any). A called run is a run
 of the called workflow, of its UAT or production version as the calling run's environment, at most
 5 runs one after the other; with waiting it runs at once in the calling run's worker, under its time
-limit and Cancel. A call acts for whoever saved the version that runs, else (the editor's unsaved content) for the
+limit, and stops with it. A call acts for whoever saved the version that runs, else (the editor's unsaved content) for the
 person who started it: they must see the called workflow and be at least a runner of it (*Any workflow* opens it
 to other projects' workflows, never to people who may not run it). Who reads the run and does not see the called
 workflow is not told its name. Done gives what came back in the
@@ -836,12 +845,14 @@ each item its own, whatever steps stand between; where they put items together a
 so), the project's variables (`vars.region`), `workflow`, `execution` and `now`, in a sandbox. `json.price | number` is the
 number a text writes; one that writes none stops the step. `json.price | decimals(2)` has two decimals, a half rounded up as on
 a bill. `json.paid | text` is a value as it stands in a text: nothing is empty (`text(none)` leaves it as it is), yes is `true`,
-`10.0` is `10`, a list is JSON. `json.order | stringify` is its JSON as JavaScript writes it, `| tojson` one with the names in order and
-no apostrophe, for a command, `json.answer | fromjson` the data such a text holds. `json.id is alike "5"` takes a number and its
+`10.0` is `10`, a list is JSON; `~` and the filters of texts (`trim`, `upper`, `replace`, `shell_quote`…) take it so by themselves, Jinja's own
+`string` as Python writes it. `json.order | stringify` is its JSON as JavaScript writes it, `| tojson` one with the names in order and
+no apostrophe, for a command, `json.name | inside_quotes` a text for a place that stands in quotes already (`summary ~ "{{ … }}"`),
+`json.answer | fromjson` the data such a text holds. `json.id is alike "5"` takes a number and its
 text for the same.
 What is to be done with a value stands behind it, one change after another: `json.url | split("/") | last` is the last part of a text,
 `| at(2)` the third, `| at("customer.email")` a field of an object; `| cut(0, 5)` takes characters, `| pad(4)` makes `0007`,
-`| wrap("No. ", ".pdf")` puts texts around, `| if_empty("?")` stands in for nothing and an empty text, `| extract("number")` finds the first one (or an `"email"`, a `"url"`, what a pattern fits).
+`| wrap("No. ", ".pdf")` puts texts around, `| if_empty("?")` stands in for nothing and a text without a word in it, `| extract("number")` finds the first one (or an `"email"`, a `"url"`, what a pattern fits).
 `| amount` reads a number as people write it (`1 250,50`), and so do `| plus(1)`, `| minus(1)`, `| times(1.21)`, `| divided_by(3)` and
 `| rounded(2)` (or always `| rounded(0, "up")`), which count in decimals: 0.1 and 0.2 are 0.3. `| date("DD.MM.YYYY HH:mm", "Europe/Prague")`
 writes a date, `| date("YYYY-MM-DD", written_as="DD.MM.YYYY")` one that is written so. Of a list, `json.rows | pluck("customer.email")` takes a
@@ -856,8 +867,17 @@ it with a group that repeats (write such a one as `(?:…)`), and give 100 000 m
 what has to come `{n}` times written out, a text 1 MB. In a step's window a field of its input (or,
 by *Data of*, of an earlier step: `origin["Name"].field`, for each item its own, or the first one, `steps["Name"][0].field`, where a step
 between has put the items together; a step that has not run yet offers the steps leading to it) goes into a
-parameter by dragging it or by *Insert*, into *Code* as JavaScript, and a parameter with `{{ }}` shows its result for the first item of the run
-shown, each row of a name and a value and each condition too.
+parameter by dragging it or by *Insert*, and a parameter with `{{ }}` shows its result for the first item of the run
+shown, each row of a name and a value and each condition too. *Insert* writes the value the way the place needs it. A text with blanks around
+it gets `| trim`, *Code* gets JavaScript, and a setting that asks for the name of a field (*Sort by*, *Rename fields*…) gets the name. In a
+command the value is one word (`| shell_quote`, for sh, bash, zsh and fish). In an SQL query it is `%s`, with the value among the parameters. JQL and
+GraphQL get `| tojson`, or `| inside_quotes` where the quotes are there already, and so does a JSON inside a command or a query
+(`curl -d '{"name": "…"}'`). Behind the `?q=` of an address it gets `| urlencode`. In a field of a number (*Wait*, *Limit*, a batch, a time
+limit) it replaces the number that is there: `{{ json.minutes * 60 }}`. The result under the field is the number the step gets, or says why it
+gets none. The numbers of a start step are typed, as it has no items yet.
+Some places of a command take no value, because the server could run it: inside `sh -c '…'`, `ssh host …` or a program of `awk` or `sed`, in
+`[[ … -gt … ]]`, before a pipe into `sh`, as the first word, in a heredoc or a comment. The window then says so and leaves the field as it was.
+*Insert* does not follow what your script does with a variable: `eval "$X"` runs whatever `X=…` was given, quoted or not.
 
 **A value built by clicking.** *Build a value* in *Set fields*, and beside every row of a name and a value (the headers and the query of
 HTTP Request among them), opens a window: the name, what the value is made from (a field of the input or of an earlier step, the whole item, a
@@ -949,7 +969,7 @@ JSON: one problem without a field).
 | `GET /api/v1/insights` | the numbers of insights (`period` = `24h`, `7d`, `30d`, `90d`, `1y` or `custom` with `from` and `to`, `project`, `workflow`, `sort`, `order`); a key needs `insights:read` |
 | `GET /api/v1/runs/{id}` | one run: its state, error, the definition it ran (not for a key without `workflows:read`) and its steps (without their data) |
 | `GET /api/v1/runs/{id}/steps/{step}`, `GET /api/v1/runs/{id}/files/{file}` | what came into a step and went out of it (the items that fit 1 MB, with the counts); a file of the run, always as an attachment |
-| `POST /api/v1/runs/{id}/cancel` | stop a queued run at once, a running one at its next step |
+| `POST /api/v1/runs/{id}/cancel` | stop a queued run at once, a running one at its next step, or without it after 15 seconds |
 | `PATCH /api/v1/workflows/{id}/switches` | `uat`, `production` (each true or false; one left out stays; whether a Schedule or Email received runs in UAT too is the step's switch `uat_too`) |
 | `GET`, `POST /api/v1/credentials` | the credentials you read, never a value (`set` names which values are set, for one who may use or manage it); a key needs `credentials:read`; a new one: `project`, `name`, `type` (`header`, `bearer`, `basic`, `query`, `secret`, or a service's: `smtp`, `postgres`, `oauth2`, `jira_cloud`…; `GET /api/v1/workflows/{id}/credential-form?types=…` describes the values of each), `production` and `uat` (values by name), `production_hosts`, `uat_hosts`, `uat_uses_production`, `workflow` (none: for the whole project), `store` and `references` (a vault) |
 | `GET`, `PATCH`, `DELETE /api/v1/credentials/{id}` | one credential; a change sets what it names, a value left empty is kept; `clear_uat` takes the UAT values away |
@@ -1023,20 +1043,26 @@ names with `credentials:read`.
 (SMTP)*, *FTP*, *SSH and SFTP* (a password or a private key; the server's key checked against its
 SHA256 fingerprint), *SMB share*, *PostgreSQL* and *MySQL or MariaDB*. Their steps: *Send email* (an
 email for each item, files of the item attached), *FTP* (list, download, upload, rename, delete over
-FTP, FTPS or SFTP), *SSH command* (its output and errors, 1 MB of each, and its exit code), *SMB share* (the same file
-operations), *GraphQL* (a query and its variables, with HTTP Request's Authentication), *PostgreSQL*
-and *MySQL* (a query with the item's values as parameters, `%s` in the query, so none is ever a part of it;
-its *Timeout* says how long the database may take for an answer, a minute unless changed;
-rows as items or the count of rows changed). A value of an item in a command is a part of the command: put each through the
-filter `shell_quote` (`rm -- {{ json.name | shell_quote }}`), and in JQL through `tojson`
-(`reporter = {{ json.email | tojson }}`). Each connects only to its credential's host, through
+FTP, FTPS or SFTP), *SSH command* (its output and errors, 1 MB of each and without the blanks and the
+ends of lines around them, and its exit code; the step waits until the command ends, for as long as the run may take, and one
+that takes longer may go on on the server; when it leaves something in the background, *Wait for the whole
+command* shows under it: ticked, the command ends with the `wait` of a Unix shell, with `wait $!` for a single one, whose exit code the step then
+gives; a `wait` of your own before the end stays, and the tick is locked where the command waits by itself or none can be added; a script that puts
+itself into the background it cannot wait for), *SMB share* (the same file operations), *GraphQL* (a query and its
+variables, with HTTP Request's Authentication), *PostgreSQL* and *MySQL* (a query with the item's
+values as parameters, `%s` in the query, so none is ever a part of it; its *Timeout* says how long
+the database may take for an answer, a minute unless changed; rows as items or the count of rows
+changed). A value of an item in a command is a part of the command: put each through the
+filter `shell_quote` (`rm -- {{ json.name | shell_quote }}`; without the `--` a name that begins with
+`-` is an option of `rm`), and in JQL through `tojson` (`reporter = {{ json.email | tojson }}`). A
+command that runs what it is given (`sh -c`, `ssh`, `awk`) runs a value within it, quoted or not. Each connects only to its credential's host, through
 the same guard as HTTP Request (an internal address only when an admin allowed it), by the run's
 clock, and signs in only with the credential's own values (never the server's password file,
 client certificate or Kerberos ticket). Encryption is chosen from a list in each service's own
 words (for the databases: when the server offers it, always unchecked, always checked, never); an
 optional value is removed on Edit by a box of its own; FTP without a user signs in as anonymous.
 Downloads go straight into the run's files (the admin's caps); every transfer, command and query ends with the run's
-time and on Cancel, also when the server falls silent, and an upload that was cut is taken back; rows of a query come in
+time and when it is stopped, also when the server falls silent, and an upload that was cut is taken back; rows of a query come in
 parts (100 000 rows or 10 MB at most), and of its columns with one name the last keeps it, those before are `id_1`, `id_2`.
 
 **Notify** sends one message each time it runs (more messages take more steps) through the channels

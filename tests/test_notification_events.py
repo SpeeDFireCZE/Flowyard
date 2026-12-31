@@ -12,9 +12,10 @@ from datetime import timedelta
 import pytest
 
 from flowyard import mail, tasks
-from flowyard.models import OidcProvider, utcnow
+from flowyard.models import OidcProvider, Workflow, utcnow
 from flowyard.notifications import channels, events
 from flowyard.watch import Watch
+from tests._world import build
 from tests.conftest import OWNER_EMAIL, OWNER_PASSWORD, form_token, login
 from tests.fakes import smtp
 
@@ -34,6 +35,47 @@ def sent(client, monkeypatch):
     got = []
     monkeypatch.setattr(channels, "send_all", lambda database, box, title, text: got.append((title, text)) or {})
     return got
+
+
+def test_a_stuck_step_is_told_once_and_is_over_when_nobody_says_it_any_more(client, sent, monkeypatch):
+    """Plan 98: its server may have been started again, and knows nothing of it."""
+    moment = [utcnow()]
+    monkeypatch.setattr(events, "CALM", CALM)
+    monkeypatch.setattr(events, "utcnow", lambda: moment[0])
+    people, ids = build(client.app.state.database)
+
+    def minute(*stuck):
+        moment[0] += timedelta(minutes=1)
+        with client.app.state.database.session() as db:
+            for run_id in stuck:
+                events.step_stuck(db, ids["Invoices"], run_id, "Export")
+            events.look_again(db)
+        events.flush()
+
+    for run_id in (7, 7, 8, 8, 8, 8, 8, 8, 9):  # one after another of its runs, for longer than CALM
+        minute(run_id)
+    assert len(sent) == 1 and sent[0][0] == "Flowyard: a step of Invoices got stuck"
+    assert "The step Export of Invoices (Finance)" in sent[0][1] and sent[0][1].endswith(f"/workflows/{ids['Invoices']}/runs/7")
+    for _minute in range(4):
+        minute()
+    assert len(sent) == 1
+    minute()
+    assert len(sent) == 2 and sent[1][0] == "Flowyard: the stuck step of Invoices is gone" and "Export" in sent[1][1]
+    for _minute in range(9):
+        minute()
+    assert len(sent) == 2
+    minute(10)
+    assert len(sent) == 3 and sent[2][1].endswith("/runs/10")
+
+
+def test_a_notice_says_whose_a_personal_project_is(client, sent):
+    """It said "()": such a project has no name of its own."""
+    people, ids = build(client.app.state.database)
+    with client.app.state.database.session() as db:
+        events.step_stuck(db, ids["Notes"], 3, "Export")
+        owner = db.get(Workflow, ids["Notes"]).project.owner.name
+    events.flush()
+    assert f"The step Export of Notes (Personal: {owner})" in sent[0][1]
 
 
 def test_a_store_that_fails_now_and_then_is_told_of_once(client, sent, monkeypatch):
@@ -251,7 +293,7 @@ def test_the_texts_are_an_admin_s_with_their_variables(client, sent):
 def test_settings_changes_the_texts(client, owner, sent):
     login(client, OWNER_EMAIL, OWNER_PASSWORD)
     page = client.get("/settings?section=notifications").text
-    assert page.count("data-event=") == len(events.EVENTS) == 7 and "{store}" in page
+    assert page.count("data-event=") == len(events.EVENTS) == 8 and "{store}" in page
     assert "data-watched" not in page  # the owner: a run tells of itself through its own Notify
     token = form_token(client, "/settings?section=notifications")
     saved = client.post("/settings/notifications/events/store", data={

@@ -28,9 +28,11 @@ from urllib.parse import unquote, urlencode, urlsplit
 
 from ..credentials.runtime import mask, request_failed, secrets_of
 from ..engine import StepFailed
+from ..engine.alike import trimmed
 from ..engine.explained import Explained
 from ..engine.expressions import ExpressionError, default_engine
 from ..i18n_keys import N_
+from ..masking import cut
 from ..net import client as http
 from ..net.hosts import host_allowed, host_of
 from ..nodes import code as code_step
@@ -70,7 +72,7 @@ def _worked_out(value: Any, context: dict[str, Any]) -> Any:
     except Explained as error:
         raise StepFailed(BLOCK_EXPLAINED, **error.said()) from None
     except ExpressionError as error:
-        raise StepFailed(BLOCK_FAILED, detail=str(error)) from None
+        raise StepFailed(BLOCK_FAILED, detail=error.detail) from None
 
 
 def file_data(name: str, data: bytes) -> dict[str, Any]:
@@ -130,8 +132,9 @@ def _http(step: Any, ctx: StepContext, block: dict[str, Any], context: dict[str,
             raise StepFailed(NOT_LISTED, host=failed.values["host"], hosts=", ".join(allowed)) from None
         raise
     if answer.status >= 400:
-        raise StepFailed(HTTP_STATUS, status=answer.status, snippet=mask(text(answer.body), hidden)[:200])
-    return {"status": answer.status, "headers": answer.headers, "body": answer.body if answer.file is None else answer.file}
+        raise StepFailed(HTTP_STATUS, status=answer.status, snippet=cut(mask(text(answer.body), hidden), 200))
+    said = trimmed(answer.body) if answer.is_text else answer.body  # as HTTP Request gives it
+    return {"status": answer.status, "headers": answer.headers, "body": said if answer.file is None else answer.file}
 
 
 def _edgegrid(ctx: StepContext, values: Any, method: str, url: str, params: list[tuple[str, str]],
@@ -235,6 +238,11 @@ def _paginate(step: Any, ctx: StepContext, repeated: dict[str, Any], block: dict
         context["answer"] = _run_block(step, ctx, repeated, context)
 
 
+def _is_of(param: dict[str, Any], operation: str) -> bool:
+    """Whether the window shows the field for the operation: another one's is not worked out, and fails nothing."""
+    return operation in (param.get("shown_when") or {}).get("operation", (operation,))
+
+
 def run_item(step: Any, ctx: StepContext, index: int) -> Any:
     operations = {one["name"]: one for one in step.data["operations"]}
     name = ctx.param("operation", index) if len(operations) > 1 else step.data["operations"][0]["name"]
@@ -246,8 +254,8 @@ def run_item(step: Any, ctx: StepContext, index: int) -> Any:
     # themselves are the workflow author's, worked out as any step's.
     whole = ctx.expression_context(index)
     context = {"json": whole["json"], "index": index, "now": whole["now"], "answer": None, "page": None,
-               "params": {param["name"]: ctx.param(param["name"], index) for param in step.params
-                          if param["name"] != "operation"}}
+               "params": {param["name"]: ctx.param(param["name"], index) if _is_of(param, name) else step.default(param["name"])
+                          for param in step.params if param["name"] != "operation"}}
     out = None
     blocks = operation["blocks"]
     for at, block in enumerate(blocks):

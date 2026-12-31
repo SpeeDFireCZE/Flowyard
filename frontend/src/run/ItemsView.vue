@@ -25,11 +25,12 @@ const props = defineProps({
   source: { type: String, default: null },
   reader: { type: String, default: "origin" }, // how its fields are read (schema.js, expressionOf)
 });
+// insert: a field's expression, and its name where a setting may take that (plans 65 and 95): of this step's input, not through a list
 const emit = defineEmits(["insert", "insert-file"]);
+const nameOf = (field) => (props.source || field.path.includes("[]") ? null : field.path);
 function drag(event, field) {
   event.dataTransfer.setData("text/plain", expressionOf(field, props.source, props.reader));
-  // a field of this step's input, not through a list: a field that names one writes its plain name (plan 65)
-  if (!props.source && !field.path.includes("[]")) event.dataTransfer.setData(FIELD_TYPE, field.path);
+  if (nameOf(field) !== null) event.dataTransfer.setData(FIELD_TYPE, nameOf(field));
   event.dataTransfer.effectAllowed = "copy";
 }
 // A file of this step's input: a field that takes one writes its key, any other text its name.
@@ -73,7 +74,7 @@ function filesOf(item) {
         <span class="items-schema-name">{{ seen(field.name) }}</span>
         <button v-if="insertable" type="button" class="btn small ghost items-insert" :data-insert="field.path"
                 :aria-label="`${t('Insert')} ${field.path}`" @mousedown.prevent
-                @click="emit('insert', expressionOf(field, source, reader))">{{ t("Insert") }}</button>
+                @click="emit('insert', expressionOf(field, source, reader), nameOf(field))">{{ t("Insert") }}</button>
         <span class="items-schema-type">{{ t(TYPES[field.type]) }}</span>
         <span class="items-schema-sample">{{ seen(field.sample) }}</span>
       </li>

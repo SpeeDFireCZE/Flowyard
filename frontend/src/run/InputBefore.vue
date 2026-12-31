@@ -75,7 +75,7 @@ watch([() => props.run?.id, () => props.run?.status, () => props.run?.steps?.len
   <div class="step-data" data-input-before>
     <EarlierData v-if="run" :key="run.id" :run="run.id" :choices="earlier" :files="files"
                  :insertable="insertable" :reader-of="readerOf" @chosen="(id) => (chosen = id)"
-                 @insert="(text) => emit('insert', text)" />
+                 @insert="(...given) => emit('insert', ...given)" />
     <!-- its own input unless an earlier step's data are chosen (EarlierData shows them) -->
     <template v-if="!chosen">
       <p v-if="failed" class="settings-note" role="alert">{{ t("The data could not be loaded.") }}</p>
@@ -84,7 +84,7 @@ watch([() => props.run?.id, () => props.run?.status, () => props.run?.steps?.len
           <p class="settings-note" data-input-before-note>{{ t("Not run yet: what the steps before it gave in the last run") }}</p>
           <ItemsView v-for="one in found.inputs" :key="one.input" :title="found.inputs.length > 1 ? (inputLabels[one.input] || one.input) : ''"
                      :items="one.items" :count="one.count" :shown="one.items.length" :files="files" :insertable="insertable"
-                     @insert="(text) => emit('insert', text)" @insert-file="(key) => emit('insert-file', key)" />
+                     @insert="(...given) => emit('insert', ...given)" @insert-file="(key) => emit('insert-file', key)" />
         </template>
         <p v-if="run && found.empty" class="settings-note" data-input-before-empty>
           {{ t("The steps before it gave nothing here in the last run.") }}</p>

@@ -19,6 +19,7 @@ from collections.abc import Iterator
 from typing import Any
 
 from ..engine import StepFailed
+from ..engine.alike import trimmed
 from ..engine.fields import MISSING, at
 from ..files import FileRef, clean_name, free_name
 from ..i18n_keys import N_
@@ -69,11 +70,14 @@ def _row(columns: Columns, cells: list[str]) -> dict[str, str]:
     return {**dict.fromkeys(names[:columns.given], ""), **dict(zip(names, cells, strict=False))}
 
 
-def _csv_rows(content: str, separator: str, header: bool) -> Iterator[dict[str, str]]:
+def _csv_rows(content: str, separator: str, header: bool, trim: bool) -> Iterator[dict[str, str]]:
     """The rows of a CSV one at a time, as the walk counts them: a file of 170 KB with 20 000 columns and as many short
-    rows filled the memory (audit of 24. 12. 2026). A field may be as long as the file."""
+    rows filled the memory (audit of 24. 12. 2026). A field may be as long as the file. `trim`: its names and cells
+    without the blanks around them."""
     csv.field_size_limit(MAX_READ)
-    lines = csv.reader(io.StringIO(content), delimiter=separator)
+    lines: Iterator[list[str]] = csv.reader(io.StringIO(content), delimiter=separator)
+    if trim:
+        lines = ([cell.strip() for cell in line] for line in lines)
     try:
         columns = Columns(next(lines, []) if header else [])
         for line in lines:
@@ -204,11 +208,14 @@ class FromFile(NodeType):
          "shown_when": {"format": ["csv"]}},
         {"name": "delimiter", "label": N_("Separator"), "kind": "text", "default": ",", "shown_when": {"format": ["csv"]},
          **SEPARATORS},
-        {"name": "into", "label": N_("Into the field"), "kind": "text", "default": "text",
+        {"name": "into", "label": N_("Into the field"), "kind": "text", "names_fields": True, "default": "text",
          "shown_when": {"format": ["json_whole", "text", "base64"]}},
         {"name": "encoding", "label": N_("Encoding"), "kind": "choice", "choices": ENCODINGS, "default": "utf-8",
          "shown_when": {"format": ["csv", "json", "json_lines", "json_whole", "text"]},
          "hint": N_("Of the file's text, e.g. windows-1250 for a CSV from a Czech Excel.")},
+        # a step that was there before reads as it did: a workflow may name the column "Name " (plan 95)
+        {"name": "trim", "label": N_("Trim spaces around"), "kind": "switch", "default": False, "initial": True, "shown_when": {"format": ["csv", "text"]},
+         "hint": N_("Removes them from column names and cells, or from a whole text. Off: the file is read as it is.")},
     ]
 
     @classmethod
@@ -219,13 +226,13 @@ class FromFile(NodeType):
             raise StepFailed(BASE64_TOO_BIG if kind == "base64" else JSON_TOO_BIG, mb=MAX_JSON // 2**20)
         if kind == "base64":  # of the file's bytes (plan 80: n8n's Move File to Base64 String)
             return _in_a_field(ctx, index, item, base64.b64encode(content).decode())
-        written = _decoded(content, ctx.param("encoding", index))
+        written, trim = _decoded(content, ctx.param("encoding", index)), ctx.param("trim", index) is True
         if kind == "text":
-            return _in_a_field(ctx, index, item, written)
+            return _in_a_field(ctx, index, item, trimmed(written) if trim else written)
         if kind == "json_whole":
             return _in_a_field(ctx, index, item, _json(written))
         if kind == "csv":
-            rows = _csv_rows(written, _separator(ctx, index), ctx.param("header", index) is not False)
+            rows = _csv_rows(written, _separator(ctx, index), ctx.param("header", index) is not False, trim)
         else:
             rows = _json_rows(written, kind == "json_lines")
         return {"main": ({"json": row if isinstance(row, dict) else {"value": row}} for row in rows)}

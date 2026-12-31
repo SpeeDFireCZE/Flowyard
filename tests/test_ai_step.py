@@ -106,6 +106,11 @@ def test_a_text_answer_for_each_item(server, kind):
         KEY, f"Bearer {KEY}")
 
 
+def test_an_answer_is_its_words_alone(server):
+    REPLY["text"] = " yes\n"
+    assert run("anthropic", {"answer": "text"})[1].outputs["main"][0]["json"]["ai"]["text"] == "yes"
+
+
 @pytest.mark.parametrize("kind", ["anthropic", "openai", "gemini", "ai_gateway"])
 def test_a_data_answer_of_the_step_s_shape(server, kind):
     REPLY["data"] = {"sentiment": "positive", "score": 0.9, "urgent": False, "tags": ["billing"]}

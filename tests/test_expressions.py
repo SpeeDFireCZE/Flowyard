@@ -3,6 +3,8 @@
 (same author)."""
 
 import copy
+import shutil
+import subprocess
 from datetime import UTC, datetime
 
 import pytest
@@ -10,6 +12,7 @@ import pytest
 from flowyard.engine import explained, patterns
 from flowyard.engine.explained import Explained
 from flowyard.engine.expressions import ExpressionEngine, ExpressionError
+from flowyard.engine.numbers import number
 from flowyard.nodes.values import text
 
 NOW = datetime(2026, 11, 25, 12, 30, tzinfo=UTC)
@@ -201,6 +204,22 @@ def test_budget_still_allows_real_data_and_dict_constructor(engine):
         assert len(engine.evaluate("{{ 'a' * 999999 }}", ctx())) == 999999
 
 
+@pytest.mark.parametrize("text", ["echo ${#PATH} {{ json.a }}", "echo {{ json.a }} ${#x[@]}", "[ ${#1} -gt 5 ] && echo {{ json.a }} # ${x#}", "a {# {{ json.a }}", "{#} {{ json.a }}"])
+def test_what_is_no_comment_stays_in_the_text(engine, text):
+    """The letters of a shell's variable are counted so: any value beside it failed the command, "Missing end of comment tag" (review of plan 95)."""
+    assert engine.evaluate(text, {"json": {"a": "A"}}) == text.replace("{{ json.a }}", "A")
+
+
+def test_so_many_of_them_are_counted_as_expressions(engine):
+    """Each is one to Jinja: a hundred thousand of them took all the memory (_compile)."""
+    with pytest.raises(ExpressionError, match="A text has at most 5000 expressions"):
+        engine.evaluate("${#x} " * 100_000 + "{{ json.a }}", {"json": {"a": "A"}})
+
+
+def test_a_comment_is_left_out(engine):
+    assert engine.evaluate("a {# it's ${#x} #}{{ json.a }}{# {{ json.b }} #} b", {"json": {"a": "A"}}) == "a A b"
+
+
 def test_shell_quote_makes_a_value_one_safe_word_of_a_command(engine):
     """Security review of 7. 12. (L3): the guide of an SSH block said "in quotes", which a value with ' leaves; the
     filter shell_quote quotes a value for a shell whatever it holds."""
@@ -210,6 +229,32 @@ def test_shell_quote_makes_a_value_one_safe_word_of_a_command(engine):
 
     assert shlex.split(quoted) == ["echo", value]
     assert engine.evaluate("{{ json.n | shell_quote }}", ctx({"n": 7})) == "7"
+
+
+def test_shell_quote_leaves_a_plain_word_bare_as_it_always_did(engine):
+    """People wrote [ "{{ json.state | shell_quote }}" = "ok" ] and $(( {{ json.n | shell_quote }} * 2 )) by hand: with quotes around every value the
+    first is never so, and nobody is told (second look at the security fixes, 31. 12. 2026)."""
+    def said(command, **data):
+        return subprocess.run(["bash", "-c", engine.evaluate(command, ctx(data))], capture_output=True, text=True, timeout=10).stdout.strip()
+
+    assert said('[ "{{ json.state | shell_quote }}" = "ok" ] && echo yes', state="ok") == "yes"
+    assert said("echo $(( {{ json.n | shell_quote }} * 2 ))", n=5) == "10" and said("echo {1..{{ json.n | shell_quote }}}", n=3) == "1 2 3"
+    assert engine.evaluate("{{ json.v | shell_quote }}", ctx({"v": "=ls"})) == "'=ls'"  # to zsh that is the path of ls
+
+
+NASTY = ["\\'';touch PWNED;#", "\\';touch PWNED;'", "';touch PWNED;'", "a\\", "$(touch PWNED)", "it's \\ \"so\"", "a\ntouch PWNED\n", "", "=ls", "~root", "!x", "{a,b}", "*", "Žižkov"]
+
+
+@pytest.mark.parametrize("shell", ["sh", "bash", "dash", "zsh", "fish", "mksh"])
+def test_shell_quote_is_right_for_every_shell_there_is(engine, shell, tmp_path):
+    """Between quotes fish takes \\' for an apostrophe, as no other shell does: such a value ended them and ran."""
+    if shutil.which(shell) is None:
+        pytest.skip(f"no {shell} here")
+    for value in NASTY:
+        command = engine.evaluate("printf '<%s>' {{ json.v | shell_quote }}", ctx({"v": value}))
+        assert subprocess.run([shell, "-c", command], capture_output=True, text=True, timeout=10, cwd=tmp_path).stdout == f"<{value}>", (value, command)
+    assert not list(tmp_path.iterdir())
+    assert engine.evaluate("{{ json.v | shell_quote }}", ctx({"v": "a\\'b"})) == "'a'\\\\''\"'\"'b'"  # the \\ beside the quotes, also where no fish is
 
 
 @pytest.mark.parametrize(("given", "number"), [("5", 5), (" 12.50 ", 12.5), (5.0, 5), ("1e3", 1000), (7, 7), ("-3", -3), ("12345678901234567890", 12345678901234567890)])
@@ -268,6 +313,24 @@ def test_so_many_decimals_as_on_a_bill(source, written):
 def test_no_decimals_of_what_is_no_number(source):
     with pytest.raises(ExpressionError):
         ExpressionEngine().evaluate("{{ " + source + " }}", {"json": {}})
+
+
+def test_more_digits_than_python_reads_are_no_number():
+    """It said, in English, that int() has a limit of 4300 digits (plan 96)."""
+    with pytest.raises(Explained) as refused:
+        ExpressionEngine().evaluate("{{ json.n | number }}", {"json": {"n": "9" * 5000}})
+    assert refused.value.message == explained.NOT_A_NUMBER and len(refused.value.values["value"]) < 60
+
+
+def test_the_filter_and_the_steps_read_the_same_number_in_a_text():
+    """Two readers, almost alike (flowyard/engine/numbers.py)."""
+    for written in ("7", " 7 ", "+7", "-7.50", ".5", "5.", "1e3", "0" * 4300 + "5", "1_0", "0x10", "nan", "1e999", "7 8", "", "9" * 5000):
+        read = number(written)
+        try:
+            found = ExpressionEngine().evaluate("{{ json.n | number }}", {"json": {"n": written}})
+        except Explained:
+            found = None
+        assert found == read, written[:20]
 
 
 def test_nothing_may_stay_nothing():

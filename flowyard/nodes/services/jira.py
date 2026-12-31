@@ -9,9 +9,10 @@ from typing import Any
 
 from ... import strict_json
 from ...engine import StepFailed
+from ...engine.numbers import number
 from ...i18n_keys import N_
-from ..base import NodeType, StepContext
-from ..values import number, text
+from ..base import CALL_SECONDS, NodeType, StepContext
+from ..values import text
 from .jira_api import JiraApi
 
 WHAT = {"issue": N_("Issue"), "comment": N_("Comment"), "attachment": N_("Attachment"), "user": N_("User")}
@@ -77,14 +78,14 @@ class Jira(NodeType):
          "shown_when": _when("issue", "create", "update"),
          "hint": N_("Any other fields as Jira names them, such as {\"customfield_10010\": \"x\"}.")},
         # issues: search
-        {"name": "jql", "label": N_("JQL"), "kind": "text", "default": "", "shown_when": _when("issue", "search"),
+        {"name": "jql", "label": N_("JQL"), "kind": "text", "default": "", "holds": "jql", "shown_when": _when("issue", "search"),
          "hint": N_("Such as project = ACME AND status = \"To Do\".")},
         {"name": "fields", "label": N_("Fields"), "kind": "text", "default": "",
          "shown_when": _when("issue", "search", "get"), "hint": N_("Separated by commas; empty: Jira's usual ones.")},
         # at most 50 unless all are asked (review of plans 69-73: a broad JQL pulled every issue into memory)
         {"name": "return_all", "label": N_("All the issues it finds"), "kind": "switch", "default": False,
          "shown_when": _when("issue", "search")},
-        {"name": "limit", "label": N_("At most"), "kind": "number", "default": 50,
+        {"name": "limit", "label": N_("At most"), "kind": "number", "within": (1, 10**9), "whole": True, "default": 50,
          "shown_when": {**_when("issue", "search"), "return_all": [False]}},
         {"name": "delete_subtasks", "label": N_("Delete its subtasks too"), "kind": "switch", "default": False,
          "shown_when": _when("issue", "delete")},
@@ -114,7 +115,7 @@ class Jira(NodeType):
         {"name": "user", "label": N_("User"), "kind": "text", "default": "",
          "shown_when": _when("user", "get", "delete"),
          "hint": N_("Cloud: the account ID; Data Center: the user name.")},
-        {"name": "timeout_seconds", "label": N_("Timeout (seconds)"), "kind": "number", "default": 30},
+        {"name": "timeout_seconds", "label": N_("Timeout (seconds)"), "kind": "number", "within": CALL_SECONDS, "default": 30},
     ]
 
     @classmethod
@@ -199,13 +200,17 @@ def _issue_fields(given: _Params, *, creating: bool, cloud: bool) -> dict[str, A
     return {**fields, **_more_fields(given)}
 
 
+def _most(given: _Params) -> int:
+    """How many issues a search gives; for none, or one below 1 written there (many write 0 for "no limit"), the usual 50."""
+    most = number(given.raw("limit"))
+    return 50 if most is None or most < 1 else int(most)
+
+
 def _issue(api: JiraApi, operation: str, given: _Params, _item: dict[str, Any], _ctx: Any) -> list[Any]:
     if operation == "create":
         return [api.create_issue(_issue_fields(given, creating=True, cloud=api.cloud))]
     if operation == "search":
-        most = number(given.raw("limit"))  # none, or one below 1 (many write 0 for "no limit"): the 50 as given
-        limit = None if given.raw("return_all") else 50 if most is None or most < 1 else int(most)
-        return api.search(given.text("jql"), given.listed("fields") or None, limit)
+        return api.search(given.text("jql"), given.listed("fields") or None, None if given.raw("return_all") else _most(given))
     key = given.needed("key")
     if operation == "get":
         return [api.get_issue(key, given.listed("fields") or None)]

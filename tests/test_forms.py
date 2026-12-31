@@ -383,7 +383,7 @@ def test_saved_message_reads_only_known_codes():
     assert set(forms.SAVED_MESSAGES) == {"user_invited", "password_link_sent", "password_set_from_link",
                                          "language", "password", "other_sessions_ended", "session_ended", "theme", "sidebar", "motion",
                                          "backdrop", "interface", "database_pool", "custom_step_installed",
-                                         "custom_step_deleted", "custom_step_draft_deleted", "run_started", "run_canceled", "run_ended", "switches_saved", "time_zone_saved", "runs_saved",
+                                         "custom_step_deleted", "custom_step_draft_deleted", "run_started", "run_canceled", "run_stopping", "run_ended", "switches_saved", "time_zone_saved", "runs_saved",
                                          "workflow_created",
                                          "workflow_saved", "workflow_duplicated", "workflow_moved", "workflow_deleted",
                                          "project_created", "project_saved", "project_deleted", "nothing_changed",

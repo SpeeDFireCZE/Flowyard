@@ -10,16 +10,18 @@ from typing import Any
 from ..engine import StepFailed
 from ..engine.fields import at
 from ..engine.items import Linked
-from ..engine.numbers import number
+from ..engine.loops import MAX_BATCH
+from ..engine.order import join_key
 from ..files import free_name
 from ..i18n_keys import N_
 from .base import NodeType, StepContext
-from .conditions import COMBINE, CONDITIONS, OPERATOR, UNARY, compare, hold
+from .conditions import COMBINE, CONDITIONS, OPERATOR, SEEKING, UNARY, compare, hold
 from .data import data_of, tell_unknown
-from .values import is_empty, join_key, nothing, text
+from .values import is_empty, nothing, text
 
 STOPPED_WITH = N_("Stopped with the error: {text}")
-BAD_SECONDS = N_("Wait 1 to 300 seconds.")
+BAD_SECONDS = N_("Wait 0 to 300 seconds.")
+BAD_BATCH = N_("A batch has 1 to 10 000 items.")
 MAX_WAIT = 300
 
 
@@ -100,8 +102,8 @@ class Switch(NodeType):
         value = ctx.param("value", index)
         for row in ctx.param("cases", index) or []:
             wanted, operator = row.get("value"), row.get("operator") or "equals"
-            # an empty case holds for nothing, but is empty and is not empty, which need no value (plan 76)
-            if (operator in UNARY or not is_empty(wanted)) and compare(operator, value, wanted):
+            # an empty case holds for nothing, but is empty and is not empty, which need no value (plan 76), and where a blank is looked for
+            if (operator in UNARY or not is_empty(wanted) or (wanted and operator in SEEKING)) and compare(operator, value, wanted):
                 return {str(row["id"]): [item]}
         return {} if ctx.param("other", index) is False else {"other": [item]}  # Other off (plan 74): nowhere
 
@@ -113,15 +115,12 @@ class Wait(NodeType):
     label = N_("Wait")
     description = N_("Waits a number of seconds, then passes its items on.")
     group = "logic"
-    params = [{"name": "seconds", "label": N_("Seconds"), "kind": "number", "default": 5, "required": True,
-               "hint": N_("1 to 300.")}]
+    params = [{"name": "seconds", "label": N_("Seconds"), "kind": "number", "range": (0, MAX_WAIT, BAD_SECONDS), "default": 5,
+               "required": True, "hint": N_("0 to 300.")}]
 
     @staticmethod
     def run_batch(ctx: StepContext) -> Any:
-        seconds = number(ctx.param("seconds", 0))
-        if seconds is None or not 1 <= seconds <= MAX_WAIT:
-            raise StepFailed(BAD_SECONDS)
-        ctx.pause(float(seconds))
+        ctx.pause(float(ctx.param("seconds")))
         return {"main": list(ctx.items)}
 
 
@@ -152,12 +151,12 @@ def _joined(first: dict[str, Any], second: dict[str, Any], objects: bool) -> dic
 Pairs = Iterator[tuple[dict[str, Any] | None, dict[str, Any] | None]]  # an item of A, one of B; None: it has no partner
 
 
-def _by_field(first: list[dict[str, Any]], second: list[dict[str, Any]], field: str, every: bool) -> Pairs:
+def _by_field(ctx: StepContext, first: list[dict[str, Any]], second: list[dict[str, Any]], field: str, every: bool) -> Pairs:
     """Each item of the first with the first of the second whose field has the same value, or with `every` one of them; one
     without a value has no partner: customers without an e-mail were joined with each other (audit of 24. 12. 2026). Then
     those of the second nobody met."""
     partners: dict[Any, list[int]] = {}  # their places: the very same item may come by two ways
-    for place, other in enumerate(second):
+    for place, other in enumerate(ctx.each(second)):
         value = at(data_of(other), field)
         if not nothing(value):
             partners.setdefault(join_key(value), []).append(place)
@@ -224,10 +223,10 @@ class Merge(NodeType):
             if not field:
                 raise StepFailed(NO_FIELD)
             tell_unknown(ctx, [field])
-            pairs = _by_field(first, second, field, ctx.param("matches", 0) == "all")
+            pairs = _by_field(ctx, first, second, field, ctx.param("matches", 0) == "all")
         else:
             return {"main": [*first, *second]}
-        return {"main": _paired(pairs, ctx.param("unpaired", 0), bool(ctx.param("objects", 0)))}
+        return {"main": _paired(ctx.each(pairs), ctx.param("unpaired", 0), bool(ctx.param("objects", 0)))}
 
 
 class Loop(NodeType):
@@ -243,8 +242,8 @@ class Loop(NodeType):
     outputs = ("batch", "done")
     output_labels = {"batch": N_("Batch#an output of Loop in batches"), "done": N_("Done#an output of Loop in batches")}
     settings_tab = False  # no retry or On error of its own: its steps have theirs (review of plan 20, M4)
-    params = [{"name": "batch_size", "label": N_("Batch size"), "kind": "number", "default": 10, "required": True,
-               "hint": N_("1 to 10 000 items in a batch.")}]
+    params = [{"name": "batch_size", "label": N_("Batch size"), "kind": "number", "range": (1, MAX_BATCH, BAD_BATCH), "whole": True,
+               "default": 10, "required": True, "hint": N_("1 to 10 000 items in a batch.")}]
 
 
 class CalledByWorkflow(NodeType):

@@ -28,18 +28,21 @@ function sampleOf(value) {
   return text.length > MAX_SAMPLE ? `${text.slice(0, MAX_SAMPLE)}…` : text;
 }
 
-// Adds the fields of `data` to `tree` (name -> {value, children}), the first value of each that is not empty kept (its
-// kind decides how a field under it is read: a list that is null in the first item gave paths that read nothing); the
-// fields of the objects in a list go under the list (the usual answer {data: [{id, name}]}).
+// Adds the fields of `data` to `tree` (name -> {value, hasOther: something of it is no text, isPadded: a text of it has blanks or ends of lines
+// around it, children}), the first value of each that is not empty kept (its kind decides how a field under it is read: a list that is null in
+// the first item gave paths that read nothing); the fields of the objects in a list go under the list (the usual answer {data: [{id, name}]}).
 function gather(tree, data) {
   for (const [name, value] of Object.entries(data)) {
-    if (!tree.has(name)) tree.set(name, { value, children: new Map() });
-    else tree.get(name).value ??= value;
+    if (!tree.has(name)) tree.set(name, { value, hasOther: false, isPadded: false, children: new Map() });
+    const field = tree.get(name);
+    field.value ??= value;
     const type = typeOf(value);
-    if (type === "object") gather(tree.get(name).children, value);
+    field.hasOther ||= type !== "text" && type !== "empty";
+    field.isPadded ||= type === "text" && value !== value.trim();
+    if (type === "object") gather(field.children, value);
     if (type === "list") {
       for (const element of value.slice(0, 20)) {
-        if (typeOf(element) === "object") gather(tree.get(name).children, element);
+        if (typeOf(element) === "object") gather(field.children, element);
       }
     }
   }
@@ -50,7 +53,7 @@ export const FIELD_TYPE = "application/x-flowyard-field";
 export const FILE_TYPE = "application/x-flowyard-file"; // and a file of it: its key
 
 // Every field of the items, in the order first seen, nested under its parent (a list's objects under
-// "list[]"): [{id, path, name, depth, type, sample, parts}], at most MAX_FIELDS; `id` is the line's
+// "list[]"): [{id, path, name, depth, type, sample, isPadded, parts}], at most MAX_FIELDS; `id` is the line's
 // own key (a key "a.b" and a field b of a have one path); `parts` the names on the way, each with
 // whether it is in a list ([{name, inList}]; expressionOf).
 export function schemaOf(items) {
@@ -60,12 +63,12 @@ export function schemaOf(items) {
   }
   const fields = [];
   const walk = (branch, prefix, depth, inList, parts) => {
-    for (const [name, { value, children }] of branch) {
+    for (const [name, { value, hasOther, isPadded, children }] of branch) {
       if (fields.length >= MAX_FIELDS) return;
       const path = prefix ? `${prefix}${inList ? "[]" : ""}.${name}` : name;
       const type = typeOf(value);
       const mine = [...parts, { name, inList }];
-      fields.push({ id: String(fields.length), path, name, depth, type, sample: sampleOf(value), parts: mine });
+      fields.push({ id: String(fields.length), path, name, depth, type, sample: sampleOf(value), isPadded: isPadded && !hasOther, parts: mine });
       walk(children, path, depth + 1, type === "list", mine);
     }
   };
@@ -121,7 +124,8 @@ function keyed(name) {
 // A field as an expression to put in a parameter (plan 18, Task 10): of this step's input ({{ json.a.b }}), or of an
 // earlier step by its name: the item of it this one was made of ({{ origin["Fetch"].a.b }}; the owner, 28. 12.: the first
 // one was read for every item), or with `reader` "steps" its first item ({{ steps["Fetch"][0].a.b }}; readerFor in
-// settings/preview.js). A list is read at its first element.
+// settings/preview.js). A list is read at its first element. Of a text with blanks around it only the words are wanted (the owner, 29. 12.:
+// "exists" that a command had printed fitted no "exists").
 export function expressionOf(field, stepName = null, reader = "origin") {
   const name = JSON.stringify(stepName);
   let text = stepName === null ? "json" : reader === "steps" ? `steps[${name}][0]` : `origin[${name}]`;
@@ -129,7 +133,7 @@ export function expressionOf(field, stepName = null, reader = "origin") {
     if (inList) text += "[0]";
     text += keyed(name);
   }
-  return `{{ ${text} }}`;
+  return `{{ ${text}${field.isPadded ? " | trim" : ""} }}`;
 }
 
 // The name of a file of the item, for a text: its bytes go on only where a step takes the file by its key.

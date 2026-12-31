@@ -18,7 +18,7 @@ class StepFailed(Exception):
     def __init__(self, message: str, **values: Any) -> None:
         super().__init__(message)
         self.message = message
-        self.values = {name: whole(value) if isinstance(value, str) else value for name, value in values.items()}
+        self.values = {name: whole(value) if type(value) is str else value for name, value in values.items()}  # not of a Beginning (explained.py)
         self.item: int | None = None  # which item failed, and at which try (walk.attempt)
         self.attempt = 1
 

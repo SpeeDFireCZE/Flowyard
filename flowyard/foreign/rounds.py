@@ -36,6 +36,7 @@ def first_batches(steps: dict[str, Step], edges: list[Edge]) -> tuple[list[Edge]
         else:
             one.said.say(ENDS_THERE)
         one.becomes(Made("limit", {"count": one.step["params"]["batch_size"], "keep": "first"}, adds=()))
+        one.said.renamed_param("batch_size", "count")
     kept = []
     for edge in edges:
         if edge["from"] not in alone:

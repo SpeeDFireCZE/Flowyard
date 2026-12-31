@@ -14,7 +14,7 @@ from ...credentials.runtime import request_failed, secrets_of
 from ...engine import StepFailed
 from ...i18n_keys import N_
 from ...net import client as http
-from ..base import NodeType, StepContext
+from ..base import CALL_SECONDS, NodeType, StepContext
 from ..values import pairs, text
 from . import edgegrid, refusal
 
@@ -63,7 +63,7 @@ class Akamai(NodeType):
         {"name": "method", "label": N_("Method"), "kind": "choice", "choices": METHODS, "default": "GET",
          "shown_when": {"action": ["call"]}},
         # the credential's address shown before it, common paths offered (plan 71; the owner, 8. 12.)
-        {"name": "path", "label": N_("Path"), "kind": "text", "default": "", "shown_when": {"action": ["call"]},
+        {"name": "path", "label": N_("Path"), "kind": "text", "default": "", "holds": "address", "shown_when": {"action": ["call"]},
          "hint": N_("Of Akamai's API, such as /papi/v1/groups."), "address_of": "edgegrid", "suggestions": PATHS},
         {"name": "query", "label": N_("Query parameters"), "kind": "pairs", "default": [],
          "shown_when": {"action": ["call"]}},
@@ -80,7 +80,7 @@ class Akamai(NodeType):
          "shown_when": {"action": ["activation"]}},
         {"name": "group_id", "load": {"needs": ["contract_id"]}, "label": N_("Group ID"), "kind": "text", "default": "",
          "shown_when": {"action": ["activation"]}},
-        {"name": "timeout_seconds", "label": N_("Timeout (seconds)"), "kind": "number", "default": 30},
+        {"name": "timeout_seconds", "label": N_("Timeout (seconds)"), "kind": "number", "within": CALL_SECONDS, "default": 30},
     ]
 
     @staticmethod

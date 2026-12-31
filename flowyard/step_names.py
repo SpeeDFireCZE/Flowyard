@@ -59,6 +59,12 @@ def _expressions(text: str) -> list[str]:
     return found
 
 
+def is_expression(text: str) -> bool:
+    """Whether a text is one {{ }} from its beginning to its end, with something in it, as the editor's fields.js has it."""
+    whole = text.strip()
+    return _expressions(whole) == [whole] and bool(whole[2:-2].strip())
+
+
 def named(text: str, *, code: bool = False) -> Iterator[str]:
     """The names of the steps a parameter's text reads: in its {{ }}, or anywhere in JavaScript (`code`)."""
     for part in [text] if code else _expressions(text):

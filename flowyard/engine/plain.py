@@ -221,3 +221,19 @@ def finalize(value: Any) -> Any:
     if isinstance(value, date):
         return value.isoformat()
     return written_number(value) if isinstance(value, float) else value
+
+
+def is_nothing(value: Any) -> bool:
+    return value is None or isinstance(value, Undefined)
+
+
+def written(value: Any, nothing: Any = "") -> Any:
+    """The value as it stands in a text: nothing is empty (or `nothing`, as text(none)), yes is true, a list or an object is
+    JSON."""
+    return nothing if is_nothing(value) else str(finalize(value))
+
+
+def text_of(value: Any) -> str:
+    """A value as it stands in a text, for all that makes one of it: `| trim` behind an empty field gave the word None (plan 95). A time
+    stands as it always has there, 2026-12-29 17:05:00+00:00: workflows cut the hour out of it."""
+    return str(value) if isinstance(value, (str, date)) else written(value)

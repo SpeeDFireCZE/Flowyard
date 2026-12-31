@@ -7,8 +7,9 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..nodes.values import as_dict, as_list
-from .expressions import Rewritten, as_expression, rewrite, rewrite_json
+from ..nodes.values import as_dict, as_list, names, written_names
+from ..step_names import is_expression
+from .expressions import Rewritten, as_expression, by_expression, rewrite, rewrite_json
 
 JOINERS = "\u200c\u200d"  # of a picture made of several, of the letters of a word in Persian
 
@@ -92,6 +93,37 @@ class Said:
         if given is not None and given != "" and _number(given) != found:
             self.dropped.append(f"{name}: {given}")
         return found
+
+    def number(self, given: Any, low: int, high: int, default: int, name: str, param: str, *, unit: str = "") -> int | str:
+        """whole(), or the expression the node had for it. `unit` as expression() has it; of a number written there the mapper
+        makes it itself."""
+        made = self.expression(given, param, unit=unit)
+        if made is not None:
+            return made
+        if by_expression(given) and "{{" not in given:  # "=12" is a number written there
+            given = given[1:]
+        return self.whole(given, low, high, default, name)
+
+    def expression(self, given: Any, param: str, *, unit: str = "") -> str | None:
+        """The one expression that gives the setting `param` the number a node had by expressions (plan 96), also by several and by
+        texts beside them; None where it had none, or none that can be one here. `unit`: what makes the unit here of the one
+        there ("* 60")."""
+        if not by_expression(given) or "{{" not in given:
+            return None
+        for to in ("number, kept",) if unit else (None, "number, kept"):  # as it is, where that is one
+            made = rewrite(given, to=to)
+            if not isinstance(made.value, str) or not is_expression(made.value):
+                continue
+            value = made.value
+            if unit:
+                inside = value.strip()[2:-2].strip()
+                value = f"{{{{ ({inside}) {unit} }}}}"
+            return self._said(Rewritten(value, made.left), param)
+        return None
+
+    def renamed_param(self, old: str, new: str) -> None:
+        """Another step was made of it, whose setting has another name."""
+        self.fields = [new if one == old else one for one in self.fields]
 
     def forget(self) -> None:
         for said in (self.fields, self.sentences, self.dropped, self.typed, self.missing, self.mixed, self.renamed, self.more):
@@ -182,9 +214,9 @@ def names_of(given: Any, said: Said, param: str) -> list[str]:
     """Names of fields: a text separated by commas, or rows of an older version; what an expression gives is one."""
     if isinstance(given, dict):
         rows = given.get("fields") or given.get("values")
-        given = ",".join(str(as_dict(row).get("fieldName") or "") for row in as_list(rows))
+        given = written_names(str(as_dict(row).get("fieldName") or "") for row in as_list(rows))
     given = said.text(given or "", param)
-    return [one.strip() for one in ([given] if "{{" in given else given.split(",")) if one.strip()]
+    return [given.strip()] if "{{" in given else names(given)
 
 
 def item_file(made: Made, param: str, named: Any, said: Said) -> None:

@@ -13,7 +13,6 @@ from ..engine import StepFailed
 from ..engine.items import size_of
 from ..i18n_keys import N_
 from ..webhook_auth import HEADER_NAME
-from ..whole_numbers import is_number
 from .base import NodeType, StepContext
 from .values import pairs, text
 
@@ -59,13 +58,6 @@ def allowed_header(name: str, value: str) -> bool:
     return _sendable(value)
 
 
-def _code(value: Any) -> int:
-    # 200-599: a 1xx cannot be the final answer of a call (review of plan 18, M1)
-    if not is_number(value) or value % 1 or not 200 <= value <= 599:
-        raise StepFailed(BAD_CODE)
-    return int(value)
-
-
 # The common codes offered with their names (plan 64): HTTP's own reason phrases, the same in every language
 CODES = {200: "200 OK", 201: "201 Created", 204: "204 No Content", 301: "301 Moved Permanently", 302: "302 Found",
          400: "400 Bad Request", 401: "401 Unauthorized", 403: "403 Forbidden", 404: "404 Not Found",
@@ -79,8 +71,9 @@ class RespondToWebhook(NodeType):
     description = N_("Gives the webhook's call its answer: a code, a body and headers.")
     group = "action"
     params = [
-        {"name": "code", "label": N_("Code"), "kind": "number", "default": 200, "required": True,
-         "hint": N_("An HTTP status, 200 to 599."), "suggestions": list(CODES), "suggestion_labels": CODES},
+        # a 1xx cannot be the final answer of a call (review of plan 18, M1)
+        {"name": "code", "label": N_("Code"), "kind": "number", "range": (200, 599, BAD_CODE), "whole": True, "default": 200,
+         "required": True, "hint": N_("An HTTP status, 200 to 599."), "suggestions": list(CODES), "suggestion_labels": CODES},
         {"name": "body", "label": N_("Body"), "kind": "choice",
          "choices": ["first_item", "all_items", "text", "json", "empty"],
          "choice_labels": {"first_item": N_("The first item as JSON"), "all_items": N_("All items as a JSON list"),
@@ -111,7 +104,7 @@ class RespondToWebhook(NodeType):
             kind, body = "json", data[0] if data else {}
         headers = [[name, value.strip()] for name, value in pairs(ctx.param("headers", 0))
                    if allowed_header(name, value.strip())]
-        code = _code(ctx.param("code", 0))
+        code = ctx.param("code")
         if code in (204, 304):  # an answer without a body by its code (review of plan 18, M1)
             kind, body = "empty", None
         answer = {"code": code, "headers": headers, "kind": kind, "body": body}

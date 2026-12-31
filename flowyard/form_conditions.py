@@ -7,16 +7,16 @@ from __future__ import annotations
 
 from typing import Any
 
+from .engine.alike import shaped
+
 FORM_CONDITIONS = ("equals", "not_equals", "contains", "not_contains", "starts_with", "ends_with", "is_empty",
                    "is_not_empty")
 
 
 def shown(condition: dict[str, Any], value: str) -> bool:
-    operator, wanted = condition.get("operator") or "equals", str(condition.get("is") or "")
-    if operator == "equals":
-        return value == wanted
-    if operator == "not_equals":
-        return value != wanted
+    operator, value, wanted = condition.get("operator") or "equals", shaped(value), shaped(str(condition.get("is") or ""))
+    if operator in ("equals", "not_equals"):
+        return (value.strip() == wanted.strip()) == (operator == "equals")
     if operator in ("contains", "not_contains"):
         return (wanted in value) == (operator == "contains")
     if operator == "starts_with":

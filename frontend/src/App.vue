@@ -31,12 +31,13 @@ import { focusAfter, focusBack } from "./focusBack.js";
 import { createKeeper, guardLeaving } from "./keeper.js";
 import Icon from "./canvas/Icon.vue";
 import ApprovalAnswer from "./run/ApprovalAnswer.vue";
-import { FIT, MINUS, PLAY, PLUS, REDO, TIDY, UNDO } from "./canvas/icons.js";
+import { FIT, MINUS, PLAY, PLUS, REDO, STOP, TIDY, UNDO } from "./canvas/icons.js";
 import { changedPins, filesOf, pinOf, renewed, typedPin, withPins } from "./run/pinning.js";
 import { NOTHING_SAID, byStep, interpret, onlyTheSaves, problemsOf, saidOf, whyRefused } from "./saving.js";
 import SettingsWindow from "./settings/SettingsWindow.vue";
 import StepStore from "./store/StepStore.vue";
 import { LOOK_AGAIN } from "./run/feed.js";
+import { goesOn } from "./run/history.js";
 import { startsFor } from "./run/reach.js";
 import { useNeighbour } from "./settings/stepNav.js";
 import { unkeptOf } from "./settings/unkept.js";
@@ -428,7 +429,7 @@ function takeFromAddress(name) {
 
 // Run or Cancel on a page leads to a run's address with ?saved=<code> (web/runs.py): its message in the status (plan 16,
 // Task 5). The workflow's page, which shows the preview, reads its own (review of plan 16, M17).
-const SAVED = { run_started: "Run started.", run_canceled: "Run stopped.", run_ended: "The run had already ended." };
+const SAVED = { run_started: "Run started.", run_canceled: "Run stopped.", run_stopping: "The run is stopping.", run_ended: "The run had already ended." };
 function sayWhatWasSaved() {
   const code = props.preview ? null : takeFromAddress("saved");
   if (SAVED[code]) status.value = t(SAVED[code]);
@@ -442,7 +443,7 @@ function onRunsLoaded({ newest, filtered }) {
 
 // The run Run started, in the status (no number: the owner, 28. 11.; Open the run shows it).
 function runStatus(run) {
-  if (run.status === "queued") return t("The run waits for a worker…");
+  if (run.status === "queued") return t("The run waits for a free place…");
   if (run.status === "running") return t("The run is running…");
   if (run.status === "success") return t("The run is done.");
   if (run.status === "canceled") return t("The run was stopped.");
@@ -458,8 +459,14 @@ const runSaid = ref("");
 async function follow(id, quiet = false) {
   window.clearTimeout(runTimer);
   followed = id;
-  const run = await runs.read(id).catch(() => null);
+  const { run, isGone } = await runs.look(id);
   if (followed !== id) return;
+  if (isGone) { // deleted, or a newer debug run of another tab took its place: Run was Stop until the page was loaded again
+    [followed, lastRun.value] = [null, null];
+    if (!quiet) status.value = whyRefused(404);
+    await findLastRun();
+    return;
+  }
   if (run) lastRun.value = run;
   if (!quiet) status.value = runSaid.value = run ? runStatus(run) : t("The run could not be read: trying again.");
   const pause = run ? LOOK_AGAIN[run.status] : 5000;
@@ -588,6 +595,26 @@ async function startRun(startNode = null) {
   const start = startNode ? triggers.value.find((node) => node.id === startNode) : triggers.value[0];
   if (isCalled(start?.type)) await listen(start.id);
   else await begin({ definition: graph.definition, start_node_id: startNode });
+}
+
+// As long as the run started here goes on, Run stops it (the owner, 30. 12.; plan 97): at first not yet, or the second press of two would.
+const goesOnHere = computed(() => goesOn(lastRun.value));
+const isFresh = ref(false);
+watch(() => goesOnHere.value && lastRun.value.id, (id) => {
+  if (!id) return;
+  isFresh.value = true;
+  window.setTimeout(() => { isFresh.value = false; }, 800);
+});
+const runWords = computed(() => {
+  if (!goesOnHere.value) return t("Run");
+  return lastRun.value.cancel_requested ? t("Stopping…") : t("Stop");
+});
+async function stopRun() {
+  busy.value = true;
+  const { status: code, body } = await runs.cancel(lastRun.value.id);
+  busy.value = false;
+  if (code === 200) await follow(body.id);
+  else status.value = whyRefused(code, body);
 }
 
 // A run started as `request` says, and followed. `onCall`: its start has no call to take, so it waits for one.
@@ -1244,8 +1271,9 @@ onMounted(async () => {
       <div v-if="where.tab === 'edit' && state !== 'failed'" class="editor-tools" :inert="state !== 'ready'">
         <span class="editor-run">
           <!-- one main action in the bar (the review of the GUI, 4. 12.): Save; Run is the main one where nothing saves -->
-          <button v-if="mayRun" type="button" class="btn small" :class="{ primary: locked }" data-run-button :disabled="busy"
-                  @click="startRun()"><Icon :path="PLAY" filled :size="14" /> {{ t("Run") }}</button>
+          <button v-if="mayRun" type="button" class="btn small" :class="{ primary: locked }" data-run-button :data-run-stop="goesOnHere ? '' : null"
+                  :disabled="busy || (goesOnHere && (isFresh || lastRun.cancel_requested))" @click="goesOnHere ? stopRun() : startRun()">
+            <Icon :path="goesOnHere ? STOP : PLAY" filled :size="14" /> {{ runWords }}</button>
           <span v-if="startChoice" class="editor-run-choice" role="group" :aria-label="t('Start with')" data-start-choice>
             <button v-for="node in startChoice.starts" :key="node.id" type="button" class="btn small"
                     @click="startChoice.step ? runTo(startChoice.step, node.id, startChoice.before) : startRun(node.id)">{{ node.name }}</button>

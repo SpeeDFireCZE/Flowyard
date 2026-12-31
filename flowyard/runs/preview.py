@@ -9,7 +9,7 @@ from __future__ import annotations
 import contextlib
 import json
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -23,6 +23,7 @@ from ..engine.plain import written_number
 from ..i18n import translate_with
 from ..i18n_keys import N_
 from ..masking import MASK
+from ..nodes.base import number_of
 from ..nodes.conditions import compare
 from ..projects import FieldProblem, Invalid
 from . import counting, given
@@ -90,17 +91,22 @@ def _kind(value: Any) -> str:
 
 
 def preview(db: Session, viewer: Any, workflow_id: int, *, value: Any, run_id: int | None, node_id: str,
-            now: Now | None = None) -> dict[str, Any]:
+            now: Now | None = None, param: dict[str, Any] | None = None, unit: str | None = None) -> dict[str, Any]:
     """{"ran": whether there is an input to show it for, "result": the text it gives, "error": why not}. `now`: the
     editor's workflow, with the pins kept for it; without it the one the run ran. `run_id` None: nothing ran yet, the
-    pins alone may give an input."""
+    pins alone may give an input. `param`: the parameter (nodes/base.py) of a number, in `unit`: then the result is what its step gets."""
     _within([value], MAX_VALUE)
+
+    def number(given: str, known: dict[str, Any]) -> Any:
+        return number_of(param, given, known, unit)
+
+    evaluate = default_engine.evaluate if param is None or not isinstance(value, str) else number
     with _working(db, viewer):
         got = _of_step(db, viewer, workflow_id, [value], run_id, node_id, now)
         if got is None:
             return {"ran": False, "result": None, "error": None}
         with evaluation_budget():
-            one = _gives(value, got.context(0))
+            one = _gives(value, got.context(0), evaluate)
     kind = one.pop("kind")
     return {"ran": True, **one, "result": "null" if kind == "empty" else one["result"]}
 
@@ -165,19 +171,19 @@ def _of_step(db: Session, viewer: Any, workflow_id: int, values: list[Any], run_
     return given.of_step(run, alone)
 
 
-def _found(value: Any, context: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+def _found(value: Any, context: dict[str, Any], evaluate: Callable[[Any, dict[str, Any]], Any] = default_engine.evaluate) -> tuple[Any, dict[str, Any]]:
     """(what a value gives, that as it is shown)."""
     charge(0)  # the time: of many large ones none may take much of it by itself
-    found = default_engine.evaluate(value, context)
+    found = evaluate(value, context)
     try:
         return found, {"result": _shown(found), "kind": _kind(found)}
     except ValueError:  # a number of more digits than Python writes
         raise Explained(TOO_LARGE) from None
 
 
-def _gives(value: Any, context: dict[str, Any]) -> dict[str, Any]:
+def _gives(value: Any, context: dict[str, Any], evaluate: Callable[[Any, dict[str, Any]], Any] = default_engine.evaluate) -> dict[str, Any]:
     try:
-        _value, shown = _found(value, context)
+        _value, shown = _found(value, context, evaluate)
     except counting.REFUSED as error:
         return {"result": None, "kind": None, "error": _why(error), **({"untold": True} if isinstance(error, links.Untold) else {})}
     return {**shown, "error": None}

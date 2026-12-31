@@ -280,7 +280,7 @@ def test_what_may_be_called_is_a_list():
         "str": "at charAt concat includes slice substring toString", "bool": "toString", "int": "toFixed toString", "float": "toFixed toString",
         **dict.fromkeys(("list", "tuple"), "at concat first includes indexOf join last pop reverse shift slice sort")}
     filters = set(sandbox.FlowyardSandbox().filters)
-    assert filters == set(FILTERS) - {"batch", "slice"} | OWN | {"shell_quote", "number", "text", "fromjson", "decimals", "stringify"} | set(changes.FILTERS)
+    assert filters == set(FILTERS) - {"batch", "slice"} | OWN | {"shell_quote", "number", "text", "fromjson", "decimals", "stringify", "inside_quotes"} | set(changes.FILTERS)
     assert set(sandbox.FlowyardSandbox().tests) == {*TESTS, "alike"}
 
 
@@ -291,7 +291,7 @@ def test_what_people_write_goes_on():
             ("{{ json.pages|sum('rows', []) }}", [1, 2, 3]), ("{{ json.pages|map(attribute='rows')|sum(start=[]) }}", [1, 2, 3]),
             ("{{ [1, 2.5]|sum }}", 3.5), ("{{ [{'a': 1}, {'a': 2}]|sum(attribute='a') }}", 3),
             ("{{ 'Total: {}, {:>4}'.format(json.n, 'x') }}", "Total: 5,    x"), ("{{ '%s: %05.1f' % ('a', 2) }}", "a: 002.0"),
-            ("{{ json.name ~ ' ' ~ json.n ~ none ~ json.missing }}", "Ada & Bob 5None"), ("{{ json.name + '!' }}", "Ada & Bob!"),
+            ("{{ json.name ~ ' ' ~ json.n ~ none ~ json.missing }}", "Ada & Bob 5"), ("{{ json.name + '!' }}", "Ada & Bob!"),
             ("{{ json.text|trim }}", "a  b"), ("{{ json.text.strip(' \\n') }}", "a  b"), ("{{ 'a.b.c'.rsplit('.', 1) }}", ["a.b", "c"]),
             ("{{ json.html|striptags }}", "Tom & Ann"), ("{{ '<a> 1 < 2'|striptags }}", "1 < 2"),
             ("{{ json.csv.split('\\n')|length }}", 20_001), ("{{ [3, 1]|sort }}", [1, 3]), ("{{ [1, 1, 2]|unique }}", [1, 2]),
@@ -359,7 +359,7 @@ def test_a_filter_gives_what_jinja_s_gives():
              "capitalize": "text|capitalize", "urlencode": "text|urlencode", "wordcount": "text|wordcount", "wordwrap": "text|wordwrap(9)",
              "indent": "text|indent", "urlize": "text|urlize", "xmlattr": "o|xmlattr", "pprint": "o|pprint", "striptags": "text|striptags"}
     known = {"count": "length", "d": "default", "e": "escape", "escape": "escape", "forceescape": "escape", "random": "", "safe": "string",
-             "tojson": "", "number": "", "text": "", "fromjson": "", "decimals": "", "stringify": ""}
+             "tojson": "", "number": "", "text": "", "fromjson": "", "decimals": "", "stringify": "", "inside_quotes": ""}
     assert set(asked) | set(known) | {"shell_quote", *OWN, *changes.FILTERS} == set(ours.filters)
     for name, source in asked.items():
         given, expected = (env.compile_expression(source, undefined_to_none=False)(**names) for env in (ours, jinja))

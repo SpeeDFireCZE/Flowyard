@@ -11,6 +11,7 @@ import pytest
 from flowyard import definitions
 from flowyard.credentials.runtime import Values
 from flowyard.engine import StepFailed, pause, walk
+from flowyard.nodes.base import EXPRESSION_EXPLAINED
 from flowyard.nodes.services import MESSAGES, approval, notify
 from flowyard.runs import approvals
 from tests._engine import context, definition, edge, fields, node
@@ -64,6 +65,30 @@ def test_the_step_sends_the_link_and_pauses(server):  # noqa: F811
                       "text": "Invoice of Ada"}]
     (message,) = _sent()  # one request for all the items (the owner, 4. 12.)
     assert message["title"] == "Pay Ada?" and message["message"] == f"Invoice of Ada\n\n{LINK}"
+
+
+def test_how_long_it_is_valid_and_when_to_remind_may_be_worked_out(server):  # noqa: F811
+    """Of the first item, as the request's other words (plan 96)."""
+    asked = []
+    params = {"validity": True, "valid_for": "{{ json.name | length }}", "valid_unit": "days",
+              "reminder": True, "remind_after": "{{ 4 / 2 }}", "remind_unit": "hours"}
+    outcome, _records = _run(server, params, asked=asked)
+    assert outcome.status == "waiting"
+    assert (asked[0]["valid_for"], asked[0]["remind_after"]) == (timedelta(days=3), timedelta(hours=2))
+
+
+@pytest.mark.parametrize("hours,why", [("{{ 0 }}", approval.BAD_VALIDITY), ("{{ 24 * 31 }}", approval.BAD_VALIDITY),
+                                       ("{{ 1.5 }}", approval.BAD_VALIDITY), ("{{ json.name }}", EXPRESSION_EXPLAINED)])
+def test_one_that_gives_no_such_time_sends_nothing(server, hours, why):  # noqa: F811
+    asked = []
+    outcome, records = _run(server, {"validity": True, "valid_for": hours, "valid_unit": "hours"}, asked=asked)
+    assert (outcome.status, records[-1].error["message"], asked, SEEN) == ("error", why, [], [])
+
+
+def test_a_time_behind_a_switch_that_is_off_is_not_worked_out(server):  # noqa: F811
+    asked = []
+    outcome, _records = _run(server, {"validity": False, "valid_for": "{{ json.nothing.there }}"}, asked=asked)
+    assert outcome.status == "waiting" and asked[0]["valid_for"] is None
 
 
 def _answered(server, wake):  # noqa: F811

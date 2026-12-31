@@ -62,6 +62,7 @@ class Answer:
     headers: dict[str, str]  # lower-case names, without set-cookie
     body: Any  # JSON data or text; None when the answer became a file
     file: Any = None  # what to_file gave (a FileRef)
+    is_text: bool = False  # the body is a text the server sent as one, no JSON
 
     @property
     def fields(self) -> dict[str, Any]:
@@ -258,7 +259,7 @@ def _read(response: httpx.Response, form: str, to_file: Callable[[BinaryIO, str,
         except ValueError:
             if form == "json" and status < 400:  # a refusal comes as a page or a plain text: it is its answer
                 raise RequestFailed("not_json") from None
-    return Answer(status, headers, _decoded(raw, response.charset_encoding))
+    return Answer(status, headers, _decoded(raw, response.charset_encoding), is_text=True)
 
 
 def _too_long(seconds: float) -> RequestFailed:

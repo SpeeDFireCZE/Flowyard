@@ -1,0 +1,931 @@
+Commands with a place for a value, the ¦ (plan 95, settings/shell.js). +: it goes in there as one word of the command, in quotes of its own; -: it does
+not, for a shell reads no word there or the command is known to run it. ⏎ is a new line. What a script does with a variable, a file or $1 is not looked at.
+
++ if test -d /srv/¦; then ls -l /srv/x; fi
++ ls -l "¦" 2>/dev/null | wc -l
++ ls -la /var/log/¦*.log
++ echo "Hello ¦"
++ echo Hello ¦
++ echo "¦
++ echo 'it is ¦
++ systemctl is-active ¦
++ sudo systemctl restart ¦ && systemctl status x
++ docker restart "¦"
++ docker exec web ls ¦
++ docker exec -i db pg_dump -U postgres "¦" > /backup/x.sql
++ docker logs --tail 50 ¦ 2>&1 | tail -n 5
++ tar czf /backup/¦.tar.gz /srv/www
++ tar czf "/backup/$(date +%F)-¦.tar.gz" /srv/www
++ cp /tmp/x "/srv/¦/"
++ mv -- ¦ /archive/
++ rm -f -- "/tmp/¦"
++ find /srv -name "¦" -type f
++ find /srv -name "*¦*" -mtime +7 -exec rm {} \;
++ find /srv -name ¦ | xargs -r ls
++ grep -c "¦" /var/log/syslog
++ grep -rn ¦ /etc | head -n 5
++ grep "¦" x.txt | sed 's/a/b/' | awk '{print $1}'
++ cat /etc/¦ | sort | uniq -c
++ cat "¦" | python3 -c "import sys; print(sys.stdin.read())"
++ cat "¦" | python3 -m json.tool
++ cat "¦" | jq .name
++ python3 /opt/scripts/run.py "¦"
++ python3 /opt/scripts/run.py --name ¦ -c x
++ python3 /opt/scripts/run.py -c "¦"
++ python3 -u run.py -c "¦"
++ python3 -c "import sys; print(sys.argv[1])" "¦"
++ /opt/venv/bin/python -m tool "¦"
++ /opt/venv/bin/python -m tool -c "¦"
++ node /opt/x.js "¦"
++ node -e "console.log(process.argv[1])" "¦"
++ php artisan queue:work --name="¦"
++ php -r 'echo $argv[1];' "¦"
++ perl /opt/x.pl ¦
++ bash /opt/backup.sh "¦"
++ bash /opt/backup.sh -c "¦"
++ sh /opt/backup.sh ¦ 7
++ /opt/backup.sh "¦" 7
++ bash -x /opt/backup.sh ¦
++ bash -c 'ls "$1"' x "¦"
++ flock /tmp/x ls "¦"
++ awk '{print $1}' "¦"
++ awk -F: '{print $1}' "/etc/¦"
++ awk -F ¦ '{print $1}' /etc/passwd
++ awk -v name=¦ '$1 == name' x.txt
++ awk -v name="¦" '$1 == name' x.txt
++ awk -v a=1 -v b="¦" '$1 == b' x.txt
++ awk -f x.awk "¦"
++ sed 's/a/b/' "¦"
++ sed -i 's/a/b/' ¦
++ sed -i -e 's/a/b/' ¦
++ sed -n 5p "/srv/¦"
++ sed -E 's/a/b/' "¦"
++ jq --arg name "¦" '.[] | select(.name == $name)' x.json
++ jq -r --arg name ¦ '.[] | select(.name == $name)' x.json
++ jq .name "¦"
++ psql -d "¦" -c "SELECT 1"
++ psql -v name="¦" -f x.sql
++ mysql -u root -p¦ -e "SELECT 1"
++ mysql -u "¦" -e "SELECT 1"
++ mysqldump "¦" > x.sql
++ sqlite3 "/srv/¦.db" "SELECT 1"
++ cat <<< ¦
++ wc -c <<< "¦"
++ echo "¦" >> /var/log/x.log
++ echo "¦" > "/tmp/x"
++ echo x > ¦
++ echo x > "/tmp/¦"
++ echo x >> /tmp/¦.log
++ echo "¦" | tee -a /etc/hosts
++ echo "¦" | sudo tee -a /etc/hosts
++ echo "¦" | sudo sh -c 'cat >> /etc/hosts'
++ echo "¦" | bash /opt/x.sh
++ echo "¦" | ssh -i key host "cat > /tmp/x"
++ echo "¦" | python3 /opt/x.py
++ for f in 1 2; do echo "rm ¦"; done | cat
++ for f in a b; do cp "$f" "/srv/¦"; done
++ for f in $(ls ¦); do echo "$f"; done
++ IFS=$'⏎'; for f in $(ls "¦"); do echo "$f"; done
++ export NAME="¦"; ./x.sh
++ NAME="¦" ./x.sh
++ NAME=¦ OTHER=1 ./x.sh
++ env NAME=¦ ./x.sh
++ cd "/srv/¦" && git pull
++ cd ¦; ls
++ git -C ¦ pull
++ git commit -m "¦"
++ git checkout -- "¦"
++ curl -s "https://x.cz/?q=¦" | jq .
++ curl -s -H "X-Name: ¦" https://x.cz | grep -c ok
++ mail -s "¦" root < /dev/null
++ logger "[flowyard] ¦"
++ logger -t flowyard "¦ done"
++ echo "[¦] done"
++ echo "a (¦) b"
++ echo "# ¦"
++ echo "a; b & c | ¦"
++ echo a\;¦
++ # it's a comment⏎ls ¦
++ ls # it's a comment⏎ls ¦
++ zip -r x.zip ¦
++ rsync -av "¦" backup@nas:/data/
++ scp ¦ host:/tmp/
++ ping -c 1 ¦ > /dev/null && echo ok
++ kill -9 ¦
++ df -h ¦ | tail -1 | awk '{print $5}'
++ du -sh "¦" | cut -f1
++ stat -c %s "¦"
++ head -c 100 ¦
++ wc -c "¦"
++ [ "¦" -gt 5 ] && echo big
++ [ ¦ = ok ] && echo fine
++ [[ "¦" == ok* ]] && echo fine
++ [[ -f "¦" ]] && echo fine
++ [[ -f /x && -f "¦" ]] && echo fine
++ [[ 1 -gt 5 || a == ¦ ]]
++ x=(a ¦); echo "${x[@]}"
++ declare x=¦
++ local x="¦"
++ vault read ¦
++ kubectl config unset ¦
++ printf '%s⏎' ¦
++ printf "%s⏎" "¦"
++ echo &>¦
++ echo 2> ¦
++ echo "\\¦"
++ echo 'a\¦'
++ echo "$¦"
++ echo $x¦
++ echo ${x}¦
++ echo $?¦
++ x=$(echo ¦)
++ x="$(cat "¦")"
++ echo $(cat ¦)
++ echo "$(cat ¦)" | wc -l
++ echo "$(cat ¦)" | sh
++ sh -c "$(cat ¦)"
++ bash <(cat ¦)
++ source <(cat ¦)
++ . <(cat ¦)
++ diff <(sort ¦) <(sort x)
++ diff <(sort a) ¦
++ source /opt/¦.env
++ f() { echo "¦"; }; f
++ f() { echo "$1"; }; f ¦
++ function f { echo ¦; }; f
++ case ¦ in a) echo x;; esac
++ case x in ¦) echo x;; esac
++ case x in a) echo ¦;; b) echo x;; esac
++ case x in⏎a)⏎  echo ¦⏎  ;;⏎esac
++ cat <<EOF > /tmp/x⏎it's⏎EOF⏎ls ¦
++ cat <<EOF > "/tmp/¦"⏎it's⏎EOF
++ echo `date` ¦
++ nohup ./x.sh "¦" > /dev/null 2>&1 &
++ (cd /srv && ls "¦")
++ a=1; b=2; echo "$a ¦ $b"
++ time ls ¦
++ ! grep -q ¦ x
++ ls ¦ |⏎  wc -l
++ echo ¦ || sh
++ echo ¦ && sh x.sh
++ echo ¦; sh x.sh
++ apt-get install -y python3 ¦
++ apt-get install -y php ¦
++ cat ¦ | { sh; }
++ cat ¦ | (sh)
++ certbot certonly -d "¦"
++ wget -q -O - "http://x/¦" | grep ok
++ openssl x509 -in "/etc/ssl/¦.pem" -noout -enddate
++ crontab -u ¦ -l
++ id ¦
++ useradd -m "¦"
++ kubectl get pods -n ¦ -o json | jq '.items | length'
++ kubectl exec x -- ls ¦
++ xargs -a list.txt ls ¦
++ ls | xargs -I{} cp {} ¦
++ truncate -s 0 "/var/log/¦"
++ ls "/srv/¦" | xargs -n1 basename
++ grep -l "¦" *.txt | xargs rm
++ [[ a -eq 1 ]]&&echo ¦
++ [[ (a == a) && ¦ == b ]]
++ x=(a b); y=(c ¦ d); echo "${y[1]}"
++ f(){ echo ¦;}; f
++ ssh ¦ uptime
++ ssh "¦" uptime
++ ssh -i ¦ web uptime
++ ssh -p 22 ¦ uptime
++ echo ¦ >x
++ echo a¦>x
++ x=${1//\//-}; echo "¦"
++ echo $(( (1+2) * 3 )) "¦"
++ pwsh -File x.ps1 "¦"
++ pwsh x.ps1 ¦
++ vim ¦
++ ansible-playbook ¦
++ curl -d '{"name": "¦"}' https://x.cz
++ curl -d "{\"name\": \"¦\"}" https://x.cz
++ kubectl describe node "¦"
++ echo Meet at "¦"
++ AWK=1 ls ¦
++ ssh -o StrictHostKeyChecking=no ¦ uptime
++ X=¦ sh -c 'ls "$X"'
++ ps aux | grep "¦" | grep ssh | wc -l
++ ps aux | grep "¦" | grep -v grep
++ apt-get install -y jq ¦
++ sudo apt-get install -y sed ¦
++ sudo -u web grep sh ¦
++ grep watch ¦
++ systemctl restart ssh ¦
++ constructor ¦
++ toString ¦; valueOf
++ n=5; echo $((n + 1)); m=¦; echo "$m"
++ echo "$1" ¦
++ x=1; echo $((x + 1)) ¦
++ cat ¦ | sh
++ cat ¦ | xargs rm
++ sh ¦
++ (sh ¦)
++ ssh "$(basename ¦)" uptime
++ tar czf x.tgz -C "/srv/¦" .
++ python3 manage.py shell -c "¦"
++ mytool "¦"
++ mytool --name="¦"
++ mytool "it's ¦"
++ git commit -m "Fix '¦'"
++ mail -s "Disk '¦' is full" root < /dev/null
++ curl -H 'If-None-Match: "¦"' https://x.cz
++ echo "a '¦' b" | tee x
++ echo "a '¦' b" | grep a
++ echo "a '¦' b"
++ X="'¦'"; echo "$X"
++ for x in "'¦'"; do echo "$x"; done
++ echo ¦ > >(cat)
++ echo "¦" | su - postgres -c "cat > x"
++ echo ¦ | sh -c 'cat | wc -l'
++ redis-cli SET x "¦"
++ aws dynamodb put-item --item '{"id": {"S": "¦"}}'
++ ping -c ¦ 10.0.0.1
++ grep -e "a b ¦" x
++ docker run --rm -e "NAME=Hello ¦" alpine env
++ docker run --rm -e NAME="Hello ¦" alpine env
++ docker run --rm -e NAME=¦ alpine env
++ echo ¦ | sudo -u web cat
++ echo "¦" | sudo -S ls
++ printf '%s' "¦" | base64
++ printf '%s' "'¦'" | sha256sum
++ cat x | sudo tee "/etc/¦"
++ sudo tee "/etc/¦" <<< x
++ [ "$(systemctl is-active "¦")" = active ] && echo runs
++ [ "$(docker inspect -f '{{.State.Running}}' "¦")" = true ] && echo runs
++ i=0; ((i++)); echo ¦
++ i=0; while (( i < 5 )); do ((i++)); echo "$i ¦"; done
++ for ((i=0; i<5; i++)); do echo "$i ¦"; done
++ echo $(($(date +%s) - 5)) ¦
++ now=$(($(stat -c %Y "$f") + 1)); echo ¦
++ x="${x:-"a b"}"; echo ¦
++ x="${x:-'a'}"; echo ¦
++ x=${x:-$(date)}; echo ¦
++ x="${y:-${z}}"; echo ¦
++ echo "${x:-$y}" ¦
++ find . -name "*.log" -mtime +7 -delete; echo ¦
++ set -euo pipefail⏎cd "/srv/¦"⏎git pull --ff-only
++ set -e; trap 'rm -f x' EXIT; cp ¦ x
++ df -h | awk '$5+0 > 80 {print $6}' | grep "¦"
++ mysqldump --single-transaction -u root "¦" | gzip > "/backup/x.sql.gz"
++ docker compose -f "/srv/¦/compose.yml" up -d
++ docker inspect --format '{{.State.Status}}' "¦"
++ systemctl list-units --type=service | grep "¦" || true
++ journalctl -u "¦" --since "1 hour ago" --no-pager | tail -n 50
++ curl -fsS -o /dev/null -w '%{http_code}' "https://¦/health"
++ useradd -m -c "¦" -s /bin/bash ada
++ usermod -aG docker "¦"
++ chown -R www-data:www-data "/srv/¦"
++ ln -sfn "/srv/releases/¦" /srv/current
++ openssl s_client -connect "¦:443" < /dev/null 2>/dev/null | openssl x509 -noout -dates
++ nginx -t && systemctl reload nginx && echo "¦"
++ certbot renew --cert-name "¦"
++ ufw allow from "¦" to any port 22
++ iptables -A INPUT -s "¦" -j DROP
++ smbclient //nas/share -c "ls" -U "¦"
++ nohup /opt/run.sh "¦" > /dev/null 2>&1 &
++ pm2 restart "¦"
++ su - web -s /bin/sh -c 'cd /srv && ./x.sh "$1"' -- x "¦"
++ crontab -l | grep -v "¦"
++ ip addr show ¦ | grep inet
++ wg set wg0 peer "¦" remove
++ zfs snapshot "tank/¦@now"
++ mount | grep "¦"
++ lsof -i :¦
++ ss -ltnp | grep ":¦ "
++ timedatectl set-timezone "¦"
++ hostnamectl set-hostname "¦"
++ apt-get update && apt-get install -y "¦"
++ kubectl rollout restart "deployment/¦" -n prod
++ kubectl logs "¦" --tail=50 | grep -i error
++ helm upgrade app ./chart --set image.tag="¦"
++ terraform workspace select "¦"
++ aws s3 cp "/backup/¦" s3://bucket/
++ restic -r /backup backup "/srv/¦"
++ borg create "/backup::¦" /srv
++ rclone copy "/srv/¦" remote:backup
++ psql -U app -d "¦" -f /opt/x.sql
++ psql -v name="¦" -f /opt/x.sql app
++ pg_restore -d "¦" /backup/x.dump
++ redis-cli -h "¦" ping
++ jq -r --arg n "¦" '.[] | select(.name==$n) | .id' x.json
++ sed -n "/^a/p" "/srv/¦"
++ awk -v n="¦" '$1==n {print $2}' /etc/hosts
++ awk 'NR==1' "/srv/¦"
++ xargs -a /srv/list.txt -I{} cp {} "/srv/¦/"
++ tee "/etc/¦.conf" <<'EOF'⏎a=1⏎EOF
++ cat > "/etc/¦.conf" <<EOF⏎a=1⏎EOF
++ if ! systemctl is-active --quiet "¦"; then systemctl start "x"; fi
++ [ -d "/srv/¦" ] || mkdir -p "/srv/x"
++ while ! nc -z "¦" 22; do sleep 1; done
++ until curl -fs "http://¦/"; do sleep 1; done
++ for i in 1 2 3; do ping -c1 "¦" && break; done
++ test "$(cat /tmp/x)" = "¦" && echo same || echo other
++ date -d "¦" +%s
++ echo "¦" | md5sum | cut -d' ' -f1
++ echo "¦" | openssl passwd -6 -stdin
++ echo "¦" | tr 'A-Z' 'a-z'
++ echo "¦" | awk '{print toupper($0)}'
++ echo "¦" | sed 's/a/b/'
++ echo "¦" | sed "s/a/b/;s/'/x/"
++ printf '%s⏎' "¦" >> /etc/hosts
++ logger -p local0.info "it's ¦"
++ wall "Reboot in 5 minutes: ¦"
++ shutdown -r +5 "¦"
++ virsh start "¦"
++ qm start ¦
++ pct exec 100 -- systemctl restart "¦"
++ runuser -u web -- php /srv/artisan migrate --database="¦"
++ sudo -u www-data php /srv/nextcloud/occ user:disable "¦"
++ sudo -u postgres createdb "¦"
++ sudo -u postgres psql -d "¦" -c 'VACUUM'
++ mail -s "it's ¦" root <<< "x"
++ at -f /opt/x.sh "¦"
++ expect /opt/x.exp "¦"
++ screen -ls | grep "¦"
++ tmux ls | grep ¦
++ watch -n1 ls; echo ¦
++ ssh -i /root/.ssh/id web 'uptime'; echo "¦"
++ ssh web uptime | grep "¦"
++ ssh web 'cat /etc/hosts' | grep -c "¦"
++ scp web:/srv/x "/srv/¦"
++ sshpass -f /root/pass ssh web uptime > "/tmp/¦"
++ git -C "/srv/¦" log -1 --format='%h %s'
++ git log --author="¦" --oneline | head
++ git grep -n "¦"
++ git clone "https://git.cz/¦.git" /srv/x
++ composer install -d "/srv/¦"
++ npm --prefix "/srv/¦" run build
++ make -C "/srv/¦" deploy
++ [[ a == a ]]⏎ls ¦
++ cat <(sort ¦) | sh
++ cat <(echo ¦) | wc -l
++ case a in (a) ls ¦;; b|c) ls;; esac
++ x=$(case a in (a) ls ¦;; (b) ls;; esac)
++ cat <<EOF > x.conf⏎path=C:\data\\⏎EOF⏎echo ¦
++ cat <<'EOF' > x.conf⏎path=C:\data\⏎EOF⏎echo ¦
++ echo "$$ ¦"
++ "$BIN/tool" ¦
++ pwsh -ExecutionPolicy Bypass -File x.ps1 "¦"
++ timeout 5 ls ¦
++ /opt/scripts/¦.sh
++ ./¦/run.sh --now
++ gunzip -c "/backup/¦.sql.gz" | psql app
++ cat "/backup/¦.sql" | docker exec -i db psql -U app
++ pg_dump "¦" | psql -h other x
++ crontab -l | grep -v "¦" | crontab -
++ tar cf - "/srv/¦" | sudo docker exec -i web tar xf - -C /app
++ echo "¦" | sudo mail -s "Alert" root
++ redis-cli --scan --pattern "sess:¦:*" | xargs redis-cli DEL
++ find "/srv/¦" -name '*.php' | xargs -n1 php -l
++ [[ $(wc -l < "/srv/¦") -gt 100 ]] && echo long
++ size=$(stat -c %s "/srv/¦"); echo "$((size / 1024)) kB"
++ tmux ls; echo ¦
++ export "NAME=¦"
++ [ "$(cut -d: -f1 <<< ¦)" -gt 5 ] && echo big
++ curl -s -H "X: '¦'" https://x.cz
++ test -f "/data/¦" && echo there || echo none
++ [ -f "/data/¦" ] && echo there || echo none
++ [ -e ¦ ] && echo there || echo none
++ if [ -f "¦" ]; then echo there; else echo none; fi
++ ENV=¦ ./deploy.sh
++ (./list.sh ¦) 2>&1 | wc -l
++ find /srv -name "a b ¦"
++ ls | xargs -n 1 rm -f "¦"
++ find /srv -mtime +¦ -delete
++ find /srv -size +¦M
+
+- echo ¦ | xargs -r ls
+- python3 -c "print('¦')"
+- python3 -c ¦
+- python3 -u -c "print('¦')"
+- python3 -W ignore -c "print('¦')"
+- node -e "console.log('¦')"
+- node -p "'¦'"
+- php -r "echo '¦';"
+- perl -ne "print if /¦/" x.txt
+- perl -pi -e "s/a/¦/" x.txt
+- perl -ne 'print if /a/' "¦"
+- bash -c "ls ¦"
+- bash -lc "ls ¦"
+- bash -o pipefail -c "ls ¦"
+- bash -c -- "ls ¦"
+- bash -c ¦ x
+- sudo -u web bash -c "ls ¦"
+- docker exec -it app sh -c "ls ¦"
+- su - web -c "ls ¦"
+- su web -c "ls ¦"
+- runuser -u web -- sh -c "ls ¦"
+- runuser -l web -c "ls ¦"
+- flock /tmp/x -c "ls ¦"
+- script -c "ls ¦" /dev/null
+- timeout 5 sh -c "ls ¦"
+- ssh host ls ¦
+- ssh host "ls ¦"
+- ssh -i key user@host 'ls "¦"'
+- watch ls ¦
+- eval ls ¦
+- eval "ls ¦"
+- trap ¦ EXIT
+- trap "rm ¦" EXIT
+- alias x=¦
+- parallel ls ::: ¦
+- awk "/¦/ {print}" x.txt
+- awk '/¦/ {print}' x.txt
+- awk -v a=1 "/¦/" x.txt
+- awk -F : "/¦/" x.txt
+- awk ¦ x.txt
+- awk -F : ¦ x.txt
+- sed "s/a/¦/" x.txt
+- sed 's/a/¦/g' x.txt
+- sed s/a/¦/ x.txt
+- sed -i "s/a/¦/" x.txt
+- sed -e "s/a/¦/" x.txt
+- sed -e 's/a/b/' -e "s/a/¦/" x.txt
+- sed ¦ x.txt
+- sed -n ¦ x.txt
+- sed -ne ¦ x.txt
+- sed --expression="s/a/¦/" x.txt
+- jq ".[] | select(.name == \"¦\")" x.json
+- jq --arg a b ".[] | select(.name == \"¦\")" x.json
+- psql -c "SELECT '¦'"
+- psql mydb -c "SELECT '¦'"
+- sudo -u postgres psql -At -d app -c "SELECT count(*) FROM t WHERE a = '¦'"
+- psql --command="SELECT '¦'"
+- psql --command "SELECT '¦'"
+- mysql -u root -e "SELECT '¦'"
+- mysql -uroot -e"SELECT '¦'"
+- sqlite3 x.db "SELECT '¦'"
+- echo "SELECT '¦'" | psql
+- echo "SELECT '¦'" | sudo -u postgres psql app
+- echo "SELECT '¦'" | mysql -u root app
+- echo "SELECT '¦'" | sqlite3 x.db
+- psql <<< "SELECT '¦'"
+- bash <<< ¦
+- echo "¦" | sh
+- echo "¦" | sudo sh -s
+- echo "¦" | bash -x
+- echo "¦" | ssh host
+- echo "¦" | ssh host bash
+- echo "¦" | ssh -i key host
+- echo "¦" | ssh -i key host "sudo bash -s"
+- echo "¦" | python3
+- echo "¦" | python3 -
+- (crontab -l; echo "¦") | crontab -
+- { crontab -l; echo "¦"; } | crontab -
+- for f in 1 2; do echo "rm ¦"; done | sh
+- if true; then echo "¦"; fi | sh
+- ls # ¦
+- rsync -av /srv/ backup@nas:/data/¦/
+- scp x host:¦
+- [[ ¦ -gt 5 ]]
+- [[ a == a && ¦ -gt 5 ]]
+- [[ a == a && 5 -gt ¦ ]]
+- [[ a == a && ! ( 5 -gt ¦ ) ]]
+- (( ¦ > 5 ))
+- for ((i=0; i<¦; i++)); do echo; done
+- echo $((¦ + 1))
+- echo ${x:-¦}
+- x[¦]=1
+- x=([¦]=1)
+- declare -i x=¦
+- declare -i x; x=¦
+- export ¦
+- read ¦
+- echo a | read ¦
+- unset ¦
+- let x=¦
+- printf -v ¦ x
+- [ -v ¦ ]
+- echo >&¦
+- echo 2>&¦
+- echo \¦
+- echo "\¦"
+- echo $'a\¦'
+- echo $¦
+- $(echo ¦)
+- "$(echo ¦)" x
+- case x in a) echo ¦;; esac | sh
+- x=$(case x in a) echo ¦;; esac)
+- cat <<EOF⏎¦⏎EOF
+- cat <<'EOF'⏎¦⏎EOF
+- `echo ¦`
+- echo "`echo ¦`"
+- ¦
+- ¦ --version
+- sudo ¦
+- (cd /srv && echo "¦") | sh
+- (cd /srv; (echo ¦)) | sh
+- time sh -c "ls ¦"
+- echo ¦ |⏎  sh
+- echo ¦ | cat | sh
+- echo ¦ |& sh
+- echo "touch ¦" | at now
+- echo "touch ¦" | batch
+- kubectl exec x -- sh -c "ls ¦"
+- ls | xargs -I{} sh -c "cp {} ¦"
+- tmux send-keys -t x "ls ¦" Enter
+- cmd /c "dir ¦"
+- powershell -Command "Get-Item ¦"
+- printf '%s⏎' "¦" | xargs -I{} rm {}
+- cat <<< ¦ | xargs rm
+- bash -s <<< ¦
+- echo ¦ | sh -
+- echo ¦ | python3 /dev/stdin
+- (echo ¦) | xargs rm
+- [[ a == a ]]&&[[ ¦ -gt 1 ]]
+- x=(a | b); echo ¦
+- ssh web ¦
+- ssh -p 22 web ¦
+- ssh -o ProxyCommand=¦ web uptime
+- ssh $host ¦
+- ssh $host ls ¦
++ echo ¦>x
++ echo ¦<x
+- echo 2¦>x
+- x[1 + ¦]=2
+- x[1 + 2]=2; echo ¦
+- echo $[¦ + 1]
+- echo "$[ 1 ]" ¦
+- pwsh -Command "ls ¦"
+- pwsh -c ls ¦
+- pwsh ¦
+- vim -c "%s/a/¦/" -c wq x
+- mongosh --eval "db.x.find({a: '¦'})"
+- ansible all -a "ls ¦"
+- ansible-playbook x.yml -e "name=¦"
+- cat <<< "ls ¦" | bash
+- bash 0<<< ¦
+- ¦() { ls; }
+- ¦()
+- ssh -o StrictHostKeyChecking=no web ls ¦
+- ssh -oStrictHostKeyChecking=no web ls ¦
+- sqlite3 -cmd ".mode csv" x.db "SELECT '¦'"
+- perl -ne's/a/¦/' x.txt
+- sed -ne's/a/¦/p' x.txt
+- bash -c'ls' ¦
+- find . -name ls -exec sh -c "ls ¦" \;
+- echo ¦ | (cat | sh)
+- ssh $(echo ¦) uptime
+- rsync -av -e "ssh -p ¦" /srv nas:/srv
+- rsync -av --rsh="ssh -i ¦" /srv nas:/srv
+- scp -o "ProxyCommand=¦" x nas:/srv
+- GIT_SSH_COMMAND="ssh -i ¦" git pull
+- export GIT_SSH_COMMAND="ssh -i ¦"; git pull
+- EDITOR="vim ¦" crontab -e
+- PS1=¦ bash
+- tar -I "zstd -¦" -cf x.tar /srv
+- tar cf x.tar --checkpoint-action=exec="echo ¦" /srv
+- php artisan tinker --execute="echo '¦';"
+- php artisan tinker --execute "echo ¦;"
+- python3 manage.py shell -c "print('¦')"
+- python3 manage.py shell -c "print(¦)"
+- docker run --rm --entrypoint sh img -c "ls ¦"
+- sqlplus -s app <<< "select '¦' from dual;"
+- echo "select '¦' from dual;" | sqlplus -s app
+- cqlsh -e "SELECT * FROM t WHERE a = '¦'"
+- influx query "from(bucket: \"¦\")"
+- mytool "x = '¦'"
+- declare -n x=¦; echo "$x"
+- echo ¦ | tee >(sh)
+- echo ¦ > >(sh)
+- echo "psql ¦" | su - postgres
+- echo "ls ¦" | sudo -i -u web
+- echo "ls ¦" | sudo -s
+- echo "ls ¦" | sudo -u web -i
+- echo "ls ¦" | runuser -l web
+- echo ¦ | ssh web 'cat | sh'
+- echo ¦ | sh -c 'cat | sh'
+- echo ¦ | sudo sh -c 'xargs rm'
+- echo "get ¦" | sftp nas
+- sftp nas <<< "get ¦"
+- sftp -b - nas <<< "get ¦"
+- echo "SET x ¦" | redis-cli
+- echo "¦" | ed x.txt
+- aws ec2 describe-instances --query "x[?a=='¦']"
+- wp eval "echo '¦';"
+- kubectl get pod -o jsonpath='{.items[?(@.metadata.name=="¦")]}'
+- mongosh --quiet --eval="db.x.find({a: ¦})"
+- ansible web -m shell -a "ls ¦"
+- sudo -u postgres createdb -T template0 "x'¦'"
+- docker run --rm -e "NAME='¦'" alpine env
+- echo ¦ | sudo su
+- echo ¦ | sudo su -
+- echo "¦:x" | sudo chpasswd
+- ((echo a); (echo ¦))
+- ((echo a) || (echo b)); echo ¦
+- perl -pe 's/a/b/' "/srv/¦"
+- [[ a == a ]]⏎sh -c "ls ¦"
+- [[ a == a⏎&& ¦ -gt 5 ]]
+- cat <(echo ¦) | sh
+- cat < <(echo ¦) | sh
+- big () { [[ ¦ -gt 5 ]] && echo big; }; big
+- function big { [[ ¦ -gt 5 ]] && echo big; }; big
+- case a in (a) [[ ¦ -gt 5 ]];; esac
+- test () { ssh web "ls ¦"; }; test
+- cat <<EOF > x.conf⏎path=C:\data\⏎EOF⏎echo ¦
+- echo "$$(ls ¦)"
+- $SSH "ls ¦"
+- "${SSH[@]}" ls ¦
+- echo "ls ¦" | $SHELL
+- echo "ls ¦" | ssh web 'sudo "bash"'
+- echo "print(¦)" | python3 manage.py shell
+- crontab <(crontab -l; echo "0 3 * * * ls ¦")
+- at -f <(echo "ls ¦") now
+- pwsh -ExecutionPolicy Bypass -Command "Get-Item ¦"
+- psql -o ¦ -c "SELECT 1" app
+- ex -s +"%s/a/¦/" +wq x.txt
+- sg docker "docker logs ¦"
+- sudo -Hu test sh -c "ls ¦"
+- sed -i '' "s/a/¦/" x.conf
+- timeout 5 ¦
+- exit ¦
+- printf '%05d⏎' ¦
+- mysqldump app t --where="id = ¦"
+- duckdb x.db "SELECT * FROM t WHERE id = ¦"
+- export "¦"
+- [ $(cut -d: -f1 <<< ¦) -gt 5 ] && echo big
+- curl -G https://x.cz --data-urlencode "q=SELECT * FROM cpu WHERE host = '¦'"
+- echo "¦:secret" | chpasswd
+- BASH_ENV=¦ bash x.sh
+- env -S "sh ¦"
+- echo a | xargs ¦
+- echo a | xargs -n 1 ¦
+- find . -maxdepth 0 -exec ¦ {} \;
+- function ¦ {
+- echo ¦ | rsh web
+- vim +¦ x.txt
+
+What the security review of 30. 12. 2026 ran in a real bash 5.2 and zsh 5.9, with $(touch …) in the value.
+
+- echo "$host[¦]: done"
+- logger "$HOST[¦] started"
+- printf '%s⏎' "$USER[¦]"
+- echo "on $host[1][¦]"
+- echo "$?[¦]"
+- echo "$*[¦]"
+- echo "a $1[x¦] b"
+- [[ a == "$@[¦]" ]]
+- declare -a x=¦
+- declare -A x=¦
+- declare -ar x=¦
+- declare -ga "x=¦"
+- declare -i "x=¦"
+- declare -i x; export "x=¦"
+- export "VERSION=¦"; make
+- typeset -a x=¦
+- local -a x=¦
+- readonly -a x=¦
+- export -a x=¦
+- x=(a b); typeset x=¦
+- x=(a b); declare -g x=¦
+- declare -a x; declare x=¦
+- make ¦
+- make deploy VERSION=¦
+- make -C /srv "VERSION=¦"
+- gmake -C /srv V=¦
+- VERSION=¦ make deploy
+- export VERSION=¦; make
+- printf -v¦ x
+- printf -- '%d' ¦
+- printf '%ld' ¦
+- printf '%1$d' ¦
+- printf '%.*s' ¦
+- printf '%s %d' a ¦
+- printf $f ¦
+- printf "$f" ¦
+- printf ¦ x
+- wait -n -p ¦
+- break ¦
+- continue ¦
+- repeat ¦ ls
+- [ -t ¦ ]
+- [ -v ¦ ]
+- [[ -R ¦ ]]
+- print -v ¦ x
+- set -A ¦
+- perl -e 'while (<>) { print }' ¦
+- perl -e 'print while <ARGV>;' ¦
+- git -c alias.x=¦ x
+- git -c core.pager=¦ log
+- git -c "¦" log
+- for i in {1..¦}; do echo $i; done
+- sudo -i ls ¦
+- sudo -s ls ¦
+- sudo -u web -i /opt/x.sh ¦
+- sudo -iu web ls ¦
+- sudo -su web ls ¦
+- sudo --login ls ¦
+- salt '*' cmd.run ¦
+- pdsh -w web[1-3] ls ¦
+- clush -a ls ¦
+- mosh web -- ls ¦
+- autossh web ls ¦
+- bin/rails runner ¦
+- rails r "puts '¦'"
+- gnuplot -e ¦
+- redis-cli EVAL ¦ 0
+- bq query ¦
+- snowsql -q ¦
+- influx query ¦
+- just deploy ¦
+- echo ¦ | dc
+- echo ¦ | m4
+- docker exec web ¦
+- docker exec -it -u web app ¦
+- docker compose exec web ¦
+- chroot /srv ¦
+- stdbuf -oL ¦
+- ionice -c3 ¦
+- curl -F file=¦ https://x.cz
+- curl -H ¦ https://x.cz
+- curl -d ¦ https://x.cz
+- curl --data-binary ¦ https://x.cz
++ echo "[¦]"
++ echo "$host [¦]"
++ echo "a[¦]"
++ declare -r x=¦
++ readonly X=¦
++ export X=¦
++ x=(a ¦)
++ x=(a b); echo ¦
++ make clean; echo ¦
++ make -j4 all && cp x /srv/¦
++ printf '%-10s|%5s⏎' a ¦
++ printf '%s: %s%%⏎' "$x" ¦
++ printf '%.3s' ¦
++ printf -- '%s⏎' ¦
++ printf 'a⏎' ¦
++ perl -e 'print $ARGV[0]' ¦
++ git log --author=¦
++ git -C /srv log -- ¦
++ git commit -m ¦
+- ls /srv/{a,¦}/z
+- ls /srv/{¦,a}
+- ls {¦}
+- echo a$¦
+- ls ~¦
+- ls ~a¦/x
+- echo ¦2>&1
++ ls ~/¦
++ ls "~¦"
++ echo ¦>x.txt
++ echo "¦">x.txt
++ echo a ¦>>x.txt 2>&1
+- ls {a,"¦"}
++ ls "/srv/{a,¦}"
++ { ls ¦; }
++ ls ${x}¦
++ sudo -u web ls ¦
++ sudo -E -H ls ¦
++ $BIN/run.sh ¦
++ sudo -n systemctl restart ¦
++ redis-cli GET ¦
++ rails db:seed NAME=¦
++ docker exec web ls ¦
++ docker exec -it -u web app ls -l ¦
++ docker compose exec -T web ls ¦
++ chroot /srv ls ¦
++ stdbuf -oL ls ¦
++ curl --data-raw ¦ https://x.cz
++ curl -d "name=¦" https://x.cz
++ curl --data-urlencode "q=¦" https://x.cz
++ curl --form-string file=¦ https://x.cz
++ curl -H "X-Name: ¦" https://x.cz
++ curl -d '{"text": "it is ¦ today"}' https://x.cz
++ curl -d '{"a": "b", "c": "¦"}' https://x.cz
++ ssh-keygen -R {{ json.host | shell_quote }} && echo ¦
++ echo {{ json.a | shell_quote }} ¦
++ cp {{ json.a | shell_quote }} /srv/¦
+
+What the second look of 31. 12. 2026 found, in both directions.
+
+- [[ -r <(bash -c "ls ¦") ]]
+- [[ -r <(cat <<E⏎¦⏎E⏎) ]]
+- echo "$${¦}"
+- echo "$${x_¦}"
+- LINES=¦; tail -n "$LINES" x.log
+- SECONDS=¦; sleep "$SECONDS"
+- COLUMNS=¦ ls
+- UID=¦; echo a
+- RANDOM=¦; echo a
+- export HISTSIZE=¦
+- integer n; n=¦
+- float n; n=¦
+- typeset -F x=¦
+- typeset -E 3 x=¦
+- echo "$#x[¦]"
+- echo "$+x[¦]"
+- logout ¦
+- bye ¦
+- git submodule foreach "git checkout ¦"
+- git filter-branch --tree-filter "rm ¦" HEAD
+- git bisect run ¦
+- certbot renew --deploy-hook "systemctl restart ¦"
+- wp db query "SELECT * FROM p WHERE ID = ¦"
+- wp eval "¦"
+- yq e '.a = ¦' x.yaml
+- echo "name: ¦" | kubectl apply -f -
+- nft add element inet f s { ¦ }
+- ldapsearch -x "(uid=¦)"
+- export TAG=¦; make build
+- TAG=¦; export TAG; make build
+- set -a; TAG=¦; make build
+- tmux new-session -d "ls ¦"
+- tmux new-session -d -s ¦
+- tmux rename-session -t web ¦
+- tmux kill-session -t $(echo ¦)
+- make -C $(echo ¦) all
+- TAG=¦; make build TAG=$TAG
+- TAG=¦; declare -x TAG; make build
+- pg_dump$V ¦
+- python$V -c ¦
+- PATH=~¦
+- PATH=/bin:~¦
+- echo "FROM ¦" | docker build -t x -
+- echo "¦" | awk -f - x.txt
+- printf "$FORMAT" ¦
+- printf "${GREEN}%d" ¦
+- "${x//'"'/}" ¦
+- echo "${x//'"'/}" ¦
+- timeout 5 ¦
++ docker run --rm alpine ls ¦
++ docker run --rm app ¦
++ docker run -e X=¦ alpine
++ docker run --name ¦ alpine
++ docker run -d -p 80:80 ¦
++ docker compose run --rm web ls ¦
++ kubectl delete pod ¦
++ echo ¦ | kubectl exec -i pod -- cat
++ ldapsearch -x -b ¦
++ TAG=¦; make build
++ V=¦; cd /srv && make all
++ ./deploy-$ENV.sh ¦
++ /opt/$NAME.sh ¦
++ printf "${GREEN}%s${NC}⏎" ¦
++ printf "$GREEN%s⏎" ¦
++ tmux kill-session -t ¦
++ tmux send-keys -t ¦ C-c
++ echo ¦ | grep -f - x.txt
++ echo ${x//'"'/} ¦
++ yq e '.a' ¦
++ PATH=~/¦
++ timeout ¦ ./x.sh
++ timeout -k 5 ¦ ./x.sh
++ LINES_OF=¦; echo a
++ [[ -r ¦ ]]
+- X¦=1
+- X_¦=1 ./x.sh
+- X¦+=a
+- x¦=(a b)
+- x¦[0]=a
+- A=1 X¦=2 ls
+- for i¦ in a b; do echo; done
+- for ¦ in a b; do echo; done
+- select i¦ in a b; do echo; done
++ for i in ¦; do echo; done
++ for i in a ¦; do echo; done
++ echo X¦=1
++ curl -d X¦=1 https://example.com
++ /srv/run-¦ now
++ run¦ now
+- cat <<EOF¦⏎x⏎EOF
+- cat <<EO¦F⏎x⏎EOF
+- cat <<'EOF'¦⏎x⏎EOF
+- a=(x)¦
+- a=(x)¦ b
+- a+=(x y)b¦
++ cat <<EOF >¦⏎x⏎EOF
++ cat <<EOF >"/srv/¦"⏎x⏎EOF
++ cat <<'EOF' | grep ¦⏎x⏎EOF
++ cat <<EOF;echo ¦⏎x⏎EOF
++ a=(x); echo ¦
++ a=$(date)¦
++ a="(x)¦"
+- TAG=¦; make "TAG=${TAG}"
+- TAG=¦; TAG=$TAG make
+- TAG=¦; export OTHER TAG; make
+- TAG=¦; typeset -gx TAG=$TAG; make
+- set -ea; TAG=¦; make
+- set -o allexport; TAG=¦; make
+- setopt all_export; TAG=¦; make
++ TAG=¦; make -j$(nproc) build
++ export DOCKER_BUILDKIT=1; TAG=¦; make build
++ TAG=¦; make TAGS=$TAGS
++ set -e; TAG=¦; make
+- TAG=¦; make V="$(echo $TAG)"
+- TAG=¦; V=$TAG; make V=$V
+- TAG=¦; make V=`echo $TAG`
+- echo =¦
+- [ "$x" =¦ ]
+- sudo run¦ /srv/x
+- env run¦ /srv/x
+- env X=1 ./run-¦ now
++ sudo /srv/run-¦ now
++ sudo -u web ./run-¦.sh
++ echo a=¦
++ echo "=¦"

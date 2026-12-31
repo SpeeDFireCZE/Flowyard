@@ -16,7 +16,7 @@ from flowyard import nodes
 from flowyard.engine import WaitForAnswer
 from flowyard.models import Approval, Execution, utcnow
 from flowyard.nodes.base import NodeType
-from flowyard.runs import approvals, queue, upkeep, workers
+from flowyard.runs import approvals, begin, queue, upkeep
 from tests._engine import definition, edge, fields, node
 from tests.test_run_queue import made, pool, queued, status_of, steps_of, wait_for  # noqa: F401 - fixtures
 from tests.test_run_upkeep import make_run
@@ -131,7 +131,7 @@ def test_a_run_whose_snapshot_is_gone_ends_in_words(database, made, pool):  # no
                                 now=utcnow())
     wait_for(database, run_id, "error")
     with database.session() as db:
-        assert db.get(Execution, run_id).error_message == workers.WAITED_IN_VAIN
+        assert db.get(Execution, run_id).error_message == begin.WAITED_IN_VAIN
     assert [step.node_id for step in steps_of(database, run_id)] == ["m"]
 
 

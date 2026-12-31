@@ -228,6 +228,13 @@ def test_the_body_is_the_items_when_asked(answer, items):
     assert [set(item["json"]) for item in _given(answer)] == [{"status", "headers", "body"}]
 
 
+def test_a_text_that_answers_is_the_words_alone():
+    """A server says "OK" and the end of a line; what is in JSON is data, and stays (plan 95)."""
+    for sent, body in ((b"OK\n", "OK"), (b" a b\n1 2 \r\n", " a b\n1 2"), (b"\n", ""), (b"<p>x</p>\n", "<p>x</p>")):
+        assert _given(sent, "text/plain")[0]["json"]["body"] == body and _given(sent, "text/plain", give="body")[0]["json"] == ({"data": body} if body else {})
+    assert _given(b'{"a": "x\\n"}')[0]["json"]["body"] == {"a": "x\n"} and _given(b'" x\\n"')[0]["json"]["body"] == " x\n"
+
+
 def test_a_text_and_a_file_when_the_body_is_asked():
     assert [item["json"] for item in _given(b"plain words", "text/plain", give="body")] == [{"data": "plain words"}]
     [item] = _given(PNG, "image/png", give="body")

@@ -31,8 +31,9 @@ from jinja2.visitor import NodeTransformer
 
 from .. import charsets
 from . import changes, explained, habits, patterns
-from .filters import (CONCAT, MADE, PART, VALUE, alike, check_cases, check_format, check_join, check_needle, check_result, check_short,
-                      check_width, field, own_filters, percent_format, pieces, replace_size, str_format)
+from .filters import (CONCAT, MADE, PART, VALUE, alike, check_cases, check_join, check_needle, check_result, check_short, check_width,
+                      field, own_filters, pieces, replace_size)
+from .formats import check_format, for_format, for_percent, percent_format, str_format
 from .limits import MAX_SEQUENCE_RESULT, NEW, charge, estimated_size, own, room
 from .plain import finalize, listed
 
@@ -202,11 +203,14 @@ class FlowyardSandbox(ImmutableSandboxedEnvironment):
         wrapped = super().wrap_str_format(value)
         if wrapped is None:
             return None
-        template = value.__self__
+        template, by_map = value.__self__, value.__name__ == "format_map"
 
         def formatted(*args: Any, **kwargs: Any) -> str:
             check_format(template, str_format(template), (*args, *kwargs.values()))
-            return wrapped(*args, **kwargs)
+            if by_map:
+                return wrapped(*(for_format(template, (), one)[1] if isinstance(one, Mapping) else one for one in args), **kwargs)
+            args, named = for_format(template, args, kwargs)
+            return wrapped(*args, **{name: named[name] for name in kwargs})
 
         return self._own(formatted)
 
@@ -225,8 +229,8 @@ class FlowyardSandbox(ImmutableSandboxedEnvironment):
         elif operator == "%" and isinstance(left, bytes):
             raise SecurityError("a format is a text")  # "%999999999d".encode() % 1
         elif operator == "%" and isinstance(left, str):
-            values = right if isinstance(right, tuple) else right.values() if isinstance(right, Mapping) else (right,)
-            check_format(left, percent_format(left), values)
+            check_format(left, percent_format(left), right if isinstance(right, tuple) else right.values() if isinstance(right, Mapping) else (right,))
+            right = for_percent(left, right)
         elif operator == "+" and isinstance(left, (str, bytes, list, tuple)) and isinstance(right, (str, bytes, list, tuple)):
             room(getsizeof(left) + getsizeof(right))
         return own(super().call_binop(context, operator, left, right))

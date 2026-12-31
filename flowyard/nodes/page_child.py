@@ -63,6 +63,8 @@ def read(text, pairs, give, attribute, every):
     def value(found):
         nonlocal left
         made = str(found) if give == "html" else found.get(attribute) if give == "attribute" else _text(found)
+        if give == "attribute" and isinstance(made, str):  # a list of names for class
+            made = made.strip()
         left -= len(made or "")
         if left < 0:
             raise Refused("much")
@@ -115,7 +117,7 @@ class _Item:
 def to_html(text):
     from markdown_it import MarkdownIt
 
-    return MarkdownIt("commonmark").enable(["table", "strikethrough"]).render(text)
+    return MarkdownIt("commonmark").enable(["table", "strikethrough"]).render(text).rstrip()
 
 
 def main():

@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from .. import projects
 from ..engine import StepFailed
 from ..i18n_keys import N_
-from ..masking import MASK, hider
+from ..masking import MASK, Beginning, cut, hider
 from ..models import Credential, Execution, Project
 from ..net import client as http
 from ..net.hosts import host_allowed, host_of
@@ -125,6 +125,8 @@ def _masker(secrets: list[str], numbers: bool = False) -> Callable[[Any], Any]:
     hide = hider(secrets)
 
     def masked(one: Any) -> Any:
+        if isinstance(one, Beginning):
+            return one.hidden(hide)
         if isinstance(one, str):
             return hide(one)
         if isinstance(one, (list, tuple)):  # a tuple too (a header's (name, value), plan 60): as JSON, a list
@@ -146,7 +148,7 @@ def mask(value: Any, secrets: list[str], *, numbers: bool = False) -> Any:
 
 def request_failed(failed: http.RequestFailed, secrets: list[str]) -> StepFailed:
     """What a call that failed says, without its secrets: hidden before anything is cut, a part of one is not found."""
-    said = {name: one[:MAX_SAID] if isinstance(one, str) else one for name, one in mask(failed.values, secrets).items()}
+    said = {name: cut(one, MAX_SAID) if isinstance(one, str) else one for name, one in mask(failed.values, secrets).items()}
     return StepFailed(http.MESSAGES[failed.kind], **said)
 
 

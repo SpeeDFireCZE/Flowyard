@@ -12,6 +12,7 @@ import pytest
 from flowyard import maintenance, watch
 from flowyard.models import NotificationState
 from flowyard.notifications import events
+from flowyard.runs import stuck
 from tests.test_notification_events import sent  # noqa: F401 - the fixture
 
 GB = watch.GB
@@ -36,6 +37,43 @@ def state(client, key: str) -> bool | None:
     with client.app.state.database.session() as db:
         found = db.get(NotificationState, key)
         return None if found is None else found.failing
+
+
+def test_a_step_left_behind_is_told_at_each_look(client, sent, monkeypatch):  # noqa: F811
+    """Plan 98: as long as it is there; the step that returned meanwhile is not."""
+    from tests._world import build
+
+    monkeypatch.setattr(events, "CALM", timedelta(minutes=5))
+    _people, ids = build(client.app.state.database)
+    left = [stuck.Step(ids["Invoices"], 7, "Export"), stuck.Step(ids["Notes"], 8, "Mail"), stuck.Step(ids["Invoices"], 9, "Export")]
+    watcher = watch.Watch(client.app.state.database, client.app.state.settings, probe=lambda: 0.01, stuck=lambda: left)
+    for _look in range(3):
+        watcher.round()
+        events.flush()
+    told = [text for title, text in sent if "got stuck" in title]
+    assert len(told) == 2 and "Export" in told[0] and "Mail" in told[1]
+    assert state(client, f"stuck:{ids['Invoices']}") is True and state(client, f"stuck:{ids['Notes']}") is True
+
+
+def test_who_has_many_stuck_workflows_does_not_flood_the_admins(client, sent, monkeypatch):  # noqa: F811
+    """A message came for each step, a hundred in one look, and a real alert waited behind them (security review of 30. 12. 2026)."""
+    monkeypatch.setattr(events, "CALM", timedelta(minutes=5))
+    left = [stuck.Step(workflow_id, workflow_id, "Export") for workflow_id in range(1000, 1100)]
+    watcher = watch.Watch(client.app.state.database, client.app.state.settings, probe=lambda: 0.01, stuck=lambda: left)
+    for _look in range(3):
+        watcher.round()
+        events.flush()
+    assert len([title for title, _text in sent if "got stuck" in title]) == watch.MOST_STUCK == 5
+
+
+def test_the_server_s_watch_knows_what_its_workers_left_behind(client, monkeypatch):
+    from flowyard.web import create_app
+
+    given = {}
+    monkeypatch.setattr(watch, "Watch", lambda _database, _settings, **more: given.update(more))
+    app = create_app(client.app.state.settings)
+    assert given["stuck"] == app.state.workers.behind.steps
+    app.state.database.dispose()
 
 
 def look(client, usage, probe=lambda: 0.01) -> watch.Watch:

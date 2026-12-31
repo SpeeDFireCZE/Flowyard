@@ -6,5 +6,6 @@ defineProps({ count: { type: Object, default: null } }); // {items, failed}, in 
 </script>
 
 <template>
-  <span v-if="count" class="condition-count" data-counted>{{ count.items }}<span v-if="count.failed" class="condition-problem">, {{ count.failed }}</span></span>
+  <span v-if="count" class="condition-count" data-counted>{{ count.items }}<span v-if="count.failed" class="condition-problem"
+    ><template v-if="count.items">, </template>{{ count.failed }}</span></span>
 </template>

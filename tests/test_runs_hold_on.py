@@ -21,7 +21,7 @@ from flowyard.db import Database
 from flowyard.engine import walk
 from flowyard.files import DiskFileStore
 from flowyard.models import Execution, ExecutionStep, Workflow, utcnow
-from flowyard.runs import approvals, failures, queue, records, service, upkeep, workers
+from flowyard.runs import approvals, failures, queue, records, service, stuck, upkeep, workers
 from flowyard.runs import start as starts
 from tests._engine import definition, edge, fields, node
 from tests.test_engine_pause import _Asks
@@ -362,7 +362,7 @@ def test_a_run_taken_again_as_its_worker_lets_go_of_it_stays_known(world, monkey
         assert queue.claim(db, "one", utcnow()) == run_id
         approvals.open(db, run_id, "a", mode="link", approvers=[], comment_on=False, valid_for=None, remind_after=None,
                        now=utcnow())
-    real, other = queue.pause_owned, workers._Running("two", threading.Event())
+    real, other = queue.pause_owned, stuck.Running("two", threading.Event())
 
     def answered_at_once(db, *given, **more):
         paused = real(db, *given, **more)

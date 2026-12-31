@@ -46,6 +46,11 @@ class RunStart(Body):
 
 def run_json(db: Session, errors: service.Errors, execution: Execution, workflow_name: str) -> dict[str, Any]:
     starter = db.get(User, execution.triggered_by) if execution.triggered_by is not None else None
+    # the run whose Run a workflow called it (plan 20), for one who sees it: the link led anybody else nowhere
+    caller = None if execution.parent_execution_id is None else db.scalar(
+        select(Execution.workflow_id).where(Execution.id == execution.parent_execution_id))
+    if caller is not None and not errors.sees(caller):
+        caller = None
     return {"id": execution.id, "workflow": {"id": execution.workflow_id, "name": workflow_name},
             "environment": execution.environment, "trigger": execution.trigger_type,
             "start_step": execution.start_node_id, "version": execution.version_number, "status": execution.status,
@@ -54,9 +59,7 @@ def run_json(db: Session, errors: service.Errors, execution: Execution, workflow
             "error": errors.text(execution.error_message, execution.error_values), "error_step": execution.error_node_id,
             "cancel_requested": execution.cancel_requested, "stop_at": execution.stop_at,
             "debug": execution.debug, "stop_before": execution.stop_before,  # plan 26
-            "parent_run": execution.parent_execution_id,  # the run whose Run a workflow called it (plan 20)
-            "parent_workflow": None if execution.parent_execution_id is None else db.scalar(
-                select(Execution.workflow_id).where(Execution.id == execution.parent_execution_id)),
+            "parent_run": execution.parent_execution_id if caller is not None else None, "parent_workflow": caller,
             "triggered_by": None if starter is None else {"id": starter.id, "name": starter.name}}
 
 

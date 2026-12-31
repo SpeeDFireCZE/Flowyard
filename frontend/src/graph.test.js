@@ -15,6 +15,10 @@ const TYPES = {
 const EMPTY = { engine_version: 1, nodes: [], edges: [], settings: {} };
 
 describe("graph", () => {
+  test("a new step begins with what is best now, one that is there keeps what a missing value has always meant", () => {
+    const type = { type: "fromFile", label: "Extract from file", params: [{ name: "trim", default: false, initial: true }, { name: "header", default: true }] };
+    expect(addNode(createGraph(EMPTY), type, { x: 0, y: 0 }).params).toEqual({ trim: true, header: true });
+  });
   test("a step gets its defaults, a unique name and a whole position", () => {
     const graph = createGraph(EMPTY);
     const first = addNode(graph, TYPES.httpRequest, { x: 10.6, y: 20.2 });

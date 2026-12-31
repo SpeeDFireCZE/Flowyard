@@ -24,6 +24,7 @@ from typing import Any
 from .. import nodes
 from ..engine import is_off, loops
 from ..i18n_keys import N_
+from ..nodes.values import names, written_names
 from .made import Made, Said
 from .texts import Texts, in_blocks, over_texts, path_of, quoted
 from .wires import Edge, forward
@@ -239,7 +240,7 @@ def _rename_in_settings(one: Step, here: Items) -> None:
     def put(holder: dict[str, Any], param: dict[str, Any]) -> None:
         given = holder.get(param["name"])
         if param.get("from_input") in ("field", "list") and isinstance(given, str) and given.strip() and "{{" not in given:
-            holder[param["name"]] = ", ".join(map(here.path, given.split(",") if param.get("several") else [given]))
+            holder[param["name"]] = written_names(map(here.path, names(given))) if param.get("several") else here.path(given)
 
     kind, params = one.step["type"], one.step["params"]
     for param in nodes.REGISTRY[kind].params:
@@ -339,7 +340,7 @@ class _Trace:
         if not given or "{{" in given:
             return []
         ways = [way for side in ("a", "b") for way in self.came.get((step_id, side), ())]
-        return [name for name in map(str.strip, given.split(",")) if len({way.place(name.split(".")) for way in ways}) > 1]
+        return [name for name in names(given) if len({way.place(name.split(".")) for way in ways}) > 1]
 
     def by_name(self, step_id: str, reader: str) -> tuple[Data, ...]:
         """How the items the step `reader` reads by the name of another hold their data (engine/items.py: by_name): a loop's are

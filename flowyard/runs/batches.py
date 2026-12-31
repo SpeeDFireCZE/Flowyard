@@ -40,15 +40,26 @@ class Place:
     joined: Collection[str]
 
 
+def worked_out(definition: dict[str, Any]) -> list[str]:
+    """The loops, by their ids, whose batches are as large as an expression says."""
+    return [one["id"] for one in definition.get("nodes", []) if one.get("type") == loops.LOOP and isinstance((one.get("params") or {}).get("batch_size"), str)]
+
+
+def size_in(console: list[Any] | None) -> int | None:
+    """How large its expression made a loop's batches, as its record says it; None where that was not the same each time it ran."""
+    said = {one["values"]["size"] for one in console or [] if isinstance(one, dict) and one.get("message") == loops.SIZE_SAID}
+    return said.pop() if len(said) == 1 else None
+
+
 class Loops:
     """The loops of a workflow, as the records of a run have them: each is worked out once, and the batch of each item too."""
 
-    def __init__(self, definition: dict[str, Any], times: Mapping[str, int]) -> None:
-        """`times`: how often each step ran, by its id; a loop's are its batches."""
+    def __init__(self, definition: dict[str, Any], times: Mapping[str, int], sizes: Mapping[str, int | None]) -> None:
+        """`times`: how often each step ran, by its id; a loop's are its batches. `sizes`: how large those were where an expression said it."""
         self._forward, self._times = loops.forward(definition), times
         self._bodies = {one: loops.body(one, self._forward) for one in loops.loop_ids(definition)}
         self._again = {one for one in self._bodies if times.get(one, 0) > 1}
-        self._sizes = {one["id"]: one.get("params", {}).get("batch_size") for one in definition.get("nodes", []) if one.get("id") in self._again}
+        self._sizes = {one["id"]: one.get("params", {}).get("batch_size") for one in definition.get("nodes", []) if one.get("id") in self._again} | dict(sizes)
         self._known: dict[str, tuple[Mapping[int, int | None], dict[int, int | None]]] = {}
 
     def turns(self, node_id: str) -> Turns:
@@ -94,7 +105,7 @@ class Loops:
             return Turns(is_told=not again and not called_again)
         [loop_id] = again
         size = self._sizes[loop_id]
-        return Turns(loop_id, size) if type(size) is int and size >= 1 else Turns(is_told=False)  # an expression
+        return Turns(loop_id, size) if type(size) is int and size >= 1 else Turns(is_told=False)
 
 
 def grouped(items: Iterable[Any], of: Iterable[int | None]) -> dict[int, list[Any]]:

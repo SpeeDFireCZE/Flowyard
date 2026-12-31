@@ -410,7 +410,7 @@ def create_app(settings: Settings) -> FastAPI:
     # Settings → Tasks (plans 30, 31): Backup, the upkeep of runs (B9), the trash, the rotation of the logs
     chores = tasks.TaskRunner(database, settings, Tools(files, box))
     logs = logship.Feeds(database, settings, box)  # Settings → Log: what of them is sent on (plans 42 and 85)
-    watcher = watch.Watch(database, settings)  # a full disk, a slow database told (plan 55)
+    watcher = watch.Watch(database, settings, stuck=runners.behind.steps)  # a full disk, a slow database (plan 55), a stuck step (98) told
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:

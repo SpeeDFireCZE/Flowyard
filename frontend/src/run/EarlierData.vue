@@ -46,5 +46,5 @@ async function choose(nodeId) {
     </select></label>
   <p v-if="failed" class="settings-note" role="alert">{{ t("The data could not be loaded.") }}</p>
   <ItemsView v-if="other" :items="other.items" :count="other.count" :shown="other.shown" :files="files"
-             :insertable="insertable" :source="other.name" :reader="other.reader" @insert="(text) => emit('insert', text)" />
+             :insertable="insertable" :source="other.name" :reader="other.reader" @insert="(...given) => emit('insert', ...given)" />
 </template>

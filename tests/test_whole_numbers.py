@@ -7,7 +7,8 @@ import pytest
 
 from flowyard import cron, db_pool, mail
 from flowyard.engine import StepFailed, walk
-from flowyard.nodes import respond
+from flowyard.nodes import param_of
+from flowyard.nodes.base import number_of
 from flowyard.nodes.services import port_of
 from flowyard.projects import Invalid
 from flowyard.whole_numbers import whole
@@ -29,7 +30,7 @@ def test_nowhere_does_an_odd_digit_break_anything(client, text):
     with pytest.raises(cron.CronError):
         cron.parse(f"{text} * * * *")
     with pytest.raises(StepFailed):
-        respond._code(text)
+        number_of(param_of("respondToWebhook", "code"), text, {})
     assert port_of({"port": text}, 22) == 22
     flow = definition([node("m", "manualTrigger", "Start"), node("l", "loop", "Loop", {"batch_size": text}, 200)],
                       [edge("m", "l")])

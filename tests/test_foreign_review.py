@@ -10,6 +10,7 @@ import pytest
 
 from flowyard import definitions, foreign, workflow_files
 from flowyard.engine import walk
+from flowyard.engine.expressions import default_engine
 from tests._engine import context
 from tests._speed import slower
 from tests.fakes.http import Handler, serving
@@ -296,14 +297,61 @@ def test_the_date_of_a_feed():
     assert outcome.status == "success" and gave["Day"]["main"][0]["formattedDate"] == "2026-12-28"
 
 
-@pytest.mark.parametrize(("kind", "given", "version", "setting"), [
-    ("limit", {"maxItems": "={{ $json.n }}"}, 1, "maxItems"), ("splitInBatches", {"batchSize": "={{ $json.n }}"}, 3, "batchSize"),
-    ("wait", {"amount": "={{ $json.n }}", "unit": "seconds"}, 1.1, "amount"), ("crypto", {"action": "generate", "encodingType": "ascii", "stringLength": "={{ $json.n }}"}, 1, "stringLength"),
-    ("jira", {"operation": "getAll", "limit": "={{ $json.n }}", "options": {}}, 1, "limit"),
-    ("httpRequest", {"url": "https://a.example.com", "options": {"timeout": "={{ $json.n }}"}}, 4.2, "timeout")])
-def test_a_number_given_by_an_expression_is_said(kind, given, version, setting):
-    _made, notes, _said = one(kind, given, version)
-    assert setting in notes
+@pytest.mark.parametrize(("kind", "given", "version", "setting", "gives"), [
+    ("limit", {"maxItems": "={{ $json.n }}"}, 1, "count", 7),
+    ("splitInBatches", {"batchSize": "={{ $json.n }}"}, 3, "count", 7),  # nothing leads back: a Limit
+    ("wait", {"amount": "={{ $json.n }}", "unit": "seconds"}, 1.1, "seconds", 7),
+    ("wait", {"amount": "={{ $json.n }}", "unit": "minutes"}, 1.1, "seconds", 420),
+    ("wait", {"amount": "={{ $json.n - 6 }}"}, 1, "seconds", 3600),  # hours, of the first version
+    ("crypto", {"action": "generate", "encodingType": "ascii", "stringLength": "={{ $json.n }}"}, 1, "length", 7),
+    ("jira", {"operation": "getAll", "limit": "={{ $json.n }}", "options": {}}, 1, "limit", 7),
+    ("respondToWebhook", {"options": {"responseCode": "={{ $json.n > 5 ? 404 : 200 }}"}}, 1.1, "code", 404),
+    ("httpRequest", {"url": "https://a.example.com", "options": {"timeout": "={{ $json.n * 1000 }}"}}, 4.2, "timeout_seconds", 7)])
+def test_a_number_given_by_an_expression_goes_along(kind, given, version, setting, gives):
+    """It became the usual number, and the note said that the setting was lost (plan 96)."""
+    (_kind, params), notes, _said = one(kind, given, version)
+    for n in (7, "7", " 7 "):  # n8n takes a text that writes a number for one
+        assert default_engine.number(params[setting], {"json": {"n": n}}) == gives, params[setting]
+    assert "$json" not in notes and next(iter(given)) not in notes
+
+
+def test_a_number_there_put_together_of_texts_is_one_expression_here():
+    """A setting of a number takes one: such a node became a placeholder that ends the run (review of plan 96)."""
+    for given, gives in (("=5{{ $json.n }}", 57), ("={{ $json.n }}{{ $json.n }}", 77), ("={{ '1' + $json.n }}", 17), ("={{ `${$json.n}0` }}", 70)):
+        for kind, more, version, setting, times in (("limit", {"maxItems": given}, 1, "count", 1), ("splitInBatches", {"batchSize": given}, 3, "count", 1),
+                                                    ("wait", {"amount": given, "unit": "minutes"}, 1.1, "seconds", 60)):
+            (_kind, params), notes, _said = one(kind, more, version)
+            assert default_engine.number(params[setting], {"json": {"n": 7}}) == gives * times, (given, params[setting])
+            assert "$json" not in notes
+
+
+def test_a_number_nobody_can_read_is_the_usual_one_and_one_with_javascript_left_is_said():
+    for given, count, is_lost in (("={{ }}", 1, True), ("=five", 1, True), ("=12", 12, False)):
+        (_kind, params), notes, _said = one("limit", {"maxItems": given})
+        assert (params["count"], "maxItems" in notes) == (count, is_lost), given
+
+
+def test_a_date_moved_by_a_number_that_an_expression_gives():
+    """It became a placeholder, for the step took a number alone until plan 96."""
+    for operation, unit, gives in (("addToDate", "days", 7), ("subtractFromDate", "quarters", 21)):
+        more = {"operation": operation, "magnitude": "={{ $json.at }}", "duration": "={{ $json.n }}", "timeUnit": unit, "options": {}}
+        (kind, params), _notes, _said = one("dateTime", more, 2)
+        assert kind == "dateTime" and default_engine.number(params["amount"], {"json": {"n": "7"}}) == gives
+
+
+def test_a_number_with_javascript_left_is_said():
+    (_kind, params), notes, _said = one("limit", {"maxItems": "={{ (() => { return 3; })() }}"})
+    assert params["count"].startswith("{{") and "count" in notes
+
+
+def test_a_note_of_a_loop_that_became_a_limit_names_the_limit_s_setting():
+    (kind, params), notes, _said = one("splitInBatches", {"batchSize": "={{ (() => { return 3; })() }}"}, 3)
+    assert kind == "limit" and params["count"].startswith("{{") and "count" in notes and "batch_size" not in notes
+
+
+def test_a_wait_worked_out_is_said_to_have_a_longest():
+    assert "300" in one("wait", {"amount": "={{ $json.n }}", "unit": "hours"}, 1.1)[1]
+    assert "300" not in one("wait", {"amount": 5, "unit": "seconds"}, 1.1)[1]
 
 
 def test_a_wait_without_its_settings_is_the_one_of_its_version():
@@ -551,10 +599,11 @@ def test_a_body_that_is_no_json_is_refused_as_there():
     assert made[0] == "code" and "without its body" in notes and "TYPED" not in notes
 
 
-def test_a_step_that_cannot_pair_still_says_what_was_said_of_it():
-    form = _node("Form", "formTrigger", {"formTitle": "A", "formFields": {"values": [{"fieldLabel": "E-mail"}]}}, 2.2)
+@pytest.mark.parametrize("field", ["E-mail", "Price, CZK"])  # a name with a comma is one name (plan 95)
+def test_a_step_that_cannot_pair_still_says_what_was_said_of_it(field):
+    form = _node("Form", "formTrigger", {"formTitle": "A", "formFields": {"values": [{"fieldLabel": field}]}}, 2.2)
     rows = _node("Rows", "postgres", {"operation": "executeQuery", "query": "SELECT 1"}, 2.5)
-    pair = _node("Pair", "compareDatasets", {"mergeByFields": {"values": [{"field1": "E-mail", "field2": "E-mail"}]}}, 2.3, alwaysOutputData=True)
+    pair = _node("Pair", "compareDatasets", {"mergeByFields": {"values": [{"field1": field, "field2": field}]}}, 2.3, alwaysOutputData=True)
     links = {"Form": {"main": [[{"node": "Rows", "type": "main", "index": 0}, {"node": "Pair", "type": "main", "index": 0}]]},
              "Rows": {"main": [[{"node": "Pair", "type": "main", "index": 1}]]}, "Pair": {"main": [[{"node": "Rows", "type": "main", "index": 0}]]}}
     steps, notes, _definition = came([form, rows, pair], links)

@@ -8,7 +8,7 @@ function held() {
   const asked = [];
   const api = {
     page: (filters, page) => new Promise((resolve, reject) => asked.push({ filters, page, resolve, reject })),
-    one: (id) => new Promise((resolve) => asked.push({ one: id, resolve })),
+    one: (id) => new Promise((resolve, reject) => asked.push({ one: id, resolve, reject })),
   };
   return { asked, api };
 }
@@ -64,6 +64,24 @@ describe("the list of runs", () => {
     expect(feed.state.items.map((item) => [item.id, item.status])).toEqual(
       [[61, "success"], [60, "success"], [59, "success"], [10, "success"], [9, "success"]]);
     expect(feed.pause()).toBe(null);
+  });
+
+  it.each([[404, [61, 9]], [500, [61, 10, 9]]])("a live run beyond the first page that answers %i: gone it goes, else it stays", async (status, ids) => {
+    const { asked, api } = held();
+    const feed = createFeed(api);
+    let loading = feed.load(true);
+    asked[0].resolve(page([run(60)], 2));
+    await loading;
+    loading = feed.more();
+    asked[1].resolve(page([run(10, "running"), run(9)], 2));
+    await loading;
+    loading = feed.load(true);
+    asked[2].resolve(page([run(61)], 2));
+    await Promise.resolve();
+    await Promise.resolve();
+    asked.find((question) => question.one === 10).reject(Object.assign(new Error("refused"), { status }));
+    await loading;
+    expect(feed.state.items.map((item) => item.id).filter((id) => id !== 60)).toEqual(ids);
   });
 
   it("looks again sooner while a run goes on than while one only waits for an answer, and not at all when none does", async () => {

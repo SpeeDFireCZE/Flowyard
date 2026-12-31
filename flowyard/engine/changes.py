@@ -17,14 +17,16 @@ from jinja2 import Undefined
 from jinja2.sandbox import SecurityError
 
 from ..i18n_keys import N_
+from ..masking import begun
 from . import StepFailed, dates, fields, patterns
-from .explained import EMPTY, NO_LIST, NOT_A_NUMBER, SHOWN, Explained, NotThere, begun, of_nothing
-from .filters import MAX_DECIMALS, MAX_DIGITS, ON_A_BILL, check_width, concat, few, is_nothing, making, pieces, written
+from .alike import is_blank
+from .explained import EMPTY, NO_LIST, NOT_A_NUMBER, SHOWN, Explained, NotThere, of_nothing
+from .filters import MAX_DECIMALS, MAX_DIGITS, ON_A_BILL, check_width, concat, few, making, pieces
 from .limits import NEW, charge, estimated_size
 from .numbers import amount as amount_of
 from .numbers import amounts
-from .order import order
-from .order import written as as_json
+from .order import join_key, order
+from .plain import is_nothing, written
 
 MOST_PATTERN = 1000  # characters of a date's pattern
 LARGEST = 10**MAX_DIGITS  # the first whole number Python writes into no text
@@ -87,8 +89,8 @@ def at(value: Any, which: Any = 0) -> Any:
 
 
 def if_empty(value: Any, other: Any = "") -> Any:
-    """The value, or another one in place of nothing and of an empty text, list or object; 0 and no are something."""
-    empty = is_nothing(value) or (isinstance(value, (str, list, tuple, Mapping)) and not value)
+    """The value, or another one in place of nothing, a text with nothing to see in it, an empty list or object; 0 and no are something."""
+    empty = is_nothing(value) or is_blank(value) or (isinstance(value, (list, tuple, Mapping)) and not value)
     return other if empty else value
 
 
@@ -240,7 +242,7 @@ def ordered(value: Any, field: Any = "", reverse: bool = False) -> Any:
     there, empty = [], []
     for one in _elements(value):
         key = _weighed(_field(one, written(field)))
-        (empty if is_nothing(key) or key == "" else there).append((key, one))
+        (empty if is_nothing(key) or is_blank(key) else there).append((key, one))
     read = amounts(key for key, _one in there)
     there.sort(key=lambda pair: order(pair[0], read), reverse=bool(reverse))
     return [one for _key, one in there + empty]
@@ -251,7 +253,7 @@ def distinct(value: Any, field: Any = "") -> Any:
     if is_nothing(value):
         return NotThere()
     seen: set[str] = set()
-    found = [(as_json(_weighed(_field(one, written(field)))), one) for one in _elements(value)]
+    found = [(join_key(_weighed(_field(one, written(field)))), one) for one in _elements(value)]
     return [one for key, one in found if not (key in seen or seen.add(key))]
 
 

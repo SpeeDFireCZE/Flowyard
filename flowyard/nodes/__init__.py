@@ -16,10 +16,16 @@ STEPS = tuple(step for module in (steps, flow, respond, data, files, markup, ema
                                   chat, forms, notify, ai, compare, approval, chattrigger, variables, akamai, jira,
                                   jira_trigger, code, packages, form_wait) for step in module.STEPS)
 
-__all__ = ["GROUPS", "KINDS", "REGISTRY", "NodeType", "describe"]
+__all__ = ["GROUPS", "KINDS", "REGISTRY", "NodeType", "describe", "param_of"]
 
 REGISTRY: dict[str, type[NodeType]] = {step.type: step for step in STEPS}
 BUILT_IN = frozenset(REGISTRY)  # the steps Flowyard has itself; custom steps join REGISTRY (plan 59)
+
+
+def param_of(type: str, name: str) -> dict[str, Any]:
+    """The parameter `name` of a step; {} of one nobody has (a draft of a custom step, an older editor)."""
+    step = REGISTRY.get(type)
+    return step.param_named(name) if step else {}
 
 
 def _param(param: dict[str, Any]) -> dict[str, Any]:
@@ -30,6 +36,9 @@ def _param(param: dict[str, Any]) -> dict[str, Any]:
                  required=bool(param.get("required")))
     if "hint" in param:
         shown["hint"] = i18n.translate(param["hint"])
+    if "range" in param:  # of a number, with what is said of another (plan 96)
+        low, high, why = param["range"]
+        shown["range"] = [low, high, i18n.translate(why)]
     if "choices" in param:
         labels = param.get("choice_labels", {})
         shown["choices"] = [{"value": value, "label": i18n.translate(labels[value]) if value in labels else value}
@@ -75,7 +84,8 @@ def describe_one(step: Any) -> dict[str, Any]:
             "credentials": [{"name": slot["name"], "label": i18n.translate(slot["label"]), "types": list(slot["types"]),
                              **({"shown_when": slot["shown_when"]} if slot.get("shown_when") else {})}
                             for slot in step.credential_slots],  # what it takes (plan 21), when (4. 12.)
-            "params": [_param(param) for param in step.params],
+            # "expression": a number that may be worked out (plan 96); every text may
+            "params": [{**_param(param), **({"expression": True} if step.works_out(param) else {})} for param in step.params],
             # a custom step (plan 59): the built-in step whose icon it takes, and which file it is
             "icon": step.data.get("icon") if custom else None,
             "custom": {"id": step.data["id"], "version": step.data["version"]} if custom else None}

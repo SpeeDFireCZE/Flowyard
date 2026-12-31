@@ -82,6 +82,9 @@ def pool(database, settings, tmp_path):
     yield make
     for made_pool in started:
         made_pool.stop(grace=5)
+        ending = [one for one in threading.enumerate() if one.name == "flowyard-runs-let-go"]  # they write the ends of stuck runs (runs/stuck.py)
+        for thread in [*made_pool.behind.threads, *ending]:
+            thread.join(10)  # the tables are emptied next, and PostgreSQL would find the two waiting for each other
 
 
 def status_of(database, run_id):

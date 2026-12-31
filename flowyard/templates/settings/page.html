@@ -19,5 +19,6 @@
 {% block scripts %}{% if tab == "files" %}<script src="{{ asset('/static/js/tick-list.js') }}" defer></script>{% endif %}
 {%- if tab == "log" %}<script src="{{ asset('/static/js/log.js') }}" defer></script>{% endif %}
 {%- if tab == "secret-stores" %}<script src="{{ asset('/static/js/secret-stores.js') }}" defer></script>{% endif %}
+{%- if tab == "runs" %}<script src="{{ asset('/static/js/runs-now.js') }}" defer></script>{% endif %}
 {%- if tab == "tasks" %}<script src="{{ asset('/static/js/fields-by-choice.js') }}" defer></script>
 <script src="{{ asset('/static/js/tasks.js') }}" defer></script>{% endif %}{% endblock %}

@@ -27,6 +27,7 @@ import html
 import json
 import os
 import re
+import shlex
 import sys
 import threading
 import time
@@ -225,6 +226,9 @@ def loaded(b, condition="true"):
     b.wait_for(f"document.readyState === 'complete' && ({condition})")
 
 
+GONE_RUNS = []  # the ids of those the walk deletes while a page follows them
+
+
 def expected(entry):
     """A wrong password answers 401, the refused forms of My account and a service key without an
     area 422; Chromium logs them as network errors."""
@@ -239,7 +243,9 @@ def expected(entry):
         ("422" in entry and entry.endswith("/api/v1/schedule/next-runs")) or \
         ("422" in entry and "/api/v1/lookups?" in entry) or \
         (("409" in entry or "401" in entry) and entry.endswith(("/draft", "/check"))) or \
-        ("404" in entry and entry.endswith("/favicon.ico") and base not in entry)
+        ("404" in entry and entry.endswith("/favicon.ico") and base not in entry) or \
+        ("404" in entry and entry.endswith(tuple(f"/api/v1/runs/{run}" for run in GONE_RUNS)))
+    # 404 of a run: one that was deleted while the page followed it (plan 97)
     # 422 of /api/v1/lookups: a service's refusal said under its field (plan 67)
     # 409 and 401 of a draft: another window's work, a session that is over, both said (the_editor_loses_nothing)
     # favicon.ico: of the walk-through's own provider
@@ -7350,14 +7356,14 @@ def a_value_is_built_by_clicking(b):
     b.type_text("lovel")  # found by the value it has too
     b.key("ArrowDown", "ArrowDown", 40)
     b.enter()
-    picked = until(b, f"{result} === '  Ada Lovelace '")
+    # of a text with blanks around it only the words are wanted: their change comes with it (plan 95)
+    picked = until(b, f"{result} === 'Ada Lovelace'") and b.js("!!document.querySelector('[data-change=trim]')")
     b.js("document.querySelector('[data-add-change]').focus()")
-    for wanted, there in (("mezery", "trim"), ("velka", "case")):
-        b.enter()
-        until(b, "document.activeElement.matches('[data-change-menu] input')")
-        b.type_text(wanted)
-        b.enter()
-        until(b, f"!!document.querySelector('[data-change={there}]') && !document.querySelector('[data-change-menu]')")
+    b.enter()
+    until(b, "document.activeElement.matches('[data-change-menu] input')")
+    b.type_text("velka")
+    b.enter()
+    until(b, "!!document.querySelector('[data-change=case]') && !document.querySelector('[data-change-menu]')")
     until(b, f"{result} === 'ADA LOVELACE'")
     stages = b.js("[...document.querySelectorAll('[data-build-stage] .build-shown')].map((one) => one.textContent)")
     said = b.js(f"[{result}, {text}, document.activeElement.tagName]")
@@ -7368,8 +7374,30 @@ def a_value_is_built_by_clicking(b):
     until(b, f"{under}.length === 3")
     check(began and picked and stages == ["··Ada Lovelace·", "Ada Lovelace"] and said == ["ADA LOVELACE", "{{ json.name | text | trim | upper }}", "SELECT"]
           and made == [["jmeno", "{{ json.name | text | trim | upper }}"], True] and b.js(under)[2] == "Výsledek: ADA LOVELACE",
-          "a value is built in its window by the keyboard alone: the name, what from, two changes, each with its result, and the row has it (plan 91)",
+          "a value is built in its window by the keyboard alone: the name, what from, two changes (the blanks around it went by themselves), each with its result, and the row has it (plan 91)",
           json.dumps([began, picked, stages, said, made, b.js(under)], ensure_ascii=False))
+
+    # another field in its place: the change of the blanks goes with the first one, and the focus is where a click or Tab took it (review of plan 95)
+    taken = []
+    for away in (lambda: b.click("#build-name"), b.tab):
+        b.click("[data-build-new]")
+        loaded(b, window)
+        b.click("#build-field")
+        b.type_text("lovel")
+        b.key("ArrowDown", "ArrowDown", 40)
+        b.enter()
+        with_blanks = until(b, "!!document.querySelector('[data-change=trim]')")
+        b.js("document.querySelector('#build-field').select()")
+        b.type_text("url")
+        b.key("Escape", "Escape", 27)  # the list alone
+        away()
+        gone = until(b, "!document.querySelector('[data-change=trim]')")
+        time.sleep(0.2)
+        taken.append([with_blanks, gone, b.js("document.activeElement.id || Object.keys(document.activeElement.dataset).join()")])
+        b.key("Escape", "Escape", 27)
+        until(b, f"!({window})")
+    check(taken == [[True, True, "build-name"], [True, True, "addChange"]], "another field chosen takes the change of the first one's blanks away, and the focus is where a click or Tab took it",
+          json.dumps(taken))
 
     # one written by hand is read back; another item; Escape leaves it as it was
     b.click("[data-build-row]")
@@ -7409,13 +7437,13 @@ def a_value_is_built_by_clicking(b):
     loaded(b, "!!document.querySelector('#build-from')")
     # an earlier step, a mistake at the change that makes it, and one after it
     _take_a_field(b, "step:Data", "name")
-    until(b, f"{result} === '  Ada Lovelace '")
+    until(b, f"{result} === 'Ada Lovelace'")
     of_step = b.js(text)
     for change in ("rounded", "pad"):
         press(b, "[data-add-change]")
         press(b, f"[data-pick={change}]")
-    failed = until(b, "!!document.querySelector('[data-build-stage=\"1\"] .build-error')") and b.js(
-        "[document.querySelector('[data-build-stage=\"1\"] .build-error').textContent, document.querySelector('[data-build-result] .build-error').textContent]")
+    failed = until(b, "!!document.querySelector('[data-build-stage=\"2\"] .build-error')") and b.js(
+        "[document.querySelector('[data-build-stage=\"2\"] .build-error').textContent, document.querySelector('[data-build-result] .build-error').textContent]")
     shoot(b, "build-window-mistake")
     b.phone(390, 844)
     wide = b.js("[document.querySelector('.build-window').scrollWidth > 390, ...[...document.querySelectorAll('.build-window *')].filter((one) => one.getBoundingClientRect().right > 391"
@@ -7423,7 +7451,7 @@ def a_value_is_built_by_clicking(b):
     shoot(b, "build-window-on-a-phone")
     b.desktop(WIDE, HEIGHT)
     press(b, "[data-change=rounded] [data-change-remove]")  # the mistake goes with it, the window stays (it vanished)
-    mended = until(b, f"({window}) && {result} === '  Ada Lovelace '")
+    mended = until(b, f"({window}) && {result} === 'Ada Lovelace'")
     press(b, "[data-change=pad] [data-change-remove]")
     _take_a_field(b, "input", "rows")
     until(b, "(document.querySelector('[data-build-result] .build-kind') || {}).textContent === 'seznam'")
@@ -7437,8 +7465,8 @@ def a_value_is_built_by_clicking(b):
           json.dumps([mended, names, plucked, b.js(result)], ensure_ascii=False))
     b.key("Escape", "Escape", 27)
     until(b, f"!({window})")
-    check(unread and untouched == "{{ 'x' if json.url else 'y' }}" and of_step == '{{ origin["Data"].name }}'
-          and failed == ["„  Ada Lovelace “ není číslo.", "Zastaví se to u „Zaokrouhlit“."] and wide == [False],
+    check(unread and untouched == "{{ 'x' if json.url else 'y' }}" and of_step == '{{ origin["Data"].name | text | trim }}'
+          and failed == ["„Ada Lovelace“ není číslo.", "Zastaví se to u „Zaokrouhlit“."] and wide == [False],
           "what the window cannot read it says and leaves alone; an earlier step is read by its name; a mistake stands at its change; it fits a phone",
           json.dumps([unread, untouched, of_step, failed, wide], ensure_ascii=False))
 
@@ -7469,6 +7497,7 @@ def a_value_is_joined_from_several(b):
     strip = "[...document.querySelectorAll('[data-build-parts] > :is(textarea, [data-part])')].map((one) => one.value || one.textContent)"
     last_row = "[...[...document.querySelectorAll('.settings-window [data-param=fields] .settings-row')].at(-1).querySelectorAll('input')].map((one) => one.value)"
     _run_and_open(b, flow, "s")
+    loaded(b, "!!document.querySelector('[data-build-new]')")  # on a slow machine the rows come a while behind the window
 
     # by the keyboard alone, with a change on the first one
     b.js("document.querySelector('[data-build-new]').focus()")
@@ -7481,24 +7510,19 @@ def a_value_is_joined_from_several(b):
     b.type_text("name")
     b.key("ArrowDown", "ArrowDown", 40)
     b.enter()
-    until(b, f"{result} === '  Ada Lovelace '")
-    b.tab()
-    b.tab()
+    until(b, f"{result} === 'Ada Lovelace'")  # with the change that takes the blanks around it away: past it and Add
+    for _ in range(3):
+        b.tab()
     joins = b.js("document.activeElement.matches('[data-join]')")
     b.enter()
     offered = until(b, "document.activeElement.id === 'build-field' && document.activeElement.value === '' && document.activeElement.getAttribute('aria-expanded') === 'true'")
     b.type_text("email")
     b.key("ArrowDown", "ArrowDown", 40)
     b.enter()
-    both = until(b, f"{result} === '  Ada Lovelace  ada@example.com'")
+    both = until(b, f"{result} === 'Ada Lovelace ada@example.com'")
     b.js("document.querySelector('[data-part=\"0\"]').focus()")
     b.enter()
     until(b, "document.querySelector('#build-field').value === 'name'")
-    b.js("document.querySelector('[data-add-change]').focus()")
-    b.enter()
-    until(b, "document.activeElement.matches('[data-change-menu] input')")
-    b.type_text("mezery")
-    b.enter()
     _typed(b, "[data-part-text='1']", " <")
     _typed(b, "[data-part-text='2']", ">")
     said = until(b, f"{result} === 'Ada Lovelace <ada@example.com>'") and b.js(f"[{text}, {strip}]")
@@ -7677,7 +7701,8 @@ def a_condition_is_built_by_clicking(b):
 
 
 def _orders_to_sort(db):
-    """Ten orders, and IF, Filter and Switch behind them (plans 93 and 94); one order has no price: nobody can compare it."""
+    """Ten orders, and IF, Filter and Switch behind them (plans 93 and 94); one order has no price: nobody can compare it. And a single
+    answer that ends with the end of a line, as what a command prints, with a Switch of its own."""
     from sqlalchemy import select
 
     from flowyard import workflow_versions, workflows
@@ -7689,6 +7714,7 @@ def _orders_to_sort(db):
             ".map(([price, state, kind]) => ({json: {price, state, kind}}));")
     dear = [{"left": "{{ json.price }}", "operator": "greater", "right": "100"}]
     cases = [{"id": "1", "operator": "equals", "value": "paid"}, {"id": "2", "operator": "equals", "value": "new"}]
+    line = "return {said: 'newest\\n'};"
 
     def step(id, type, name, params, x, y=0):
         return {"id": id, "name": name, "type": type, "type_version": 3 if type == "switch" else 1, "position": [x, y], "params": params, "credentials": {}, "settings": {}}
@@ -7696,8 +7722,9 @@ def _orders_to_sort(db):
     workflow_versions.save(db, owner, made.id, target="uat", base_version=1, definition={
         "engine_version": 1, "settings": {}, "nodes": [step("m", "manualTrigger", "Start", {}, 0), step("c", "code", "Data", {"mode": "all", "code": code}, 240),
                                                        step("i", "if", "Important", {"conditions": dear, "combine": "all"}, 480), step("w", "switch", "By state", {"value": "{{ json.state }}", "cases": cases, "other": False}, 480, 200),
-                                                       step("f", "filter", "Gap", {"conditions": [*dear, {"left": "{{ json.kind }}", "operator": "equals", "right": "vip", "group": 5}], "combine": "all"}, 480, 400)],
-        "edges": [{"from": one, "output": "main", "to": other, "input": "main"} for one, other in (("m", "c"), ("c", "i"), ("c", "w"), ("c", "f"))]})
+                                                       step("f", "filter", "Gap", {"conditions": [*dear, {"left": "{{ json.kind }}", "operator": "equals", "right": "vip", "group": 5}], "combine": "all"}, 480, 400),
+                                                       step("l", "code", "Line", {"mode": "each", "code": line}, 240, 600), step("z", "switch", "By line", {"value": "{{ json.said }}", "cases": cases, "other": False}, 480, 600)],
+        "edges": [{"from": one, "output": "main", "to": other, "input": "main"} for one, other in (("m", "c"), ("c", "i"), ("c", "w"), ("c", "f"), ("m", "l"), ("l", "z"))]})
     return made.id
 
 
@@ -7712,7 +7739,7 @@ def conditions_in_groups_and_how_many_items(b):
     # before any run the window says that there are no data (it waited for good); groups an API client numbered 1 and 5 are the first and the second
     b.viewport(WIDE, HEIGHT)
     b.goto(base + f"/workflows/{flow}/editor")
-    loaded(b, f"{STEPS} === 5")
+    loaded(b, f"{STEPS} === 7")
     open_step(b, ".editor-canvas [data-step=f]")
     loaded(b, "document.querySelectorAll('[data-build-row]').length === 2")
     b.js("document.querySelectorAll('[data-build-row]')[1].click()")
@@ -7728,7 +7755,7 @@ def conditions_in_groups_and_how_many_items(b):
     joined = until(b, f"!({window})") and b.js(rows)
     check(empty and second == ["Skupina 2", 3] and joined == ["{{ json.kind }} equals vip @1", "{{ json.price }} greater 100 @1"], "the window of a condition says that there are no data yet; groups numbered with a gap are the first and the second",
           json.dumps([empty, second, joined], ensure_ascii=False))
-    _run_and_open(b, flow, "i", steps=5)
+    _run_and_open(b, flow, "i", steps=7)
     one = until(b, f"{under}[0] === 'Platí „250“ je větší než „100“ Platí pro 4 z 10 položek'") and b.js("!document.querySelector('[data-together]')")
 
     def build(selector, field, right):
@@ -7822,6 +7849,402 @@ def conditions_in_groups_and_how_many_items(b):
     press(b, ".settings-window [data-param=cases] [data-rows-add]")
     added = until(b, "document.querySelectorAll('.settings-window [data-param=cases] select').length === 3") and b.js("[...document.querySelectorAll('.settings-window [data-param=cases] select')].at(-1).value")
     check(added == "equals", "a new case of Switch compares: its comparison stood blank, and a run was refused", json.dumps(added))
+
+    # a single item whose text ends with the end of a line: that is seen, and that it fits no case (the owner, 29. 12.: "why do I get nothing?")
+    b.key("Escape", "Escape", 27)
+    loaded(b, "!document.querySelector('.settings-window')")
+    open_step(b, ".editor-canvas [data-step=z]")
+    loaded(b, "!!document.querySelector('.settings-window [data-items-view=schema]')")
+    press(b, ".settings-window [data-items-view=schema]")
+    said = f"[...document.querySelectorAll('.settings-window :is(.items-schema-sample, [data-preview], [data-row-preview])')].map({words})"
+    nowhere = until(b, f"{said}.length === 3") and b.js(said)
+    _both_themes_and_a_phone(b, "switch-of-one-item")
+    b.js("(() => { const one = document.querySelector('#param-value'); one.value = '{{ json.said | replace(\"est\", \"\") }}'; one.dispatchEvent(new Event('change', {bubbles: true})); })()")
+    here = until(b, "document.querySelector('.settings-window [data-row-preview=\"1\"]')") and b.js(said)
+    check(nowhere == ["newest↵", "Výsledek: newest↵", "Položka nikam nepokračuje: neodpovídá žádnému případu."] and here == ["newest↵", "Výsledek: new↵", "Položka jde sem."],
+          "the end of a line that a text ends with is seen and is no difference to a case; Switch says where a single item goes, or that it fits none", json.dumps([nowhere, here], ensure_ascii=False))
+    errors.fresh(b)
+
+
+ODD_WORDS = 'it\'s "a" & b?'  # a shell, a query, a JSON and an address each read something else in it
+
+
+def _a_step_for_every_field(db):
+    """A workflow with every step that takes a value of the one before, as often as it takes to show each of its fields once, and the data
+    of that one pinned: a text with the end of a line behind it."""
+    from sqlalchemy import select
+
+    from flowyard import definitions, workflow_versions, workflows
+    from flowyard.models import User
+    from flowyard.nodes import BUILT_IN, REGISTRY
+    from flowyard.runs import pins
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+    made = workflows.create(db, owner, name="A value into every field")
+    steps, asked = [], []
+
+    def row_of(columns):
+        return {column["name"]: column.get("default") or next(iter(column.get("choices", ())), "") for column in columns}
+
+    def filled(param):
+        rows = {"pairs": [{"name": "x", "value": ""}], "conditions": [{"left": "", "operator": "equals", "right": ""}]}
+        if param["kind"] == "rows":
+            return param["default"] or [{**row_of(param["columns"]), **({"id": "1"} if param.get("ids") else {})}]
+        return rows.get(param["kind"], "" if param["kind"] == "text" else param.get("default"))
+
+    for kind in sorted(BUILT_IN):
+        step = REGISTRY[kind]
+        takes = [param for param in step.params if param["kind"] in ("text", "json", "pairs", "conditions", "rows", "number")]
+        left = {param["name"]: param for param in takes} if not step.is_trigger() and "main" in step.inputs or kind in ("merge", "compare") else {}
+        while left:
+            when = next(iter(left.values())).get("shown_when") or {}
+            params = {param["name"]: filled(param) for param in step.params} | {name: allowed[0] for name, allowed in (when[0] if isinstance(when, list) else when).items()}
+            seen = [name for name, param in left.items() if definitions._shown(step, params, param.get("shown_when") or {})]
+            assert seen, (kind, list(left))
+            node = f"n{len(steps)}"
+            steps.append({"id": node, "name": f"{kind} {len(steps)}", "type": kind, "type_version": step.type_version, "position": [240 * (len(steps) % 10), 130 * (len(steps) // 10 + 1)],
+                          "params": params, "credentials": {}, "settings": {}})
+            asked.append((node, kind, seen))
+            left = {name: param for name, param in left.items() if name not in seen}
+    data = {"id": "d", "name": "Data", "type": "code", "type_version": 1, "position": [240, 0], "params": {"mode": "each", "code": "return item;"}, "credentials": {}, "settings": {}}
+    start = {**data, "id": "m", "name": "Start", "type": "manualTrigger", "position": [0, 0], "params": {}}
+    edges = [{"from": "m", "output": "main", "to": "d", "input": "main"}] + [{"from": "d", "output": "main", "to": one["id"], "input": REGISTRY[one["type"]].inputs[0]} for one in steps]
+    workflow_versions.save(db, owner, made.id, target="uat", base_version=1, definition={"engine_version": 1, "settings": {}, "nodes": [start, data, *steps], "edges": edges})
+    pins.pin(db, owner, made.id, "d", {"main": [{"json": {"answer": ODD_WORDS + "\n"}}]})
+    return made.id, asked
+
+
+def a_value_goes_into_every_field_of_every_step(b):
+    """The owner, 29. 12.: "check how values are put in from the step before as a whole, so that it does not come back elsewhere". Insert is
+    pressed with the caret in each field there is; what stands there then is worked out, and has to be the words alone, as that field needs
+    them: a name of a field, a word of a command, a parameter of a query… (plan 95), and for a number in its place (plan 96)."""
+    from flowyard.engine.expressions import default_engine
+    from flowyard.nodes import REGISTRY
+
+    flow, asked = _in_the_database(_a_step_for_every_field)
+    item = {"answer": ODD_WORDS + "\n"}
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === {len(asked) + 2}")
+    wrong, count = [], 0
+
+    def right(kind, param, takes_name, text):
+        holds = param.get("holds")
+        if takes_name:
+            return text == "answer"
+        if holds in ("sql", "mysql"):
+            return text == "%s"
+        if param.get("code") == "javascript":
+            return text == "items[0].answer?.trim()"
+        gives = default_engine.evaluate(json.loads(text) if param["kind"] == "json" else text, {"json": item, "items": [item]})
+        if holds == "shell":
+            return shlex.split(gives) == ["echo", ODD_WORDS]
+        return (json.loads(gives) if holds in ("jql", "graphql") else gives) == (item["answer"] if holds == "exact" else ODD_WORDS)
+
+    for node, kind, names in asked:
+        open_step(b, f".editor-canvas [data-step={node}]")
+        loaded(b, "!!document.querySelector('.settings-window [data-items-view=schema]')")
+        press(b, ".settings-window [data-items-view=schema]")
+        loaded(b, "!!document.querySelector('.settings-window [data-insert=answer]')")
+        params = {param["name"]: param for param in REGISTRY[kind].params}
+        found = b.js("""(async (names, commands, numbers) => {
+            const fields = () => [...document.querySelectorAll('.settings-window [data-param]')].filter((one) => names.includes(one.dataset.param))
+              .flatMap((one) => [...one.querySelectorAll('input[type=text], input:not([type]), textarea')].filter((field) => !field.readOnly && field.offsetParent));
+            const found = [];
+            for (let at = 0; at < fields().length; at += 1) {
+              const field = fields()[at];
+              field.focus();
+              if (commands.includes(field.closest('[data-param]').dataset.param)) { // a value is no command itself
+                field.value = 'echo ';
+                field.dispatchEvent(new Event('input', {bubbles: true}));
+                field.setSelectionRange(5, 5);
+              } else if (numbers.includes(field.closest('[data-param]').dataset.param)) field.setSelectionRange(99, 99); // behind the number
+              else field.select();
+              document.querySelector('.settings-window [data-insert=answer]').click();
+              await new Promise((done) => setTimeout(done, 60));
+              found.push([field.closest('[data-param]').dataset.param, !!field.closest('[data-takes-names]'), fields()[at].value]);
+            }
+            return found;
+        })(""" + json.dumps(names) + ", " + json.dumps([name for name in names if params[name].get("holds") == "shell"]) + ", "
+                     + json.dumps([name for name in names if params[name]["kind"] == "number"]) + ")")
+        count += len(found)
+        for name, takes_name, text in found:
+            try:
+                fine = right(kind, params[name], takes_name, text)
+            except Exception as error:  # noqa: BLE001 - said with the field it is of
+                fine = False
+                text = f"{text} ({type(error).__name__}: {error})"
+            if not fine:
+                wrong.append(f"{kind}.{name}: {text}")
+        if {name for name, _takes_name, _text in found} != set(names):
+            wrong.append(f"{kind}: no field of {sorted(set(names) - {name for name, _takes_name, _text in found})}")
+        b.key("Escape", "Escape", 27)
+        loaded(b, "!document.querySelector('.settings-window')")
+    check(count > 100 and not wrong, f"Insert puts a value of the step before into every field of every step as that field needs it ({count} fields of {len(asked)} windows)", "; ".join(wrong)[:3000])
+
+    # what stands around the caret counts: a comment with an apostrophe opens no quotes; a program in quotes takes no value, and the window says so
+    # under the field; one over a %s takes the place of its parameter; within an expression goes a part of it; the name dropped is a name
+    def into(field, marked):
+        return b.js("""(async (selector, marked) => {
+            const field = document.querySelector(selector);
+            const [start, end] = [marked.indexOf('¦'), marked.lastIndexOf('¦')];
+            field.focus();
+            field.value = marked.replaceAll('¦', '');
+            for (const kind of ['input', 'change']) field.dispatchEvent(new Event(kind, {bubbles: true}));
+            await new Promise((done) => setTimeout(done, 60));
+            field.setSelectionRange(start, end > start ? end - 1 : start);
+            document.querySelector('.settings-window [data-insert=answer]').click();
+            await new Promise((done) => setTimeout(done, 120));
+            return [field.value, document.querySelector('.settings-window [data-settings-notice]')?.closest('[data-param]')?.dataset.param ?? '',
+              ...[...document.querySelectorAll('.settings-window [data-param=parameters] input')].map((one) => one.value)];
+        })(""" + json.dumps(field) + ", " + json.dumps(marked) + ")")
+
+    by_kind = {kind: node for node, kind, _names in asked}
+    said = {}
+    for kind, field, some in (("ssh", "command", ("# don't forget\necho \"Hello ¦\"", "sh -c 'ls ¦'", "ls {{ ¦ | upper }}", "ls {{ ¦ }}", "¦")),
+                              ("postgres", "query", ("-- customer's\nSELECT 1 WHERE a LIKE '%%¦%%' AND b = 2", "SELECT 1 WHERE a = ¦%s¦", "SELECT \"¦\"",
+                                                     "UPDATE t SET a = %s, b = %s WHERE c = ¦")),  # the second one has no row yet
+                              ("jira", "jql", ('summary ~ "¦"',))):
+        node = by_kind[kind] if kind != "jira" else next(one for one, which, names in asked if which == "jira" and "jql" in names)
+        open_step(b, f".editor-canvas [data-step={node}]")
+        loaded(b, "!!document.querySelector('.settings-window [data-insert=answer]')")
+        b.js("""(async () => {
+            const all = document.querySelector('#param-parameters_list');
+            if (all) { all.value = ''; all.dispatchEvent(new Event('change', {bubbles: true})); }
+            for (let row; (row = document.querySelector('.settings-window [data-param=parameters] [data-row-remove]'));) {
+              row.click();
+              await new Promise((done) => setTimeout(done, 60));
+            }
+        })()""")
+        said[kind] = [into(f"#param-{field}", one) for one in some]
+        if kind == "ssh":
+            into("#param-command", "sh -c 'ls ¦'")
+            _both_themes_and_a_phone(b, "insert-refused")
+        b.key("Escape", "Escape", 27)
+        loaded(b, "!document.querySelector('.settings-window')")
+    value = "{{ json.answer | trim }}"
+    check(said["ssh"] == [["# don't forget\necho \"Hello \"{{ json.answer | trim | shell_quote }}\"\"", ""], ["sh -c 'ls '", "command"], ["ls {{ json.answer | trim | upper }}", "command"],
+                             ["ls {{ json.answer | trim | shell_quote }}", ""], ["", "command"]]
+          and said["postgres"] == [["-- customer's\nSELECT 1 WHERE a LIKE %s AND b = 2", "query", f"%{value}%"], ["SELECT 1 WHERE a = %s", "query", value], ['SELECT ""', "query", value],
+                                       ["UPDATE t SET a = %s, b = %s WHERE c = %s", "query", value, "", value]]
+          and said["jira"] == [['summary ~ "{{ json.answer | trim | inside_quotes }}"', ""]],
+          "a value goes only where it stays a value, and where it cannot the window says so under the field", json.dumps(said, ensure_ascii=False))
+    errors.fresh(b)
+    _a_command_in_the_background(b, by_kind)
+    _a_number_of_an_earlier_step(b, by_kind)
+
+
+def runs_that_go_on(b):
+    """The owner, 30. 12.: the admin sees what runs now and turns one off; whoever may edit a workflow stops its run (plan 97)."""
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions, workflows
+    from flowyard.models import Execution, User
+
+    def made(db):
+        owner = db.scalar(select(User).where(User.email == EMAIL))
+        flow = workflows.create(db, owner, name="Long export")
+
+        def step(node_id, kind, name, x, params=None):
+            return {"id": node_id, "name": name, "type": kind, "type_version": 1, "position": [x, 0], "params": params or {}, "credentials": {}, "settings": {}}
+
+        nodes = [step("m", "manualTrigger", "Start", 0), step("w", "wait", "Wait for the export", 240, {"seconds": 300})]
+        workflow_versions.save(db, owner, flow.id, target="uat", base_version=1, definition={
+            "engine_version": 1, "settings": {}, "nodes": nodes, "edges": [{"from": "m", "output": "main", "to": "w", "input": "main"}]})
+        return flow.id
+
+    flow = _in_the_database(made)
+    b.viewport(WIDE, HEIGHT)
+    button = "document.querySelector('[data-run-button]')"
+    says = f"[{button}.textContent.trim(), {button}.dataset.runStop !== undefined, {button}.disabled]"
+
+    def pressed(*wanted):
+        """The button of the bar, pressed; whether it says so then: its words, whether it stops the run, whether it is off."""
+        press(b, "[data-run-button]")
+        return until(b, f"JSON.stringify({says}) === JSON.stringify({json.dumps(wanted)})", timeout=20)
+
+    def begin():
+        return pressed("Zastavit", True, False)
+
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 2")
+    before = b.js(says)
+    stops = begin()
+    shoot(b, "editor-stops-its-run")
+    ended = pressed("Spustit", False, False)
+    check(before == ["Spustit", False, False] and stops and ended and "zastaven" in b.js("document.body.innerText").lower(),
+          "Run is Stop as long as the run started here goes on", json.dumps([before, stops, ended, b.js(says)], ensure_ascii=False))
+
+    def newest(db):
+        return db.scalar(select(Execution).where(Execution.workflow_id == flow).order_by(Execution.id.desc()).limit(1))
+
+    def deletes_it(db):  # as when a newer debug run of another tab takes its place
+        run = newest(db)
+        GONE_RUNS.append(run.id)
+        db.delete(run)
+
+    begin()
+    _in_the_database(deletes_it)
+    runs_again = until(b, f"JSON.stringify({says}) === JSON.stringify({json.dumps(['Spustit', False, False])})", timeout=10)
+    told = b.js("document.querySelector('.editor-status').textContent")
+    begin()
+    running = _in_the_database(lambda db: newest(db).id)
+    b.goto(base + f"/workflows/{flow}/editor?run={running}")
+    loaded(b, "!!document.querySelector('[data-run-cancel]')")
+    _in_the_database(deletes_it)
+    view_told = until(b, "document.querySelector('.run-pane')?.textContent.includes('Už tu není') && !document.querySelector('[data-run-cancel]')", timeout=12)
+    check(runs_again and "Už tu není" in told and view_told, "a run that was deleted meanwhile is followed no more, and Run is Run again",
+          json.dumps([runs_again, told, view_told], ensure_ascii=False))
+    errors.fresh(b)
+
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 2")
+    begin()
+    b.goto(base + "/settings?section=runs")
+    row = "[...document.querySelectorAll('[data-run-now]')].find((one) => one.textContent.includes('Long export'))"
+    loaded(b, f"!!{row}")
+    b.js("window.samePage = true")
+    at_step = until(b, f"{row}?.textContent.includes('Wait for the export')", timeout=15)
+    _both_themes_and_a_phone(b, "settings-running-now")
+    b.phone(390, 844)
+    no_step = b.js(f"(() => {{ const {{cells}} = {row}; cells[2].textContent = ''; return [cells[2].offsetHeight, cells[3].offsetHeight > 0]; }})()")
+    b.desktop(WIDE, HEIGHT)
+    check(no_step == [0, True], "a run that waits for a place is at no step, and on a phone there is no empty line for it", json.dumps(no_step))
+    b.js(f"{row}.querySelector('[data-dialog]').focus()")
+    opener = b.js("document.activeElement.dataset.dialog")
+    b.js(f"window.pressed = {row}.querySelector('[data-dialog]'); getSelection().selectAllChildren({row}.querySelector('a'))")
+    how_long = f"{row}.cells[3].textContent"
+    first = b.js(how_long)
+    went_on = until(b, f"{how_long} !== {json.dumps(first)}", timeout=15)  # it was asked for again meanwhile
+    same = b.js(f"[window.pressed === {row}.querySelector('[data-dialog]') && {row}.cells.length === 6, getSelection().toString()]")
+    b.js("document.querySelector('#field-keep_days').focus()")  # who types below the card is not disturbed
+    typing = b.js(how_long)
+    time.sleep(5)
+    typed = b.js(f"{how_long} === {json.dumps(typing)}")
+    b.js("document.activeElement.blur()")
+    after_typing = until(b, f"{how_long} !== {json.dumps(typing)}", timeout=15)
+    press(b, "[data-runs-follow]")
+    stands = b.js(how_long)
+    time.sleep(5)
+    paused = b.js(f"{how_long} === {json.dumps(stands)}")
+    press(b, "[data-runs-follow]")
+    resumed = until(b, f"{how_long} !== {json.dumps(stands)}", timeout=15)
+    check([went_on, same, typed, after_typing, paused, resumed] == [True, [True, "Long export"], True, True, True, True],
+          "only what changed in the card is put in anew: a press on its way and chosen text stay; it rests while somebody types below, and when it is told to",
+          json.dumps([went_on, same, typed, after_typing, paused, resumed], ensure_ascii=False))
+    b.js(f"{row}.querySelector('[data-dialog]').focus()")
+    time.sleep(4)
+    kept = b.js("[document.activeElement.dataset.dialog, window.samePage === true]")
+    press(b, f"[data-dialog='{opener}']")
+    modal(b, opener)
+    shoot(b, "settings-stop-a-run")
+    submitted(b, f"dialog#{opener} .btn.danger")
+    said = toast_text(b)
+    gone = until(b, f"!{row}", timeout=15)
+    check(at_step and kept == [opener, True] and said == "Běh se zastavuje." and gone and b.js("location.hash") == "#running-now",
+          "an admin sees what runs now, at which step, and stops it; the card follows by itself and keeps the focus",
+          json.dumps([at_step, kept, said, gone], ensure_ascii=False))
+    errors.fresh(b)
+
+
+def _a_command_in_the_background(b, by_kind):
+    """The owner, 30. 12.: a tick shows when the command has a &; ticked, the wait is there, not ticked, it is not."""
+    tick = "document.querySelector('.settings-window [data-param=command] [data-wait-for-all]')"
+    state = (f"[document.querySelector('#param-command').value, {tick}?.checked ?? null, !!{tick} && !!document.getElementById({tick}.getAttribute('aria-describedby')),"
+             f" !!{tick}?.disabled]")
+
+    def typed(wanted):
+        """Its text typed over what is in the field, as a person types it: the tick follows before the field is left."""
+        b.js("(() => { const field = document.querySelector('#param-command'); field.focus(); field.select(); })()")
+        b.type_text(wanted[0])
+        until(b, f"JSON.stringify({state}) === JSON.stringify({json.dumps(wanted)})")
+        return b.js(state)
+
+    def ticked(wanted):
+        press(b, ".settings-window [data-wait-for-all]")
+        until(b, f"JSON.stringify({state}) === JSON.stringify({json.dumps(wanted)})")
+        return b.js(state)
+
+    open_step(b, f".editor-canvas [data-step={by_kind['ssh']}]")
+    loaded(b, "!!document.querySelector('#param-command')")
+    one, several = "./backup.sh > /dev/null 2>&1 &", "./a.sh & ./b.sh &"
+    asked = [["./backup.sh > /dev/null 2>&1 && ls", None, False, False], [one, False, True, False], [f"{one} wait $!", True, True, False], [one, False, True, False],
+             [several, False, True, False], [f"{several} wait", True, True, False], ["ls", None, False, False], [f"{one}\nif wait $!; then ls; fi", True, True, True],
+             [f"{one} echo {{{{ json.name }}", None, False, False], [f"({one})", False, True, True]]
+    said = [typed(asked[0]), typed(asked[1]), ticked(asked[2]), ticked(asked[3]), typed(asked[4]), ticked(asked[5]), *map(typed, asked[6:])]
+    check(said == asked, "a command that leaves something in the background has a tick that puts the wait at its end and takes it away", json.dumps(said, ensure_ascii=False))
+    middle, stops = f"{several} wait $!; ./start.sh", "set -e\n./a.sh &\nfor host in web1 web2; do ./copy.sh $host; done"
+    asked = [[f"{one} wait; ./start.sh", True, True, True], [middle, False, True, False], [f"{middle} && wait", True, True, False], [middle, False, True, False],
+             [stops, False, True, False], [f"{stops}; wait $!", True, True, False]]
+    said = [typed(asked[0]), typed(asked[1]), ticked(asked[2]), ticked(asked[3]), typed(asked[4]), ticked(asked[5])]
+    check(said == asked, "a wait written by hand before the end stays as it is, and a script with set -e still stops at a failure (the owner, 30. 12.)",
+          json.dumps(said, ensure_ascii=False))
+    typed(asked[1])
+    ticked(asked[2])
+    _both_themes_and_a_phone(b, "wait-for-the-whole-command")
+    b.key("Escape", "Escape", 27)
+    loaded(b, "!document.querySelector('.settings-window')")
+    errors.fresh(b)
+
+
+def _a_number_of_an_earlier_step(b, by_kind):
+    """The owner, 30. 12.: a value of an earlier step into Wait, Limit and time limits too (plan 96)."""
+    state = """(() => { const at = document.querySelector('.settings-window [data-param=seconds]');
+        return [at.querySelector('input').value, at.querySelector('input').inputMode, at.querySelector('#problem-seconds')?.textContent.trim() ?? '',
+          at.querySelector('[data-preview]')?.textContent.trim() ?? '']; })()"""
+
+    def typed(wanted, text, drop=None):
+        """What stands in Wait's field once `text` is typed there (`drop`: dropped where its ¦ is), its keys on a phone, its problem and its preview."""
+        b.js("""((text, drop) => {
+            const field = document.querySelector('#param-seconds');
+            const place = text.indexOf('¦');
+            field.focus();
+            field.value = text.replace('¦', drop ?? '');
+            if (drop) field.setSelectionRange(place, place + drop.length);
+            field.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: drop ? 'insertFromDrop' : 'insertText'}));
+            field.dispatchEvent(new Event('change', {bubbles: true}));
+        })(""" + json.dumps(text) + ", " + json.dumps(drop) + ")")
+        until(b, f"JSON.stringify({state}) === JSON.stringify({json.dumps(wanted)})")
+        return b.js(state)
+
+    open_step(b, f".editor-canvas [data-step={by_kind['wait']}]")
+    loaded(b, "!!document.querySelector('.settings-window [data-insert=answer]')")
+    outside = "Počkat jde 0 až 300 sekund."
+    worked_out = [["{{ json.answer | length * 2 }}", "", "", f"Výsledek: {2 * (len(ODD_WORDS) + 1)}"], "{{ json.answer | length * 2 }}"]
+    asked = ([["2.5", "decimal", "", ""], "2,5"], [["10000", "decimal", outside, ""], "10 000"],
+             [["soon", "decimal", "Tohle není číslo.", ""], "soon"],
+             [["5{{ json.answer }}", "", "Napiš číslo, nebo jednu hodnotu, třeba {{ json.seconds }}.", ""], "5{{ json.answer }}"],
+             [["{{ json.answer | length * 60 }}", "", "", outside], "{{ json.answer | length * 60 }}"], worked_out,
+             [["{{ json.answer }}", "", "", f"„{ODD_WORDS}\n“ není číslo."], "5¦", "{{ json.answer }}"],
+             [["{{ 2 * json.answer | length }}", "", "", f"Výsledek: {2 * (len(ODD_WORDS) + 1)}"], "{{ 2 * ¦ | length }}", "{{ json.answer }}"], [["30", "decimal", "", ""], "30"])
+    said = [typed(*one) for one in asked]
+    check(said == [wanted for wanted, *_typed in asked],
+          "a number's field takes a number as people write it or one expression, and says what that gives, or why the step does not take it",
+          json.dumps(said, ensure_ascii=False))
+    typed(*worked_out)
+    _both_themes_and_a_phone(b, "a-number-worked-out")
+    # one with a brace too few: the window closed, nobody said anything and the step waited its 5 seconds (review of plan 96)
+    typed(["{{ json.answer | length }", "", "Napiš číslo, nebo jednu hodnotu, třeba {{ json.seconds }}.", ""], "{{ json.answer | length }")
+    b.key("Escape", "Escape", 27)
+    loaded(b, "!document.querySelector('.settings-window')")
+    marked = until(b, f"!!document.querySelector('.editor-canvas [data-step={by_kind['wait']}] .step-problem, .editor-canvas [data-step={by_kind['wait']}][data-problem]')")
+    open_step(b, f".editor-canvas [data-step={by_kind['wait']}]")
+    loaded(b, "!!document.querySelector('#param-seconds')")
+    kept = b.js(state)
+    check(kept[0] == "{{ json.answer | length }" and kept[2].startswith("Napiš číslo"), "a number with a typo stays in its field when its window closes", json.dumps([marked, kept], ensure_ascii=False))
+    typed(["30", "decimal", "", ""], "30")
+    b.key("Escape", "Escape", 27)
+    loaded(b, "!document.querySelector('.settings-window')")
+    open_step(b, f".editor-canvas [data-step={by_kind['respondToWebhook']}]")
+    loaded(b, "!!document.querySelector('.settings-window [data-insert=answer]')")
+    before = b.js("document.querySelector('#param-code').value")
+    b.js("document.querySelector('.settings-window [data-insert=answer]').click()")
+    until(b, "document.activeElement.closest('[data-param]')")
+    after = b.js("[document.querySelector('#param-code').value, document.activeElement.closest('[data-param]')?.dataset.param]")
+    check(after[0] == before and after[1] not in (None, "code"), "Insert takes a text before a number where nobody clicked into a field",
+          json.dumps([before, after]))
+    b.key("Escape", "Escape", 27)
+    loaded(b, "!document.querySelector('.settings-window')")
     errors.fresh(b)
 
 
@@ -7959,7 +8382,7 @@ def notifications_in_settings(b):
     loaded(b, "!!document.querySelector('[data-channel=ntfy]')")
     cards = b.js("[document.querySelectorAll('[data-channel]').length, document.querySelectorAll('[data-event]').length]")
     _both_themes_and_a_phone(b, "settings-notifications")
-    check(cards == [4, 7], "Settings → Notifications: four channels and seven of the instance's troubles (plans 31, 55)",
+    check(cards == [4, 8], "Settings → Notifications: four channels and eight of the instance's troubles (plans 31, 55, 98)",
           json.dumps(cards))
     # plan 55: the limits of a full disk and a slow database on their cards, saved with the card
     limits = ("[...document.querySelectorAll('[data-event=disk] input[name^=disk_], [data-event=database] input[name^=db_]')]"
@@ -8520,6 +8943,15 @@ def fields_offer_values(b):
     b.key("Tab", "Tab", 9)
     loaded(b, "!!document.querySelector('[data-param=code] .settings-problem')")
     _escape_window(b)
+    # nothing is saved past it (review of plan 96): the window opens at what was typed
+    press(b, "[data-save-menu]")
+    loaded(b, "!!document.querySelector('[data-save=uat]')")
+    press(b, "[data-save=uat]")
+    stopped = until(b, "document.querySelector('#param-code')?.value === 'abc' && !document.querySelector('[data-save-dialog][open]')")
+    _retype(b, "#param-code", "404")
+    b.key("Tab", "Tab", 9)
+    loaded(b, "!document.querySelector('[data-param=code] .settings-problem')")
+    _escape_window(b)
     # the Webhook's Fill in for: GitHub's four fields at once, one Undo takes them back
     open_step(b, ".editor-canvas .vue-flow__node[data-id=w]")
     loaded(b, "!!document.querySelector('[data-fill-in=GitHub]')")
@@ -8544,11 +8976,11 @@ def fields_offer_values(b):
           and sample.startswith("Teď: ")
           and filled == ["X-Hub-Signature-256", ""] and undone == "" and picker == "time"
           and saved["f"]["delimiter"] == "\t" and saved["d"]["zone"] == "{{ json.zone }}"
-          and saved["d"]["pattern"] == "DD.MM.YYYY" and saved["r"]["code"] == 404
+          and saved["d"]["pattern"] == "DD.MM.YYYY" and stopped and saved["r"]["code"] == 404
           and not saved["w"].get("signature_prefix"),
           "a field offers values in a list and takes anything typed: Tab by its name, a zone narrowed and picked by the "
           "keyboard, an expression kept, Escape closes only the list, the pattern's sample, a code picked by its name and "
-          "letters refused, Fill in for GitHub undone at once, a time picker (plan 64)",
+          "letters refused and not saved, Fill in for GitHub undone at once, a time picker (plan 64)",
           json.dumps([picked, kept, window_kept, sample, filled, undone, picker,
                       {key: saved[key] for key in ("f", "d", "r")}, saved["w"].get("signature_prefix")],
                      ensure_ascii=False))
@@ -8948,6 +9380,8 @@ try:
     a_value_is_joined_from_several(b)
     a_condition_is_built_by_clicking(b)
     conditions_in_groups_and_how_many_items(b)
+    a_value_goes_into_every_field_of_every_step(b)
+    runs_that_go_on(b)
     notifications_in_settings(b)
     the_fields_of_an_ai_s_data(b)
     a_step_turned_off_from_its_bar(b)

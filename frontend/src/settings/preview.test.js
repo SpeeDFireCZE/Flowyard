@@ -15,6 +15,7 @@ test("the shown parameters whose value has an expression, each as it is stored (
   expect(asked.map((one) => [one.name, one.body])).toEqual([["url", { value: "https://x/{{ json.id }}" }], ["body", { value: body }]]);
   expect(asked[0].read({ result: "https://x/5", error: null })).toEqual({ url: { text: "https://x/5" } });
   expect(asked[0].read({ result: null, error: "no" })).toEqual({ url: { error: "no" } });
+  expect(asked[0].read({ result: "https://x/5\u200b\n", error: null })).toEqual({ url: { text: "https://x/5‹U+200B›↵" } }); // as the data beside it
   expect(questions({ params }, {})).toEqual([]);
 });
 
@@ -96,6 +97,23 @@ describe("conditions (plans 92 to 94)", () => {
   });
 });
 
+describe("a number (plan 96)", () => {
+  const type = { type: "wait", params: [{ name: "seconds", kind: "number", expression: true }, { name: "note", kind: "text" }] };
+  it("the server is asked for a number, so a text that is none is said", () => {
+    const [seconds, note] = questions(type, { seconds: "{{ json.n }}", note: "{{ json.n }}" });
+    expect(seconds.body).toEqual({ value: "{{ json.n }}", number: { type: "wait", name: "seconds" } });
+    expect(note.body).toEqual({ value: "{{ json.n }}" });
+    expect(seconds.read({ error: null, result: "30" })).toEqual({ seconds: { text: "30" } });
+  });
+  it("with its unit where it has one", () => {
+    const period = { type: "approval", params: [{ name: "valid_for", kind: "number", expression: true, unit: { param: "valid_unit", of: { hours: 1, days: 24 } } },
+      { name: "valid_unit", kind: "choice", default: "hours" }] };
+    expect(questions(period, { valid_for: "{{ json.n }}", valid_unit: "days" })[0].body.number).toEqual({ type: "approval", name: "valid_for", unit: "days" });
+    expect(questions(period, { valid_for: "{{ json.n }}" })[0].body.number.unit).toBe("hours");
+  });
+  it("one that is written there is not asked about", () => expect(questions(type, { seconds: 5 })).toEqual([]));
+});
+
 describe("Switch: how many items go where (plan 93)", () => {
   const type = { counted_outputs: "cases", params: [{ name: "value", kind: "text" }, { name: "cases", kind: "rows" }, { name: "other", kind: "switch", default: true }] };
   const values = { value: "{{ json.a }}", cases: [{ id: "1", operator: "equals", value: "x" }, { id: "4", operator: "is_empty", value: "" }] };
@@ -109,6 +127,16 @@ describe("Switch: how many items go where (plan 93)", () => {
     expect([isOlder(said.cases, switchIn(type, values)), isOlder(said.cases, switchIn(type, { ...values, other: false }))]).toEqual([false, true]);
     expect(asked.read({ routes: {}, counted: null })).toEqual({}); // a single item
     expect(asked.quiet).toBe(true);
+  });
+  it("a single item: where it goes, for nothing else says it", () => {
+    const one = { of: 1, all: 1, met: null, failed: 0 };
+    const read = (other, answer) => questions(type, { ...values, other }).find((some) => some.name === "cases").read(answer);
+    const here = read(true, { routes: { 4: 1 }, counted: one });
+    expect([here.cases.rows, here.other]).toEqual([[null, { text: "The item goes here." }], undefined]);
+    expect(read(true, { routes: { other: 1 }, counted: one }).other.count).toEqual({ items: "The item goes here.", failed: "" });
+    const nowhere = read(false, { routes: {}, counted: one });
+    expect([nowhere.cases.rows, nowhere.other.count]).toEqual([[null, null], { items: "The item goes nowhere: it fits no case.", failed: "" }]);
+    expect(read(true, { routes: {}, counted: { ...one, failed: 1 } }).other.count).toEqual({ items: "", failed: "The item cannot be worked out: a run fails at it." });
   });
   it("with Other off, how many go nowhere", () => {
     const asked = questions(type, { ...values, other: false }).find((one) => one.name === "cases");

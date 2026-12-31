@@ -6,6 +6,54 @@ Versions: a new feature raises the minor version, an improvement of an existing 
 
 ## Unreleased
 
+## 1.3.3
+
+Admins see what runs now and can stop it, and a step that hangs no longer holds up the other runs. *Insert* writes a value into
+commands, queries and number fields the way each of them needs it.
+
+**Changed:** Steps compare texts without the blanks and line ends around them, and *Remove duplicates* and *Summarize* take `5` and `"5"`
+for the same. A regular expression and `==` still compare to the letter. In expressions `~`, `trim`, `upper`, `replace`, `join` and `%s`
+write nothing for an empty value, `true` for yes, `10` for `10.0` and JSON for a list. They used to write `None`, `True`, `10.0` and `['a']`.
+
+### 🐛 Fixes
+
+- Security: Hide a secret where an error or a console line is cut
+- Security: Quote values with `shell_quote` for fish and zsh too
+- Security: Make no link on Discord of a workflow's name
+- Security: Show the link to a calling run only to those who may see it
+- End a run whose step ignores a stop or the time limit
+- Stop *Remove duplicates*, *Aggregate*, *Summarize*, *Compare* and *Merge* while they count
+- Compare texts without the blanks around them in all steps
+- Trim the output of *SSH command* and texts from servers and mails
+- Trim page attributes, HTML made of Markdown and PostgreSQL's `char(n)`
+- Find a field whose name ends with a blank or has a comma
+- Insert a field's name, not its value, where a setting asks for one
+- Fix commands that have `${#x}` and an expression
+- Name the owner of a personal project in notices to the admins
+
+### 🔧 Changes
+
+- Show admins what runs now in *Settings → Runs*, and let them stop it
+- Notify admins when a step gets stuck
+- Stop a run from the editor, where *Run* becomes *Stop*
+- Insert values into number fields, such as *Wait*, *Limit* and time limits
+- Insert values into commands, queries, JSON and addresses as each needs them
+- Refuse to insert a value where a command could run it
+- Offer to wait for what an SSH command runs in the background (`&`)
+- Say that *SSH command* waits until the command ends
+- Take a number written `0,5` or `10 000`, and 0 seconds in *Wait*
+- Say in the window when a step does not take the number
+- Keep the expressions of numbers in workflows from n8n
+- Add the filter `inside_quotes` for a value between quotes
+- Add `| trim` when an inserted value has blanks around it
+- Trim names and cells of a CSV in *Extract from file*
+- Show where a single item goes in *Switch*
+- Show the cases of *Switch* in full on a phone
+- Show a line end at the end of a value as `↵`
+- Say more plainly what a group allows about API keys
+
+**Full Changelog**: https://github.com/SpeeDFireCZE/Flowyard/compare/1.3.2...1.3.3
+
 ## 1.3.2
 
 Values and conditions can be put together by clicking, and a step's window shows what they give with the data of the last run.

@@ -142,6 +142,7 @@ SAVED_MESSAGES: dict[str, str] = {
     "own_key_revoked": N_("Key revoked."),
     "run_started": N_("Run started."),
     "run_canceled": N_("Run stopped."),
+    "run_stopping": N_("The run is stopping."),
     "run_ended": N_("The run had already ended."),
     "switches_saved": N_("Switches saved."),
     "time_zone_saved": N_("Time zone saved."),

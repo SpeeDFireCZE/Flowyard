@@ -5,6 +5,8 @@ server applies the conditions: a hidden field is neither required nor taken."""
 from __future__ import annotations
 
 import html
+import json
+from pathlib import Path
 
 import pytest
 
@@ -80,9 +82,6 @@ def test_a_refused_send_names_the_page_of_its_first_problem(world):
 # Plan 76 (the owner, 11. 12. 2026): a field shown by a condition on an earlier field: one set of cases for the server
 # and the page; a condition without operator is equals, as every form of before.
 def _form_cases():
-    import json
-    from pathlib import Path
-
     return json.loads((Path(__file__).resolve().parents[1] / "flowyard/static/js/form_conditions.cases.json")
                       .read_text(encoding="utf-8"))["cases"]
 
@@ -92,6 +91,18 @@ def test_a_field_is_shown_by_its_condition(operator, value, wanted, shown):
     from flowyard import form_conditions
 
     assert form_conditions.shown({"field": "x", "operator": operator, "is": wanted}, value) is shown
+
+
+def test_the_page_shows_a_field_by_its_condition_as_the_server_does():
+    """Both were to read the cases, and only the server did (plan 95)."""
+    import quickjs
+
+    page = (Path(__file__).resolve().parents[1] / "flowyard/static/js/form.js").read_text(encoding="utf-8")
+    inside = page[page.index("  function shaped("):page.index("  function applyConditions(")]
+    asked = quickjs.Context()
+    asked.eval(inside)
+    for operator, value, wanted, shown in _form_cases():
+        assert asked.eval(f"holds({json.dumps(operator)}, {json.dumps(value)}, {json.dumps(wanted)})") is shown, (operator, value, wanted)
 
 
 def test_conditions_of_a_form_are_checked_and_taken():

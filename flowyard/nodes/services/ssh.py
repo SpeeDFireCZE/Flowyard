@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """SSH command (spec 2026-11-29-flowyard-services-design.md; plan 22, Task 4): runs a command over the SSH of
-its credential and gives its output, errors and exit code (1 MB each, `cut` says which is longer); the run's time and
-Cancel end one that never does; a command that fails fails the step unless told not to."""
+its credential and gives its output, errors and exit code (1 MB each, `cut` says which is longer), without the blanks and the
+ends of lines around them: what `echo exists` prints is "exists". The run's time and Cancel end one that never does; a
+command that fails fails the step unless told not to."""
 from __future__ import annotations
 
 import time
@@ -10,6 +11,7 @@ from typing import Any
 import paramiko
 
 from ...engine import StepFailed
+from ...engine.alike import trimmed
 from ...i18n_keys import N_
 from ..base import NodeType, StepContext
 from . import connected, seconds_left, words
@@ -17,7 +19,7 @@ from .sshconnect import connect
 
 ENDED_WITH = N_("The command ended with code {code}: {errors}")
 NO_COMMAND = N_("Fill in the command.")
-TOO_LONG = N_("The command did not end in time.")
+TOO_LONG = N_("The command did not end in time. It may still be running on the server.")
 CUT = N_("Only the first 1 MB of what the command printed is kept: see “cut” in the item.")
 MAX_OUTPUT = 2**20
 LAST_WORDS = 3.0  # seconds without a word after the command ended, and in all
@@ -28,13 +30,13 @@ class Ssh(NodeType):
     type = "ssh"
     section = "servers"
     label = N_("SSH command")
-    description = N_("Runs a command over SSH and gives what it printed.")
+    description = N_("Runs a command over SSH, waits until it ends and gives what it printed.")
     group = "action"
     credential_slots = [{"name": "server", "label": N_("Server"), "types": ["ssh"]}]
     params = [
         {"name": "command", "label": N_("Command"), "kind": "text", "default": "", "required": True, "lines": 4,
-         "code": True, "hint": N_("A value from an item goes into the command as it is: put each through the filter "
-                                  "shell_quote, never bare.")},
+         "code": True, "holds": "shell",
+         "hint": N_("Insert adds | shell_quote to a value. Then sh, bash, zsh and fish take it as plain text. The step waits until the command ends.")},
         {"name": "fail_on_error", "label": N_("Fail when the command fails"), "kind": "switch", "default": True,
          "hint": N_("Off: the step goes on, with the exit code in the item.")},
     ]
@@ -54,7 +56,7 @@ class Ssh(NodeType):
                 code = channel.recv_exit_status()
             finally:
                 transport.close()
-        output, errors = (one.decode("utf-8", "replace") for one in printed)
+        output, errors = (trimmed(one.decode("utf-8", "replace")) for one in printed)
         if code != 0 and ctx.param("fail_on_error", index):
             raise StepFailed(ENDED_WITH, code=code, errors=words(errors, values))
         if cut:

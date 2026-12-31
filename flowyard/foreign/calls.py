@@ -282,7 +282,8 @@ def _http(p: dict[str, Any], version: float, said: Said) -> Made:
         made.params["ignore_certificate"] = True
     if "timeout" in options:
         # in milliseconds there; never less than was asked
-        made.params["timeout_seconds"] = max(1, math.ceil(said.whole(options.pop("timeout"), 0, 300_000, 30_000, "options.timeout") / 1000))
+        given = said.number(options.pop("timeout"), 0, 300_000, 30_000, "options.timeout", "timeout_seconds", unit="/ 1000")
+        made.params["timeout_seconds"] = given if isinstance(given, str) else max(1, math.ceil(given / 1000))
     (_before if version < 3 else _now)(p, options, made, said)
     said.rest(options, (), "options.")
     _secrets_out(made, said)

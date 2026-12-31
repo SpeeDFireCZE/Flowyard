@@ -4,6 +4,13 @@
     form shows what was typed with the problem at its field. -#}
 {%- from "_macros.html" import field, textarea_field %}
 {%- set values = form if form else run_settings.current %}
+{%- set now = run_settings.now %}
+<section class="card" id="running-now" aria-labelledby="running-now-title">
+  <div class="card-head"><h2 id="running-now-title">{{ _("Running now") }}</h2>
+    <label class="check-line js-only"><input type="checkbox" checked autocomplete="off" data-runs-follow> <span>{{ _("Update by itself") }}</span></label>
+    <noscript><a class="btn" href="/settings?section=runs&amp;at={{ now.at }}#running-now">{{ _("Refresh") }}</a></noscript></div>
+  <div data-runs-now tabindex="-1">{% include "settings/_runs_now.html" %}</div>
+</section>
 <section class="card form-card">
   <div class="card-head"><h2>{{ _("Runs") }}</h2></div>
   <form method="post" action="/settings/runs" class="form">

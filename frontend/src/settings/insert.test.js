@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { expect, test } from "vitest";
-import { asCode, asJson, inText } from "./insert.js";
+import { asCode, asJson, expressionAround, inText } from "./insert.js";
 
 test("a place in a JSON being written is in a text or outside of one, escaped quotes and all", () => {
   const json = '{"a\\"b": "x", "c": ';
@@ -23,6 +23,16 @@ test("into the Code step an expression goes as JavaScript reads it: {{ json.id }
   expect(written('{{ json["2nd"] }}')).toEqual(['items[0]["2nd"]', 'item["2nd"]']);
   expect(written("{{ binary.invoice.name }}")).toEqual(["files[0].invoice.name", "files.invoice.name"]);
   expect(written('{{ steps["It\'s"][0].id }}')).toEqual(['steps["It\'s"][0].id', 'steps["It\'s"][0].id']);
+  expect(written("{{ json.answer | trim }}")).toEqual(["items[0].answer?.trim()", "item.answer?.trim()"]);
   // a program has no origin
   expect(written('{{ origin["Say \\"$1\\" ]"].lines[0].sku }}')).toEqual(Array(2).fill('steps["Say \\"$1\\" ]"][0].lines[0].sku'));
+});
+
+test("a place within an expression that is there takes a part of it", () => {
+  const text = "a {{ json.b }} c {{ json.";
+  expect([0, 2, 3, 4, 9, 12, 13, 14, 16, 18, 19, text.length].map((at) => expressionAround(text, at) !== null))
+    .toEqual([false, false, false, true, true, true, false, false, false, false, true, true]);
+  expect(expressionAround(text, 5, 9)).toEqual({ from: 2, to: 14, isEmpty: false });
+  expect([expressionAround("", 0), expressionAround(text, 5, 16)]).toEqual([null, null]);
+  expect(["a {{ }} b", "a {{}} b", "a {{ "].map((one) => expressionAround(one, 4))).toEqual([{ from: 2, to: 7, isEmpty: true }, { from: 2, to: 6, isEmpty: true }, { from: 2, to: 5, isEmpty: true }]);
 });

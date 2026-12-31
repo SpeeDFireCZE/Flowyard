@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from ..credentials import runtime as credentials_runtime
 from ..db import database_error_text
 from ..engine import items, walk
+from ..masking import cut
 from ..models import Execution, ExecutionStep, Workflow
 
 MAX_DETAIL = 500  # characters of a text in an error a run keeps
@@ -53,15 +54,14 @@ def why(error: Exception) -> str:
 
 
 def kept_error(values: dict[str, Any] | None, secrets: list[str]) -> dict[str, Any] | None:
-    """An error's values, masked, then a long text cut: a value cut in its middle was masked no more (audit of 24. 12.)."""
-    return {name: one[:MAX_DETAIL] if isinstance(one, str) else one
-            for name, one in credentials_runtime.mask(values, secrets).items()} if values else values
+    """An error's values, a long text of them cut, and masked: one cut in the middle of a secret knows the rest of it (audit of 24. 12.)."""
+    return credentials_runtime.mask({name: cut(one, MAX_DETAIL) if isinstance(one, str) else one for name, one in values.items()}, secrets) if values else values
 
 
 def kept_log(lines: list[Any] | None, secrets: list[str]) -> list[Any] | None:
-    """A step's console, masked, then each line cut."""
-    return lines and [one[:MAX_LOG_LINE] if isinstance(one, str) else {**one, "values": kept_error(one["values"], [])}
-                      for one in credentials_runtime.mask(lines, secrets)]
+    """A step's console, each line cut and masked."""
+    kept = [cut(one, MAX_LOG_LINE) if isinstance(one, str) else {**one, "values": kept_error(one["values"], [])} for one in lines or []]
+    return credentials_runtime.mask(kept, secrets) if lines else lines
 
 
 def kept_step(record: walk.StepRecord, secrets: list[str]) -> dict[str, Any]:

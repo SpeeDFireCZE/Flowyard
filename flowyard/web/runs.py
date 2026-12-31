@@ -11,6 +11,7 @@ with the counts) and its files: Download, and a preview of a picture."""
 from __future__ import annotations
 
 import json
+import time
 from datetime import UTC
 from typing import Any
 from urllib.parse import quote
@@ -33,7 +34,7 @@ from .overview import number, relative_time
 
 router = APIRouter()
 
-STATUS_LABELS = {"queued": N_("Waits for a worker"), "running": N_("Running"), "success": N_("Succeeded"),
+STATUS_LABELS = {"queued": N_("Waits for a free place"), "running": N_("Running"), "success": N_("Succeeded"),
                  "error": N_("Failed"), "canceled": N_("Stopped"), "waiting": N_("Waits for an answer")}
 STATUS_KINDS = {"queued": "info", "running": "info", "success": "ok", "error": "danger", "canceled": "warn",
                 "waiting": "info"}
@@ -41,16 +42,18 @@ STEP_LABELS = {"success": N_("Done"), "error": N_("Failed"), "skipped": N_("Skip
 ENVIRONMENT_LABELS = {"uat": N_("UAT"), "production": N_("Production")}
 LIVE = ("queued", "running")
 CANCELABLE = (*LIVE, "waiting")  # a run waiting for an approval (plan 35) is stopped too, but not watched live
+RUN_WHEN = N_("Run {when}")
 
 
-def duration(milliseconds: int | None) -> str:
+def duration(milliseconds: int | None, *, whole: bool = False) -> str:
+    """`whole`: in seconds alone, of what still goes on."""
     if milliseconds is None:
         return ""
     if milliseconds < 1000:
         return i18n.translate_with(N_("{ms} ms"), None, ms=milliseconds)
     seconds = milliseconds / 1000
     if seconds < 60:
-        return i18n.translate_with(N_("{seconds} s"), None, seconds=i18n.decimal(seconds))
+        return i18n.translate_with(N_("{seconds} s"), None, seconds=int(seconds) if whole else i18n.decimal(seconds))
     return i18n.translate_with(N_("{minutes} min {seconds} s"), None, minutes=int(seconds // 60),
                                seconds=int(seconds % 60))
 
@@ -74,7 +77,7 @@ def run_row(errors: service.Errors, execution: Execution, workflow_id: int, star
     """A run as a row of the list and the head of its page, named by the date and time it started
     (the owner asked for its date and time, not its number); `starter`: who started it by hand."""
     return {"id": execution.id, "href": f"/workflows/{workflow_id}/runs/{execution.id}",
-            "title": i18n.translate_with(N_("Run {when}"), None,
+            "title": i18n.translate_with(RUN_WHEN, None,
                                          when=moment_text(execution.started_at or execution.queued_at, zone)),
             "status": execution.status, "status_text": i18n.translate(STATUS_LABELS[execution.status]),
             "status_kind": STATUS_KINDS[execution.status], "live": execution.status in LIVE,
@@ -102,6 +105,7 @@ def runs_context(request: Request, db: Session, viewer: User, workflow: Workflow
     return {"rows": [run_row(errors, execution, workflow.id, starters.get(execution.triggered_by), zone=zone)
                      for execution in found.items],
             "page": found.page, "pages": found.pages, "status": status or "", "environment": environment or "",
+            "again": f"{base}at={time.time_ns()}#runs",  # another address each time, or a browser only goes to the place in it
             "previous": f"{base}runs_page={found.page - 1}#runs" if found.page > 1 else None,
             "next": f"{base}runs_page={found.page + 1}#runs" if found.page < found.pages else None,
             "statuses": [(key, i18n.translate(label)) for key, label in STATUS_LABELS.items()],
@@ -206,11 +210,16 @@ def cancel_run(request: Request, workflow_id: int, run_id: int, user: User = Dep
                db: Session = DB) -> Response:
     _visible_run(db, user, workflow_id, run_id)
     try:
-        service.cancel(db, user, run_id, ip=client_ip(request))
+        said = stop_said(service.cancel(db, user, run_id, ip=client_ip(request)))
     except Invalid:
         return RedirectResponse(f"/workflows/{workflow_id}/runs/{run_id}?saved=run_ended", status_code=303)
     db.commit()
-    return RedirectResponse(f"/workflows/{workflow_id}/runs/{run_id}?saved=run_canceled", status_code=303)
+    return RedirectResponse(f"/workflows/{workflow_id}/runs/{run_id}?saved={said}", status_code=303)
+
+
+def stop_said(stopped: Execution) -> str:
+    """The message behind a stop (web/forms.py): one that runs is only asked, and ends at its next step."""
+    return "run_canceled" if stopped.status == "canceled" else "run_stopping"
 
 
 @router.get("/workflows/{workflow_id}/runs/{run_id}/files/{file_id}")

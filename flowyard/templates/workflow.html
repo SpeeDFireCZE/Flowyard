@@ -103,7 +103,7 @@
 {#- Run answers here (plan 28b; the owner, 30. 11.): app.js starts the run through the API and follows it in this
     window; without JavaScript the form opens the run's page as before. The words wait in data- attributes. #}
 {%- call dialog("run-result", _("Run"), reveal=false, closedby="closerequest") %}
-<div class="run-result" data-text-running="{{ _('Running…') }}" data-text-queued="{{ _('Waiting for a worker…') }}"
+<div class="run-result" data-text-running="{{ _('Running…') }}" data-text-queued="{{ _('Waiting for a free place…') }}"
      data-text-success="{{ _('The run succeeded ({duration}).', duration='{duration}') }}"
      data-text-error="{{ _('The run failed at {step}: {message}', step='{step}', message='{message}') }}"
      data-text-failed="{{ _('The run failed: {message}', message='{message}') }}" data-text-canceled="{{ _('The run was canceled.') }}"

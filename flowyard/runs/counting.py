@@ -38,9 +38,12 @@ class Input:
 
 def met(given: Input, rows: list[dict[str, Any]], combine: str) -> tuple[list[dict[str, int | None]], dict[str, Any] | None]:
     """([{"met": how many items meet the condition, "failed": for how many nobody can tell}], {"of": how many were worked out, "all": how many
-    the step had, and the same of all the conditions as `combine` has it}); None for what the records do not tell, nothing counted at all."""
+    the step had, and the same of all the conditions as `combine` has it}); None for what the records do not tell, nothing counted at all,
+    nor of a single item: that is shown whole."""
     told = [given.tells(row["left"], row["right"]) for row in rows]
-    found = _each(given, lambda context: [_holds(row, context) if one else UNTOLD for row, one in zip(rows, told, strict=True)])
+    found = []
+    if len(given.items) > 1:
+        found = _each(given, lambda context: [_holds(row, context) if one else UNTOLD for row, one in zip(rows, told, strict=True)])
     each = [_met(column) for column in zip(*found, strict=True)] or [_met([UNTOLD])] * len(rows)
     # a condition that fails for an item fails the step there, whatever the others say
     whole = [UNTOLD if UNTOLD in holds else together(rows, holds, combine)["holds"] for holds in found]
@@ -71,9 +74,7 @@ def routed(given: Input, switch: dict[str, Any]) -> tuple[dict[str, int], dict[s
 
 def _each(given: Input, asked: Callable[[dict[str, Any]], Any]) -> list[Any]:
     """What `asked` says of the items, one after another, as far as COUNTING seconds get; not of the one they ended at: what was said of it
-    may be of the time. Nothing of a single item: that is shown whole."""
-    if len(given.items) < 2:
-        return []
+    may be of the time."""
     end, late, found = time.thread_time() + COUNTING, time.monotonic() + 2 * COUNTING, []
     for index in range(len(given.items)):
         with evaluation_budget(end - time.thread_time()) as left:

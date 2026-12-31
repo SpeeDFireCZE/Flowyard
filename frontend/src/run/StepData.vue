@@ -53,9 +53,9 @@ onMounted(async () => {
     <p v-if="failed" class="settings-note" role="alert">{{ t("The data could not be loaded.") }}</p>
     <template v-else-if="data && part === 'input'">
       <EarlierData :run="run" :choices="earlier" :files="files" :insertable="insertable" :reader-of="readerOf"
-                   @chosen="(id) => (chosen = id)" @insert="(text) => emit('insert', text)" />
+                   @chosen="(id) => (chosen = id)" @insert="(...given) => emit('insert', ...given)" />
       <ItemsView v-if="!chosen" :items="data.input" :count="data.input_count" :shown="data.input_shown" :files="files"
-                 :insertable="insertable" @insert="(text) => emit('insert', text)" @insert-file="(key) => emit('insert-file', key)" />
+                 :insertable="insertable" @insert="(...given) => emit('insert', ...given)" @insert-file="(key) => emit('insert-file', key)" />
     </template>
     <template v-else-if="data">
       <p v-if="data.error" class="settings-problem" role="alert">{{ data.error.message }}<template v-if="data.error.item !== null"> ({{ t("item {number}", { number: data.error.item + 1 }) }}, {{ t("attempt {number}", { number: data.error.attempt }) }})</template>

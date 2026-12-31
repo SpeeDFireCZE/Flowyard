@@ -10,9 +10,12 @@ from __future__ import annotations
 from collections.abc import Container, Iterable
 from typing import Any
 
+from ..i18n_keys import N_
+
 LOOP = "loop"
 BACK, BATCH, DONE = "back", "batch", "done"
 MAX_BATCH = 10_000  # items in a batch
+SIZE_SAID = N_("Items in a batch: {size}")  # in the loop's console, when an expression gave it: the records of a run say it nowhere else
 
 
 def loop_ids(definition: dict[str, Any]) -> set[str]:

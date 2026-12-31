@@ -10,7 +10,8 @@ from typing import Any
 from ...credentials.runtime import mask
 from ...engine import StepFailed
 from ...i18n_keys import N_
-from ..base import NodeType, StepContext
+from ...masking import cut
+from ..base import CALL_SECONDS, NodeType, StepContext
 from ..steps import authenticate
 from ..values import text
 from . import MAX_SAID
@@ -28,12 +29,12 @@ class Graphql(NodeType):
     credential_slots = [{"name": "auth", "label": N_("Authentication"),
                          "types": ["header", "bearer", "basic", "query", "oauth2"], "optional": True}]
     params = [
-        {"name": "url", "label": N_("URL"), "kind": "text", "default": "", "required": True},
-        {"name": "query", "label": N_("Query"), "kind": "text", "default": "", "required": True, "lines": 8, "code": True},
+        {"name": "url", "label": N_("URL"), "kind": "text", "default": "", "required": True, "holds": "address"},
+        {"name": "query", "label": N_("Query"), "kind": "text", "default": "", "required": True, "lines": 8, "code": True, "holds": "graphql"},
         {"name": "variables", "label": N_("Variables"), "kind": "json", "default": None},
         {"name": "operation_name", "label": N_("Operation name"), "kind": "text", "default": "",
          "hint": N_("When the query holds several.")},
-        {"name": "timeout_seconds", "label": N_("Timeout (seconds)"), "kind": "number", "default": 30},
+        {"name": "timeout_seconds", "label": N_("Timeout (seconds)"), "kind": "number", "within": CALL_SECONDS, "default": 30},
         {"name": "fail_on_errors", "label": N_("Fail when the answer has errors"), "kind": "switch", "default": True},
     ]
 
@@ -57,10 +58,10 @@ class Graphql(NodeType):
         found = answer.fields
         if not ("data" in found or "errors" in found):
             raise StepFailed(NOT_GRAPHQL, status=answer.status,
-                             detail=" ".join(mask(text(answer.body), hidden).split())[:MAX_SAID])
+                             detail=cut(" ".join(mask(text(answer.body), hidden).split()), MAX_SAID))
         errors = found.get("errors") or []
         if errors and ctx.param("fail_on_errors", index):
-            raise StepFailed(HAS_ERRORS, detail=mask(json.dumps(errors, ensure_ascii=False), hidden)[:MAX_SAID])
+            raise StepFailed(HAS_ERRORS, detail=cut(mask(json.dumps(errors, ensure_ascii=False), hidden), MAX_SAID))
         return {"main": [{**item, "json": {**item.get("json", {}), "graphql": {"data": found.get("data"), "errors": errors}}}]}
 
 

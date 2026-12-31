@@ -69,7 +69,7 @@ class FormEnding(NodeType):
          "shown_when": {"mode": ["page"]}},
         {"name": "start_again_label", "label": N_("Label of Start again"), "kind": "text", "default": "",
          "shown_when": {"mode": ["page"]}, "hint": N_("Empty: Start again, in the visitor's language.")},
-        {"name": "url", "label": N_("Address"), "kind": "text", "default": "", "shown_when": {"mode": ["redirect"]},
+        {"name": "url", "label": N_("Address"), "kind": "text", "default": "", "holds": "address", "shown_when": {"mode": ["redirect"]},
          "hint": N_("http:// or https:// only.")},
     ]
 

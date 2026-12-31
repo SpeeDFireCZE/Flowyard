@@ -2,13 +2,13 @@
 <!-- A field that offers values (plan 64; the owner, 8. 12.): a list under it opens on focus, on typing (narrowed) and
      by the arrow down; Up and Down move, Enter writes the option moved to (never one not moved to), a click writes
      it; anything else may still be typed, an expression too. Escape with the list open closes the list, not the
-     step's window. A text field keeps ExprField (its {{ }} in colour); a number field is a plain field. -->
+     step's window. -->
 <script setup>
 import { computed, nextTick, ref, watch } from "vue";
 import { t } from "../texts.js";
 import ExprField from "./ExprField.vue";
 import { offeredItems, shownValue, typedValue } from "./offered.js";
-import { addName } from "./inputFields.js";
+import { addName, partsOf } from "./inputFields.js";
 import { FIELD_TYPE, FILE_TYPE } from "../run/schema.js";
 
 defineOptions({ inheritAttrs: false });
@@ -36,7 +36,7 @@ const found = computed(() => {
 // The list is shown only with something in it: nothing announced as open, Escape left to the window (review of
 // plans 64-67: an empty list held the first Escape)
 const shownList = computed(() => open.value && found.value.items.length > 0);
-// The field's side of the list, the same on a number's field and a text's
+// The field's side of the list
 const combobox = computed(() => ({
   role: "combobox",
   "aria-autocomplete": "list",
@@ -47,10 +47,6 @@ const combobox = computed(() => ({
 const list = ref(null);
 watch(shownList, (open) => open && list.value?.scrollIntoView({ block: "nearest" }), { flush: "post" }); // with its field above it: editor.css
 const shown = computed(() => shownValue(props.param, props.value));
-// A number's field keeps what is typed until it is left (as ExprField does): a redraw (the list opening) never puts
-// the stored value back over it
-const text = ref(shown.value);
-watch(shown, (value) => { text.value = value; });
 
 function field() {
   return root.value?.querySelector("input");
@@ -71,18 +67,21 @@ function close() {
 }
 async function pick(one) {
   // several names: added to those there (what was typed to narrow them dropped)
-  const base = narrowed.value ? typed.value.split(",").slice(0, -1).join(",")
-    : String(field()?.value ?? props.value ?? "");
+  const base = narrowed.value ? typed.value.slice(0, partsOf(typed.value).at(-1).at) : String(field()?.value ?? props.value ?? "");
   const value = props.several ? addName(base, String(one.value)) : String(one.value);
   await write(value, props.several ? value : shownValue(props.param, one.value));
 }
-// A field of the input dropped from the Input panel (plan 65): its plain name, not an expression; a drop of anything
-// else (a field of an earlier step, through a list) goes into the field as before.
+// A field of the input dropped from the Input panel (plan 65), or put in by Insert (put-name, of SettingsWindow): its plain name, not an
+// expression; anything else (a field of an earlier step, through a list) goes into the field as before.
+const takesNames = computed(() => ["field", "list"].includes(props.param.from_input));
 function onDrop(event) {
   const path = event.dataTransfer?.getData(props.param.from_input === "file" ? FILE_TYPE : FIELD_TYPE);
   if (props.locked || !path || !props.param.from_input) return;
   event.preventDefault();
-  const value = props.several ? addName(String(field()?.value ?? ""), path) : path;
+  take(path);
+}
+function take(name) {
+  const value = props.several ? addName(String(field()?.value ?? ""), name) : name;
   write(value, value);
 }
 let picking = false;  // while write() tells ExprField the text: the list stays closed
@@ -101,7 +100,6 @@ async function write(value, fieldText) {
 }
 function onInput(event) {
   if (picking) return;
-  text.value = event.target.value;
   typed.value = event.target.value;
   show(true);
   active.value = -1;  // typing moves to no option: Enter keeps what was typed (review focus 1)
@@ -131,7 +129,7 @@ function onKey(event) {
   }
 }
 function onChange(event) {
-  emit("change", props.numeric ? event.target.value : typedValue(props.param, event.target.value));
+  emit("change", typedValue(props.param, event.target.value));
 }
 function onFocusOut(event) {
   if (!root.value?.contains(event.relatedTarget)) close();
@@ -139,10 +137,9 @@ function onFocusOut(event) {
 </script>
 
 <template>
-  <div ref="root" class="offered" :data-offered="param.name" @focusout="onFocusOut" @drop="onDrop">
-    <input v-if="numeric" :id="id" v-bind="{ ...$attrs, ...combobox }" type="text" inputmode="numeric" :value="text"
-           :readonly="locked" @focus="show(false)" @input="onInput" @keydown="onKey" @change="onChange">
-    <ExprField v-else :id="id" v-bind="{ ...$attrs, ...combobox }" :value="shown" :readonly="locked"
+  <div ref="root" class="offered" :data-offered="param.name" :data-takes-names="takesNames ? '' : null" @focusout="onFocusOut" @drop="onDrop"
+       @put-name="(event) => take(event.detail)">
+    <ExprField :id="id" v-bind="{ ...$attrs, ...combobox }" :value="shown" :numeric="numeric" :readonly="locked"
                @focus="show(false)" @input="onInput" @keydown="onKey" @change="onChange" />
     <ul v-show="shownList" ref="list" :id="listId" class="offered-list" role="listbox" :aria-label="param.label">
       <li v-for="(one, index) in found.items" :id="`${listId}-${index}`" :key="String(one.value)" role="option"

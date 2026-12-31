@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- A step's text field with its {{ }} marked in colour (the owner, 4. 12.; plan 43): while the text has an
      expression, a copy of it in parts lies behind the field, whose own text is clear (its caret and selection stay
-     the field's); the copy follows the field's scroll. The field itself is the one people and screen readers use. -->
+     the field's); the copy follows the field's scroll. The field itself is the one people and screen readers use.
+     `numeric`: a phone shows its keys for numbers until an expression is in it (plan 96). -->
 <script setup>
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { hasExpression, parts } from "./expressions.js";
@@ -11,6 +12,7 @@ defineOptions({ inheritAttrs: false });
 const props = defineProps({
   value: { type: [String, Number], default: "" },
   rows: { type: Number, default: 0 }, // a field of lines; 0: one line
+  numeric: { type: Boolean, default: false },
 });
 const emit = defineEmits(["change"]);
 const text = ref(String(props.value ?? ""));
@@ -45,7 +47,7 @@ onMounted(() => marked.value && measure());
     </div>
     <textarea v-if="rows" ref="field" v-bind="$attrs" :rows="rows" :value="text" @input="typed" @scroll="follow"
               @change="(event) => emit('change', event)"></textarea>
-    <input v-else ref="field" v-bind="$attrs" type="text" :value="text" @input="typed" @scroll="follow"
-           @change="(event) => emit('change', event)">
+    <input v-else ref="field" v-bind="$attrs" type="text" :inputmode="numeric && !marked ? 'decimal' : null" :value="text"
+           @input="typed" @scroll="follow" @change="(event) => emit('change', event)">
   </div>
 </template>

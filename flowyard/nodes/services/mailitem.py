@@ -20,6 +20,7 @@ from email.utils import getaddresses
 from typing import Any
 
 from ... import charsets
+from ...engine.alike import trimmed
 from ...files import FileTooLarge, RunFilesFull, clean_name
 
 MAX_BODY = 2**20  # characters of the text and of the HTML each
@@ -137,7 +138,7 @@ def _text_of(part: Message | None) -> str:
     payload = part.get_payload(decode=True) if part is not None else None
     if not isinstance(payload, bytes):
         return ""
-    return _clean(payload.decode(charsets.of_text(part.get_content_charset() or "utf-8") or "utf-8", "replace"))
+    return trimmed(_clean(payload.decode(charsets.of_text(part.get_content_charset() or "utf-8") or "utf-8", "replace")))
 
 
 def _body(message: EmailMessage, kind: str) -> Message | None:

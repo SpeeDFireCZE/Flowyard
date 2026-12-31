@@ -21,6 +21,16 @@ describe("the schema of items", () => {
     ]);
   });
 
+  it("a field with a blank or the end of a line around one of its texts goes in trimmed: only the words are wanted (plan 95)", () => {
+    const items = [{ json: { answer: "neexistuje", n: 5, lines: "a\nb", who: { name: "Ada" }, rows: [{ sku: "x" }] } }, { json: { answer: "neexistuje\n", n: 6, who: { name: " Eva" }, rows: [{ sku: "y" }, { sku: "z " }] } }];
+    const written = (...more) => Object.fromEntries(schemaOf(items).map((field) => [field.path, expressionOf(field, ...more)]));
+    expect(written()).toEqual({ answer: "{{ json.answer | trim }}", n: "{{ json.n }}", lines: "{{ json.lines }}", who: "{{ json.who }}", "who.name": "{{ json.who.name | trim }}",
+      rows: "{{ json.rows }}", "rows[].sku": "{{ json.rows[0].sku | trim }}" });
+    expect(written("Ask").answer).toBe('{{ origin["Ask"].answer | trim }}');
+    // where another item has a number or a list there, it would be made a text
+    for (const other of [5, true, ["a"], { b: 1 }]) expect(schemaOf([{ json: { v: "a " } }, { json: { v: other } }])[0].isPadded, JSON.stringify(other)).toBe(false);
+    expect(schemaOf([{ json: { v: "a " } }, { json: { v: null } }, { json: {} }])[0].isPadded).toBe(true);
+  });
   it("stops at 200 fields and cuts long samples", () => {
     const many = Object.fromEntries(Array.from({ length: 300 }, (_, index) => [`f${index}`, "x".repeat(200)]));
     const fields = schemaOf([{ json: many }]);

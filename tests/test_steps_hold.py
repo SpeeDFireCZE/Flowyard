@@ -713,11 +713,11 @@ def test_a_text_is_not_cut_before_its_secrets_are_hidden():
 def test_a_text_of_many_digits_is_no_number_at_once():
     """A pattern that read "111…1x" in as many ways as it has digits held the whole server: a hundred thousand digits in a
     webhook's field, and an IF that looked at it, were minutes for everybody (found by .superpowers/tools/redos.py)."""
-    from flowyard.nodes import values
+    from flowyard.engine.numbers import number
 
     started = time.monotonic()
     for given in ("1" * 200_000 + "x", "." + "1" * 200_000 + "x", "1" * 100_000 + "." + "1" * 100_000 + "e", "+" * 200_000):
-        assert values.number(given) is None
-    assert [values.number(given) for given in ("1.", ".5", "-1.5e3", "1e5", "+7", "1.2.3", ".", "e5", "1e")] == \
+        assert number(given) is None
+    assert [number(given) for given in ("1.", ".5", "-1.5e3", "1e5", "+7", "1.2.3", ".", "e5", "1e")] == \
         [1.0, 0.5, -1500.0, 100000.0, 7, None, None, None, None]
     assert time.monotonic() - started < 2 * slower()

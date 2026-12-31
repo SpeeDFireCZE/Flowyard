@@ -3,7 +3,8 @@
 
 Rules:
 - Only strings that contain `{{` are expressions; everything else is returned unchanged.
-- Only `{{ }}` output tags are allowed (no `{% %}` statements); `{# #}` comments are dropped.
+- Only `{{ }}` output tags are allowed (no `{% %}` statements); `{# #}` comments are dropped, but `${#x}` of a shell is none, nor is a `{#` that
+  nothing ends.
 - A string that is exactly one `{{ expr }}` (surrounding whitespace ignored) keeps the native
   type of the result (number, bool, dict, list, None), a copy of the item's data, never a part of the item itself.
   Anything else renders to a string, where None/undefined render as "", booleans as true/false and dicts/lists as JSON.
@@ -20,6 +21,7 @@ Rules:
 # and `execution`.
 from __future__ import annotations
 
+import itertools
 import re
 import threading
 from collections.abc import Mapping
@@ -29,9 +31,11 @@ from typing import Any
 from jinja2 import nodes
 from jinja2.sandbox import SecurityError
 
+from ..masking import begun
 from ..strict_json import whole
 from . import StepFailed
-from .explained import Explained, begun, of_javascript, of_type
+from .explained import Explained, of_javascript, of_type
+from .filters import as_number
 from .limits import ExpressionError, evaluation_budget, out_of_time
 from .plain import native
 from .sandbox import SECRET_MARK, FlowyardSandbox, SafeMapping
@@ -43,6 +47,7 @@ MAX_ERROR_DETAIL = 300
 MAX_EXPRESSIONS, MAX_LETTERS = 5000, 100_000
 _CACHE_LIMIT, _CACHE_LETTERS = 2048, 2_000_000  # compiled texts kept, and their letters (forty bytes each)
 
+_BEGINS = re.compile(r"\{#")
 _SINGLE = re.compile(r"^\s*\{\{[-+]?(?P<expr>.*?)[-+]?\}\}\s*$", re.DOTALL)
 
 
@@ -56,6 +61,22 @@ def split(text: str) -> tuple[list[str], list[str]]:
         at = end + 2
     between.append(text[at:])
     return between, expressions
+
+
+def _with_its_braces(source: str) -> str:
+    """The text with each {# that begins no comment written so that Jinja reads it as text; one pass."""
+    if "{#" not in source:
+        return source
+    last_end, made = source.rfind("#}"), []
+    at = done = 0  # where `between` begins in the source; up to where the source is in `made`
+    for between, expression in itertools.zip_longest(*split(source), fillvalue=""):
+        for found in _BEGINS.finditer(between):
+            start = at + found.start()
+            if source[start - 1:start] == "$" or start + 2 > last_end:
+                made += [source[done:start], "{{ '{#' }}"]
+                done = start + 2
+        at += len(between) + len(expression)
+    return "".join(made) + source[done:]
 
 
 class ExpressionEngine:
@@ -73,6 +94,15 @@ class ExpressionEngine:
         `dates`: a {{ }} that is a date gives the date (to a database), not its ISO text."""
         with evaluation_budget():
             return self._evaluate(value, context, dates)
+
+    def number(self, source: str, context: Mapping[str, Any]) -> int | float:
+        """The number a text gives, as its author would get it by the filter `number`; Explained when it gives none."""
+        found = self.evaluate(source, context)
+        try:
+            return as_number(found)
+        except Explained as exc:
+            exc.source = self._short(source)
+            raise
 
     def _evaluate(self, value: Any, context: Mapping[str, Any], dates: bool) -> Any:
         if isinstance(value, str):
@@ -101,7 +131,7 @@ class ExpressionEngine:
             if isinstance(exc, TypeError) and (why := of_type(exc)) is not None:
                 why.source = self._short(source)
                 raise why from None
-            raise ExpressionError(f"Error in {self._short(source)}: {self._detail(exc)}") from None
+            raise ExpressionError(self._said(source, exc)) from None
 
     # --- internals ---------------------------------------------------------------------
 
@@ -109,10 +139,10 @@ class ExpressionEngine:
     def _short(source: str) -> str:
         return repr(source if len(source) <= MAX_ERROR_SOURCE else source[:MAX_ERROR_SOURCE] + "…")
 
-    @staticmethod
-    def _detail(error: Exception) -> str:
+    def _said(self, source: str, error: Exception) -> str:
         """What went wrong, cut: some errors hold the whole value (audit of 24. 12.: 900 KB in the list of runs)."""
-        return begun(f"{type(error).__name__}: {error}", MAX_ERROR_DETAIL)
+        head = f"Error in {self._short(source)}: "
+        return begun(f"{head}{type(error).__name__}: {error}", len(head) + MAX_ERROR_DETAIL)
 
     def _compiled(self, source: str) -> tuple[str, Any]:
         cached = self._cache.get(source)
@@ -130,13 +160,14 @@ class ExpressionEngine:
         return result
 
     def _compile(self, source: str) -> tuple[str, Any]:
-        written = split(source)[1]
+        template = _with_its_braces(source)
+        written = split(template)[1]
         if len(written) > MAX_EXPRESSIONS or sum(map(len, written)) > MAX_LETTERS:
             raise ExpressionError(f"A text has at most {MAX_EXPRESSIONS} expressions, of {MAX_LETTERS} characters in all: "
                                   f"{self._short(source)}")
         try:
             outputs: list[nodes.Node] = []
-            for node in self.env.parse(source).body:
+            for node in self.env.parse(template).body:
                 if not isinstance(node, nodes.Output):
                     raise ExpressionError(f"Only {{{{ }}}} expressions are supported, not statements: {self._short(source)}")
                 outputs.extend(node.nodes)
@@ -145,14 +176,14 @@ class ExpressionEngine:
             match = _SINGLE.match(source)
             if len(expressions) == 1 and not text and match:
                 return "native", self.env.compile_expression(match.group("expr"), undefined_to_none=True)
-            return "template", self.env.from_string(source)
+            return "template", self.env.from_string(template)
         except (ExpressionError, SecurityError):  # not allowed: a part of it is worked out here already
             raise
         except Exception as exc:  # TemplateSyntaxError; brackets too deep, a number Python does not read
             if (sign := of_javascript(source)) is not None:
                 raise sign from None
-            raise ExpressionError(f"Syntax error in {self._short(source)}: "
-                                  f"{getattr(exc, 'message', None) or self._detail(exc)}") from None
+            detail = getattr(exc, "message", None) or begun(f"{type(exc).__name__}: {exc}", MAX_ERROR_DETAIL)
+            raise ExpressionError(f"Syntax error in {self._short(source)}: {detail}") from None
 
 
 default_engine = ExpressionEngine()

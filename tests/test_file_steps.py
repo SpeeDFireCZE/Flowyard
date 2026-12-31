@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from flowyard.engine import walk
+from flowyard.nodes import REGISTRY
 from tests._engine import MemoryFiles, context, definition, edge, node
 
 
@@ -108,6 +109,9 @@ def test_html_values_by_css_selectors():
     _, out = one_step(node("x", "html", "HTML", {"field": "page", "pairs": [{"name": "link", "value": "a"}],
                                                  "return": "attribute", "attribute": "href"}), {"page": page})
     assert out[0]["link"] == "/x"
+    _, out = one_step(node("x", "html", "HTML", {"field": "page", "pairs": [{"name": "link", "value": "a"}, {"name": "list", "value": "b"}],
+                                                 "return": "attribute", "attribute": "href"}), {"page": '<a href=" /x ">link</a><b>no</b>'})
+    assert (out[0]["link"], out[0]["list"]) == ("/x", None)
     _, out = one_step(node("x", "html", "HTML", {"field": "page", "pairs": [{"name": "item", "value": "li:nth-of-type(2)"}],
                                                  "return": "html"}), {"page": page})
     assert out[0]["item"] == '<li class="a">Two <b>!</b></li>'
@@ -115,7 +119,7 @@ def test_html_values_by_css_selectors():
 
 def test_markdown_into_html_and_back():
     _, out = one_step(node("x", "markdown", "MD", {"mode": "to_html", "field": "md", "into": "html"}), {"md": "# Hi\n\n**b**"})
-    assert out[0]["html"] == "<h1>Hi</h1>\n<p><strong>b</strong></p>\n"
+    assert out[0]["html"] == "<h1>Hi</h1>\n<p><strong>b</strong></p>"
     _, out = one_step(node("x", "markdown", "MD", {"mode": "to_markdown", "field": "html", "into": "md"}),
                       {"html": "<h1>Hi</h1><p><b>x</b> and <a href=\"/y\">y</a></p>"})
     assert out[0]["md"] == "# Hi\n\n**x** and [y](/y)"
@@ -205,6 +209,18 @@ def test_a_json_file_has_its_own_cap(monkeypatch):
     monkeypatch.setattr(file_steps, "MAX_JSON", 10)
     outcome, _ = from_bytes(b'[{"a": 1}, {"a": 2}]', {"format": "json"})
     assert (outcome.status, outcome.error_message) == ("error", "A JSON file to read is larger than {mb} MB.")
+
+
+def test_the_blanks_around_the_names_and_cells_of_a_csv_and_around_a_text_go_when_asked():
+    """Plan 95: "Name " was offered as a field and then not found, "yes " met no "yes". A new step does so; one that was there reads as before."""
+    sheet = "Jméno ; Stav\u00a0;Stav\nAda ;ano; \n".encode()
+    assert from_bytes(sheet, {"format": "csv", "delimiter": ";", "trim": True})[1] == [{"Jméno": "Ada", "Stav_1": "ano", "Stav": ""}]
+    assert from_bytes(sheet, {"format": "csv", "delimiter": ";", "trim": True, "header": False})[1][1] == {"column1": "Ada", "column2": "ano", "column3": ""}
+    assert from_bytes(sheet, {"format": "csv", "delimiter": ";"})[1] == [{"Jméno ": "Ada ", " Stav\u00a0": "ano", "Stav": " "}]
+    for trim, text in ((True, "exists"), (False, "exists\n")):
+        assert from_bytes(b"exists\n", {"format": "text", "trim": trim})[1] == [{"text": text}]
+    [trim] = [one for one in REGISTRY["fromFile"].params if one["name"] == "trim"]
+    assert (trim["default"], trim["initial"]) == (False, True)
 
 
 def test_a_csv_in_another_encoding_and_a_field_too_long():

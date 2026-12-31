@@ -7,6 +7,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from ..engine import StepFailed, patterns
+from ..engine.alike import as_seen, shaped
 from ..engine.numbers import UNSURE, amounts
 from ..i18n_keys import N_
 from .values import is_empty, same, text
@@ -22,6 +23,9 @@ OPERATOR_LABELS = {"equals": N_("equals"), "not_equals": N_("does not equal"), "
                    "greater": N_("is greater than"), "at_least": N_("is at least"), "less": N_("is less than"),
                    "at_most": N_("is at most"), "is_empty": N_("is empty")}
 UNARY = ("is_empty", "is_not_empty")  # conditions that need no value (plan 76)
+PARTS = ("contains", "starts_with", "ends_with")  # those that look for a text in another
+# those that a blank alone may be looked for by
+SEEKING = (*PARTS, "not_contains", "not_starts_with", "not_ends_with", "matches", "not_matches")
 OPPOSITES = {"not_equals": "equals", "is_not_empty": "is_empty", "not_contains": "contains", "not_matches": "matches",
              "not_starts_with": "starts_with", "not_ends_with": "ends_with", "at_least": "less", "at_most": "greater"}
 CANNOT_COMPARE = N_("“{left}” and “{right}” cannot be compared with “{operator_label}”.")
@@ -47,16 +51,10 @@ def compare(operator: str, left: Any, right: Any, asked: str = "") -> bool:
             return patterns.test(left, right)
         except patterns.PatternFailed as failed:
             raise StepFailed(failed.message, **failed.values) from None
-    if operator in ("starts_with", "ends_with", "contains") and left is None:  # nothing starts with or contains anything
-        return False
-    if operator == "starts_with":
-        return text(left).startswith(text(right))
-    if operator == "ends_with":
-        return text(left).endswith(text(right))
-    if operator == "contains":
-        if isinstance(left, list):
+    if operator in PARTS:
+        if operator == "contains" and isinstance(left, list):
             return any(same(one, right) for one in left)
-        return text(right) in (left if isinstance(left, dict) else text(left))
+        return left is not None and _has(operator, left, right)  # nothing starts with or contains anything
     read = amounts((left, right))
     first, second = read(left), read(right)
     if first is None or second is None:
@@ -65,8 +63,22 @@ def compare(operator: str, left: Any, right: Any, asked: str = "") -> bool:
             by_letters = not any(UNSURE.fullmatch(one.strip()) for one in (left, right))
         if not by_letters:
             raise StepFailed(CANNOT_COMPARE, left=text(left), right=text(right), operator_label=OPERATOR_LABELS[asked or operator])
-        first, second = left, right
+        first, second = as_seen(left), as_seen(right)
     return first > second if operator == "greater" else first < second
+
+
+def _has(operator: str, left: Any, right: Any) -> bool:
+    """Whether a text starts with, ends with or contains another, or an object has a field of such a name. The blanks around the first
+    are not seen; one of the other may be meant ("No " is not the beginning of "Nobody"), the end of a line came with the value of a step."""
+    if isinstance(left, dict) and operator == "contains":
+        return as_seen(text(right)) in map(as_seen, left)
+    whole, part = shaped(text(left)), shaped(text(right))
+    part = part.strip("\n") or part
+    if operator == "contains":
+        return part in whole
+    if not part.strip():  # a blank is looked for
+        return whole.startswith(part) if operator == "starts_with" else whole.endswith(part)
+    return whole.lstrip().startswith(part.lstrip()) if operator == "starts_with" else whole.rstrip().endswith(part.rstrip())
 
 
 def by_group(rows: Sequence[dict[str, Any]], found: Iterable[bool], combine: Any) -> dict[int, bool]:

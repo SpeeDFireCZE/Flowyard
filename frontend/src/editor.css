@@ -203,6 +203,8 @@ body.editor-page { margin: 0; min-height: 0; height: 100vh; height: 100dvh; over
 .settings-state.state-danger { color: var(--danger); }
 .settings-state.state-muted { color: var(--text-muted); }
 .settings-note { color: var(--text-muted); font-size: 12.5px; margin: 0; }
+/* How a value goes in, under what is said where it does not */
+.settings-example { display: block; margin-top: 3px; color: var(--text); overflow-wrap: anywhere; }
 .settings-buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
 .settings-field { margin-bottom: 12px; }
 .settings-field input:not([type=checkbox]), .settings-field select, .settings-field textarea { width: 100%; }
@@ -232,10 +234,17 @@ body.editor-page { margin: 0; min-height: 0; height: 100vh; height: 100dvh; over
 .settings-built .expr-field { flex: 1; }
 /* A row of a rows param (plan 66): a Switch case's id first, the buttons at the end; wraps on a phone. */
 .settings-rows .settings-row { flex-wrap: wrap; align-items: center; }
-.settings-rows .settings-row .offered { flex: 1; min-width: 0; }
+.settings-row .offered { flex: 1; min-width: 0; }
 .settings-row-id { min-width: 2.2em; padding: 2px 6px; border-radius: 6px; background: var(--raised); color: var(--text-muted);
   font-size: 12.5px; font-variant-numeric: tabular-nums; text-align: center; }
 .settings-rows .btn.icon { min-width: 32px; min-height: 32px; }
+/* In a narrow column and on a phone the last field of a row stands with the buttons on a line of its own: beside the others five letters of it
+   were seen. The column is what is measured: a list under the last row could not be scrolled to if the rows were. */
+.settings-form { container-type: inline-size; }
+@container (max-width: 400px) {
+  .settings-rows .settings-row > :is(.expr-field, .offered, select) { flex-basis: 40%; }
+  .settings-rows .settings-row > :is(.expr-field, .offered, select):has(+ .btn) { flex-basis: calc(100% - 140px); }
+}
 /* Versions (plan 30; the owner, 7. 12.: what is in UAT and in production was hard to tell): production green, UAT blue, told
    first in two cards and carried by their rows as a stripe and a badge. */
 .versions-deployed { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 4px 0 10px; }
@@ -301,6 +310,7 @@ body.editor-page { margin: 0; min-height: 0; height: 100vh; height: 100dvh; over
 .offered-active { outline: 2px solid var(--focus); outline-offset: -2px; }
 .offered-more { padding: 6px 10px; color: var(--text-muted); font-size: 12.5px; }
 /* A field's "Load from the service" (plan 67): the button, and why it waits or how many came. */
+.settings-wait { margin-top: 8px; }
 .settings-load { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
 /* A step's "Fill in for" (plan 64): a small menu above the fields it fills. */
 .settings-fill-in { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 13px;

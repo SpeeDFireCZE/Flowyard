@@ -13,7 +13,7 @@ from sqlalchemy import select
 from flowyard import nodes, workflow_versions, workflows
 from flowyard.models import Execution, ExecutionStep, RunFile, Workflow, utcnow
 from flowyard.nodes.base import NodeType
-from flowyard.runs import workers
+from flowyard.runs import stuck, workers
 from tests._engine import definition, edge, fields, node
 from tests.test_run_to_a_step import start
 
@@ -31,7 +31,7 @@ def run_now(client, run_id, stop=None):
     if stop is None:
         workers_._execute(run_id, "w")
     else:
-        workers_.running[run_id] = workers._Running("w", stop)
+        workers_.running[run_id] = stuck.Running("w", stop)
         outcome = workers_._walk(run_id, stop, None, [], None)
         return outcome, steps_of(client, run_id)
     with client.app.state.database.session() as db:
@@ -376,7 +376,7 @@ def test_a_stop_of_the_server_interrupts_every_run_before_it_stops_any(world, mo
     client, _people, _ids = world
     workers_ = pool(client)
     events = {1: threading.Event(), 2: threading.Event()}
-    workers_.running = {one: workers._Running("w", stop) for one, stop in events.items()}
+    workers_.running = {one: stuck.Running("w", stop) for one, stop in events.items()}
     seen = []
     monkeypatch.setattr(queue, "interrupt", lambda db, execution_id, worker_id, now:
                         seen.append(any(stop.is_set() for stop in events.values())) or False)

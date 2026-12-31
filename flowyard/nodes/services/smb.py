@@ -18,6 +18,7 @@ from smbprotocol.transport import Tcp
 
 from ...engine import StepFailed
 from ...i18n_keys import N_
+from ...masking import cut
 from ...net.held import Held
 from ..base import NodeType, StepContext, Watched
 from . import address, connected, port_of, seconds_left
@@ -116,7 +117,7 @@ class Smb(NodeType):
                 smbclient.register_session(pinned, **own)
                 return {"main": _do(ctx, item, operation, target, new_target, index, own, held)}
             except _Referred as referred:
-                raise StepFailed(REFERRED, server=referred.server[:200]) from None
+                raise StepFailed(REFERRED, server=cut(referred.server, 200)) from None
             finally:
                 smbclient.reset_connection_cache(fail_on_error=False, connection_cache=own["connection_cache"])
                 _HELD.reset(holds)

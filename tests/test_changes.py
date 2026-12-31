@@ -31,7 +31,7 @@ def gives(source, **more):
     ("json.url | split('/') | at(2)", "example.com"), ("json.tags | at(-1)", "b"), ("json.tags | at(9)", None), ("json.name | at(2)", "A"),
     ("json.rows | first | at('id')", 1), ("json.rows | at(1) | at('who.name')", "Bob"), ("json | at('a.b')", 5), ("json | at('gone')", None), ("json.rows | at(1) | at('who') | at('gone.x')", None),
     # when it is empty: 0 and no are something
-    ("json.nothing | if_empty('x')", "x"), ("json.missing | if_empty(json.n)", 7), ("'' | if_empty('x')", "x"), ("[] | if_empty([1])", [1]), ("0 | if_empty(5)", 0), ("false | if_empty('x')", False), ("' ' | if_empty('x')", " "),
+    ("json.nothing | if_empty('x')", "x"), ("json.missing | if_empty(json.n)", 7), ("'' | if_empty('x')", "x"), ("[] | if_empty([1])", [1]), ("0 | if_empty(5)", 0), ("false | if_empty('x')", False), ("' \n' | if_empty('x')", "x"),
     # some of the characters
     ("json.url | cut(0, 5)", "https"), ("json.url | cut(-3)", "pdf"), ("json.url | cut(8, 15)", "example"), ("json.tags | cut(1)", ["a", "b"]), ("12345 | cut(0, 2)", "12"),
     # around it, up to a length
@@ -49,7 +49,7 @@ def gives(source, **more):
     ("json.rows | pluck('id')", [1, 2]), ("json.rows | pluck('who.name')", ["Ada", "Bob"]), ("json.odd | pluck('unit.price')", [6, 5, None]), ("json.odd | pluck('2026')", ["b", "a", None]), ("json.odd | pluck('a,b')", [1, None, None]),
     ("json.odd | ordered('unit.price') | pluck('unit.price')", [5, 6, None]), ("json.odd | ordered('2026', reverse=true) | pluck('2026')", ["b", "a", None]), ("['10', '9', '1'] | ordered", ["1", "9", "10"]),
     ("[3, none, 1, 'b', 'A', '2'] | ordered", [1, "2", 3, "A", "b", None]), ("[{'a': 2}, {'a': 1}] | ordered", [{"a": 1}, {"a": 2}]), ("['12,5', '3'] | ordered", ["3", "12,5"]), ("[] | ordered", []),
-    ("['aB1', 'AB1', 'aB1'] | distinct", ["aB1", "AB1"]), ("[{'a': 1, 'b': 2}, {'b': 2, 'a': 1}, 1, 1.0, '1', none, none] | distinct", [{"a": 1, "b": 2}, 1, 1.0, "1", None]), ("json.odd | distinct('x') | length", 1),
+    ("['aB1', 'AB1', 'aB1'] | distinct", ["aB1", "AB1"]), ("[{'a': 1, 'b': 2}, {'b': 2, 'a': 1}, 1, 1.0, '1', none, none] | distinct", [{"a": 1, "b": 2}, 1, None]), ("json.odd | distinct('x') | length", 1),
     # numbers, as people write them too, and with no dust of floating points behind them
     ("json.price | amount", 12.5), ("json.big | amount", 1250.5), ("'7' | amount", 7), ("0.1 | plus(0.2)", 0.3), ("json.price | plus(json.n)", 19.5), ("json.n | minus('0,5')", 6.5), ("json.price | times(1.21)", 15.125),
     ("json.n | times(3)", 21), ("json.n | divided_by(2)", 3.5), ("6 | divided_by(3)", 2), ("1 | divided_by(3) | rounded(2)", 0.33), ("10 | times(1.1)", 11), ("9007199254740993 | plus(1)", 9007199254740994),

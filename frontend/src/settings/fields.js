@@ -6,9 +6,11 @@
 // value, problem: a text key}; the window shows the problem at the field.
 import { changesIn, parseExact } from "../exact.js";
 import { usesPicker } from "./choicesPicker.js";
+import { hasExpression, parts } from "./expressions.js";
 export const NOT_JSON = "This is no valid JSON.";
 export const LONG_NUMBER = "Write a whole number of more than 15 digits in quotes: this browser changes its last digits.";
 export const NOT_A_NUMBER = "This is no number.";
+export const NOT_ALONE = "Write a number, or a single value such as {{ json.seconds }}.";
 
 const LISTS = ["pairs", "conditions", "rows", "form_fields", "data_fields"];
 
@@ -63,12 +65,43 @@ export function addressOf(param, node, usable) {
   return host ? `https://${host}` : "";
 }
 
+// A number as people write it, 0,5 and 10 000 too; null for none, and for 1,250: that is a thousand to some, and one and a quarter to others.
+const NUMBER = /^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:e[+-]?\d+)?$/i;
+const UNSURE = /^[+-]?[1-9]\d{0,2},\d{3}$/;
+export function numberIn(text) {
+  const written = text.trim().replace(/(\d)[ \u00a0\u202f](?=\d{3}(?!\d))/g, "$1");
+  const number = NUMBER.test(written) && !UNSURE.test(written) ? Number(written.replace(",", ".")) : NaN;
+  return Number.isFinite(number) ? number : null;
+}
+
+// What the step says of a number it does not take (`range`: the lowest, the highest, the sentence; `whole`), "" of one it does and of no number.
+// `chosen`: the unit beside it, where the range is of another one (`unit`).
+export function outOfRange({ range, whole, unit }, value, chosen) {
+  if (!range || typeof value !== "number") return "";
+  const [low, high, why] = range;
+  const all = value * (unit?.of[chosen] ?? 1);
+  return all < low || all > high || (whole && !Number.isInteger(value)) ? why : "";
+}
+
+// The unit a number has, as it is chosen beside it; undefined for one that has none
+export function unitOf({ unit }, params, values) {
+  return unit && (values?.[unit.param] ?? params.find(({ name }) => name === unit.param)?.default);
+}
+
+// One {{ }} and nothing beside it
+function isExpression(text) {
+  const [only, ...more] = parts(text);
+  return only.expr && !more.length && only.text.endsWith("}}") && !!only.text.slice(2, -2).trim();
+}
+
 export function fromField(param, typed, old) {
   switch (param.kind) {
     case "number": {
-      if (String(typed).trim() === "") return { value: null };
-      const number = Number(typed);
-      return Number.isFinite(number) ? { value: number } : { value: old, problem: NOT_A_NUMBER };
+      const text = String(typed).trim();
+      if (text === "") return { value: null };
+      if (param.expression && hasExpression(text)) return isExpression(text) ? { value: text } : { value: old, problem: NOT_ALONE };
+      const number = numberIn(text);
+      return number === null ? { value: old, problem: NOT_A_NUMBER } : { value: number };
     }
     case "switch":
       return { value: Boolean(typed) };

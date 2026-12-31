@@ -45,6 +45,9 @@ class _Api(Handler):
         if self.path == "/report.pdf":
             self.answer(200, b"%PDF-1.7\xff\x00%", "application/pdf")
             return
+        if self.path == "/ok":
+            self.answer(200, b"OK\n", "text/plain")
+            return
         if self.path == "/plain.bin":
             self.answer(200, b"hello", "application/octet-stream")
             return
@@ -323,6 +326,12 @@ def test_an_answer_that_is_a_file_is_the_body(api, cleanup, path, body):
     assert record.outputs["main"][0]["json"]["body"] == body and not files.begun
 
 
+def test_a_text_that_answers_is_the_words_alone(api, cleanup):
+    """As HTTP Request gives it (plan 95)."""
+    _outcome, record = _run(_one_block(api, {"use": "http", "url": api + "/ok"}), {})
+    assert record.outputs["main"][0]["json"]["body"] == "OK"
+
+
 def test_a_file_too_large_is_refused_in_words(api, cleanup, monkeypatch):
     from flowyard.net import client
 
@@ -392,3 +401,26 @@ def test_each_paginate_starts_at_its_own_start_and_a_script_sees_the_page(api, c
     assert outcome.status == "success", outcome.error_message
     assert [one["path"] for one in SEEN] == ["/pages?page=1", "/pages?page=2", "/pages?page=1&again=1",
                                              "/pages?page=2&again=1"]
+
+
+def test_a_number_of_a_custom_step_may_be_worked_out(api, cleanup):
+    """Plan 96: the step's own expressions and scripts get a number, also from a text of the item, and may be sent one below zero."""
+    data = {"format": 1, "id": "test.counts", "version": "1.0.0", "name": "Counts", "icon": "custom",
+            "allowed": {"http": ["127.0.0.1"]}, "fields": [{"name": "ttl", "label": "Time to live", "kind": "number"}],
+            "operations": [{"name": "go", "label": "Go", "fields": ["ttl"], "blocks": [
+                {"use": "http", "method": "POST", "url": api + "/add", "body": {"ttl": "{{ params.ttl }}", "twice": "{{ params.ttl * 2 }}"}}]}]}
+    step = registry.node_type(data)
+    nodes.REGISTRY[step.type] = step
+    outcome, _record = _run_with(step, {"ttl": "{{ '-300' }}"}, None)
+    assert outcome.status == "success", outcome.error_message
+    assert SEEN[-1]["body"] == {"ttl": -300, "twice": -600}
+    outcome, record = _run_with(step, {"ttl": "{{ 'soon' }}"}, None)
+    assert outcome.status == "error" and record.error["values"]["name_label"] == "Time to live"
+    # one of another operation is not worked out: its field is not shown
+    data["operations"].append({"name": "stop", "label": "Stop", "fields": [], "blocks": [{"use": "http", "method": "POST", "url": api + "/add", "body": {"ttl": "{{ params.ttl }}"}}]})
+    other = registry.node_type({**data, "id": "test.counts2"})
+    nodes.REGISTRY[other.type] = other
+    outcome, record = _run_with(other, {"operation": "stop", "ttl": "{{ 'soon' }}"}, None)
+    assert outcome.status == "success" and SEEN[-1]["body"] == {"ttl": None}, record.error
+    [told] = [param for param in nodes.describe_one(step)["params"] if param["name"] == "ttl"]
+    assert told["expression"] is True and told["signed"] is True

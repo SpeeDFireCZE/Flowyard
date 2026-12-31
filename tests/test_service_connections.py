@@ -390,7 +390,7 @@ def test_the_end_of_what_a_command_printed_comes_though_its_status_came_first():
 
     with odd.listening(odd.ssh(command)) as port:
         _outcome, record, _files = run("ssh", port)
-    assert main(record) == [{"command": {"output": "first line\nthe last line\n", "errors": "", "exit_code": 0}}]
+    assert main(record) == [{"command": {"output": "first line\nthe last line", "errors": "", "exit_code": 0}}]
 
 
 @pytest.mark.parametrize("silence", [0.2, 1.5])
@@ -408,7 +408,7 @@ def test_the_last_words_count_from_the_exit_code(monkeypatch, silence):
 
     with odd.listening(odd.ssh(command)) as port:
         _outcome, record, _files = run("ssh", port)
-    assert main(record)[0]["command"]["output"] == "3a7bd3e2360a  dump.sql\n"
+    assert main(record)[0]["command"]["output"] == "3a7bd3e2360a  dump.sql"
 
 
 @pytest.mark.parametrize("pause", [0, 0.2])
@@ -459,7 +459,7 @@ def test_a_key_signs_in_in_any_of_its_usual_forms(tmp_path, make, form):
     server = SshServer(tmp_path, client_key=sshconnect._private_key(pem))
     try:
         _outcome, record, _files = run("ssh", server.port, {"command": "echo in"}, extra={"private_key": f"\n{pem}  "})
-        assert main(record)[0]["command"]["output"] == "in\n"
+        assert main(record)[0]["command"]["output"] == "in"
     finally:
         server.stop()
 

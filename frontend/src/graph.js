@@ -137,7 +137,8 @@ export function newNode(graph, type, position, into = null) {
   const node = {
     id: newId(), name: uniqueName(graph, type.label), type: type.type, type_version: type.type_version ?? 1,
     position: [Math.round(position.x + by), Math.round(position.y + by)],
-    params: Object.fromEntries(type.params.map((param) => [param.name, defaultOf(param)])), credentials: {}, settings: {},
+    // a setting that came later may begin otherwise than what it means where it is missing (Extract from file, plan 95)
+    params: Object.fromEntries(type.params.map((param) => [param.name, param.initial ?? defaultOf(param)])), credentials: {}, settings: {},
   };
   if (into) node.package = into;
   graph.definition.nodes.push(node);

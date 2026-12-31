@@ -16,10 +16,11 @@ export function createFeed(api, state = { items: [], page: 1, pages: 1, failed: 
     const held = new Set(fresh.map((run) => run.id));
     const others = state.items.filter((run) => !held.has(run.id) && LIVE.includes(run.status));
     if (!others.length) return true;
-    const read = await Promise.all(others.map((run) => api.one(run.id).catch(() => run)));
+    const again = (run) => api.one(run.id).catch((error) => (error?.status === 404 ? null : run)); // null: it is gone
+    const read = await Promise.all(others.map(again));
     if (mine !== ticket) return false;
-    const now = new Map(read.map((run) => [run.id, run]));
-    state.items = state.items.map((run) => now.get(run.id) || run);
+    const now = new Map(others.map((run, index) => [run.id, read[index]]));
+    state.items = state.items.map((run) => (now.has(run.id) ? now.get(run.id) : run)).filter(Boolean);
     return true;
   }
 

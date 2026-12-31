@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import dataclasses
+import itertools
 import sys
 import time
 from collections.abc import Iterator, Mapping
@@ -26,6 +27,11 @@ NEW = 64  # bytes a small object takes, its place in a list with it: a piece of 
 
 class ExpressionError(Exception):
     """An expression could not be parsed or evaluated (including sandbox violations)."""
+
+    @property
+    def detail(self) -> Any:
+        """What it says, as it was given: str() of it would lose the whole of a Beginning (explained.py)."""
+        return self.args[0] if self.args else ""
 
 
 @dataclasses.dataclass
@@ -121,3 +127,11 @@ def estimated_size(value: Any, most: int = 3_000_000) -> int:
         else:
             total += 1 + (current.bit_length() // 3 if type(current) is int else 0)
     return total
+
+
+def turns() -> Iterator[int]:
+    """For a loop that goes over a text: the time is looked at now and then."""
+    for number in itertools.count():
+        if not number % 4096:
+            charge(0)
+        yield number

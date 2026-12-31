@@ -60,7 +60,8 @@ Releases are cut as the same author's Jellyscope cuts them.
   1. one or two sentences on what the release brings; below them, only when an operator has something to do,
      a line `**Before you upgrade:** …`;
   2. the sections that have content, in this order: `### ✨ Features`, `### 🐛 Fixes` (a security fix starts with
-     `Security:`), `### 🔧 Changes`, `### 📚 Documentation`, `### 🌍 Translations`, `### New Contributors`;
+     `Security:`; only faults that a released version had, never one made and mended since: nobody could meet it),
+     `### 🔧 Changes`, `### 📚 Documentation`, `### 🌍 Translations`, `### New Contributors`;
   3. at the end `**Full Changelog**: https://github.com/<owner>/flowyard/compare/A...B`, as a bare address, of
      this release.
 - **A line of the notes:** one line of 5 to 12 words, a capital first and no full stop, in the imperative

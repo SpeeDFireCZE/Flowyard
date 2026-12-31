@@ -91,7 +91,7 @@ const { stepNames, loaded, offered, beside } = useOffers(props, parts, line);
 const stages = computed(() => stagesOf(line.value, loaded.value));
 const text = computed(() => wholeOf(parts.value, loaded.value));
 // Opened and used without a change, it is what it was, to the letter; and it is that which is asked about: what the window would write for
-// the same may give something else (`+` between a number and a text fails, `~` writes None).
+// the same may give something else (`+` between a number and a text fails, where `~` joins them).
 const asOpened = props.value !== "" && start ? writeParts(start) : null;
 const made = computed(() => (text.value !== null && text.value === asOpened ? props.value : text.value));
 

@@ -3,6 +3,7 @@
 4-6), through the engine's walk."""
 from __future__ import annotations
 
+import time
 from datetime import datetime
 
 import pytest
@@ -10,6 +11,7 @@ import pytest
 from flowyard import definitions, nodes
 from flowyard.engine import walk
 from tests._engine import context, definition, edge, node
+from tests._speed import slower
 
 
 def run_step(step, items, **overrides):
@@ -218,3 +220,47 @@ def test_an_amount_too_big_for_a_date_is_a_step_error():
         outcome, _ = date({"operation": "add", "value": "2026-01-01", "amount": "{{ 10 ** 20 }}", "unit": unit,
                            "zone": "UTC", "into": "t"})
         assert (outcome.status, outcome.error_message) == ("error", "The date would be out of range.")
+
+
+MANY = ",".join(f"name {number}" for number in range(1500))  # none of them is there
+WIDE = [{"json": {f"field {place} ": row for place in range(20)}} for row in range(4000)]
+ROWS = [{"operation": "sum", "field": f"name {number}"} for number in range(10)]
+
+
+@pytest.mark.parametrize(("kind", "params", "inputs"), [
+    ("removeDuplicates", {"compare": "fields", "fields": MANY}, ("main",)),
+    ("aggregate", {"mode": "fields", "fields": MANY}, ("main",)),
+    ("summarize", {"group_by": MANY, "sums": ROWS}, ("main",)),
+    ("compare", {"keys": MANY, "fields": ""}, ("a", "b")),
+    ("compare", {"keys": "", "fields": MANY}, ("a", "b")),
+])
+def test_a_step_that_counts_for_long_ends_when_it_is_stopped(kind, params, inputs):
+    """It looked at the stop only behind all of them, for half an hour and more: its run was ended without it, and an editor could leave a
+    hundred such threads behind, each taking the time of the pages (security review of 30. 12. 2026)."""
+    assert _stopped(kind, params, inputs, WIDE)
+
+
+FEW = [{"json": {**{f"n{number}": 1 for number in range(5000)}, "names": ",".join(f"n{number}" for number in range(5000))}},
+       {"json": {f"field {number} ": 1 for number in range(5000)}}]
+DEEP = ("x" * 4000 + ".") * 190 + "y"  # its parts are put together in every way there is
+
+
+@pytest.mark.parametrize(("kind", "params", "inputs", "items"), [
+    ("removeDuplicates", {"compare": "fields", "fields": "{{ json.names }}"}, ("main",), FEW),
+    ("compare", {"keys": "", "fields": "{{ json.names }}"}, ("a", "b"), FEW),
+    ("summarize", {"group_by": "", "sums": [{"operation": "count", "field": DEEP}]}, ("main",), [{"json": {DEEP: 1}}, *({"json": {"b": 1}} for _ in range(400))]),
+    ("merge", {"mode": "field", "field": DEEP}, ("a", "b"), [{"json": {DEEP: 1}}, *({"json": {"b": 1}} for _ in range(400))]),
+], ids=["removeDuplicates", "compare", "summarize", "merge"])
+def test_a_step_that_counts_over_few_wide_items_ends_too(kind, params, inputs, items):
+    """It looked at every fiftieth item, and each took minutes (second look at the security fixes, 31. 12. 2026)."""
+    assert _stopped(kind, params, inputs, items)
+
+
+def _stopped(kind, params, inputs, items):
+    """Whether the step ends soon after its run was stopped, half a second behind its beginning."""
+    step = node("x", kind, "Counts", params)
+    edges = [{**edge("m", "x"), "input": name} for name in inputs]
+    begun = time.monotonic()
+    outcome = walk.run(definition([node("m", "manualTrigger", "Start"), step], edges), start_node_id="m", first_items=items,
+                       context=context(cancelled=lambda: time.monotonic() - begun > 0.5), on_step=lambda _record: None)
+    return outcome.status == "canceled" and time.monotonic() - begun < 5 * slower()

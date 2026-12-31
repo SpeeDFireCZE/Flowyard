@@ -17,7 +17,7 @@ import { oneAtATime } from "../oneAtATime.js";
 import { t, tn } from "../texts.js";
 import Icon from "../canvas/Icon.vue";
 import { iconOfType } from "../canvas/stepIcons.js";
-import { NOT_A_NUMBER, addressOf, fillInsAt, fromField, removeRow, shown, toField } from "./fields.js";
+import { NOT_A_NUMBER, addressOf, fillInsAt, fromField, outOfRange, removeRow, shown, toField, unitOf } from "./fields.js";
 import { groupsOf, placed, placeOf, tidied, without } from "./groups.js";
 import { ticked } from "./ticked.js";
 import { usesPicker } from "./choicesPicker.js";
@@ -25,7 +25,7 @@ import ChoicesPicker from "./ChoicesPicker.vue";
 import OfferedField from "./OfferedField.vue";
 import RowsField from "./RowsField.vue";
 import { patternSample } from "./datePattern.js";
-import { fileExpression } from "../run/schema.js";
+import { FIELD_TYPE, fileExpression } from "../run/schema.js";
 import { addName, fieldNames } from "./inputFields.js";
 import { loadKey, missingFor, neededValues, slotOf } from "./loaded.js";
 import { stepKey } from "./stepNav.js";
@@ -57,11 +57,13 @@ import { api } from "../api.js";
 import { PACKAGE_ENDS, neighbours, outputWords } from "../graph.js";
 import { whyRefused } from "../saving.js";
 import { copyText } from "./clipboard.js";
-import { asCode, asJson, putInto } from "./insert.js";
+import { asCode, asJson, chosenIn, expressionAround, putInto, withoutBraces } from "./insert.js";
+import { asHeld, asParameter, exampleOf, lackedBy } from "./languages.js";
 import { coverInert } from "./inert.js";
 import { backToCaret, vStored } from "./stored.js";
 import { dropText, keepText, unkept } from "./unkept.js";
 import Unlisted from "./Unlisted.vue";
+import WaitForAll from "./WaitForAll.vue";
 import BuildWindow from "../build/BuildWindow.vue";
 import { useBuilding } from "../build/useBuilding.js";
 import { BUILD } from "../canvas/icons.js";
@@ -138,6 +140,11 @@ function setRetry(name, typed) {
   emit("setting", { name: "retry", value: next.max ? next : null });
 }
 const local = ref({}); // problems of the numbers typed, by parameter
+const typedCommand = ref(null); // in a field that has not been left yet: {name, text}
+function onTyped({ name, holds }, event) {
+  if (holds === "shell") typedCommand.value = { name, text: event.target.value };
+}
+const commandNow = (param) => (typedCommand.value?.name === param.name ? typedCommand.value.text : String(held(param)));
 const box = ref(null);
 const shell = ref(null);  // the window with its side buttons, which lie outside its box
 
@@ -145,29 +152,106 @@ const shell = ref(null);  // the window with its side buttons, which lie outside
 // a parameter (else into the first one that takes text), as typed there (the field's change saves it); only into one that
 // is shown, and into a JSON as JSON takes it.
 let lastField = null;
-const notice = ref("");
+const notice = ref({ text: "" }); // {text, example, isProblem, param}: what is said of Insert, under the field of `param` when it is of one
 // The steps' names as they are now: an earlier step renamed since the run is read by its new name (M9).
 const stepNames = computed(() => Object.fromEntries(props.steps.map((one) => [one.id, one.name])));
-// Only fields of text take an expression: a number field would be emptied (review of plan 18, I4).
+// Only fields of text take an expression: the browser's own field of a number would be emptied (review of plan 18, I4).
 const TAKES_TEXT = "input[type=text]:not([readonly]), input:not([type]):not([readonly]), textarea:not([readonly])";
 function onFieldFocus(event) {
   if (event.target.matches?.(TAKES_TEXT)) lastField = event.target;
 }
 const inCode = (field) => field.closest("[data-code-field]") !== null; // the Code step's program (CodeField)
-// An expression as the field takes it at its caret: a JSON in its text, a program in its own words.
-function asTaken(text, field) {
-  if (inCode(field)) return asCode(text, props.node.params.mode);
-  return field.dataset.json === undefined ? text : asJson(text, field.value, field.selectionStart ?? field.value.length);
+const inJson = (field) => field.dataset.json !== undefined;
+const paramNamed = (name) => props.type.params.find((one) => one.name === name);
+const paramOf = (field) => field?.closest("[data-param]")?.dataset.param ?? ""; // the name of the one it is of
+const holdsOf = (field) => paramNamed(paramOf(field))?.holds; // a language of its own (nodes/base.py)
+const isNumber = (field) => paramNamed(paramOf(field))?.kind === "number";
+const say = (text, field = null, { isProblem = false, example = "" } = {}) => { notice.value = { text, example, isProblem, param: paramOf(field) }; };
+// How the expression can stand in the text of a field, by what is written there before the place
+function exampleIn(field, expression) {
+  const [start] = chosenIn(field);
+  return exampleOf(holdsOf(field), expression, field.value.slice(0, start));
 }
-function insertExpression(text) {
-  const seen = (field) => field.offsetParent !== null;
-  const field = lastField && box.value?.contains(lastField) && seen(lastField) ? lastField
-    : [...(box.value?.querySelectorAll(TAKES_TEXT.split(", ").map((one) => `[data-param] ${one}`).join(", ")) || [])].find(seen);
-  notice.value = field ? "" : t("Click into a field that takes text first.");
-  if (!field) return;
-  backToCaret(field);
-  putInto(field, asTaken(text, field));
+// Nothing is put in, and the window shows how it can be.
+function refuse(expression, field, text = t("It cannot go here. Do it like this:"), example = exampleIn(field, expression)) {
+  say(text, field, { isProblem: true, example });
+  return false;
+}
+// An expression as the field takes it over its letters from `start` to `end`; null where it cannot stand.
+function writtenIn(field, expression, start, end) {
+  if (inCode(field)) return asCode(expression, props.node.params.mode);
+  if (inJson(field)) return asJson(expression, field.value, start);
+  return asHeld(holdsOf(field), expression, field.value, start, end);
+}
+// An expression over what is chosen in a field; whether it could be put there.
+function put(expression, field) {
+  let [start, end] = chosenIn(field);
+  const around = inCode(field) ? null : expressionAround(field.value, start, end);
+  if (around && !around.isEmpty) return putWithin(expression, field, around);
+  if (around || isNumber(field)) { // over all of {{ }} with nothing in it, and of a number: beside 5 a 3 would make 53
+    [start, end] = around ? [around.from, around.to] : [0, field.value.length];
+    field.setSelectionRange(start, end);
+  }
+  const holds = holdsOf(field);
+  if (["sql", "mysql"].includes(holds)) return putParameter(holds, expression, field, [start, end]);
+  const written = writtenIn(field, expression, start, end);
+  if (written === null) return refuse(expression, field);
+  putInto(field, written);
+  return true;
+}
+// Within an expression that is there: a part of that one. What it gives is for its author to see to; where the text has a language, the window says how.
+function putWithin(expression, field, { from }) {
+  const part = withoutBraces(expression);
+  putInto(field, inJson(field) ? JSON.stringify(part).slice(1, -1) : part);
+  const to = expressionAround(field.value, field.selectionStart)?.to ?? from;
+  const lacked = lackedBy(holdsOf(field), field.value.slice(from, to));
+  if (lacked === "%s") say(t("Write only %s here and put the value among the parameters below."), field, { isProblem: true });
+  else if (lacked) say(t("Add | {filter} at the end of this expression.", { filter: lacked }), field, { isProblem: true });
+  return true;
+}
+// Into a query of SQL: %s there, and the value among the query's parameters
+function putParameter(language, expression, field, [start, end]) {
+  if (props.node.params.parameters_list) {
+    return refuse(expression, field, t("Write %s here and add the value to the expression below, like this:"), `{{ [json.id, ${withoutBraces(expression)}] }}`);
+  }
+  const made = asParameter(language, expression, field.value, start, end);
+  if (!made) return refuse(expression, field);
+  field.setSelectionRange(made.start, made.end);
+  putInto(field, made.text);
+  const rows = held(paramNamed("parameters"));
+  const before = Array.from({ length: made.number }, (_none, at) => rows[at] ?? { value: "" }); // a %s that has no row yet is left one
+  emit("change", { query: field.value, parameters: [...before, { value: made.value }, ...rows.slice(made.number + made.taken)] });
+  const number = made.number + 1;
+  say(made.number > rows.length ? t("The value is parameter {number}, under the query. Fill in the empty ones before it.", { number })
+    : t("The value is parameter {number}, under the query.", { number }), field);
+  return true;
+}
+// The name of a field into a setting that asks for one: with its value the step looked for a field called so, or made one (plan 95).
+function putName(name, field) {
+  const names = field.closest("[data-takes-names]");
+  if (names !== field) { // where they are offered the field takes it itself
+    names.dispatchEvent(new CustomEvent("put-name", { detail: name }));
+    return;
+  }
+  field.select();
+  putInto(field, name);
   field.dispatchEvent(new Event("change", { bubbles: true }));
+  field.focus();
+}
+function insertExpression(text, name = null) {
+  const seen = (field) => field.offsetParent !== null;
+  const all = [...(box.value?.querySelectorAll(TAKES_TEXT.split(", ").map((one) => `[data-param] ${one}`).join(", ")) || [])].filter(seen);
+  const clicked = lastField && box.value?.contains(lastField) && seen(lastField) ? lastField : null;
+  // a text before a number: the code of an answer stands before the answer
+  const field = clicked ?? all.find((one) => !isNumber(one)) ?? all[0];
+  say(field ? "" : t("Click into a field that takes text first."));
+  if (!field) return;
+  if (name !== null && field.closest("[data-takes-names]")) {
+    putName(name, field);
+    return;
+  }
+  backToCaret(field);
+  if (put(text, field)) field.dispatchEvent(new Event("change", { bubbles: true }));
   field.focus();
 }
 // A file of the input into the setting that takes one, by its key (the owner, 27. 12.); a step without such a setting gets the
@@ -182,13 +266,26 @@ async function insertFile(key) {
   await nextTick();
   box.value?.querySelector(`#param-${param.name}`)?.focus();
 }
-// A field dropped into a JSON or a program: the browser has put its expression there and chosen it.
+// A field dropped: the browser has put its expression there and chosen it. It is taken away again and put in as Insert does it: within an expression as a part
+// of that one, and into a number, a JSON, a program or another language as each of them takes it.
 function onDropped(event) {
   const { target: field, inputType } = event;
-  if (inputType !== "insertFromDrop" || (field.dataset.json === undefined && !inCode(field))) return;
+  if (inputType !== "insertFromDrop") return;
   const dropped = field.value.slice(field.selectionStart, field.selectionEnd);
-  const whole = dropped.startsWith("{{ ") && dropped.endsWith(" }}"); // a program takes nothing else that has {{ in it
-  if (inCode(field) ? whole : dropped.includes("{{")) putInto(field, asTaken(dropped, field));
+  // nothing else that has {{ in it is a field of the panel
+  const isField = inJson(field) ? dropped.includes("{{") : dropped.startsWith("{{ ") && dropped.endsWith(" }}");
+  if (!isField) return;
+  say("");
+  putInto(field, "");
+  put(dropped, field);
+}
+// And one dropped on a setting that asks for a name: that one, not its expression
+function onDrop(event) {
+  const field = event.target.closest?.("[data-takes-names]");
+  const name = event.dataTransfer?.getData(FIELD_TYPE);
+  if (!name || !field?.matches(TAKES_TEXT)) return;
+  event.preventDefault();
+  putName(name, field);
 }
 
 // The preview of expressions (plan 18, Task 9): what a parameter with {{ }} gives for the first item
@@ -318,7 +415,11 @@ const typedIn = (name) => (locked.value ? null : unkept(props.node, name));
 
 function problemsOf(name) {
   const typed = [local.value[name], typedIn(name)?.problem].filter(Boolean).map((problem) => t(problem));
-  return [...new Set([...typed, ...props.problems.filter((problem) => problem.field === name).map((problem) => problem.message)])];
+  // of the number kept, not of what is typed over it
+  const param = paramNamed(name) ?? {};
+  const refusal = typed.length ? "" : outOfRange(param, props.node.params?.[name], unitOf(param, props.type.params, props.node.params));
+  const found = props.problems.filter((problem) => problem.field === name).map((problem) => problem.message);
+  return [...new Set([...typed, refusal, ...found])].filter(Boolean);
 }
 // The problems with no place in the window now (of no field, of one that is not shown, as a credential of a choice since
 // unticked, or of a tab the step has not): at the top, by their label - the window a refused save opened said nothing
@@ -346,12 +447,13 @@ function saidOf(param) {
   return { "aria-invalid": wrong ? "true" : null,
     "aria-describedby": [param.hint && `hint-${param.name}`, wrong && `problem-${param.name}`].filter(Boolean).join(" ") || null };
 }
-const attrsOf = (param) => ({ id: `param-${param.name}`, required: Boolean(param.required), ...saidOf(param) });
+const attrsOf = (param) => ({ id: `param-${param.name}`, required: Boolean(param.required), "data-takes-names": param.names_fields ? "" : null, ...saidOf(param) });
 
 // `bad`: the browser could not read what was typed (a number field reports "" then; review M4).
 function commit(param, typed, bad = false) {
+  typedCommand.value = null;
   const result = bad ? { problem: NOT_A_NUMBER } : fromField(param, typed, props.node.params[param.name]);
-  if (param.kind === "json" && result.problem) {
+  if (result.problem && (param.kind === "json" || param.expression)) { // the browser's own field of a number does not tell what is typed in it
     keepText(props.node, param.name, typed, result.problem);
     return;
   }
@@ -552,7 +654,7 @@ onBeforeUnmount(() => {
         <button v-if="one.slot" type="button" class="btn small" :data-take-away="one.slot"
                 @click="emit('credential', { slot: one.slot, value: null })">{{ t("Take the credential away") }}</button></p>
       <Unlisted v-if="unlisted" @again="loadLists" />
-      <p v-if="notice" class="settings-note" role="status" data-settings-notice>{{ notice }}</p>
+      <p v-if="notice.text && !notice.param" class="settings-note" role="status" data-settings-notice>{{ notice.text }}</p>
       <div class="settings-panes">
         <section class="settings-pane settings-data" aria-labelledby="settings-input-title">
           <h3 id="settings-input-title">{{ t("Input") }}</h3>
@@ -579,7 +681,7 @@ onBeforeUnmount(() => {
                     @click="tab = 'settings'">{{ t("Settings#of a step") }}</button>
           </div>
           <div v-show="tab === 'parameters'" id="step-panel-parameters" role="tabpanel" aria-labelledby="step-tab-parameters"
-               @focusin="onFieldFocus" @input="onDropped"
+               @focusin="onFieldFocus" @input="onDropped" @drop="onDrop"
                data-step-panel="parameters">
           <p v-if="!type.params.length" class="settings-note">{{ t("This step has nothing to set.") }}</p>
           <div v-for="param in type.params" v-show="shown(param, type.params, node.params)" :key="param.name"
@@ -630,7 +732,7 @@ onBeforeUnmount(() => {
               <RowsField :param="param" :rows="held(param)" :locked="locked" :names="columnNames(param)" :said="previews[param.name]?.rows"
                          :waiting="isOlder(previews[param.name], switchIn(type, node.params))" @change="commit(param, $event)" />
             </template>
-            <NamedRows v-else-if="param.kind === 'pairs'" :param="param" :rows="held(param)" :locked="locked" :built="isBuilt(param)"
+            <NamedRows v-else-if="param.kind === 'pairs'" :param="param" :rows="held(param)" :locked="locked" :built="isBuilt(param)" :offered="offered[param.name]"
                        :said="previews[param.name]?.rows" @change="commit(param, $event)" @remove="(index) => removeAt(param, index)"
                        @build="(index) => { building = { param, index }; }" />
             <ConditionRows v-else-if="param.kind === 'conditions'" :param="param" :rows="held(param)" :locked="locked" :built="isBuilt(param)"
@@ -675,7 +777,7 @@ onBeforeUnmount(() => {
               <ExprField v-else-if="param.kind === 'text' && param.lines" v-bind="attrsOf(param)" :rows="param.lines"
                          :class="{ code: param.code }" :spellcheck="param.code ? 'false' : null"
                          :value="held(param)" :readonly="locked"
-                         @change="commit(param, $event.target.value)" />
+                         @input="onTyped(param, $event)" @blur="typedCommand = null" @change="commit(param, $event.target.value)" />
               <!-- a time picked with the browser's own picker, kept as HH:MM (plan 64: Schedule's At) -->
               <input v-else-if="param.widget === 'time'" v-stored="held(param)" v-bind="attrsOf(param)"
                      type="time" step="60" :readonly="locked" @change="commit(param, $event.target.value)">
@@ -687,8 +789,8 @@ onBeforeUnmount(() => {
                   addressOf(param, node, usable) }}</span>
                 <OfferedField v-if="offered[param.name]" v-bind="attrsOf(param)" :param="offered[param.name]"
                               :several="Boolean(param.several)"
-                              :value="held(param)" :locked="locked"
-                              :numeric="param.kind === 'number'" autocomplete="off"
+                              :value="typedIn(param.name)?.text ?? held(param)" :locked="locked"
+                              :numeric="param.kind === 'number' && !param.signed" autocomplete="off"
                               @change="commit(param, $event)" />
                 <ExprField v-else v-bind="attrsOf(param)" :value="held(param)"
                            :readonly="locked" autocomplete="off" @change="commit(param, $event.target.value)" />
@@ -698,14 +800,17 @@ onBeforeUnmount(() => {
                 <button type="button" class="btn icon ghost" data-build-value :title="t('Build by clicking')" aria-haspopup="dialog"
                         :aria-label="t('Build by clicking')" @click="building = { param }"><Icon :path="BUILD" /></button>
               </span>
-              <ExprField v-else-if="param.kind === 'text'" v-bind="attrsOf(param)"
-                         :value="held(param)" :readonly="locked" autocomplete="off"
+              <ExprField v-else-if="param.kind === 'text' || param.expression" v-bind="attrsOf(param)"
+                         :numeric="param.kind === 'number' && !param.signed" :value="typedIn(param.name)?.text ?? held(param)" :readonly="locked" autocomplete="off"
                          @change="commit(param, $event.target.value)" />
               <input v-else v-stored="held(param)" v-bind="attrsOf(param)"
                      :type="param.kind === 'number' ? 'number' : 'text'" :readonly="locked" autocomplete="off"
                      @change="commit(param, $event.target.value, Boolean($event.target.validity?.badInput))">
             </template>
             <p v-if="param.hint" :id="`hint-${param.name}`" class="hint">{{ param.hint }}</p>
+            <p v-if="notice.text && notice.param === param.name" :class="notice.isProblem ? 'settings-problem' : 'settings-note'"
+               :role="notice.isProblem ? 'alert' : 'status'" data-settings-notice>{{ notice.text }}
+              <code v-if="notice.example" class="settings-example">{{ notice.example }}</code></p>
             <p v-if="param.joins && groupsOf(node.params[param.joins] || []).length > 1" class="hint" data-groups-said>{{ held(param) === "any"
               ? t("Within a group one condition that is met is enough; every group has to be met.")
               : t("Within a group all conditions have to be met; one group that is met is enough.") }}</p>
@@ -734,6 +839,7 @@ onBeforeUnmount(() => {
             <div v-if="problemsOf(param.name).length" :id="`problem-${param.name}`">
               <p v-for="message in (param.code === 'javascript' ? unplacedProblems(param.name) : problemsOf(param.name))" :key="message"
                  class="settings-problem" role="alert">{{ message }}</p></div>
+            <WaitForAll v-if="param.holds === 'shell'" :command="commandNow(param)" :locked="locked" @change="commit(param, $event)" />
           </div>
           <!-- A step's credentials (plan 21): what the person may use there; the values never come here. -->
           <div v-for="slot in type.credentials || []" v-show="shown(slot, type.params, node.params)"

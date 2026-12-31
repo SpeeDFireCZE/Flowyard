@@ -2,6 +2,7 @@
 // The paths of the canvas's icons (24 × 24, drawn by a stroke), shared by the bars over a connection and over a step
 // (the owner, 4. 12.: icons in the step's bar, not words; their words in the title and for a screen reader).
 export const PLAY = "M8 5.5v13l10.5-6.5z"; // filled
+export const STOP = "M7 7h10v10H7z"; // filled
 export const POWER = "M12 3v8M7.1 6.6a7 7 0 1 0 9.8 0";
 export const PACK = "M4 7l8-4 8 4v10l-8 4-8-4zM4 7l8 4 8-4M12 11v10";  // a package (Run package's)
 export const BIN = "M4 7h16M10 4h4M6 7l1 13h10l1-13M10 11v6M14 11v6";

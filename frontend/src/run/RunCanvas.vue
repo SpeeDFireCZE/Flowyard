@@ -4,7 +4,7 @@
      items it carried (overlay.js), a line above it (state, environment, version, the run's error). A
      click on a step (or Enter on it) opens the step window with that run's data (mode "run", read
      only). While the run goes on it is read again every second, every 5 s while it waits for an answer, the open
-     window's data with it (the window stays as it is), and a runner may Cancel it; a look that failed is said and
+     window's data with it (the window stays as it is), and a runner may stop it; a look that failed is said and
      taken again. A run of another workflow is not shown (review of plan 16: I2, M1, M2, M4). -->
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from "vue";
@@ -13,7 +13,7 @@ import { Canvas } from "../canvas/index.js";
 import { typeFor } from "../packages.js";
 import { whyRefused } from "../saving.js";
 import Icon from "../canvas/Icon.vue";
-import { FIT, MINUS, PLUS } from "../canvas/icons.js";
+import { FIT, MINUS, PLUS, STOP } from "../canvas/icons.js";
 import SettingsWindow from "../settings/SettingsWindow.vue";
 import { useNeighbour } from "../settings/stepNav.js";
 import { t } from "../texts.js";
@@ -38,7 +38,7 @@ const { arrivedBy, goNeighbour } = useNeighbour(open);
 const canvas = ref(null);
 const stopping = ref(false);
 const problem = ref(""); // a look that failed; what is drawn stays
-const refused = ref(""); // why Cancel did nothing: no look that goes well takes it away
+const refused = ref(""); // why the stop did nothing: no look that goes well takes it away
 let timer = null;
 let gone = false;
 
@@ -50,8 +50,13 @@ const openNode = computed(() => shown.value?.definition.nodes.find((node) => nod
 async function load() {
   window.clearTimeout(timer);
   const asked = props.run;
-  const found = await runs.read(asked).catch(() => null);
+  const { run: found, isGone } = await runs.look(asked);
   if (gone || asked !== props.run) return; // the tab left, or another run chosen meanwhile
+  if (isGone) {
+    state.value = "gone";
+    shown.value = null;
+    return;
+  }
   if (found && String(found.workflow.id) !== props.workflow) { // ?run= of another workflow's run
     state.value = "foreign";
     return;
@@ -97,6 +102,7 @@ async function cancel() {
   <section class="run-pane" :aria-label="row ? row.title : t('Run')">
     <p v-if="state === 'loading'" class="editor-note">{{ t("Loading…") }}</p>
     <p v-else-if="state === 'failed'" class="editor-note" role="alert">{{ t("The run could not be loaded. Reload the page.") }}</p>
+    <p v-else-if="state === 'gone'" class="editor-note" role="alert">{{ whyRefused(404) }}</p>
     <p v-else-if="state === 'foreign'" class="editor-note" role="alert">{{ t("This run is not of this workflow.") }}</p>
     <template v-else>
       <p class="run-line" :class="`runs-row-${row.kind}`" data-run-line>
@@ -106,7 +112,7 @@ async function cancel() {
         <span class="run-line-sub">{{ row.started }} ·
           {{ shown.version ? t("Version {number}", { number: shown.version }) : t("Content of the editor") }}</span>
         <button v-if="mayCancel(shown, mayRun)" type="button" class="btn small" data-run-cancel :disabled="stopping"
-                @click="cancel">{{ t("Cancel the run") }}</button>
+                @click="cancel"><Icon :path="STOP" filled :size="14" /> {{ t("Stop the run") }}</button>
         <span v-if="shown.cancel_requested && shown.status === 'running'" class="run-line-sub">{{ t("Stopping…") }}</span>
         <span v-if="shown.error" class="run-line-error" role="alert">{{ shown.error }}</span>
         <span v-for="one in [refused, problem].filter(Boolean)" :key="one" class="run-line-error" role="alert" data-run-problem>{{ one }}</span>

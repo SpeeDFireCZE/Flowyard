@@ -10,9 +10,10 @@ import re
 from typing import Any
 
 from ...engine import StepFailed
+from ...engine.alike import trimmed
 from ...i18n_keys import N_
 from ...whole_numbers import is_number
-from ..base import NodeType, StepContext
+from ..base import CALL_SECONDS, NodeType, StepContext
 from ..values import text
 from . import ai_providers
 
@@ -109,9 +110,9 @@ class Ai(NodeType):
         {"name": "temperature", "label": N_("Temperature"), "kind": "text", "default": "",
          "hint": N_("0 to 2 (Claude 0 to 1); empty: the model's own, which a reasoning model needs. Lower answers the "
                     "same way more often.")},
-        {"name": "max_tokens", "label": N_("Longest answer (tokens)"), "kind": "number", "default": 4096,
+        {"name": "max_tokens", "label": N_("Longest answer (tokens)"), "kind": "number", "within": MAX_TOKENS, "whole": True, "default": 4096,
          "hint": N_("A model that reasons counts its reasoning in it too.")},
-        {"name": "timeout_seconds", "label": N_("Timeout (seconds)"), "kind": "number", "default": 120},
+        {"name": "timeout_seconds", "label": N_("Timeout (seconds)"), "kind": "number", "within": CALL_SECONDS, "default": 120},
     ]
 
     @classmethod
@@ -133,7 +134,7 @@ class Ai(NodeType):
                                          max_tokens=min(max(tokens, MAX_TOKENS[0]), MAX_TOKENS[1]),
                                          schema=schema_of(fields) if fields else None)
         answer = ai_providers.ask(ctx, values, question, ctx.param("timeout_seconds", index) or 120)
-        said: dict[str, Any] = {"data": checked(fields, answer.data)} if fields else {"text": answer.text or ""}
+        said: dict[str, Any] = {"data": checked(fields, answer.data)} if fields else {"text": trimmed(answer.text or "")}
         said.update(model=answer.model, tokens={"in": answer.tokens_in, "out": answer.tokens_out})
         return {"main": [{**item, "json": {**item.get("json", {}), "ai": said}}]}
 

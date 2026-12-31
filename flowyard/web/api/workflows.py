@@ -406,8 +406,15 @@ class SwitchBody(Body):
     other: bool = True
 
 
+class NumberBody(Body):
+    type: str  # of the step
+    name: str  # of its parameter
+    unit: str | None = None  # as the step has it beside
+
+
 class PreviewBody(Body):
     value: Any = None  # a field's: a text, or JSON with texts in it
+    number: NumberBody | None = None  # of a field that takes one (plan 96): `value` gives it, or it is said why not
     values: list[Any] | None = Field(default=None, max_length=preview.MOST_VALUES)  # several at once, each with its own answer
     conditions: list[ConditionBody] | None = Field(default=None, max_length=preview.MOST_VALUES)  # beside `values` (plan 92)
     combine: Literal["all", "any"] = "all"  # of the conditions, as the step has them
@@ -430,7 +437,8 @@ def expression_preview(workflow_id: int, body: PreviewBody, user: User = Depends
         asked = body.model_dump(include={"values", "item", "conditions", "combine", "switch"})
         return preview.preview_each(db, user, workflow_id, run_id=body.run, node_id=body.node, now=now, **asked)
     value = body.value if body.expression is None else body.expression
-    return preview.preview(db, user, workflow_id, value=value, run_id=body.run, node_id=body.node, now=now)
+    return preview.preview(db, user, workflow_id, value=value, run_id=body.run, node_id=body.node, now=now,
+                           param=body.number and nodes.param_of(body.number.type, body.number.name), unit=body.number and body.number.unit)
 
 
 @router.get("/workflows/{workflow_id}/definition")

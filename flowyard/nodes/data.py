@@ -20,11 +20,11 @@ from typing import Any
 from zoneinfo import available_timezones
 
 from ..engine import StepFailed, dates
-from ..engine.explained import begun
 from ..engine.fields import MISSING, at
 from ..engine.numbers import Reader, amounts, number
-from ..engine.order import order, written
+from ..engine.order import join_key, order
 from ..i18n_keys import N_
+from ..masking import begun
 from .base import NodeType, StepContext
 from .values import last_key, names, nothing, pairs, put, take, text
 
@@ -50,7 +50,7 @@ def with_fields(item: dict[str, Any], *fields: Iterable[Any]) -> dict[str, Any]:
 
 def tell_unknown(ctx: StepContext, fields: Iterable[str]) -> list[str]:
     """The fields a step names that no item has, a typing error mostly: said in the step's console."""
-    unknown = [field for field in fields if ctx.items and all(at(one, field) is MISSING for one in ctx.items_data)]
+    unknown = [field for field in fields if ctx.items and all(at(one, field) is MISSING for one in ctx.each(ctx.items_data))]
     for field in unknown:
         ctx.say(NO_ITEM_HAS, field=field)
     return unknown
@@ -82,7 +82,7 @@ class Sort(NodeType):
         rows = [(field, descending) for field, descending in rows if field]
         tell_unknown(ctx, (field for field, _descending in rows))
         for field, descending in reversed(rows):  # the last key first: stable sorts keep the earlier keys' order
-            found = [(at(data_of(one), field), one) for one in items]
+            found = [(at(data_of(one), field), one) for one in ctx.each(items)]
             there, read = [pair for pair in found if not nothing(pair[0])], amounts(value for value, _one in found)
             there.sort(key=lambda pair: order(pair[0], read), reverse=descending)
             items = [one for _value, one in there] + [one for value, one in found if nothing(value)]
@@ -96,17 +96,15 @@ class Limit(NodeType):
     description = N_("Keeps the first or the last items.")
     group = "data"
     params = [
-        {"name": "count", "label": N_("How many"), "kind": "number", "default": 10, "required": True},
+        {"name": "count", "label": N_("How many"), "kind": "number", "range": (1, MAX_ITEMS, BAD_COUNT), "whole": True, "default": 10,
+         "required": True},
         {"name": "keep", "label": N_("Keep"), "kind": "choice", "choices": ["first", "last"],
          "choice_labels": {"first": N_("The first"), "last": N_("The last")}, "default": "first"},
     ]
 
     @staticmethod
     def run_batch(ctx: StepContext) -> Any:
-        count = number(ctx.param("count", 0))
-        if count is None or count != int(count) or not 1 <= count <= MAX_ITEMS:
-            raise StepFailed(BAD_COUNT)
-        count = int(count)
+        count = ctx.param("count")
         return {"main": list(ctx.items[-count:] if ctx.param("keep", 0) == "last" else ctx.items[:count])}
 
 
@@ -122,9 +120,14 @@ def named(ctx: StepContext) -> list[str]:
     return fields
 
 
-def values_of(data: dict[str, Any], fields: list[str]) -> list[Any]:
+def values_of(ctx: StepContext, data: dict[str, Any], fields: list[str]) -> list[Any]:
     """The values of the fields, null for one that is not there."""
-    return [None if value is MISSING else value for value in (at(data, field) for field in fields)]
+    return [None if value is MISSING else value for value in (at(data, field) for field in ctx.each(fields))]
+
+
+def column_of(ctx: StepContext, rows: Iterable[dict[str, Any]], field: str) -> list[Any]:
+    """The values of one field in the data of several items, without those that do not have it."""
+    return [value for value in (at(row, field) for row in ctx.each(rows)) if value is not MISSING]
 
 
 class RemoveDuplicates(NodeType):
@@ -146,9 +149,9 @@ class RemoveDuplicates(NodeType):
         if fields and len(unknown) == len(fields) and len(ctx.items) > 1:  # all of them would be one
             raise StepFailed(NO_ITEM_HAS, field=unknown[0])
         seen, kept = set(), []
-        for one in ctx.items:
+        for one in ctx.each(ctx.items):
             data = data_of(one)
-            key = written(data if fields is None else values_of(data, fields))
+            key = join_key(data if fields is None else values_of(ctx, data, fields))
             if key not in seen:
                 seen.add(key)
                 kept.append(one)
@@ -161,7 +164,8 @@ class RenameKeys(NodeType):
     label = N_("Rename fields")
     description = N_("Gives fields new names.")
     group = "data"
-    params = [{"name": "pairs", "label": N_("Old name → new name"), "kind": "pairs", "default": [], "required": True, "plain_values": True}]
+    params = [{"name": "pairs", "label": N_("Old name → new name"), "kind": "pairs", "default": [], "required": True, "plain_values": True,
+               "names_fields": True, "from_input": "field"}]
 
     @classmethod
     def run_item(cls, ctx: StepContext, index: int, item: dict[str, Any]) -> Any:
@@ -229,8 +233,7 @@ class Aggregate(NodeType):
         if ctx.param("mode", 0) == "fields":
             fields = named(ctx)
             tell_unknown(ctx, fields)
-            return {"main": [{"json": {field: [value for value in (at(one, field) for one in ctx.items_data)
-                                               if value is not MISSING] for field in fields}}]}  # a.id and b.id stay apart
+            return {"main": [{"json": {field: column_of(ctx, ctx.items_data, field) for field in fields}}]}  # a.id and b.id stay apart
         return {"main": [{"json": {str(ctx.param("name", 0) or "items"): ctx.items_data}}]}
 
 
@@ -306,15 +309,15 @@ class Summarize(NodeType):
         tell_unknown(ctx, dict.fromkeys([*by, *(field for _operation, field in sums if field)]))
         groups: dict[str, tuple[list[Any], list[dict[str, Any]]]] = {}
         left_out: dict[str, str] = {}
-        for one in ctx.items:
-            values = values_of(data_of(one), by)
-            groups.setdefault(written(values), (values, []))[1].append(data_of(one))
+        for one in ctx.each(ctx.items):
+            values = values_of(ctx, data_of(one), by)
+            groups.setdefault(join_key(values), (values, []))[1].append(data_of(one))
         made = []
-        readers = {field: amounts(at(data_of(one), field) for one in ctx.items) for operation, field in sums if operation not in ("count", "join")}
-        for values, members in groups.values():
+        readers = {field: amounts(at(data_of(one), field) for one in ctx.each(ctx.items)) for operation, field in sums if operation not in ("count", "join")}
+        for values, members in ctx.each(groups.values()):
             result = dict(zip(by, values, strict=True))  # by the whole name: a.id and b.id stay apart
             for operation, field in sums:
-                found = [value for value in (at(one, field) for one in members) if value is not MISSING] if field else members
+                found = column_of(ctx, members, field) if field else members
                 result[f"{operation}_{field}" if field else operation] = \
                     len(found) if operation == "count" else _summed(operation, field, found, left_out, readers.get(field, number))
             made.append({"json": result})
@@ -389,7 +392,7 @@ class DateTime(NodeType):
          "hint": N_("ISO text, a number of seconds since 1970, or (Read a text) a text in the pattern.")},
         {"name": "second", "label": N_("Second date"), "kind": "text", "default": "",
          "shown_when": {"operation": ["difference"]}},
-        {"name": "amount", "label": N_("Amount"), "kind": "number", "default": 1,
+        {"name": "amount", "label": N_("Amount"), "kind": "number", "signed": True, "default": 1,
          "shown_when": {"operation": ["add", "subtract"]}},
         {"name": "unit", "label": N_("Unit"), "kind": "choice", "choices": UNITS, "choice_labels": UNIT_LABELS,
          "default": "days", "shown_when": {"operation": ["add", "subtract", "difference"]}},
@@ -399,7 +402,7 @@ class DateTime(NodeType):
          "sample": "date_pattern"},  # the window writes now in it (plan 64)
         {"name": "zone", "label": N_("Time zone"), "kind": "text", "default": "UTC", "hint": N_("E.g. Europe/Prague."),
          "suggestions": ZONES},
-        {"name": "into", "label": N_("Into the field"), "kind": "text", "default": "date"},
+        {"name": "into", "label": N_("Into the field"), "kind": "text", "names_fields": True, "default": "date"},
     ]
 
     @classmethod
@@ -442,7 +445,7 @@ class Crypto(NodeType):
          "choice_labels": {"hash": N_("Hash"), "hmac": N_("HMAC signature"), "uuid": N_("UUID"),
                            "random": N_("Random text"), "base64_encode": N_("Base64 encode"),
                            "base64_decode": N_("Base64 decode")}, "default": "hash"},
-        {"name": "value", "label": N_("Value"), "kind": "text", "default": "",
+        {"name": "value", "label": N_("Value"), "kind": "text", "default": "", "holds": "exact",
          "shown_when": {"operation": ["hash", "hmac", "base64_encode", "base64_decode"]}},
         {"name": "algorithm", "label": N_("Algorithm"), "kind": "choice", "choices": ALGORITHMS, "default": "sha256",
          "shown_when": {"operation": ["hash", "hmac"]}},
@@ -451,9 +454,9 @@ class Crypto(NodeType):
         {"name": "encoding", "label": N_("Written as"), "kind": "choice", "choices": ["hex", "base64"],
          "choice_labels": {"hex": N_("Hexadecimal"), "base64": N_("Base64")}, "default": "hex",
          "shown_when": {"operation": ["hash", "hmac"]}},
-        {"name": "length", "label": N_("Length"), "kind": "number", "default": 32, "hint": N_("Of the random text, 1 to 1024."),
+        {"name": "length", "label": N_("Length"), "kind": "number", "within": (1, 1024), "whole": True, "default": 32, "hint": N_("Of the random text, 1 to 1024."),
          "shown_when": {"operation": ["random"]}},
-        {"name": "into", "label": N_("Into the field"), "kind": "text", "default": "result"},
+        {"name": "into", "label": N_("Into the field"), "kind": "text", "names_fields": True, "default": "result"},
     ]
 
     @classmethod

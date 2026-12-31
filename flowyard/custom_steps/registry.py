@@ -43,6 +43,8 @@ def _param(field: dict[str, Any], shown_in: list[str] | None) -> dict[str, Any]:
     default = field.get("default")  # null as if it were left out: a switch with it could not be saved
     param = {"name": field["name"], "label": field["label"], "kind": field["kind"],
              "default": DEFAULTS[field["kind"]] if default is None else default, "required": bool(field.get("required"))}
+    if field["kind"] == "number":
+        param["signed"] = True  # nobody says that it may not be below zero
     if field.get("hint"):
         param["hint"] = field["hint"]
     if field["kind"] == "choice":

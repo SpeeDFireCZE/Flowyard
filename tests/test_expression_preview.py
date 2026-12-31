@@ -55,6 +55,34 @@ def test_the_result_for_the_first_item_with_the_earlier_steps(world):
     assert preview(client, ids["Invoices"], "{{ json }}", run_id).json()["result"] == '{"a": 2, "note": "Order-12"}'
 
 
+def test_a_number_s_setting_shows_the_number_a_run_would_take_or_why_it_takes_none(world):
+    """Plan 96; "Order-12" would be shown as if Wait could wait that long."""
+    client, people, ids, run_id = world
+    sign_in(client, people["mia"])
+
+    def said(value, type="httpRequest", name="timeout_seconds", **more):
+        answer = preview(client, ids["Invoices"], value, run_id, number={"type": type, "name": name, **more}).json()
+        return answer["result"], answer["error"]
+
+    assert said("{{ json.a * 60 }}") == ("120", None) == said("{{ '120' }}")
+    assert said("{{ json.a * 200 }}") == ("300", None)  # what the call gets
+    assert said("{{ json.a / 4 }}", "wait", "seconds") == ("0.5", None)
+    assert said("{{ json.note }}") == (None, "“Order-12” is not a number.")
+    assert said("{{ json.missing }}") == (None, "The value is empty: there is nothing to work with.")
+    assert preview(client, ids["Invoices"], "{{ json.note }}", run_id).json()["result"] == "Order-12"  # of any other setting
+    for value in (True, [1], {"a": 1}, 5):  # no text: nothing to work out
+        assert preview(client, ids["Invoices"], value, run_id, number={"type": "wait", "name": "seconds"}).status_code == 200, value
+    # one the step does not take, in the step's words: "Result: 840" stood under "0 to 300", and the run failed at it
+    assert said("{{ json.a * 420 }}", "wait", "seconds") == (None, "Wait 0 to 300 seconds.")
+    assert said("{{ json.a / 4 }}", "limit", "count") == (None, "Keep 1 to 100 000 items.")
+    assert said("{{ json.a * 420 }}", "a.step.nobody.has", "seconds") == ("840", None) == said("{{ json.a * 420 }}", "wait", "nothing")
+    # hours or days, as the step has it beside
+    assert said("{{ json.a * 20 }}", "approval", "valid_for") == ("40", None) == said("{{ json.a * 20 }}", "approval", "valid_for", unit="hours")
+    assert said("{{ json.a * 20 }}", "approval", "valid_for", unit="days") == (None, "Valid for 1 hour to 30 days.")
+    assert said("{{ json.a / 4 }}", "formWait", "valid_for") == (None, "Valid for 1 hour to 30 days.")
+    assert said("{{ json.a * 420 }}", "approval", "remind_after")[1].startswith("Remind after 1 hour or more")
+
+
 @pytest.mark.database
 def test_no_connection_is_held_while_an_expression_is_worked_out(world, monkeypatch):
     """The account read again, for whose turn it is, took one until the answer: a dozen slow previews held all there were
@@ -266,12 +294,21 @@ def test_an_item_of_a_loop_reads_the_batch_it_was_in(world):
         """[what the run gave each item, what the preview says of it]"""
         with client.app.state.database.session() as db:
             ran = [one["json"]["said"] for one in db.scalar(select(ExecutionStep).where(ExecutionStep.execution_id == run_id, ExecutionStep.node_id == node_id)).outputs["main"]]
-        return ran, [several(client, where, [asked], run_id, node_id, item=item).json()["results"][0]["result"] for item in range(len(ran))]
+        answers = [several(client, where, [asked], run_id, node_id, item=item) for item in range(len(ran))]
+        assert all(one.status_code == 200 for one in answers), answers[0].text
+        return ran, [one.json()["results"][0]["result"] for one in answers]
 
     run_id = _run_of(client, people, where, flow(2, "0"))
     for node_id in ("a", "b"):
         ran, said = both(run_id, node_id)
         assert ran == ["1: 0 of 2, 2, 1", "2: 1 of 2, 2, 1", "3: 0 of 2, 2, 3", "4: 1 of 2, 2, 3", "5: 0 of 1, 1, 5"] == said
+    run_id = _run_of(client, people, where, flow("{{ (items | length) - 3 }}", "0"))  # as many as the run made of it, which it says in its console
+    for node_id in ("a", "b"):
+        ran, said = both(run_id, node_id)
+        assert ran == ["1: 0 of 2, 2, 1", "2: 1 of 2, 2, 1", "3: 0 of 2, 2, 3", "4: 1 of 2, 2, 3", "5: 0 of 1, 1, 5"] == said
+    with client.app.state.database.session() as db:
+        logs = {one.node_id: one.log for one in db.scalars(select(ExecutionStep).where(ExecutionStep.execution_id == run_id))}
+    assert logs["e"] == [{"message": "Items in a batch: {size}", "values": {"size": 2}}] and logs["a"] is None
     run_id = _run_of(client, people, where, flow(3, "1"))
     ran, said = both(run_id, "a")
     assert ran == said and ran[-1] == "5: 1 of 2, 2, 4"
@@ -396,6 +433,11 @@ def test_items_that_cannot_be_told_are_counted_apart(world):
     assert client.put(f"/api/v1/workflows/{where}/pins/m", json={"outputs": {"main": [{"json": {"n": 5}}]}}, headers=API).status_code == 200
     one = several(client, where, [], None, "new", now=now, conditions=rows).json()
     assert one["counted"] is None and one["conditions"][0]["met"] is None
+    # but where Switch sends it nothing else says
+    cases = [{"id": "1", "operator": "equals", "value": "7"}, {"id": "2", "operator": "equals", "value": "5"}]
+    for value, other, routes, failed in (("{{ json.n }}", False, {"2": 1}, 0), ("{{ json.n + 1 }}", False, {}, 0), ("{{ json.n + 1 }}", True, {"other": 1}, 0), ("{{ json.gone + 1 }}", True, {}, 1)):
+        found = several(client, where, [], None, "new", now=now, switch={"value": value, "cases": cases, "other": other}).json()
+        assert found["routes"] == routes and found["counted"] == {"of": 1, "all": 1, "met": None, "failed": failed}
 
 
 def test_of_a_record_that_kept_a_part_the_whole_is_told(world):

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, it } from "vitest";
-import { durationText, mayCancel, rowOf } from "./history.js";
+import { durationText, goesOn, mayCancel, rowOf } from "./history.js";
 
 const TYPES = { webhookTrigger: { label: "Webhook" }, emailTrigger: { label: "Email received" }, "acme.zone": { label: "Zone changed" } };
 
@@ -34,6 +34,7 @@ describe("cancelling a run", () => {
     expect(["queued", "running", "success", "error", "canceled"].map((status) => mayCancel({ status }, true)))
       .toEqual([true, true, false, false, false]);
     expect(mayCancel({ status: "running" }, false)).toBe(false);
+    expect([{ status: "queued" }, { status: "running" }, { status: "waiting" }, { status: "success" }, null].map(goesOn)).toEqual([true, true, false, false, false]);
     expect(mayCancel({ status: "running", cancel_requested: true }, true)).toBe(false); // asked already
   });
 });

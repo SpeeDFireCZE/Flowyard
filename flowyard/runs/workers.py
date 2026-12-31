@@ -1,15 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The worker threads of the server process (design of runs, B5, approach A).
 
-Each worker takes the oldest queued run (queue.claim), runs it with the engine (engine.walk) and
-writes every step as it finished, then the run's end, each in its own short transaction. One
-heartbeat thread renews the leases of the runs being run, passes on a request to stop them, and
-ends the runs of any process whose lease ran out (queue.recover), at the start and then every
-RECOVER_EVERY. At a stop, what does not finish within the grace ends as interrupted; a worker that
-finishes later writes nothing over it (queue.finish_owned)."""
+Each worker takes the oldest queued run (queue.claim), runs it with the engine (engine.walk) and writes every step as it
+finished, then the run's end, each in its own short transaction. One heartbeat thread renews the leases of the runs being
+run, passes on a request to stop them, lets go of those that do not end then (stuck.look), and ends the runs of any process
+whose lease ran out (queue.recover), at the start and then every RECOVER_EVERY. At a stop, what does not finish within the
+grace ends as interrupted; a worker that finishes later writes nothing over it (queue.finish_owned)."""
 from __future__ import annotations
 
-import dataclasses
+import functools
 import logging
 import math
 import os
@@ -36,7 +35,8 @@ from ..credentials import oauth2
 from ..credentials import runtime as credentials_runtime
 from ..secret_box import SecretBox
 from ..nodes.respond import after_last
-from . import approvals, calls, failures, file_cleaning, queue, records, run_files, upkeep
+from . import approvals, calls, failures, file_cleaning, queue, records, run_files, stuck, upkeep
+from .begin import Begun, begin
 from .idle import Idle
 
 log = logging.getLogger("flowyard.runs")
@@ -49,14 +49,6 @@ RECOVER_EVERY = 30.0
 FOLLOW_EVERY = 15.0
 BROKE = N_("The run broke: {detail}")
 FILE_NOT_KEPT = N_("The database did not take the file: {detail}")
-FILES_NOT_TAKEN = N_("A file of the last run is gone or larger than this run may hold: run from the start.")
-WAITED_IN_VAIN = N_("What the run waited with is gone (the encryption key was changed): run it again.")
-
-
-@dataclasses.dataclass
-class _Running:
-    worker_id: str
-    stop: threading.Event
 
 
 class _Either:
@@ -67,35 +59,6 @@ class _Either:
 
     def is_set(self) -> bool:
         return self.own.is_set() or self.other.is_set()
-
-
-def _asked(ask: Callable[..., Any]) -> Callable[..., Any]:
-    """`ask`, which a step calls: the database's own error, once asking again did not help, without the statement."""
-    def asked(*given: Any) -> Any:
-        try:
-            return ask(*given)
-        except SQLAlchemyError as error:
-            raise StepFailed(walk.UNEXPECTED, detail=records.why(error)) from None
-
-    return asked
-
-
-@dataclasses.dataclass
-class _Begun:
-    """A run as its worker takes it up: what it needs of its row and of the settings, the database let go."""
-    definition: dict[str, Any]
-    start: str
-    first: list[Any]
-    stop_at: str | None
-    stop_before: bool
-    reused: dict[str, Any] | None
-    resume: dict[str, Any] | None
-    debug: bool
-    about: dict[str, Any]
-    limits: dict[str, Any]
-    file_max: int
-    files_max: int
-    files_size: int
 
 
 def count_for(database: Any, settings: Any) -> int:
@@ -123,10 +86,11 @@ class Workers:
         self.resizing = threading.Lock()  # one resize at a time, a follow's read with it (review of plans 74-75, I1)
         self.pool_count = self.count  # the count the pool was last sized for
         self.prefix = f"{socket.gethostname()[:30]}-{os.getpid()}-{secrets.token_hex(3)}"
-        self.running: dict[int, _Running] = {}
+        self.running: dict[int, stuck.Running] = {}
         self.lock = threading.Lock()
         self.threads: list[threading.Thread] = []
         self.by_number: dict[int, threading.Thread] = {}
+        self.behind = stuck.Behind()  # those a step holds that does not stop (plan 97)
         self.started = False
 
     # -- starting and stopping -----------------------------------------------------------------
@@ -141,7 +105,8 @@ class Workers:
         self.heartbeat.start()
 
     def _start_worker(self, number: int) -> None:
-        """A thread for `number` unless one holds it (one that leaves gives it up first: _keeps_going)."""
+        """A thread for `number` unless one holds it (one that leaves gives it up first: _keeps_going). With no room for one
+        more in the system, the next follow tries again."""
         with self.lock:
             if (held := self.by_number.get(number)) is not None and held.is_alive():
                 return
@@ -149,7 +114,20 @@ class Workers:
                                       name=f"flowyard-worker-{number}", daemon=True)
             self.threads = [*(one for one in self.threads if one.is_alive()), thread]  # the ended let go (M9)
             self.by_number[number] = thread
-        thread.start()
+        try:
+            thread.start()
+        except RuntimeError:
+            log.warning("a worker of runs could not be started", exc_info=True)
+            with self.lock:
+                self.threads = [one for one in self.threads if one is not thread]
+                if self.by_number.get(number) is thread:
+                    del self.by_number[number]
+
+    def fill(self) -> None:
+        """A thread for each place that has none: one was left behind (runs/stuck.py), or could not be started."""
+        if self.started and not self.stopped.is_set():
+            for number in range(self.count):
+                self._start_worker(number)
 
     def resize(self, count: int) -> None:
         """Runs at once now `count` (plan 75): the threads missing start at once; those past it end once idle, a
@@ -160,19 +138,19 @@ class Workers:
     def _resize(self, count: int) -> None:
         with self.lock:
             self.count = count
-        if self.started and not self.stopped.is_set():
-            for number in range(count):
-                self._start_worker(number)
+        self.fill()
         self.idle.wake_all()  # the idle ones past the count see it now
         self._size_pool()
 
     def _size_pool(self) -> None:
-        """The pool for the count, never smaller than the threads still running a run past it (review M4)."""
+        """The pool for the count, never smaller than the threads still running a run past it (review M4). Those left behind are
+        at a step, which holds no connection: the pool has some to spare for when it returns."""
         with self.lock:
-            wanted = max(self.count, sum(1 for thread in self.by_number.values() if thread.is_alive()))
+            alive = sum(1 for thread in self.by_number.values() if thread.is_alive())
+            wanted = max(self.count, alive)
         if wanted != self.pool_count:
-            self.pool_count = wanted
             self.on_count(wanted)
+            self.pool_count = wanted
 
     def wake(self) -> None:
         """A run was queued: an idle worker takes it now, not at its next look (one woken; a wake while none waits is
@@ -202,7 +180,7 @@ class Workers:
         self.idle.wake_all()
         end = time.monotonic() + grace
         with self.lock:
-            threads = list(self.threads)  # with those started by resize
+            threads = [one for one in self.threads if one not in self.behind.threads]  # with those started by resize
         for thread in threads:
             thread.join(max(0.0, end - time.monotonic()))
         self._interrupt_all()
@@ -252,10 +230,11 @@ class Workers:
         """Past the count (plan 75) a thread ends, never in a run, and gives its number up at once, so a resize up
         meanwhile starts it anew (review of plans 74-75, M5)."""
         with self.lock:
+            if self.by_number.get(number) is not threading.current_thread():  # left behind: another one has its place
+                return False
             if not self.stopped.is_set() and number < self.count:
                 return True
-            if self.by_number.get(number) is threading.current_thread():
-                del self.by_number[number]
+            del self.by_number[number]
             return False
 
     def _wait_idle(self, number: int) -> None:
@@ -278,6 +257,7 @@ class Workers:
                         for execution_id, one in running.items():
                             if not queue.renew(db, execution_id, one.worker_id, now):
                                 one.stop.set()  # no longer its own: ended by a stop or a restart
+                stuck.look(self)
                 if time.monotonic() - recovered >= RECOVER_EVERY:
                     recovered = time.monotonic()
                     self._recover()
@@ -293,8 +273,11 @@ class Workers:
             with self.database.session() as db:
                 registry.follow(db)
                 wanted = self.count if self.fixed else instance_settings.run_workers(db)
-            # the threads past the count that have ended give their room back
-            self._size_pool() if wanted == self.count else self._resize(wanted)
+            if wanted != self.count:
+                self._resize(wanted)
+            else:
+                self.fill()
+                self._size_pool()  # the threads past the count that have ended give their room back
 
     def _recover(self) -> None:
         with self.lock:
@@ -336,7 +319,7 @@ class Workers:
                  first: list[Any] | None = None) -> walk.Outcome | None:
         """Run the run this worker holds and end it; its outcome (None when it broke). A called run
         (plan 20) stops with the run that called it, and by that run's time limit too."""
-        own = _Running(worker_id, threading.Event())
+        own = stuck.Running(worker_id)
         with self.lock:
             self.running[execution_id] = own
         outcome = None
@@ -344,17 +327,20 @@ class Workers:
         try:
             outcome = self._walk(execution_id, own.stop if parent_stop is None else _Either(own.stop, parent_stop),
                                  deadline, secrets, first)
+            if self.running.get(execution_id) is not own:  # ended without this thread, which writes no more (runs/stuck.py)
+                return outcome
             if outcome.status == "waiting":
                 self.database.insist(lambda db: self._pause(db, execution_id, worker_id, outcome.paused, secrets))
             else:
-                self._end(execution_id, worker_id, status=outcome.status, error_message=outcome.error_message,
-                          error_values=records.kept_error(outcome.error_values, secrets),
-                          error_node_id=outcome.error_node_id)
+                self.end(execution_id, worker_id, status=outcome.status, error_message=outcome.error_message,
+                         error_values=records.kept_error(outcome.error_values, secrets),
+                         error_node_id=outcome.error_node_id)
         except Exception as error:  # noqa: BLE001 - a run that breaks must not end its worker
             log.exception("run %s broke", execution_id)
             try:
-                self._end(execution_id, worker_id, status="error", error_message=BROKE,
-                          error_values=records.kept_error({"detail": records.why(error)}, secrets))
+                if self.running.get(execution_id) is own:
+                    self.end(execution_id, worker_id, status="error", error_message=BROKE,
+                             error_values=records.kept_error({"detail": records.why(error)}, secrets))
             except Exception:  # noqa: BLE001 - its lease ends it later
                 log.warning("run %s could not be ended", execution_id, exc_info=True)
             outcome = None
@@ -364,16 +350,19 @@ class Workers:
                     del self.running[execution_id]
         return outcome
 
-    def _end(self, execution_id: int, worker_id: str, **end: Any) -> None:
-        """The end of a run this worker holds, and what comes after it."""
+    def end(self, execution_id: int, worker_id: str, **end: Any) -> bool:
+        """The end of a run this worker holds, and what comes after it; False when it had ended already."""
         ended = self.database.insist(
             lambda db: queue.finish_owned(db, execution_id, worker_id, now=utcnow(), **end),
             kept=lambda db, ended: ended and is_there(Execution, status=end["status"])(db, execution_id))
+        if (held := self.running.get(execution_id)) is not None:
+            held.has_ended = True  # its thread only tidies up now, and that may take long
         if ended:
             self._replace_debug(execution_id)
             file_cleaning.after_a_run(self.database, self.files, execution_id, utcnow())
         if ended and end["status"] == "error":
             self._after_error(execution_id)
+        return ended
 
     def _pause(self, db: Any, execution_id: int, worker_id: str, paused: dict[str, Any], secrets: list[str]) -> None:
         """The run waits for an answer (plan 35): the walk's snapshot kept, no worker held; with the values it masks,
@@ -388,8 +377,10 @@ class Workers:
               used: list[int], file_max: int, files_max: int, secrets: list[str]) -> list[Any]:
         """Run a workflow (plan 20): the called run, its items' files copied into it; with Wait run here
         at once and what its last step gave, its files copied back; else queued."""
-        with self.lock:
-            worker_id = self.running[parent_id].worker_id if wait else None  # every walk here is held (_execute)
+        held = self.running.get(parent_id)
+        if held is None:
+            raise StepFailed(stuck.NOT_HEARD)
+        worker_id = held.worker_id if wait else None
 
         def make(db: Any) -> tuple[int, dict[str, Any], list[Any]]:
             child, called = calls.make(db, parent_id, workflow_id, worker_id=worker_id)
@@ -415,6 +406,8 @@ class Workers:
             raise StepFailed(calls.CALL_STOPPED, **called)
         if outcome is None or outcome.status != "success":
             raise StepFailed(calls.CALL_FAILED, run=child_id, **called)  # with its run: a link to it
+        if self.running.get(parent_id) is not held:
+            raise StepFailed(stuck.NOT_HEARD)
         try:
             new, size = self.database.insist(lambda db: run_files.given(
                 db, self.files, run_files.ids_of(outcome.last_items), into=parent_id, file_max=file_max,
@@ -424,52 +417,30 @@ class Workers:
         used[0] += size
         return run_files.with_files(outcome.last_items, new)
 
-    def _begin(self, db: Any, execution_id: int, given: list[Any] | None) -> _Begun | walk.Outcome:
-        """The run as it starts, or goes on after it waited; an outcome when it cannot."""
-        execution = db.get(Execution, execution_id)
-        workflow = db.get(Workflow, execution.workflow_id)
-        reused, resume = execution.reused, None  # of the last run, in a run to a step (plan 19)
-        waking = approvals.waking_of(db, execution_id)  # a waiting run woken (plan 35)
-        if waking is not None:
-            resume = {"wake": approvals.wake_of(waking), "paused": approvals.snapshot_of(waking, self.box)}
-            if not resume["paused"]:
-                return walk.Outcome("error", WAITED_IN_VAIN)
-            approvals.taken(db, waking.id, resume["wake"])
-            reused = None  # what it took from the last run came at its first start
-        file_max, files_max = instance_settings.file_max_bytes(db), instance_settings.run_files_max_bytes(db)
-        size = run_files.size_of(db, execution_id)  # its files so far (a webhook's call) count in its cap
-        if reused:  # with their files in this run (review of plan 19, I1), only of runs of the same workflow
-            ids = run_files.ids_of(*(items for one in reused.values() for items in (one["input"], one["outputs"])))
-            ours = Execution.workflow_id == workflow.id
-            there = {row.id for row in run_files.held(db, ids, ours)}  # one that is deleted, the step that reads it says
+    def _asked(self, execution_id: int, ask: Callable[..., Any]) -> Callable[..., Any]:
+        """`ask`, which a step of the run calls: refused once the run was ended without its thread (runs/stuck.py), for that
+        one writes nothing there any more; the database's own error, once asking again did not help, without the statement."""
+        def asked(*given: Any) -> Any:
+            if execution_id not in self.running:
+                raise StepFailed(stuck.NOT_HEARD)
             try:
-                new, more = run_files.given(db, self.files, there, into=execution_id, file_max=file_max, left=files_max - size, where=ours)
-            except (OSError, FileTooLarge, RunFilesFull):
-                return walk.Outcome("error", FILES_NOT_TAKEN)
-            size += more
-            reused = {node_id: {**one, "input": run_files.with_files(one["input"], new),
-                                "outputs": {name: run_files.with_files(items, new)
-                                            for name, items in one["outputs"].items()}} for node_id, one in reused.items()}
-        return _Begun(
-            definition=execution.definition, start=execution.start_node_id,
-            first=execution.start_items if given is None else given,  # a waited call's as sent (kept masked)
-            stop_at=execution.stop_at, stop_before=execution.stop_before, reused=reused, resume=resume,
-            debug=execution.debug,
-            about={"execution_id": execution_id, "workflow_id": workflow.id, "workflow_name": workflow.name,
-                   "environment": execution.environment, "started_at": execution.started_at or utcnow()},
-            limits={"store_bytes": instance_settings.run_data_store_bytes(db),
-                    "max_minutes": instance_settings.run_max_minutes(db),
-                    "allowed_hosts": instance_settings.http_allowed_hosts(db)},
-            file_max=file_max, files_max=files_max, files_size=size)
+                return ask(*given)
+            except SQLAlchemyError as error:
+                raise StepFailed(walk.UNEXPECTED, detail=records.why(error)) from None
+
+        return asked
 
     def _walk(self, execution_id: int, stop: Any, deadline: float | None, secrets: list[str],
               given: list[Any] | None) -> walk.Outcome:
-        def begun(db: Any, run: _Begun | walk.Outcome) -> bool:
+        def begun(db: Any, run: Begun | walk.Outcome) -> bool:
             """Asked again it would find its wake taken, and begin anew; or copy the files it takes once more."""
-            return isinstance(run, _Begun) and (approvals.waking_of(db, execution_id) is None if run.resume
-                                                else run_files.size_of(db, execution_id) == run.files_size)
+            if not isinstance(run, Begun):
+                return False
+            if run.resume:
+                return approvals.waking_of(db, execution_id) is None
+            return run_files.size_of(db, execution_id) == run.files_size
 
-        run = self.database.insist(lambda db: self._begin(db, execution_id, given), kept=begun)
+        run = self.database.insist(lambda db: begin(db, self.files, self.box, execution_id, given), kept=begun)
         if isinstance(run, walk.Outcome):
             return run
         hook = next((node for node in run.definition.get("nodes", []) if node.get("id") == run.start), {})
@@ -478,7 +449,9 @@ class Workers:
         form_run = hook.get("type") == "formTrigger"  # its sender waits for Form ending (plan 29)
         used = [run.files_size]
         answered = [False]
+        asked = functools.partial(self._asked, execution_id)
 
+        @asked
         def respond(answer: dict[str, Any]) -> None:
             """The first Respond to webhook of the run answers the call; the others pass their items on."""
             if answered[0]:
@@ -490,10 +463,14 @@ class Workers:
                 update(Execution).where(Execution.id == execution_id, Execution.response.is_(None))
                 .values(response=kept).execution_options(synchronize_session=False)))
 
+        @asked
         def save_file(stream: Any, name: str, mime: str) -> FileRef:
             """The file on the disk first, however long it comes, then its row, written as everything a run writes."""
             ref = self.files.keep(stream, execution_id=execution_id, name=credentials_runtime.mask(name, secrets),
                                   mime=mime, max_bytes=run.file_max, run_left=run.files_max - used[0])
+            if execution_id not in self.running:  # it came for so long that the run was ended meanwhile
+                self.files.remove(execution_id, ref.id)
+                raise StepFailed(stuck.NOT_HEARD)
             try:
                 self.database.insist(lambda db: db.add(row_of(ref, execution_id)),
                                      kept=lambda db, _made: is_there(RunFile)(db, ref.id))
@@ -507,6 +484,8 @@ class Workers:
             secrets.extend(one for one in run.resume["paused"].pop("secrets", []) if one not in secrets)
 
         def on_step(record: walk.StepRecord) -> None:
+            if execution_id not in self.running:  # it was ended without this thread (runs/stuck.py)
+                return
             fields = records.kept_step(record, secrets)
             self.database.insist(lambda db: records.add_step(db, execution_id, fields),
                                  kept=is_there(ExecutionStep, execution_id=execution_id))
@@ -515,7 +494,7 @@ class Workers:
 
         tokens_at: dict[Any, float] = {}  # when an OAuth2 credential's token was last read (plan 45)
 
-        @_asked
+        @asked
         def credential(credential_id: Any) -> Any:
             """Its values; nothing of the database is held while a vault or a provider is asked for them."""
             if credential_id not in read:
@@ -535,7 +514,7 @@ class Workers:
         ends = time.monotonic() + run.limits["max_minutes"] * SECONDS_A_MINUTE
         ends = ends if deadline is None else min(ends, deadline)  # a called run ends by its caller's time too
 
-        @_asked
+        @asked
         def request_approval(request: dict[str, Any]) -> str:
             """A request of this run at its waiting step (plan 35); its link."""
             if not self.public_origin:
@@ -549,12 +528,12 @@ class Workers:
                 kept=lambda db, token: approvals.by_token(db, token) is not None)
             return approvals.link(self.public_origin, token, kind)
 
-        @_asked
+        @asked
         def project_variables(action: str, given: Any) -> Any:
             """The workflow's project's variables in the run's environment (plan 36): read, or write one."""
             environment = run.about["environment"]
 
-            def asked(db: Any) -> Any:
+            def of_project(db: Any) -> Any:
                 found = db.get(Workflow, run.about["workflow_id"])
                 person = calls.acts_for(db, db.get(Execution, execution_id))
                 if person is None:
@@ -571,9 +550,9 @@ class Workers:
                 except Invalid as refused:
                     raise StepFailed(refused.problems[0].message) from None
 
-            return self.database.insist(asked)
+            return self.database.insist(of_project)
 
-        @_asked
+        @asked
         def call_workflow(workflow_id: Any, items: list[Any], wait: bool) -> list[Any]:
             return self._call(execution_id, workflow_id, items, wait, stop, ends, used, run.file_max, run.files_max,
                               secrets)
@@ -583,12 +562,16 @@ class Workers:
             open_file=file_cleaning.opener(self.database, self.files, execution_id),
             respond=respond if respond_by == "respond_step" or form_run else None,
             form_run=form_run, call_workflow=call_workflow, credential=credential, request_approval=request_approval,
-            called_waiting=given is not None, debug=run.debug, variables=project_variables)
+            called_waiting=given is not None, debug=run.debug, variables=project_variables,
+            hide=lambda value: credentials_runtime.mask(value, secrets))
+        with self.lock:
+            if (held := self.running.get(execution_id)) is not None:  # for whoever looks at it from outside (stuck.py)
+                held.ends, held.context = ends, context
         outcome = walk.run(run.definition, start_node_id=run.start, first_items=run.first, context=context,
                            on_step=on_step, stop_at=run.stop_at, reuse=run.reused, stop_before=run.stop_before,
                            resume=run.resume)
         # after the last step, or a run to a step that stopped before Respond to webhook (review of plan 19)
-        if outcome.status == "success" and (
+        if outcome.status == "success" and execution_id in self.running and (
                 respond_by == "after_last" or (respond_by == "respond_step" and run.stop_at is not None)):
             respond(after_last(outcome.last_items))
         return outcome

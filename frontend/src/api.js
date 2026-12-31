@@ -136,6 +136,14 @@ export const webhookTests = {
 export const runs = {
   start: (workflow, body) => send("POST", `/api/v1/workflows/${workflow}/runs`, body),
   read: (run) => read(`/api/v1/runs/${run}`),
+  // One that is followed: {run: null when it could not be read, isGone: whether it was deleted meanwhile}
+  async look(id) {
+    try {
+      return { run: await runs.read(id), isGone: false };
+    } catch (error) {
+      return { run: null, isGone: error.status === 404 };
+    }
+  },
   // The person's newest run of the editor's content, debug or not (plan 26); 204 when none.
   async editorRun(workflow) {
     const { status, body } = await send("GET", `/api/v1/workflows/${workflow}/editor-run`);

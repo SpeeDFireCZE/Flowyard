@@ -9,7 +9,7 @@ from typing import Any
 
 from ..engine.numbers import number
 from ..i18n_keys import N_
-from ..nodes.values import as_dict, as_list
+from ..nodes.values import as_dict, as_list, written_names
 from . import steps
 from .made import Made, Mapper, Said, names_of, rows_of
 
@@ -37,7 +37,7 @@ def _duplicates(p: dict[str, Any], _v: float, said: Said) -> Made | None:
     compare, fields = p.get("compare", "allFields"), names_of(p.get("fieldsToCompare"), said, "fields")
     said.rest(as_dict(p.get("options")), ("disableDotNotation",), "options.")
     if compare == "selectedFields" and fields:
-        return Made("removeDuplicates", {"compare": "fields", "fields": ", ".join(fields)}, adds=())
+        return Made("removeDuplicates", {"compare": "fields", "fields": written_names(fields)}, adds=())
     if compare == "allFieldsExcept":
         said.dropped.append(f"allFieldsExcept: {', '.join(names_of(p.get('fieldsToExclude'), said, 'fields'))}")
     return Made("removeDuplicates", {"compare": "all"}, adds=())
@@ -64,7 +64,7 @@ def _aggregate(p: dict[str, Any], _v: float, said: Said) -> Made | None:
             fields[str(renamed or field.rpartition(".")[2])] = field
     if not fields:
         return None
-    return Made("aggregate", {"mode": "fields", "fields": ", ".join(dict.fromkeys(fields.values()))},
+    return Made("aggregate", {"mode": "fields", "fields": written_names(fields.values())},
                 keys=lambda path: {theirs: path(field) for theirs, field in fields.items()})
 
 
@@ -94,7 +94,7 @@ def _summarize(p: dict[str, Any], _v: float, said: Said) -> Made | None:
         return names | {f"{theirs}_{field}": f"{ours}_{path(field)}" for ours, theirs, field in sums}
 
     rows = [{"operation": ours, "field": field} for ours, _theirs, field in sums]
-    return Made("summarize", {"group_by": ", ".join(groups), "sums": rows}, keys=keys)
+    return Made("summarize", {"group_by": written_names(groups), "sums": rows}, keys=keys)
 
 
 # --- dates --------------------------------------------------------------------------------------------------------------
@@ -135,11 +135,17 @@ def _date_step(params: dict[str, Any], into: Any, default: str, zone: Any, said:
 
 def _moved(operation: str, value: Any, p: dict[str, Any], said: Said) -> dict[str, Any] | None:
     """A date moved by the node's duration."""
-    found, amount = _unit(p.get("timeUnit")), number(p.get("duration", 0))
-    if found is None or amount is None:  # an expression, too: the step here takes a number alone
+    if (found := _unit(p.get("timeUnit"))) is None:
         return None
     unit, times = found
-    return {"operation": operation, "value": said.text(value, "value"), "amount": amount * times, "unit": unit, "pattern": ""}
+    amount = number(p.get("duration", 0))
+    if amount is None:
+        amount = said.expression(p.get("duration"), "amount", unit=f"* {times}" if times > 1 else "")
+    else:
+        amount *= times
+    if amount is None:
+        return None
+    return {"operation": operation, "value": said.text(value, "value"), "amount": amount, "unit": unit, "pattern": ""}
 
 
 def _date(p: dict[str, Any], version: float, said: Said) -> Made | None:
@@ -196,7 +202,7 @@ def _compare(p: dict[str, Any], _v: float, said: Said) -> Made | None:
     said.say(DIFFERENT)
     if p.get("fuzzyCompare", as_dict(p.get("options")).get("fuzzyCompare")) is not True:  # so it always is here
         said.say(steps.SAME_HERE)
-    return Made("compare", {"keys": ", ".join(one for one, _other in pairs)}, inputs=("a", "b"),
+    return Made("compare", {"keys": written_names(one for one, _other in pairs)}, inputs=("a", "b"),
                 outputs=("only_a", "same", "different", "only_b"), adds=())
 
 
@@ -280,7 +286,7 @@ def _crypto(p: dict[str, Any], _v: float, said: Said) -> Made | None:
             return Made("crypto", {"operation": "uuid", "into": into}, adds=(into,))
         if kind != "ascii":  # letters and digits here
             said.dropped.append(f"encodingType: {kind}")
-        return Made("crypto", {"operation": "random", "length": said.whole(p.get("stringLength"), 1, 1024, 32, "stringLength"),
+        return Made("crypto", {"operation": "random", "length": said.number(p.get("stringLength"), 1, 1024, 32, "stringLength", "length"),
                                "into": into}, adds=(into,))
     algorithm = ALGORITHMS.get(p.get("type", "MD5"))
     if action not in ("hash", "hmac") or algorithm is None or p.get("binaryData"):

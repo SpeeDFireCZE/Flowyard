@@ -3,7 +3,7 @@
 // was written as the field of each source (going through the sources with the arrows loses none), a text of one's own, and the changes. Each
 // line and each change has a key of its own. Nothing is changed in place: every function gives a new line.
 import { OTHERS } from "./chain.js";
-import { problemsOf, writeBuild, writeParts } from "./operations.js";
+import { emptyOf, problemsOf, writeBuild, writeParts } from "./operations.js";
 import { pathOf, pathText, readerOfStep } from "./sources.js";
 
 let last = 0;
@@ -22,6 +22,15 @@ export function withSource(line, chosen) {
 }
 export const fieldOf = (line) => line.written[chosenOf(line)] ?? "";
 export const withField = (line, text) => ({ ...line, written: { ...line.written, [chosenOf(line)]: text } });
+
+// A field picked by its name. Of a text with blanks around it only the words are wanted (`isPadded`; plan 95): the change that takes them away
+// comes with it, and goes with it when another field is picked before a change of one's own.
+export function withChosen(line, text, isPadded) {
+  const next = withField(line, text);
+  if (line.changes.some((one) => !one.isGiven)) return next; // one's own: all of them stay
+  if (!isPadded) return { ...next, changes: [] };
+  return line.changes.length ? next : keyed({ ...next, changes: [{ ...emptyOf("trim"), isGiven: true }] });
+}
 
 const OF_NO_FIELD = ["text", "now", "item"];
 export function sourceProblem(line) {

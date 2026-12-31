@@ -13,11 +13,14 @@ from typing import Any
 from .. import webhook_auth
 from ..credentials.runtime import mask, secrets_of
 from ..engine import StepFailed
+from ..engine.alike import trimmed
+from ..engine.fields import is_there
 from ..i18n_keys import N_
+from ..masking import cut
 from ..net import client as http
 from ..net.hosts import host_allowed
 from . import http_secret
-from .base import UAT_TOO, NodeType, StepContext
+from .base import CALL_SECONDS, UAT_TOO, NodeType, StepContext
 from .conditions import COMBINE, CONDITIONS, hold
 from .values import BAD_FIELD_NAME, pairs, put, text
 
@@ -183,11 +186,11 @@ class HttpRequest(NodeType):
                          "optional": True}]
     params = [
         {"name": "method", "label": N_("Method"), "kind": "choice", "choices": [*HTTP_METHODS, "HEAD"], "default": "GET"},
-        {"name": "url", "label": N_("URL"), "kind": "text", "default": "", "required": True},
+        {"name": "url", "label": N_("URL"), "kind": "text", "default": "", "required": True, "holds": "address"},
         {"name": "query", "label": N_("Query parameters"), "kind": "pairs", "default": []},
         {"name": "headers", "label": N_("Headers"), "kind": "pairs", "default": []},
         {"name": "body", "label": N_("JSON body"), "kind": "json", "default": None},
-        {"name": "timeout_seconds", "label": N_("Timeout (seconds)"), "kind": "number", "default": 30,
+        {"name": "timeout_seconds", "label": N_("Timeout (seconds)"), "kind": "number", "within": CALL_SECONDS, "default": 30,
          "hint": N_("From 1 to 300 seconds.")},
         {"name": "fail_on_status", "label": N_("Fail on an error code (400 and above)"), "kind": "switch",
          "default": True},
@@ -247,11 +250,12 @@ class HttpRequest(NodeType):
                               secret_body=only is not None, verify=ctx.param("ignore_certificate", index) is not True,
                               **sending)
         if fail_status and answer.status >= 400:
-            raise StepFailed(HTTP_STATUS, status=answer.status, snippet=mask(text(answer.body), hidden)[:200])
+            raise StepFailed(HTTP_STATUS, status=answer.status, snippet=cut(mask(text(answer.body), hidden), 200))
         files = {"binary": {"file": answer.file}} if answer.file is not None else {}
+        body = trimmed(answer.body) if answer.is_text else answer.body
         if ctx.param("give", index) == "body":
-            return [{"json": one, **files} for one in _as_items(None if files else answer.body)]
-        return [{"json": {"status": answer.status, "headers": answer.headers, "body": answer.body}, **files}]
+            return [{"json": one, **files} for one in _as_items(None if files else body)]
+        return [{"json": {"status": answer.status, "headers": answer.headers, "body": body}, **files}]
 
 
 def _as_items(body: Any) -> list[dict[str, Any]]:
@@ -283,7 +287,7 @@ class SetFields(NodeType):
     description = N_("Adds or changes fields of each item.")
     group = "data"
     params = [
-        {"name": "fields", "label": N_("Fields"), "kind": "pairs", "default": [], "required": True},
+        {"name": "fields", "label": N_("Fields"), "kind": "pairs", "default": [], "required": True, "names_fields": True},
         {"name": "keep_others", "label": N_("Keep other fields"), "kind": "switch", "default": True},
     ]
 
@@ -294,7 +298,7 @@ class SetFields(NodeType):
             name = row.get("name") if isinstance(row, dict) else None
             if not isinstance(name, str) or not name.strip():
                 raise StepFailed(BAD_FIELD_NAME, name=str(name or ""))
-            put(data, name.strip(), row.get("value"))
+            put(data, name if is_there(data, name) else name.strip(), row.get("value"))  # as Insert writes the name of a field that is there
         return [{"json": data, "binary": item.get("binary") or {}}]
 
 

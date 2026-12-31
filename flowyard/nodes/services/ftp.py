@@ -20,6 +20,7 @@ import paramiko
 
 from ...engine import StepFailed
 from ...i18n_keys import N_
+from ...masking import cut
 from ...net.held import Held
 from ...whole_numbers import whole
 from ..base import NodeType, StepContext, Watched
@@ -344,7 +345,7 @@ def _over_sftp(values: Any, ctx: Any, item: dict[str, Any], operation: str, path
                 try:
                     found = list(counted(client.listdir_iter(path), lambda one: len(one.filename) + len(one.longname)))
                 except UnicodeDecodeError as error:
-                    raise StepFailed(NOT_UTF8, name=_read(error.object.decode("latin-1"))[:200]) from None
+                    raise StepFailed(NOT_UTF8, name=cut(_read(error.object.decode("latin-1")), 200)) from None
                 return [entry(one.filename, "folder" if _is_folder(client, path, one) else "file",
                               int(one.st_size or 0), modified(int(one.st_mtime or 0))) for one in found]
             if operation == "download":

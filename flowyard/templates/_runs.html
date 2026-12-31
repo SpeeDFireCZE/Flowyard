@@ -5,7 +5,7 @@
 {%- from "_macros.html" import badge, pager %}
 <section class="card runs-card" id="runs" aria-labelledby="runs-title">
   <div class="card-head"><h2 id="runs-title">{{ _("Runs") }}</h2>
-    <a class="btn" href="{{ here }}#runs">{{ _("Refresh") }}</a>
+    <a class="btn" href="{{ runs.again }}">{{ _("Refresh") }}</a>
   </div>
   <form method="get" action="/workflows/{{ workflow.id }}#runs" class="runs-filters">
     <label for="runs-status">{{ _("State") }}</label>

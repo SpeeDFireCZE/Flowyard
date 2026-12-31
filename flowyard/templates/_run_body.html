@@ -12,7 +12,7 @@
   {%- if may_run and run.cancelable %}
   <form method="post" action="/workflows/{{ workflow.id }}/runs/{{ run.id }}/cancel" class="run-cancel">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <button type="submit" class="btn danger">{{ _("Cancel") }}</button>
+    <button type="submit" class="btn danger">{{ _("Stop the run") }}</button>
   </form>
   {%- endif %}
   <dl class="facts run-facts">

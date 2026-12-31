@@ -10,8 +10,9 @@ from itertools import chain
 from sys import getsizeof
 from typing import Any
 
-from .filters import check_join, concat, decimals, few, small, written
+from .filters import check_join, concat, decimals, few, small
 from .limits import room
+from .plain import written
 
 # Of a text: what Python calls it, so the sandbox looks at it as at that
 SAME = {"endsWith": "endswith", "indexOf": "find", "lastIndexOf": "rfind", "padEnd": "ljust", "padStart": "rjust", "replaceAll": "replace",

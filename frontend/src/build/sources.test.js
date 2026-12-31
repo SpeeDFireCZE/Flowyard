@@ -22,7 +22,8 @@ it("the fields of items as they are offered: with their value, the first element
   const items = [{ json: { url: "https://x", customer: { email: "ada@example.com" }, rows: [{ id: 5 }], "a.b": 1, long: "x".repeat(200) } }, { json: { more: true } }];
   const found = fieldsOf(items);
   expect(found.map((one) => one.value)).toEqual(["url", "customer", "customer.email", "rows", "rows[0].id", '["a.b"]', "long", "more"]);
-  expect(found[2]).toEqual({ value: "customer.email", label: "customer.email", hint: "ada@example.com" });
+  expect(found[2]).toEqual({ value: "customer.email", label: "customer.email", hint: "ada@example.com", isPadded: false });
+  expect(fieldsOf([{ json: { answer: "yes\n" } }])).toEqual([{ value: "answer", label: "answer", hint: "yes↵", isPadded: true }]);
   expect(found[6].hint.length).toBeLessThan(90);
   expect(fieldsOf([])).toEqual([]);
 });

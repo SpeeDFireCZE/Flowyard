@@ -210,8 +210,9 @@ def prepared(db: Session, box: SecretBox, channel: str, title: str, text: str, *
         return lambda: _post("Telegram", f"{chat.TELEGRAM_API}/bot{token}/sendMessage", body, [token])
     if channel == "discord":
         address = _secret(db, box, "discord", "webhook_url")
-        # at most Discord's length, and no @everyone a workflow's name could bring in (review M12)
-        body = {"content": (f"**{title}**\n{text}" if title else text)[:DISCORD_MAX], "allowed_mentions": {"parse": []}}
+        # at most Discord's length; a workflow's name brings in no @everyone (review M12)
+        content = f"**{title}**\n{text}" if title else text
+        body = {"content": content[:DISCORD_MAX], "allowed_mentions": {"parse": []}}
         return lambda: _post("Discord", address, body, [address])
     token = _secret(db, box, "ntfy", "token")
     server = (instance_settings.get(db, _key("ntfy", "server")) or NTFY_SERVER).rstrip("/")

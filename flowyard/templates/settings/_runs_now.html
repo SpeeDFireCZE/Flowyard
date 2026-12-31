@@ -1,0 +1,33 @@
+{# SPDX-License-Identifier: AGPL-3.0-or-later #}
+{#- What runs now (web/settings/runs.py; runs/going.py): the inside of the card, asked for again while the page is open (static/js/runs-now.js). -#}
+{%- from "_macros.html" import badge, dialog_button %}
+{%- from "_list_parts.html" import question %}
+<p class="card-text">{{ _("Running: {running}, waiting for a place: {queued}. Each server runs {count} at once.", running=now.running, queued=now.queued, count=now.places) }}
+  {%- if now.behind %} {{ _n("{count} step did not stop and holds its memory until it ends. A restart of the server frees it.", now.behind) }}{% endif %}</p>
+{%- if now.rows %}
+<table class="table table-stack runs-table">
+  <thead><tr><th scope="col">{{ _("Workflow") }}</th><th scope="col">{{ _("State") }}</th><th scope="col">{{ _("Step") }}</th>
+    <th scope="col">{{ _("How long") }}</th><th scope="col">{{ _("Started by") }}</th><th scope="col"><span class="sr-only">{{ _("Actions") }}</span></th></tr></thead>
+  <tbody>
+    {%- for row in now.rows %}
+    <tr data-run-now="{{ row.id }}">
+      <td data-label="{{ _('Workflow') }}">{% if row.href %}<a href="{{ row.href }}">{{ row.workflow }}</a>{% else %}{{ row.workflow }}{% endif %} <span class="muted">{{ row.project }} · {{ row.environment }}</span></td>
+      <td data-label="{{ _('State') }}">{{ badge(row.status_text, row.status_kind) }}</td>
+      <td data-label="{{ _('Step') }}">{{ row.step }}</td>
+      <td data-label="{{ _('How long') }}">{{ row.duration }}</td>
+      <td data-label="{{ _('Started by') }}">{{ row.trigger }}</td>
+      <td>{% if not row.is_asked %}{{ dialog_button("stop-run-" ~ row.id, _("Stop…"), "btn small", aria_label=_("Stop… {name}", name=row.workflow)) }}{% endif %}</td>
+    </tr>
+    {%- endfor %}
+  </tbody>
+</table>
+{%- if now.more %}
+<p class="hint">{{ _n("And {count} more.", now.more) }}</p>
+{%- endif %}
+{%- for row in now.rows if not row.is_asked %}
+{{ question("stop-run-" ~ row.id, _("Stop the run of “{name}”?", name=slot), "/settings/runs/" ~ row.id ~ "/stop", _("Stop the run"), csrf_token, name=row.workflow,
+            text=row.title ~ ". " ~ _("What it has done stays done. No other step of it is run.")) }}
+{%- endfor %}
+{%- else %}
+<p class="runs-empty">{{ _("Nothing runs now.") }}</p>
+{%- endif %}

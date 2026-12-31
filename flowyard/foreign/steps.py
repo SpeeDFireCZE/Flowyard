@@ -18,6 +18,7 @@ from . import conditions
 from .made import Made, Mapper, Said, item_file, pairs, rows_of, whole
 
 WAIT_CUT = N_("From n8n: a Wait of {seconds} s became 300 s, the longest here.")
+WAIT_LONGEST = N_("From n8n: a Wait here takes 300 s at most. A longer one fails the run.")
 CODE_CHECK = N_("From n8n: check the code. There an item holds its data under json; here the code gets and returns "
                 "the data itself.")
 ELEMENTS = N_("From n8n: check what the next steps read: here an element's own fields stand beside the other fields kept.")
@@ -127,10 +128,14 @@ def _wait(p: dict[str, Any], version: float, said: Said) -> Made | None:
     unit = p.get("unit", usual)
     if p.get("resume", "timeInterval") != "timeInterval" or unit not in UNITS:
         return None
-    seconds = said.whole(p.get("amount"), 0, 10**9, amount, "amount") * UNITS[unit]
+    seconds = said.number(p.get("amount"), 0, 10**9, amount, "amount", "seconds", unit=f"* {UNITS[unit]}" if UNITS[unit] > 1 else "")
+    if isinstance(seconds, str):
+        said.say(WAIT_LONGEST)
+        return Made("wait", {"seconds": seconds}, adds=())
+    seconds *= UNITS[unit]
     if seconds > 300:
         said.say(WAIT_CUT, seconds=seconds)
-    return Made("wait", {"seconds": max(1, min(300, seconds))}, adds=())
+    return Made("wait", {"seconds": min(300, seconds)}, adds=())
 
 
 # how two inputs are put together: which items without a partner stay
@@ -191,7 +196,7 @@ def _respond(p: dict[str, Any], _v: float, said: Said) -> Made | None:
         params["json"] = said.data(p.get("responseBody", "{}"), "json")
     options = as_dict(p.get("options"))
     if "responseCode" in options:
-        params["code"] = said.whole(options["responseCode"], 200, 599, 200, "options.responseCode")
+        params["code"] = said.number(options["responseCode"], 200, 599, 200, "options.responseCode", "code")
     headers = as_dict(options.get("responseHeaders")).get("entries")
     if headers:
         params["headers"] = pairs(headers, said, "headers")
@@ -236,7 +241,7 @@ def _split_out(p: dict[str, Any], _v: float, said: Said) -> Made:
 
 
 def _limit(p: dict[str, Any], _v: float, said: Said) -> Made:
-    return Made("limit", {"count": said.whole(p.get("maxItems"), 1, MAX_ITEMS, 1, "maxItems"),
+    return Made("limit", {"count": said.number(p.get("maxItems"), 1, MAX_ITEMS, 1, "maxItems", "count"),
                           "keep": "last" if p.get("keep") == "lastItems" else "first"}, adds=())
 
 
@@ -291,7 +296,8 @@ def _loop(p: dict[str, Any], version: float, said: Said) -> Made:
     said.rest(as_dict(p.get("options")), (), "options.")
     outputs = ("batch",) if version < 2 else ("batch", "done") if version < 3 else ("done", "batch")
     usual = 1 if version >= 3 else 10
-    return Made("loop", {"batch_size": said.whole(p.get("batchSize"), 1, loops.MAX_BATCH, usual, "batchSize")}, outputs=outputs, adds=())
+    size = said.number(p.get("batchSize"), 1, loops.MAX_BATCH, usual, "batchSize", "batch_size")
+    return Made("loop", {"batch_size": size}, outputs=outputs, adds=())
 
 
 def _plain(kind: str, **more: Any) -> Mapper:

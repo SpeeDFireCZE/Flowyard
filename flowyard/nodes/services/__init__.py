@@ -11,6 +11,7 @@ from typing import Any
 from ...credentials.runtime import MAX_SAID, mask, secrets_of
 from ...engine import StepFailed
 from ...i18n_keys import N_
+from ...masking import cut
 from ...net.client import MESSAGES
 from ...net.guard import BlockedTarget, checked_address
 from ...net.held import Held
@@ -59,7 +60,7 @@ def allowed_address(host: str, port: int, allowed: list[str], resolved: str | No
 def words(said: str, values: Any) -> str:
     """What a service said, without the secrets of the credential `values`: hidden before it is cut, a part of one is found
     no more (audit of 24. 12. 2026)."""
-    return mask(said, secrets_of(values))[:MAX_SAID]
+    return cut(mask(said, secrets_of(values)), MAX_SAID)
 
 
 def failure(error: BaseException, values: Any) -> StepFailed:

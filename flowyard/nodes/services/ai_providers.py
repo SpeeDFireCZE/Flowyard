@@ -14,6 +14,7 @@ from ... import strict_json
 from ...credentials.runtime import secrets_of
 from ...engine import StepFailed
 from ...i18n_keys import N_
+from ...masking import cut
 from ...net.guard import _ip_or_none, blocked_reason, system_resolver
 from ..values import as_dict, as_list
 from . import refusal, words
@@ -153,7 +154,7 @@ def _stopped(kind: str, reason: Any, question: Question) -> None:
     if said in MODEL_FULL:
         raise StepFailed(TOO_MUCH)
     if said not in FINISHED:
-        raise StepFailed(NO_ANSWER, service=SERVICES[kind], detail=str(reason)[:200])
+        raise StepFailed(NO_ANSWER, service=SERVICES[kind], detail=cut(str(reason), 200))
 
 
 def _parts(kind: str, found: dict[str, Any], question: Question) -> tuple[str, Any, str, tuple[int, int]]:
@@ -173,7 +174,7 @@ def _parts(kind: str, found: dict[str, Any], question: Question) -> tuple[str, A
         candidates = [one for one in as_list(found.get("candidates")) if isinstance(one, dict)]
         if not candidates:
             reason = as_dict(found.get("promptFeedback")).get("blockReason") or "no candidate"
-            raise StepFailed(NO_ANSWER, service=service, detail=str(reason)[:200])
+            raise StepFailed(NO_ANSWER, service=service, detail=cut(str(reason), 200))
         _stopped(kind, candidates[0].get("finishReason"), question)
         parts = as_list(as_dict(candidates[0].get("content")).get("parts"))
         usage = as_dict(found.get("usageMetadata"))
@@ -186,7 +187,7 @@ def _parts(kind: str, found: dict[str, Any], question: Question) -> tuple[str, A
         raise StepFailed(NO_ANSWER, service=service, detail="no choice")
     message = as_dict(choices[0].get("message"))
     if message.get("refusal"):
-        raise StepFailed(NO_ANSWER, service=service, detail=str(message["refusal"])[:300])
+        raise StepFailed(NO_ANSWER, service=service, detail=cut(str(message["refusal"]), 300))
     _stopped(kind, choices[0].get("finish_reason"), question)
     usage = as_dict(found.get("usage"))
     content = message.get("content")

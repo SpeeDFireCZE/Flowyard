@@ -13,8 +13,8 @@
 {{- textarea_field("description", _("Description"), value=values.description, problems=problems,
                    key="description" ~ suffix, maxlength=max_group_description, rows=3,
                    hint=_("Optional. It stands under the name on the group's card.")) }}
-{{- check_cards("may_have_api_keys", _("API keys"), [("1", _("May have API keys of their own"),
-                _("Its members may create API keys in My account."))], ["1"] if values.may_have_api_keys else [],
+{{- check_cards("may_have_api_keys", _("API keys"), [("1", _("Members may create API keys of their own"),
+                _("Each creates a key in My account. It reads only what its owner sees."))], ["1"] if values.may_have_api_keys else [],
                 problems=problems, label_hidden=true, key="may_have_api_keys" ~ suffix) }}
 {%- endmacro %}
 <section class="card" id="groups">
@@ -37,7 +37,7 @@
       <p class="group-meta">
         <span>{{ _n("{count} member", group.member_count) }}</span>
         {%- if group.may_have_api_keys %}
-        <span class="badge badge-info"><span class="badge-dot" aria-hidden="true"></span>{{ _("May have API keys of their own") }}</span>
+        <span class="badge badge-info"><span class="badge-dot" aria-hidden="true"></span>{{ _("Members may have API keys") }}</span>
         {%- endif %}
       </p>
       <div class="group-actions">

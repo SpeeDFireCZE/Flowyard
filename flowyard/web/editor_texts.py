@@ -24,6 +24,11 @@ EDITOR_TEXTS = (
     N_("This step has nothing to set."), N_("Name"), N_("Value"), N_("Comparison"), N_("Compare with"),
     N_("Add a condition"), N_("Add a row"), N_("This is no valid JSON."),
     N_("Write a whole number of more than 15 digits in quotes: this browser changes its last digits."), N_("This is no number."),
+    N_("Write a number, or a single value such as {{ json.seconds }}."), N_("Wait for the whole command"),
+    N_("Adds wait at the end. Without it the step does not wait for the command in the background (&)."),
+    N_("The command waits by itself: there is a wait in it."),
+    N_("The step does not wait for what runs in the background (&), and no wait can be added here. Write it into the command."),
+    N_("Adds wait at the end. Without it the step does not wait for the commands in the background (&). When one of them fails, the step does not know."),
     # saving (App.vue) and the preview
     N_("Save"), N_("Canvas"), N_("A workflow you cannot see"), N_("None"),
     # The addresses of a Webhook step and listening for a test call (plan 18, Task 2)
@@ -85,6 +90,7 @@ EDITOR_TEXTS = (
     # how many of the items, and groups of conditions (plans 93 and 94)
     N_("{met} of {count} items"), N_("{met} of the first {count} items"), N_("Met by {met} of {count} items"),
     N_("Met by {met} of the first {count} items"), N_("cannot be worked out: {count}"), N_("Go nowhere: {items}"),
+    N_("The item goes here."), N_("The item goes nowhere: it fits no case."), N_("The item cannot be worked out: a run fails at it."),
     N_("Cannot be worked out"), N_("and#between two conditions"), N_("or#between two conditions"), N_("Group {number}"), N_("Add a group"),
     N_("Together#of conditions"), N_("Nothing is compared yet: fill in the value."), N_("Group#of conditions"), N_("A new group"),
     N_("Within a group one condition that is met is enough; every group has to be met."),
@@ -178,7 +184,7 @@ EDITOR_TEXTS = (
     N_("Sticky note"), N_("Connection#between steps"), N_("From {from} to {to}"), N_("Enter opens the step."),
     N_("Enter chooses the step."), N_("Enter chooses the step, Delete removes it, Escape lets it go."),
     # runs (design of runs, B2, B3, B7: App.vue, run/, settings/SettingsWindow.vue)
-    N_("Run"), N_("Start with"), N_("Open the run"), N_("The run waits for a worker…"),
+    N_("Run"), N_("Start with"), N_("Open the run"), N_("The run waits for a free place…"),
     N_("The run is running…"), N_("The run is done."), N_("The run was stopped."),
     N_("The run failed: {error}"), N_("The run could not be read: trying again."),
     N_("Done"), N_("Failed"), N_("Skipped"), N_("Not reached"),
@@ -191,8 +197,8 @@ EDITOR_TEXTS = (
     N_("Retries"), N_("Seconds between them"), N_("Send it to the output Error"), N_("Error"),
     # the tab Runs (run/RunsList.vue, RunCanvas.vue, history.js; plan 16, Task 4)
     N_("Tidy up"), N_("The flow is tidy already."),
-    N_("Cancel the run"), N_("Stopping…"), N_("This run is not of this workflow."), N_("Try again"),
-    N_("Run started."), N_("Run stopped."), N_("The run had already ended."),
+    N_("Stopping…"), N_("This run is not of this workflow."), N_("Try again"),
+    N_("Run started."), N_("Run stopped."), N_("The run is stopping."), N_("The run had already ended."),
     N_("Editor"), N_("Editor or runs"), N_("No runs yet."), N_("No runs match."),
     N_("Load more"), N_("State"), N_("Environment"), N_("Every state"), N_("Both"),
     N_("Content of the editor"), N_("{ms} ms"), N_("{seconds} s"), N_("{minutes} min {seconds} s"),
@@ -434,7 +440,10 @@ EDITOR_TEXTS = (
     N_("Tuesday"), N_("Wednesday"), N_("Thursday"), N_("Friday"), N_("Saturday"), N_("Sunday"),
     N_("A field holds a text that is no valid JSON. Mend it first: it is in no version and no run."),
     N_("A list could not be loaded."),
-    N_("Click into a field that takes text first."),
+    N_("Click into a field that takes text first."), N_("The value is parameter {number}, under the query."),
+    N_("It cannot go here. Do it like this:"), N_("Write %s here and add the value to the expression below, like this:"),
+    N_("Add | {filter} at the end of this expression."), N_("Write only %s here and put the value among the parameters below."),
+    N_("The value is parameter {number}, under the query. Fill in the empty ones before it."),
     N_("Some parts of the file have a shape the maker cannot edit and are left out: {parts}."),
     N_("Take the credential away"),
     N_("The pinned data could not be kept: {why}"),

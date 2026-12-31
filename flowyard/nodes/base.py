@@ -14,10 +14,19 @@ json, conditions (a list of {"left", "operator", "right"}, and the "group" of on
 "suggestions" (values) with "suggestion_labels" (value -> label): picked from a list, anything else typed too; a text
 field may say "widget": "time" (a time picker, HH:MM; plan 64). A text field that names a field of the item's data
 says "from_input": "field" (a path), "list" (a field holding a list) or "file" (a file of the item), and "several":
-True when it takes names separated by commas: the window offers the names the step's input has (plan 65).
+True when it takes names separated by commas: the window offers the names the step's input has (plan 65). One that names
+a field to be made or set, and pairs whose names are such, say "names_fields": Insert writes a name there, no value (plan 95).
+A number is worked out as well when it is one {{ }} (plan 96; NodeType.works_out). It may say its "range": (the lowest, the highest,
+the sentence for one the step does not take), and "whole"; "unit": {"param": the choice of its unit, "of": what each makes of 1} when
+the range is of another one than chosen; or "within": (lowest, highest), of which the step takes the nearest. One that may be below zero
+says "signed": a phone's keys have no minus.
 "shown_when" ({"mode": ["at"], ...}, or a list of such, any of which shows it: plan 70): the editor shows the field
 only while each of those choices (or switches, plan 35) of the step holds one of the values (3. 12.); its value stays
-as it was.
+as it was. "initial" is what the editor writes into a new step where that is not the default: the default is what a step of
+before means by saying nothing (plan 95).
+A text of a language of its own says what it "holds", for Insert to write a value as that has one (plan 95; settings/insert.js):
+"shell" (one word of a command), "sql" and "mysql" (%s, and the value among the step's "parameters"), "jql", "graphql", "address" (what
+a name behind its ? is), "exact" (to the letter: a hash).
 A text written over lines has "lines" (its field's rows, 4 to 12) and "code" when it is no prose: true for a command, a
 query or a page, whose {{ }} are expressions as in any text; "javascript" for the Code step's, a language of its own, which
 the editor checks as it is written."""
@@ -27,7 +36,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import time
-from collections.abc import Container
+from collections.abc import Container, Iterable, Iterator
 from typing import Any, ClassVar
 
 from ..credentials.runtime import request_failed
@@ -41,6 +50,7 @@ from ..files import FileRef, FileTooLarge, RunFilesFull
 from ..i18n_keys import N_
 from ..net import client as http
 from ..param_rows import ROW_ID
+from ..whole_numbers import is_number
 
 KINDS = ("text", "number", "switch", "choice", "pairs", "json", "conditions", "workflow", "choices",
          "rows",  # rows of a step's own columns (plan 66): {columns: [{name, label, kind, choices?}], max, ids?}
@@ -65,6 +75,27 @@ GROUPS = ("trigger", "action", "logic", "data")
 # came, or it goes to the output ERROR with what went wrong
 ON_ERROR = ("stop", "continue", "error_output")
 ERROR = "error"
+CALL_SECONDS = (1, 300)  # how long a call may take
+
+
+def number_of(param: dict[str, Any], given: Any, known: dict[str, Any], unit: Any = None) -> Any:
+    """What the setting of a number gives its step: the number there, or the one its expression gives (plan 96), in the `unit` chosen
+    beside it. StepFailed in the words of its range for one the step does not take, and for none where the step needs one."""
+    if isinstance(given, str) and "{{" in given:
+        found = default_engine.number(given, known)
+        if "within" in param:  # of one written there the step takes the nearest by itself, as it always did
+            lowest, highest = param["within"]
+            nearest = min(max(found, lowest), highest)
+            return int(nearest) if param.get("whole") else nearest
+    else:  # a text there is of no editor: the number in it, if any
+        found = number(given) if isinstance(given, str) else given
+    if "range" not in param or (found is None and not param.get("required")):
+        return found
+    low, high, why = param["range"]
+    times = param["unit"]["of"].get(unit, 1) if "unit" in param else 1
+    if not is_number(found) or not low <= found * times <= high or (param.get("whole") and found % 1):
+        raise StepFailed(why)
+    return int(found) if param.get("whole") else found
 
 
 class NodeType:
@@ -116,6 +147,12 @@ class NodeType:
         return cls.group == "trigger"
 
     @classmethod
+    def works_out(cls, param: dict[str, Any]) -> bool:
+        """Whether a setting that is a number may be an expression too (plan 96): not a start step's, which is read before
+        there is an item."""
+        return param["kind"] == "number" and not cls.is_trigger()
+
+    @classmethod
     def merged_params(cls, params: dict[str, Any] | None) -> dict[str, Any]:
         """Its parameters with the defaults of those not given; a choice kept as null (by the API, a file) is not given."""
         choices = {param["name"] for param in cls.params if param.get("kind") == "choice"}
@@ -123,12 +160,14 @@ class NodeType:
                 **{name: value for name, value in (params or {}).items() if value is not None or name not in choices}}
 
     @classmethod
+    def param_named(cls, name: str) -> dict[str, Any]:
+        """The parameter `name` as the step describes it; {} of one it does not have."""
+        return next((param for param in cls.params if param["name"] == name), {})
+
+    @classmethod
     def default(cls, name: str) -> Any:
-        for param in cls.params:
-            if param["name"] == name:
-                default = param.get("default")
-                return list(default) if isinstance(default, list) else default
-        return None
+        default = cls.param_named(name).get("default")
+        return list(default) if isinstance(default, list) else default
 
     # How the step runs: a step either works item by item (run_item, the default of M14: an item
     # that fails is retried and handled on its own) or on its whole input at once (run_batch, for
@@ -181,6 +220,8 @@ class StepContext:
     # The names of the steps whose data are of another batch of a loop (engine/links.py), and what `origin` keeps meanwhile
     stale: Container[str] = ()
     places: dict[str, Any] = dataclasses.field(default_factory=dict)
+    # When a step that counts for long looks again whether the run may go on (each)
+    next_look: float = 0.0
 
     def credential(self, slot: str) -> Any:
         """The values of the credential chosen for `slot` (the node's "credentials"), for this run's
@@ -205,6 +246,15 @@ class StepContext:
         except FileNotFoundError:
             raise StepFailed(FILE_GONE, name=name) from None
 
+    def each(self, items: Iterable[Any]) -> Iterator[Any]:
+        """The items, for a step that counts over all of them at once: now and then it looks whether the run may go on, and ends with it.
+        Or the names of fields: with thousands of them a single item takes minutes."""
+        for one in items:
+            if self.pause is not None and time.monotonic() >= self.next_look:
+                self.pause(0)
+                self.next_look = time.monotonic() + LOOK_EVERY
+            yield one
+
     def over(self) -> bool:
         """Whether the run's time is up or it is cancelled."""
         return time.monotonic() > self.run.deadline or self.run.cancelled()
@@ -228,7 +278,8 @@ class StepContext:
         """How long a call may take: what its step says within 1 to 300 seconds (30 when that is no number), and never
         past the run's end."""
         found = number(given)
-        return max(1.0, min(max(30 if found is None else found, 1), 300, self.run.deadline - time.monotonic()))
+        lowest, highest = CALL_SECONDS
+        return max(1.0, min(max(30 if found is None else found, lowest), highest, self.run.deadline - time.monotonic()))
 
     def call(self, method: str, url: Any, *, seconds: Any, hidden: list[str], **more: Any) -> http.Answer:
         """One HTTP call of the step (net.client.send, `more` as there): within `seconds`, ended with the run, to
@@ -279,14 +330,19 @@ class StepContext:
 
     def param(self, name: str, index: int = 0, more: dict[str, Any] | None = None, *, dates: bool = False) -> Any:
         """The value of the parameter `name` for the item `index`, its {{ }} worked out (with `more` names: HTTP
-        Request's own mark of its secret, plan 80; `dates` as the engine's evaluate has it)."""
+        Request's own mark of its secret, plan 80; `dates` as the engine's evaluate has it); of the kind number a number
+        the step takes (number_of)."""
+        param = self.step.param_named(name)
+        given, known = self.raw(name), {**self.expression_context(index), **(more or {})}
         try:
-            return default_engine.evaluate(self.raw(name), {**self.expression_context(index), **(more or {})}, dates=dates)
+            if param.get("kind") == "number":
+                return number_of(param, given, known, self.param(param["unit"]["param"], index) if "unit" in param else None)
+            return default_engine.evaluate(given, known, dates=dates)
         except ExpressionError as error:
-            label = next((param["label"] for param in self.step.params if param["name"] == name), name)
+            label = param.get("label", name)
             if isinstance(error, Explained):
                 raise StepFailed(EXPRESSION_EXPLAINED, **error.said(), name_label=label) from None
-            raise StepFailed(EXPRESSION_FAILED, name_label=label, detail=str(error)) from None
+            raise StepFailed(EXPRESSION_FAILED, name_label=label, detail=error.detail) from None
 
     def text(self, name: str, index: int = 0, otherwise: str = "") -> str:
         """The parameter as one trimmed text (a name, a path, a key); `otherwise` when it is empty."""
@@ -313,6 +369,7 @@ class Watched:
 
 
 MAX_LOG_LINES = 200  # a step's console lines (plan 39)
+LOOK_EVERY = 0.25  # seconds
 LINES_LEFT_OUT = N_("… {count} more lines were left out")
 
 

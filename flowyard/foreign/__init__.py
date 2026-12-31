@@ -273,6 +273,7 @@ class _Built:
         made, why = _mapped(given, settings, said)
         if made is not None and made.type == loops.LOOP and given.get("disabled") is True:  # it only passes on what came
             made = Made("limit", {"count": made.params["batch_size"]}, adds=())
+            said.renamed_param("batch_size", "count")
         once = made is not None and made.inputs == ("main",) and given.get("executeOnce") is True
         if once:  # with its first item alone
             made = Made("limit", {"count": 1}, adds=(), then=made)

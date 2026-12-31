@@ -11,6 +11,7 @@ from jinja2 import ChainableUndefined, Undefined
 from jinja2.utils import missing
 
 from ..i18n_keys import N_
+from ..masking import begun
 from .limits import ExpressionError
 
 MOST = 80  # letters of a name in what is said
@@ -37,7 +38,6 @@ ARROW = N_("“=>” is JavaScript. Go through a list with a filter, such as jso
 SIGN = N_("“{sign}” is JavaScript: write “{instead}” here.")
 SIGNS = {"===": "==", "!==": "!=", "&&": "and", "||": "or", "?.": ".", "??": '| default("x", true)', "`": '"a " ~ json.b',
          "?": "1 if json.a else 2", "!": "not"}
-_LAST_WORD = re.compile(r"\s*(?:\s|\A)\S*\Z")
 _SIGN = re.compile(r"=>|===|!==|&&|\|\||\?\.|\?\?|`|\?|!(?!=)")
 _TEXTS = re.compile(r"'(?:[^'\\]|\\[\s\S])*+(?:'|\\?\Z)|\"(?:[^\"\\]|\\[\s\S])*+(?:\"|\\?\Z)")
 # What Python says of a value of the wrong kind, and what is said instead
@@ -46,13 +46,6 @@ _OF_TYPE = [(re.compile(pattern), message) for pattern, message in (
     (r"^'(?:int|float|bool|datetime\.datetime)' object is not (?:iterable|reversible)"
      r"|^object of type '(?:int|float|bool|datetime\.datetime)' has no len", NO_LIST),
     (r"^can only concatenate str |^unsupported operand type\(s\) for \+: '(?:int|float)' and 'str'", JOINED))]
-
-
-def begun(value: Any, most: int) -> str:
-    """The beginning of what a value writes, for what is said of it: as many whole words as `most` letters hold, and … A part of a secret
-    nobody would find any more, to hide it (runs/records.kept_error)."""
-    text = value if isinstance(value, str) else str(value)
-    return text if len(text) <= most else _LAST_WORD.sub("", text[:most + 1]) + "…"
 
 
 class Explained(ExpressionError):

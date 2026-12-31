@@ -139,9 +139,14 @@ def _conditions_fit(value: Any, choices: list[str]) -> bool:
     return _rows_fit([{name: one for name, one in row.items() if name != "group"} for row in value], ("left", "operator", "right"), choices)
 
 
-def _misfit(param: dict[str, Any], value: Any) -> tuple[str, dict[str, Any]] | None:
+def _is_worked_out(step: type[nodes.NodeType], param: dict[str, Any], value: Any) -> bool:
+    """Whether a number's setting holds one expression (plan 96); what that gives, the run says."""
+    return step.works_out(param) and isinstance(value, str) and len(value) <= MAX_TEXT and step_names.is_expression(value)
+
+
+def _misfit(step: type[nodes.NodeType], param: dict[str, Any], value: Any) -> tuple[str, dict[str, Any]] | None:
     """Why a value does not fit its parameter, None when it does: the sentence and its values."""
-    if _fits(param, value):
+    if _fits(param, value) or _is_worked_out(step, param, value):
         return None
     if param["kind"] == "form_fields":
         return form_fields.misfit(value) or (BAD_VALUE, {})
@@ -238,7 +243,7 @@ def of_step(node: dict[str, Any]) -> list[Problem]:
     for name, value in node.get("params", {}).items():
         if name not in known:
             problems.append(Problem(node["id"], name, UNKNOWN_PARAM))
-        elif (wrong := _misfit(known[name], value)) is not None:
+        elif (wrong := _misfit(step, known[name], value)) is not None:
             problems.append(Problem(node["id"], name, *wrong))
         elif node["type"] in PATH_KINDS and name == "path" and value and value.strip() and not PATH.fullmatch(value.strip()):
             problems.append(Problem(node["id"], name, BAD_PATH))

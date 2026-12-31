@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Settings → Groups (design of users and API keys, section 5): the groups as cards with their name,
-description, number of members and "May have API keys of their own"; the dialogs New group, Edit,
+description, number of members and "Members may have API keys"; the dialogs New group, Edit,
 Members (add through a choice of the users, remove) and Delete. Only the owners and admins of the
 instance change groups; every form comes back to the section with a toast.
 
@@ -54,7 +54,7 @@ def test_the_groups_are_cards_with_their_members_and_api_keys(client, world):
     cards = page.find("section", cls="group-card")
     assert [text_of([e for e in page.find("h3") if card in e.parents][0]) for card in cards] == ["Café", "Support"]
     support, cafe = text_of(page.by_id(f"group-{ids['support']}")), text_of(page.by_id(f"group-{ids['cafe']}"))
-    assert "Helpdesk" in support and "1 member" in support and "May have API keys of their own" in support
+    assert "Helpdesk" in support and "1 member" in support and "Members may have API keys" in support
     assert "0 members" in cafe and "May have API keys" not in cafe
     assert "2 groups" in text_of(page.find("section", id="groups")[0])
     for key in ("support", "cafe"):

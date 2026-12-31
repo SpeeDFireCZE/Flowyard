@@ -143,6 +143,9 @@ class SshServer:
             if command.startswith("echo "):
                 channel.sendall(command[5:].encode() + b"\n")
                 channel.send_exit_status(0)
+            elif command.startswith("printf "):
+                channel.sendall(command[7:].encode().decode("unicode_escape").encode())
+                channel.send_exit_status(0)
             elif command == "fail":
                 channel.sendall_stderr(b"it failed\n")
                 channel.send_exit_status(3)

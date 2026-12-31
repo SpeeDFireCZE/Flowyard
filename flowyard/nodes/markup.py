@@ -105,7 +105,7 @@ class Xml(NodeType):
         {"name": "mode", "label": N_("Turn"), "kind": "choice", "choices": ["to_json", "to_xml"],
          "choice_labels": {"to_json": N_("XML into JSON"), "to_xml": N_("JSON into XML")}, "default": "to_json"},
         {"name": "field", "from_input": "field", "label": N_("From the field"), "kind": "text", "default": "data"},
-        {"name": "into", "label": N_("Into the field"), "kind": "text", "default": "data"},
+        {"name": "into", "label": N_("Into the field"), "kind": "text", "names_fields": True, "default": "data"},
         {"name": "names", "label": N_("Names with a namespace"), "kind": "choice", "choices": ["full", "written"],
          "choice_labels": {"full": N_("With the address of the namespace before the name"),
                            "written": N_("As they are written, e.g. soap:Envelope")}, "default": "full",
@@ -166,7 +166,8 @@ class Html(NodeType):
     group = "data"
     params = [
         {"name": "field", "from_input": "field", "label": N_("From the field"), "kind": "text", "default": "data"},
-        {"name": "pairs", "label": N_("Field → CSS selector"), "kind": "pairs", "default": [], "required": True, "plain_values": True},
+        {"name": "pairs", "label": N_("Field → CSS selector"), "kind": "pairs", "default": [], "required": True, "plain_values": True,
+         "names_fields": True},
         {"name": "return", "label": N_("Give"), "kind": "choice", "choices": ["text", "attribute", "html"],
          "choice_labels": {"text": N_("The text"), "attribute": N_("An attribute"), "html": N_("The HTML")},
          "default": "text"},
@@ -195,7 +196,7 @@ class Markdown(NodeType):
          "choice_labels": {"to_html": N_("Markdown into HTML"), "to_markdown": N_("HTML into Markdown")},
          "default": "to_html"},
         {"name": "field", "from_input": "field", "label": N_("From the field"), "kind": "text", "default": "data"},
-        {"name": "into", "label": N_("Into the field"), "kind": "text", "default": "data"},
+        {"name": "into", "label": N_("Into the field"), "kind": "text", "names_fields": True, "default": "data"},
     ]
 
     @classmethod

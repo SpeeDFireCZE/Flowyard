@@ -50,6 +50,8 @@ def test_duplicates_of_the_items_that_came():
         made, _notes, said = one("removeDuplicates", {"compare": "selectedFields", "fieldsToCompare": chosen, "options": {"removeOtherFields": True}},
                                  after_chat=True, reads="={{ $json.id }}")
         assert made == ("removeDuplicates", {"compare": "fields", "fields": "telegram.id, telegram.customer.email"}) and said == "{{ json.telegram.id }}"
+    chosen = {"fields": [{"fieldName": "id"}, {"fieldName": "Price, CZK"}]}  # a name with a comma is one name (plan 95)
+    assert one("removeDuplicates", {"compare": "selectedFields", "fieldsToCompare": chosen}, after_chat=True)[0][1]["fields"] == 'telegram.id, "telegram.Price, CZK"'
     made, notes, _said = one("removeDuplicates", {"compare": "allFieldsExcept", "fieldsToExclude": "seen"})
     assert made == ("removeDuplicates", {"compare": "all"}) and "allFieldsExcept" in notes
     assert one("removeDuplicates", {"operation": "removeItemsSeenInPreviousExecutions"}, 2)[0][0] == "code"
@@ -126,7 +128,8 @@ def test_how_much_a_date_moves():
         return params["amount"] if kind == "dateTime" else None
 
     assert [amount(given) for given in (7, "7", 1.5)] == [7, 7, 1.5]
-    assert [amount(given) for given in ("a week", {"a": 1}, float("inf"), "={{ $json.days }}")] == [None] * 4  # the step takes a number alone
+    assert [amount(given) for given in ("a week", {"a": 1}, float("inf"), "={{ }}")] == [None] * 4
+    assert amount("={{ $json.days }}") == "{{ json.days }}"  # the step took a number alone until plan 96
 
 
 def test_the_older_calls_and_their_answers():

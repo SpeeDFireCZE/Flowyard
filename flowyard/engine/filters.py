@@ -9,7 +9,6 @@ import itertools
 import math
 import pprint
 import re
-import shlex
 import textwrap
 from collections.abc import Iterable, Iterator, Mapping
 from decimal import ROUND_HALF_UP, Context, Decimal
@@ -17,15 +16,17 @@ from sys import getsizeof
 from typing import Any
 
 from jinja2 import ChainableUndefined, Undefined, pass_context, pass_environment, pass_eval_context
-from jinja2.filters import make_attrgetter, make_multi_attrgetter, sync_do_join
+from jinja2.filters import make_attrgetter, make_multi_attrgetter
 from jinja2.sandbox import SecurityError
 
 from .. import strict_json
-from . import limits
-from .explained import EMPTY, MOST, NO_JSON, NOT_A_NUMBER, SHOWN, Explained, begun, of_nothing
-from .limits import MAX_SEQUENCE_RESULT, NEW, charge, estimated_size, own, room
+from ..masking import begun
+from . import limits, numbers
+from .explained import EMPTY, MOST, NO_JSON, NOT_A_NUMBER, SHOWN, Explained, of_nothing
+from .formats import check_format, for_percent, percent_format, python_size
+from .limits import MAX_SEQUENCE_RESULT, NEW, charge, estimated_size, own, room, turns
 from .numbers import NUMBER
-from .plain import METHOD, as_json, each, finalize, listed, stringified, width, written_number
+from .plain import METHOD, as_json, each, is_nothing, listed, stringified, text_of, written
 
 MAX_PAD_WIDTH = 10_000  # of center, ljust, rjust, zfill, indent and a format's widths
 MAX_NEEDLE = 1000  # characters looked for from the right, or taken off a text's ends
@@ -82,115 +83,9 @@ def check_cases(text: str) -> None:
     room(len(text) if text.isascii() else 4 * len(text))
 
 
-def _as_text(value: Any) -> int:
-    """The bytes the value takes as Python writes it, at most; refused as soon as it is more than what is left."""
-    if isinstance(value, str):
-        return getsizeof(value)
-    letters, wide, stack = 100, 1, [value]
-    for _turn in _turns():
-        if not stack:
-            break
-        one = stack.pop()
-        if isinstance(one, str):  # its escapes are in it once it is written, a piece at a time
-            letters += one.count("'") + sum(len(repr(one[at:at + PIECE])) for at in range(0, len(one) or 1, PIECE))
-            wide = max(wide, width(one))
-            room(letters * wide)
-        elif isinstance(one, bytes):
-            letters += 4 * len(one) + 3
-        elif isinstance(one, Mapping):
-            letters += 4 * len(one) + 2
-            stack += [*one.keys(), *one.values()]
-        elif isinstance(one, (list, tuple)):
-            letters += 2 * len(one) + 2
-            stack += one
-        else:
-            letters += one.bit_length() // 3 + 2 if type(one) is int else 100
-    return letters * wide
-
-
-def text_of(value: Any) -> str:
-    """A value as a plain text; that of a list or an object is asked for before it is made."""
-    if isinstance(value, str):
-        return str(value)
-    if isinstance(value, float):
-        return written_number(value)
-    room(_as_text(value))
-    return own(str(value))
-
-
-def _widths(field: str) -> int:
-    """The numbers in a format's field added up; none of five digits or more."""
-    total = number = digits = 0
-    for sign in field:
-        digits = digits + 1 if sign.isdecimal() else 0
-        number = number * 10 + int(sign) if digits > 1 else int(sign) if digits else 0
-        total += number if digits else 0
-        if digits > 4:
-            raise SecurityError("format width or precision is too large")
-    return total
-
-
 def longer(text: str, letters: int) -> None:
     """Refuse a text made longer by so many letters (each as wide as four bytes) when there is no room for it."""
     room(getsizeof(text) + 4 * letters)
-
-
-def _turns() -> Iterator[int]:
-    """For a loop that goes over a text: the time is looked at now and then."""
-    for number in itertools.count():
-        if not number % 4096:
-            charge(0)
-        yield number
-
-
-def str_format(template: str) -> tuple[int, int, bool]:
-    """(the fields of a text for str.format, their widths added up, whether one is written as Python writes it), none too
-    wide and none inside another; one pass."""
-    fields = widths = 0
-    at, end = template.find("{"), -1
-    for _turn in _turns():
-        if at < 0:
-            break
-        if end < at:  # looked for once for all the fields before it
-            end = template.find("}", at)
-            end = len(template) if end < 0 else end
-        more = template.find("{", at + 1)
-        if 0 <= more < end:
-            if ":" in template[at:more]:
-                raise SecurityError("nested format fields are not allowed")
-            at = more
-            continue
-        fields, widths = fields + 1, widths + _widths(template[at:end])
-        at = more
-    return fields, widths, "!" in template
-
-
-def percent_format(template: str) -> tuple[int, int, bool]:
-    """The same of a text for `%`, no width given as `*`; one pass."""
-    at = fields = widths = 0
-    names, quoted = True, False
-    for _turn in _turns():
-        if (at := template.find("%", at)) < 0:
-            break
-        at += 1
-        if names and template.startswith("(", at):
-            end = template.find(")", at)
-            names = end >= 0  # no ")" from here on: no later field has a name either
-            at = end + 1 if names else at
-        start = at
-        while at < len(template) and template[at] != "%" and not (template[at].isascii() and template[at].isalpha()):
-            at += 1
-        if "*" in template[start:at]:
-            raise SecurityError("format width or precision is too large")
-        quoted = quoted or template[at:at + 1] in ("r", "a")
-        fields, widths, at = fields + 1, widths + _widths(template[start:at]), at + 1
-    return fields, widths, quoted
-
-
-def check_format(template: str, found: tuple[int, int, bool], values: Iterable[Any]) -> None:
-    fields, widths, quoted = found
-    longest = max(map(_as_text, values), default=0) * (10 if quoted else 1)  # "\\U0001f600" of one letter
-    room(4 * (len(template) + widths) + fields * longest)
 
 
 def replace_size(text: str, old: str, new: str, count: Any) -> int:
@@ -283,7 +178,7 @@ def _without_tags(value: Any) -> str:
     """The text of HTML: no tags, no comments, its characters as they read, white space as one space; one pass."""
     text, kept, at, comments = text_of(value), [], 0, True
     room(NEW * (text.count("<") + text.count("&") + pieces(text)))  # each a text of its own on the way
-    for _turn in _turns():
+    for _turn in turns():
         if (start := text.find("<", at)) < 0:
             break
         end = -1
@@ -318,20 +213,22 @@ def _indent(value: Any, width: Any = 4, first: bool = False, blank: bool = False
 def _format(value: Any, *args: Any, **kwargs: Any) -> str:
     template = text_of(value)
     check_format(template, percent_format(template), (*args, *kwargs.values()))
-    return template % (kwargs or args)
+    return template % for_percent(template, kwargs or args)
 
 
-@pass_eval_context
-def _join(eval_ctx: Any, value: Any, d: str = "", attribute: Any = None) -> str:
+@pass_environment
+def _join(environment: Any, value: Any, d: str = "", attribute: Any = None) -> str:
     parts, d = listed(value), text_of(d)
     if attribute is not None:
-        parts = [*map(make_attrgetter(eval_ctx.environment, attribute), parts)]
-    parts = [written_number(one) if isinstance(one, float) else one for one in parts]
+        parts = [*map(make_attrgetter(environment, attribute), parts)]
+    parts = [*map(text_of, parts)]
     check_join(d, parts)
-    return sync_do_join(eval_ctx, parts, d)
+    return d.join(parts)
 
 
 def _replace(value: Any, old: Any, new: Any, count: Any = None) -> str:
+    if is_nothing(old):
+        return text_of(value)  # looked for in vain, not between all the letters
     text, old, new = map(text_of, (value, old, new))
     check_result(replace_size(text, old, new, count))
     return text.replace(old, new, -1 if count is None else count)
@@ -400,6 +297,19 @@ def _stringify(value: Any, indent: Any = None) -> str:
     return "" if isinstance(value, Undefined) else stringified(value, _json_indent(indent) or None)
 
 
+def _inside_quotes(value: Any) -> str:
+    """The value as a text for a place that stands in quotes already, in JQL, GraphQL or JSON: no quote in it ends them (plan 95)."""
+    return _tojson(text_of(value))[1:-1]
+
+
+def _string(value: Any) -> str:
+    """Jinja's own: the value as Python writes it, None and True too. The one for people is `text`."""
+    if isinstance(value, (str, float)):
+        return text_of(value)
+    room(python_size(value))
+    return own(str(value))
+
+
 def _escape(value: Any) -> str:
     text = text_of(value)
     longer(text, 5 * sum(map(text.count, "&<>\"'")))
@@ -419,18 +329,12 @@ def _wordcount(value: Any) -> int:
 PARSED = 32  # how many times the letters of a JSON text its data take at most: [{},{},…]
 
 
-def is_nothing(value: Any) -> bool:
-    return value is None or isinstance(value, Undefined)
-
-
-def _number(value: Any, nothing: Any = Undefined()) -> Any:
+def as_number(value: Any, nothing: Any = Undefined()) -> Any:
     """The number a value is, or writes as a text ("12.50"), a whole one without decimals. int and float make 0 of what is none,
     and a sum with it was wrong without a word: here it is refused; `nothing`: what nothing gives instead, as number(none)."""
     if is_nothing(value) and not isinstance(nothing, Undefined):
         return nothing
-    found = value
-    if isinstance(value, str) and NUMBER.fullmatch(digits := value.strip()):
-        found = float(digits) if set(digits) & set(".eE") else int(digits)
+    found = numbers.number(value) if isinstance(value, str) else value
     if isinstance(value, Undefined):
         raise of_nothing(value)
     if isinstance(found, bool) or not isinstance(found, (int, float)) or isinstance(found, float) and not math.isfinite(found):
@@ -438,17 +342,11 @@ def _number(value: Any, nothing: Any = Undefined()) -> Any:
     return int(found) if isinstance(found, float) and found.is_integer() and abs(found) < 1e21 else found
 
 
-def written(value: Any, nothing: Any = "") -> Any:
-    """The value as it stands in a text: nothing is empty (or `nothing`, as text(none)), yes is true, a list or an object is
-    JSON. What Jinja makes a text of itself (~, upper, replace) has None and True in it."""
-    return nothing if is_nothing(value) else str(finalize(value))
-
-
 def decimals(value: Any, places: Any = 0) -> str:
     """The number with so many decimals, a half rounded up as on a bill: 0.125 with two is 0.13, where "%.2f" makes 0.12."""
     if isinstance(places, bool) or not isinstance(places, int) or not 0 <= places <= MAX_DECIMALS:
         raise SecurityError(f"decimals takes 0 to {MAX_DECIMALS}")
-    number = _number(value) or 0  # no -0.0
+    number = as_number(value) or 0  # no -0.0
     if abs(number) >= 1e21:
         return text_of(number)
     return format(ON_A_BILL.quantize(Decimal(number), Decimal(1).scaleb(-places)), "f")
@@ -475,14 +373,22 @@ def alike(value: Any, other: Any) -> bool:
     if not isinstance(number, (int, float)):
         return False
     text = text.strip()
-    return not number if not text else NUMBER.fullmatch(text) is not None and _number(text) == number
+    return not number if not text else NUMBER.fullmatch(text) is not None and as_number(text) == number
+
+
+PLAIN_WORD = re.compile(r"(?!=)[\w@%+=:,./-]+", re.ASCII)  # as shlex.quote() has it, but =ls is the path of ls to zsh
+BETWEEN_QUOTES = str.maketrans({"'": "'\"'\"'", "\\": "'\\\\'"})  # a \ goes beside them: between them fish takes \' for an apostrophe
 
 
 def _shell_quote(value: Any) -> str:
-    """A value as one word of a shell command, whatever it holds (an SSH step or block; security review of 7. 12.)."""
+    """A value as one word of a shell command, whatever it holds (an SSH step or block; security review of 7. 12.). One of letters
+    alone stays bare: commands written by hand have it in quotes of their own, or in a sum. Insert keeps such a one apart from what
+    stands beside it (frontend: settings/languages.js)."""
     text = text_of(value)
-    longer(text, 4 * text.count("'"))
-    return shlex.quote(text)
+    if PLAIN_WORD.fullmatch(text):
+        return text
+    longer(text, 4 * text.count("'") + 3 * text.count("\\"))
+    return f"'{text.translate(BETWEEN_QUOTES)}'"
 
 
 def field(value: Any) -> Any:
@@ -524,7 +430,10 @@ def own_filters(jinja: dict[str, Any]) -> dict[str, Any]:
     def urlencode(value: Any) -> str:
         size = getsizeof(value) if isinstance(value, str) else estimated_size(value, limits.MAX_EVALUATION_SIZE // 12)
         room(12 * size)  # %F0%9F%98%80 of one letter
-        return jinja["urlencode"](value)
+        if isinstance(value, Mapping):
+            value = value.items()
+        alone = isinstance(value, str) or not isinstance(value, Iterable)
+        return jinja["urlencode"](text_of(value) if alone else [(name, text_of(one)) for name, one in value])
 
     def title(value: Any) -> str:
         text = text_of(value)
@@ -547,8 +456,8 @@ def own_filters(jinja: dict[str, Any]) -> dict[str, Any]:
 
     @pass_eval_context
     def xmlattr(eval_ctx: Any, value: Any, autospace: bool = True) -> str:
-        room(6 * _as_text(value))
-        return str(jinja["xmlattr"](eval_ctx, value, autospace))
+        room(6 * python_size(value))
+        return str(jinja["xmlattr"](eval_ctx, {name: one if is_nothing(one) else text_of(one) for name, one in value.items()}, autospace))
 
     def ticking(name: str, passes: Any) -> Any:
         """Jinja's filter of the name, the time looked at between its values; of nothing (null, 0) it gives nothing, as it
@@ -561,12 +470,12 @@ def own_filters(jinja: dict[str, Any]) -> dict[str, Any]:
              "shell_quote": _shell_quote, "striptags": _without_tags, "sum": _sum, "title": title, "tojson": _tojson,
              "trim": _trim, "urlencode": urlencode, "urlize": urlize, "wordwrap": _wordwrap, "xmlattr": xmlattr, CONCAT: concat,
              PART: lambda value, start, stop, step: value[slice(start, stop, step)],
-             "text": written, "decimals": decimals, "fromjson": _from_json, "stringify": _stringify, "dictsort": _dictsort, "groupby": _groupby, "sort": _sort, "unique": _unique,
+             "text": written, "decimals": decimals, "fromjson": _from_json, "stringify": _stringify, "inside_quotes": _inside_quotes, "dictsort": _dictsort, "groupby": _groupby, "sort": _sort, "unique": _unique,
              **{name: jinja[name] for name in MAKING},
              **{name: cased(name) for name in ("capitalize", "lower", "upper")},
              **{name: ticking(name, pass_context) for name in ("reject", "rejectattr", "select", "selectattr")}}
-    found = {**{name: jinja[name] for name in PICKING}, "safe": text_of, "string": text_of, VALUE: field, MADE: _referred,
-             "wordcount": _wordcount, "number": _number,
+    found = {**{name: jinja[name] for name in PICKING}, "safe": text_of, "string": _string, VALUE: field, MADE: _referred,
+             "wordcount": _wordcount, "number": as_number,
              **{name: ticking(name, pass_environment) for name in ("max", "min")},
              **{name: making(filter_) for name, filter_ in makes.items()}}
     return {**found, **{name: _looking(found[name], at) for name, at in ATTRIBUTE.items()}}

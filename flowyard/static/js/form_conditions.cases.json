@@ -8,6 +8,9 @@
     ["starts_with", "CZ12345678", "CZ", true], ["starts_with", "SK123", "CZ", false],
     ["ends_with", "mail@firma.cz", ".cz", true], ["ends_with", "mail@firma.sk", ".cz", false],
     ["is_empty", "", "", true], ["is_empty", "x", "", false], ["is_not_empty", "on", "", true],
-    ["is_not_empty", "", "", false]
+    ["is_not_empty", "", "", false],
+    ["equals", "Ano", "Ano ", true], ["equals", "1\u00a0250", "1 250", true], ["not_equals", "Ano", " Ano", false],
+    ["equals", "R\u030cepa", "Řepa", true], ["contains", "1\u00a0250 Kč", "1 250", true], ["starts_with", "No\u00a0way", "No ", true],
+    ["starts_with", "Nobody", "No ", false], ["ends_with", "Acme\u202fa.s.", " a.s.", true], ["not_contains", "R\u030cepa", "Ř", false]
   ]
 }

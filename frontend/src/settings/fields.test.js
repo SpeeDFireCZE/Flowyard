@@ -2,7 +2,7 @@
 // What the settings window's fields read and write (design of the editor, E2): each kind of
 // parameter, and a JSON field with bad JSON keeping the old value.
 import { describe, expect, test } from "vitest";
-import { addRow, addressOf, fillInsAt, fromField, removeRow, setRow, shown, toField } from "./fields.js";
+import { NOT_ALONE, NOT_A_NUMBER, addRow, addressOf, fillInsAt, fromField, numberIn, outOfRange, removeRow, setRow, shown, toField } from "./fields.js";
 
 describe("fields", () => {
   test("a parameter the step does not have yet shows its default, as the server takes it", () => {
@@ -20,6 +20,39 @@ describe("fields", () => {
     expect(fromField({ kind: "number" }, "4x", 30).problem).toBeTruthy();
     expect(fromField({ kind: "switch" }, true, false)).toEqual({ value: true });
     expect(toField({ kind: "number" }, null)).toBe("");
+  });
+
+  test("a number as people write it", () => {
+    const written = [["45", 45], [" 45 ", 45], ["0.5", 0.5], ["0,5", 0.5], [",5", 0.5], ["5.", 5], ["-3", -3], ["+3", 3], ["1e3", 1000], ["10 000", 10000],
+      ["10\u00a0000", 10000], ["1 250 000,5", 1250000.5], ["1.250", 1.25], ["12,250.5", null], ["1,250", null], ["-1,250", null], ["0,250", 0.25],
+      ["1 2", null], ["1 0000", null], ["1 000 0", null], ["0x10", null], ["1e999", null], ["Infinity", null], ["4x", null], ["--4", null], [".", null], ["", null]];
+    for (const [text, number] of written) expect([text, numberIn(text)]).toEqual([text, number]);
+    expect(fromField({ kind: "number" }, "0,5", 30)).toEqual({ value: 0.5 });
+  });
+
+  test("a number that may be worked out takes one expression (plan 96)", () => {
+    const [worked, fixed] = [{ kind: "number", expression: true }, { kind: "number" }];
+    for (const text of ["{{ json.n }}", " {{ json.n * 60 }}\n", '{{ {"a": {"b": 1}}.a.b }}', "{{ '}}' | length }}"]) {
+      expect(fromField(worked, text, 30)).toEqual({ value: text.trim() });
+      expect(fromField(fixed, text, 30)).toEqual({ value: 30, problem: NOT_A_NUMBER });
+    }
+    for (const text of ["{{}}", "{{ }}", "5{{ json.n }}", "{{ json.n }} s", "{{ json.a }}{{ json.b }}", "{{ json.n", "{{"]) {
+      expect(fromField(worked, text, 30)).toEqual({ value: 30, problem: NOT_ALONE });
+    }
+    expect(fromField(worked, "soon", 30)).toEqual({ value: 30, problem: NOT_A_NUMBER });
+    expect(fromField(worked, "45", "{{ json.n }}")).toEqual({ value: 45 });
+    expect(toField(worked, "{{ json.n }}")).toBe("{{ json.n }}");
+  });
+
+  test("a number the step does not take is said in its words, an expression and nothing are not", () => {
+    const wait = { kind: "number", range: [1, 300, "Wait 1 to 300 seconds."] };
+    for (const [value, said] of [[1, ""], [300, ""], [2.5, ""], [0, wait.range[2]], [301, wait.range[2]], ["{{ json.n }}", ""], [null, ""], [undefined, ""]]) {
+      expect([value, outOfRange(wait, value)]).toEqual([value, said]);
+    }
+    expect(outOfRange({ ...wait, whole: true }, 2.5)).toBe(wait.range[2]);
+    const valid = { kind: "number", range: [1, 720, "Valid for 1 hour to 30 days."], unit: { param: "valid_unit", of: { hours: 1, days: 24 } } };
+    expect([[40, "hours"], [40, "days"], [30, "days"], [0, "days"], [40, undefined]].map(([value, unit]) => !!outOfRange(valid, value, unit))).toEqual([false, true, false, true, false]);
+    expect(outOfRange({ kind: "number" }, 10 ** 9)).toBe("");
   });
 
   test("a workflow is its id, or nothing (plan 20)", () => {

@@ -140,6 +140,15 @@ def test_what_postgres_changed_is_confirmed_in_a_time_of_its_own(pg, monkeypatch
 
 
 @needs_pg
+def test_a_text_of_a_fixed_length_comes_without_what_fills_it(pg):
+    """char(10) holds "ano" and seven blanks, which the database itself takes for nothing; a text keeps what it has."""
+    query = "SELECT 'ano'::char(10) AS a, ARRAY['ano'::char(5), NULL] AS b, 'ano '::text AS c, 'ano '::varchar AS d, ' x'::char(4) AS e, NULL::char(3) AS f"
+    outcome, record = run("postgres", pg, {"query": query})
+    assert outcome.status == "success", record.error
+    assert record.outputs["main"][0]["json"] == {"a": "ano", "b": ["ano", None], "c": "ano ", "d": "ano ", "e": " x", "f": None}
+
+
+@needs_pg
 def test_a_database_with_its_own_way_of_dates_is_read(pg):
     """The step broke at the first timestamptz or interval."""
     import psycopg

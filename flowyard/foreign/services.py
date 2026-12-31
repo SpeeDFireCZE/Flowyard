@@ -128,7 +128,7 @@ def _found_issues(p: dict[str, Any], said: Said) -> dict[str, Any]:
     if p.get("returnAll"):
         made["return_all"] = True
     else:
-        made["limit"] = said.whole(p.get("limit"), 1, 10**6, 50, "limit")
+        made["limit"] = said.number(p.get("limit"), 1, 10**6, 50, "limit", "limit")
     return made
 
 

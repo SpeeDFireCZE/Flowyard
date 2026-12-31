@@ -8,7 +8,7 @@ import OfferedField from "../settings/OfferedField.vue";
 import ChangeCard from "./ChangeCard.vue";
 import ChangeMenu from "./ChangeMenu.vue";
 import ValueView from "./ValueView.vue";
-import { chosenOf, fieldOf, keyed, sourceProblem, withField, withSource } from "./lines.js";
+import { chosenOf, fieldOf, keyed, sourceProblem, withChosen, withSource } from "./lines.js";
 import { emptyOf, operation } from "./operations.js";
 import { asOffers, namesIn } from "./sources.js";
 
@@ -46,6 +46,14 @@ async function focusAt(key, what) {
   (found ?? root.value?.querySelector("[data-add-change]"))?.focus();
 }
 const focusOnAdd = () => focusAt(null, "");
+async function choose(text) {
+  const countBefore = count.value;
+  const isPadded = props.offered.find((one) => one.value === text)?.isPadded;
+  emit("change", withChosen(props.line, text, isPadded));
+  await new Promise((done) => { setTimeout(done); }); // until the focus is where a click or Tab takes it
+  const isFocusLost = document.activeElement === document.body; // the card it was going to went with the field before
+  if (isFocusLost && count.value < countBefore) focusOnAdd();
+}
 function put(changes) {
   const next = keyed({ ...props.line, changes });
   emit("change", next);
@@ -90,7 +98,7 @@ function closeMenu() {
         <OfferedField v-if="offered" id="build-field" :key="chosenOf(line)" :value="field" autocomplete="off"
                       :param="{ name: 'field', label: t('Field'), suggestions: offered }"
                       :aria-label="t('Field')" :placeholder="t('Choose a field')" :aria-invalid="isSaid ? 'true' : null"
-                      :aria-describedby="isSaid ? 'build-field-problem' : null" @change="(text) => emit('change', withField(line, text))" />
+                      :aria-describedby="isSaid ? 'build-field-problem' : null" @change="choose" />
         <input v-else-if="line.from === 'text'" id="build-field" :value="line.own" type="text" autocomplete="off"
                :aria-label="t('Text')" :placeholder="t('Type it here')" @input="emit('change', { ...line, own: $event.target.value })">
       </div>

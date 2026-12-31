@@ -25,11 +25,13 @@ import pymysql.cursors
 from psycopg.types.datetime import DateLoader, TimestampLoader, TimestamptzLoader
 from psycopg.types.multirange import Multirange
 from psycopg.types.range import Range
+from psycopg.types.string import TextLoader
 
 from ...engine import StepFailed
+from ...engine.numbers import number
 from ...i18n_keys import N_
 from ..base import NodeType, StepContext
-from ..values import Columns, number
+from ..values import Columns
 from . import address, connected, port_of, seconds_left
 
 NO_QUERY = N_("Fill in the query.")
@@ -93,8 +95,16 @@ def _lenient(loader: type) -> type:
     return Loader
 
 
-DATES = {name: _lenient(loader) for name, loader in
-         (("date", DateLoader), ("timestamp", TimestampLoader), ("timestamptz", TimestamptzLoader))}
+class _Filled(TextLoader):
+    """A char(10) without the blanks that fill it: to the database itself they are nothing (plan 95)."""
+
+    def load(self, data: Any) -> Any:
+        found = super().load(data)
+        return found.rstrip(" ") if isinstance(found, str) else found
+
+
+LOADERS = {"date": _lenient(DateLoader), "timestamp": _lenient(TimestampLoader), "timestamptz": _lenient(TimestamptzLoader),
+           "bpchar": _Filled}
 
 
 def _parameter(value: Any) -> Any:
@@ -207,16 +217,22 @@ def _mysql_tls(values: dict[str, str]) -> dict[str, Any]:
 
 _PARAMS = [
     {"name": "query", "label": N_("Query"), "kind": "text", "default": "", "required": True, "lines": 6, "code": True,
-     "hint": N_("Values of the item as parameters: %s in the query, their values below (%% for a percent sign).")},
+     "hint": N_("Write %s in place of a value and put the value below. Insert does both for you. A percent sign is written %%.")},
     # rows of a value (plan 66; version 1: a JSON list): one whole expression keeps its type ({{ 5 }}, {{ null }})
     {"name": "parameters", "label": N_("Parameters"), "kind": "rows", "max": 200, "default": [],
      "hint": N_("One value for each %s, in their order, such as {{ json.id }}."),
      "columns": [{"name": "value", "label": N_("Value"), "kind": "text"}]},
     {"name": "parameters_list", "label": N_("All the parameters from one expression"), "kind": "text", "default": "",
      "hint": N_("An expression giving the list, such as {{ json.ids }}; taken instead of the rows.")},
-    {"name": "timeout_seconds", "label": N_("Timeout (seconds)"), "kind": "number", "default": 60,
+    {"name": "timeout_seconds", "label": N_("Timeout (seconds)"), "kind": "number", "within": (1, 7200), "default": 60,
      "hint": N_("How long the database may take for an answer, at most as long as the run.")},
 ]
+
+
+def _holding(language: str) -> list[dict[str, Any]]:
+    """The parameters, the query in the database's own language: Insert reads its quotes and comments (settings/languages.js)."""
+    query, *others = _PARAMS
+    return [{**query, "holds": language}, *others]
 
 
 class Postgres(NodeType):
@@ -227,7 +243,7 @@ class Postgres(NodeType):
     description = N_("Runs a query on PostgreSQL and gives its rows.")
     group = "action"
     credential_slots = [{"name": "database", "label": N_("Database"), "types": ["postgres"]}]
-    params = _PARAMS
+    params = _holding("sql")
 
     @classmethod
     def run_item(cls, ctx: StepContext, index: int, item: dict[str, Any]) -> Any:
@@ -244,7 +260,7 @@ class Postgres(NodeType):
                                      connect_timeout=int(seconds_left(ctx)), autocommit=False,
                                      **_postgres_tls(values)) as connection:
                     held.add(socket.socket(fileno=os.dup(connection.fileno())))  # libpq's own has no object to hold
-                    for name, loader in DATES.items():
+                    for name, loader in LOADERS.items():
                         connection.adapters.register_loader(name, loader)
                     began = time.monotonic()
                     # a little more than the server has: its own word comes first, unless it says nothing any more
@@ -266,7 +282,7 @@ class Mysql(NodeType):
     description = N_("Runs a query on MySQL or MariaDB and gives its rows.")
     group = "action"
     credential_slots = [{"name": "database", "label": N_("Database"), "types": ["mysql"]}]
-    params = _PARAMS
+    params = _holding("mysql")
 
     @classmethod
     def run_item(cls, ctx: StepContext, index: int, item: dict[str, Any]) -> Any:

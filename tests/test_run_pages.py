@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import html
 import io
+import re
 
 import pytest
 
@@ -107,7 +108,7 @@ def test_run_and_cancel_are_for_a_runner_and_up(client, world):
     location = answer.headers["location"]
     assert location.startswith(f"/workflows/{ids['Invoices']}/runs/") and "saved=run_started" in location
     run_page = text_of(client.get(location))
-    assert "Run started." in run_page and "Cancel" in run_page and "Waits for a worker" in run_page
+    assert "Run started." in run_page and "Stop the run" in run_page and "Waits for a free place" in run_page
     run_id = int(location.split("/runs/")[1].split("?")[0])
     answer = client.post(f"/workflows/{ids['Invoices']}/runs/{run_id}/cancel",
                          data={"csrf_token": form_token(client, location.split("?")[0])})
@@ -228,7 +229,8 @@ def test_the_list_names_who_started_a_run_and_refreshes_without_javascript(clien
     sign_in(client, people["mia"])
     page = text_of(client.get(f"/workflows/{ids['Invoices']}"))
     assert "Manual trigger, Mia" in page
-    assert f'href="/workflows/{ids["Invoices"]}#runs"' in client.get(f"/workflows/{ids['Invoices']}").text
+    link = rf'href="/workflows/{ids["Invoices"]}\?at=\d+#runs">Refresh<'  # else a browser only goes to the place in the page (plan 97)
+    assert re.search(link, client.get(f"/workflows/{ids['Invoices']}").text)
 
 
 # -- plan 16, Task 5: a run's address opens the editor on the tab Runs -------------------------------

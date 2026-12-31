@@ -11,7 +11,7 @@ from ...credentials.runtime import secrets_of
 from ...engine import StepFailed
 from ...i18n_keys import N_
 from ...net.hosts import host_of
-from ..base import NodeType, StepContext
+from ..base import CALL_SECONDS, NodeType, StepContext
 from ..values import text as as_text
 from . import refusal
 
@@ -64,7 +64,7 @@ class TelegramSend(NodeType):
                            "html": N_("HTML")}, "default": "none",
          "hint": N_("A value from an item goes into HTML as it is: put a stranger's through the filter e.")},
         {"name": "silent", "label": N_("Without a sound"), "kind": "switch", "default": False},
-        {"name": "timeout_seconds", "label": N_("Timeout (seconds)"), "kind": "number", "default": 30},
+        {"name": "timeout_seconds", "label": N_("Timeout (seconds)"), "kind": "number", "within": CALL_SECONDS, "default": 30},
     ]
 
     @classmethod
@@ -97,7 +97,7 @@ class DiscordSend(NodeType):
         {"name": "text", "label": N_("Text"), "kind": "text", "default": "", "required": True, "lines": 4},
         {"name": "username", "label": N_("Sender's name"), "kind": "text", "default": "",
          "hint": N_("Empty: the webhook's own name.")},
-        {"name": "timeout_seconds", "label": N_("Timeout (seconds)"), "kind": "number", "default": 30},
+        {"name": "timeout_seconds", "label": N_("Timeout (seconds)"), "kind": "number", "within": CALL_SECONDS, "default": 30},
     ]
 
     @classmethod

@@ -67,8 +67,9 @@ def _error(error: Exception) -> list:
     if first.startswith("InternalError: out of memory") or first == "null":  # none left for the error itself
         return ["memory", "", 0, 0]
     found = LINE.search(words)
-    # the code's own line: the wrapper's first line taken off; its column as it is (the code's lines start the line)
-    return ["thrown", first[:300], max(1, int(found.group(1)) - 1) if found else 0,
+    # the code's own line: the wrapper's first line taken off; its column as it is (the code's lines start the line). More of the words than is
+    # shown: code.py cuts them, and a secret is looked for in what it cuts off, too
+    return ["thrown", first[:5000], max(1, int(found.group(1)) - 1) if found else 0,
             int(found.group(2)) if found and found.group(2) else 0]
 
 

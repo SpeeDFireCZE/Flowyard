@@ -12,24 +12,25 @@ from typing import Any
 
 from ..engine.fields import MISSING, at
 from ..engine.items import Linked
+from ..engine.order import join_key
 from ..i18n_keys import N_
 from .base import NodeType, StepContext
 from .data import data_of, tell_unknown
-from .values import join_key, names, nothing, same
+from .values import names, nothing, same
 
 OUTPUTS = ("same", "different", "only_a", "only_b")
 
 
-def _key(item: dict[str, Any], keys: list[str]) -> tuple[Any, ...] | None:
+def _key(ctx: StepContext, item: dict[str, Any], keys: list[str]) -> tuple[Any, ...] | None:
     """The item's key, or None without one: a key field missing or empty (review of plan 32, M2)."""
-    found = [at(data_of(item), key) for key in keys]
+    found = [at(data_of(item), key) for key in ctx.each(keys)]
     return None if any(map(nothing, found)) else tuple(map(join_key, found))
 
 
-def _differences(one: dict[str, Any], other: dict[str, Any], fields: list[str]) -> list[str]:
+def _differences(ctx: StepContext, one: dict[str, Any], other: dict[str, Any], fields: list[str]) -> list[str]:
     first, second = data_of(one), data_of(other)
     if fields:  # named: a dot for depth
-        found = {name: (at(first, name), at(second, name)) for name in fields}
+        found = {name: (at(first, name), at(second, name)) for name in ctx.each(fields)}
     else:  # all: the items' own fields, a dot in a name being part of it ("user.name" of a flat export; review I4)
         found = {name: (first.get(name, MISSING), second.get(name, MISSING)) for name in {**first, **second}}
     return sorted(name for name, (left, right) in found.items() if not same(left, right))
@@ -64,13 +65,13 @@ class Compare(NodeType):
         pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
         if keys:
             waiting: dict[tuple[Any, ...], deque[int]] = {}  # places in B: the very same item may come by two ways
-            for place, other in enumerate(second):
-                key = _key(other, keys)
+            for place, other in enumerate(ctx.each(second)):
+                key = _key(ctx, other, keys)
                 if key is not None:  # one without a key has no partner: Only in B below
                     waiting.setdefault(key, deque()).append(place)
             paired = set()
-            for one in first:
-                key = _key(one, keys)
+            for one in ctx.each(first):
+                key = _key(ctx, one, keys)
                 partners = waiting.get(key)  # None for an item without a key field: no partner
                 if partners:
                     paired.add(partners[0])
@@ -81,8 +82,8 @@ class Compare(NodeType):
         else:
             pairs = list(zip(first, second, strict=False))
             out["only_a"], out["only_b"] = first[len(pairs):], second[len(pairs):]
-        for one, other in pairs:
-            differ = _differences(one, other, fields)
+        for one, other in ctx.each(pairs):
+            differ = _differences(ctx, one, other, fields)
             if differ:
                 out["different"].append(Linked({"json": {"a": data_of(one), "b": data_of(other), "different": differ}}, of=(one, other)))
             else:

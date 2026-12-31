@@ -3,7 +3,7 @@
 the instance's own troubles, which a step Notify in a workflow cannot see (a run that fails tells of it through its
 own Notify): a secret store failing, sign-in through LDAP or SSO not working, the instance's mail server failing,
 Email received not reading its mailbox in production (no run starts, so no Notify could), a maintenance task failing,
-and (plan 55, flowyard/watch.py) a disk running out of space and a slow database.
+(plan 55, flowyard/watch.py) a disk running out of space and a slow database, and (plan 98) a step that got stuck.
 Only on a change: the first failure after it worked, and
 "works again" once it did not fail for a while (CALM); the state is in notification_states, changed by a conditional
 UPDATE, so two processes never send one change twice and a restart sends no "works again" for nothing.
@@ -34,7 +34,7 @@ from ..db import added
 from ..i18n import translate, translate_with
 from ..i18n_keys import N_
 from ..models import NotificationState, Project, Workflow, utcnow
-from ..projects import FieldProblem, Invalid
+from ..projects import PERSONAL_OF, PERSONAL_OF_DELETED_USER, FieldProblem, Invalid
 from ..text_keys import one_line_break
 from . import channels
 
@@ -115,6 +115,16 @@ EVENTS: dict[str, Event] = {
         N_("A short query of the database took {seconds} s at {time}. {error}"),
         N_("Flowyard: the database answers quickly again"),
         N_("The database answers quickly again since {time}.")),
+    # plan 98 (the owner, 30. 12.): one that did not stop, whose run was ended without it (runs/stuck.py)
+    "stuck": Event(
+        N_("A step got stuck"),
+        (*_WORKFLOW, ("step", N_("The step that did not stop"), "Export"),
+         ("link", N_("The address of the run"), "https://flowyard.example.com/workflows/3/runs/12"), _TIME),
+        N_("Flowyard: a step of {workflow} got stuck"),
+        N_("The step {step} of {workflow} ({project}) did not stop, so its run was ended without it. It holds memory until "
+           "it ends by itself or the server is started again.\n{link}"),
+        N_("Flowyard: the stuck step of {workflow} is gone"),
+        N_("The step {step} of {workflow} ({project}) holds nothing on the server any more ({time}).")),
 }
 
 TOO_LONG = N_("At most {max} characters.")
@@ -161,9 +171,13 @@ def reset_texts(db: Session, name: str, *, actor: Any, ip: str | None) -> None:
 
 
 def render(template: str, values: dict[str, Any]) -> str:
-    """{name} replaced by its value once (a value's own braces stay as they are); an unknown name stays."""
-    return re.sub(r"\{(\w+)\}", lambda found: str(values[found.group(1)]) if found.group(1) in values
-                  else found.group(0), template)
+    """{name} replaced by its value once (a value's own braces stay as they are); an unknown name stays. A value makes no [text](link), of which
+    Discord shows the text alone: a workflow's name could say another address. An admin's own link stays one."""
+    def filled(place: re.Match[str]) -> str:
+        name = place[1]
+        return str(values[name]).replace("](", "]\u200b(") if name in values else place[0]
+
+    return re.sub(r"\{(\w+)\}", filled, template)
 
 
 # --- states --------------------------------------------------------------------------------------------------------
@@ -201,6 +215,14 @@ def look_again(db: Session) -> None:
     for row in db.scalars(select(state).where(state.failing, state.waits.is_not(None), state.changed_at <= utcnow() - CALM)).all():
         name, values = row.waits
         record(db, name, row.key, False, values)
+
+
+def record_while_there(db: Session, name: str, key: str, values: dict[str, Any]) -> None:
+    """A trouble that is there as long as somebody says so, and over CALM after that (look_again): nobody may be left to
+    say that it is over."""
+    record(db, name, key, True, values)
+    db.execute(update(NotificationState).where(NotificationState.key == key).values(
+        waits=[name, {"time": _time(db), **values}]).execution_options(synchronize_session=False))
 
 
 # --- sending -------------------------------------------------------------------------------------------------------
@@ -335,10 +357,28 @@ def _after_rollback(db: Session) -> None:
 
 # --- what is told of -----------------------------------------------------------------------------------------------
 
-def _names(db: Session, workflow_id: int) -> tuple[str, str]:
+def _names(db: Session, workflow_id: int) -> tuple[str, Any]:
+    """The workflow's name and its project's."""
     workflow = db.get(Workflow, workflow_id)
-    project = db.get(Project, workflow.project_id) if workflow is not None else None
-    return (workflow.name if workflow else str(workflow_id)), (project.name if project else "")
+    if workflow is None:
+        return str(workflow_id), ""
+    return workflow.name, _project_name(workflow.project)
+
+
+def _project_name(project: Project) -> Any:
+    """A personal project has no name of its own, and says whose it is: a text key and its values (_Sender._do)."""
+    if project.kind == "team":
+        return project.name
+    if project.owner is None:
+        return {"message": PERSONAL_OF_DELETED_USER}
+    return {"message": PERSONAL_OF, "values": {"name": project.owner.name}}
+
+
+def step_stuck(db: Session, workflow_id: int, run_id: int, step: str) -> None:
+    """A step of the workflow, whose run was ended without it, is there still (watch.py, every minute)."""
+    workflow, project = _names(db, workflow_id)
+    record_while_there(db, "stuck", f"stuck:{workflow_id}", {
+        "workflow": workflow, "project": project, "step": step, "path": f"/workflows/{workflow_id}/runs/{run_id}"})
 
 
 def mailbox_said(db: Session, workflow_id: int, node: dict[str, Any], environment: str, problem: str | None) -> None:

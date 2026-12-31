@@ -297,6 +297,35 @@ def test_the_dialog_macro_puts_a_name_where_the_title_has_its_slot():
     assert "<b>" not in render('{% from "_macros.html" import dialog %}' + source, name="<b>I</b>")
 
 
+def _calls(source: str) -> list[list[str]]:
+    """The arguments of each call of dialog() and question() in a template."""
+    found = []
+    for call in re.finditer(r"\b(?:dialog|question)\(", source):
+        arguments, depth, quote, start = [], 0, "", call.end()
+        for at in range(call.end(), len(source)):
+            char = source[at]
+            if quote:
+                quote = "" if char == quote else quote
+            elif char in "\"'":
+                quote = char
+            elif char in ",)" and depth == 0:
+                arguments.append(source[start:at].strip())
+                start = at + 1
+                if char == ")":
+                    break
+            else:
+                depth += (char in "([{") - (char in ")]}")
+        found.append(arguments)
+    return found
+
+
+def test_a_dialog_with_a_name_has_a_place_for_it_in_its_title():
+    """Without one the name stuck to the end of the question: "Stop the run?Long export"."""
+    calls = [(path.name, one) for path in sorted((STATIC.parent / "templates").rglob("*.html")) for one in _calls(path.read_text(encoding="utf-8"))]
+    named = [(name, one[1]) for name, one in calls if one[1].startswith("_(") and any(each.startswith("name=") for each in one[2:])]
+    assert len(named) > 10 and [one for one in named if "name=slot" not in one[1]] == []
+
+
 def test_around_cuts_a_sentence_at_its_slot():
     assert forms.around(f"Delete “{forms.SLOT}”?") == ("Delete “", "”?")
     assert forms.around("No slot here") == ("No slot here", "")  # a translation without it: name at the end

@@ -27,7 +27,7 @@ from ..i18n_keys import N_
 from ..models import Execution, ExecutionStep, PinnedStep, utcnow
 from ..projects import FieldProblem, Invalid, NotFound, by_id
 from . import counting
-from .batches import Gave, Loops, Place, grouped
+from .batches import Gave, Loops, Place, grouped, size_in, worked_out
 
 MOST_READ, MOST_ITEMS = 50 * 2**20, 300_000  # letters of the steps' data, as the database keeps them, and items: one takes 700 bytes at least
 TOO_MUCH = N_("This run keeps too much data to show the result here.")
@@ -113,6 +113,7 @@ class Step:
     outputs_shown: Mapping[str, int]
     outputs: Mapping[str, list[Any]] | None = None
     made_of: Mapping[str, Any] | None = None
+    batch_size: int | None = None  # of a loop, where an expression gave it
 
 
 @dataclasses.dataclass(frozen=True)
@@ -138,7 +139,8 @@ class Read:
 
     @functools.cached_property
     def loops(self) -> Loops:
-        return Loops(self.definition, {step.node_id: step.times for step in self.steps})
+        return Loops(self.definition, {step.node_id: step.times for step in self.steps},
+                     {step.node_id: step.batch_size for step in self.steps if step.batch_size is not None})
 
     @functools.cached_property
     def this(self) -> Step | None:
@@ -194,6 +196,10 @@ def _steps(db: Session, run: Execution, node_id: str, now: Now, asks: Reads, lin
     steps = [Step(*row) for row in db.execute(select(
         ExecutionStep.node_id, ExecutionStep.node_type, ExecutionStep.status, ExecutionStep.position, ExecutionStep.times, ExecutionStep.input_count,
         ExecutionStep.output_counts, ExecutionStep.outputs_shown).where(here).order_by(ExecutionStep.position))]
+    if by_expression := worked_out(run.definition or {}):
+        sizes = {node: size_in(console) for node, console in db.execute(
+            select(ExecutionStep.node_id, ExecutionStep.log).where(here, ExecutionStep.node_id.in_(by_expression)))}
+        steps = [dataclasses.replace(step, batch_size=sizes.get(step.node_id)) for step in steps]
     ran = any(step.node_id == node_id for step in steps)
     got = db.scalar(select(ExecutionStep.input).where(here, ExecutionStep.node_id == node_id)) or [] if ran else None
     needed = _needed(run.definition or {}, now, asks, linked, {node_id} if ran else {source for source, _output in now.into})

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { expect, it } from "vitest";
-import { chosenOf, fieldOf, isReady, keyed, lineOf, sourceOf, sourceProblem, stagesOf, textOf, wholeOf, withField, withSource } from "./lines.js";
+import { chosenOf, fieldOf, isReady, keyed, lineOf, sourceOf, sourceProblem, stagesOf, textOf, wholeOf, withChosen, withField, withSource } from "./lines.js";
 import { emptyOf } from "./operations.js";
 
 const input = (...path) => ({ from: "input", path });
@@ -66,4 +66,15 @@ it("a change made by a rule gets a key of its own, the others keep theirs", () =
   const [first, second] = keyed({ ...line, changes: [...line.changes, change("wrap", { before: "a" })] }).changes;
   expect(first).toBe(line.changes[0]);
   expect(second.key).toBeGreaterThan(first.key);
+});
+
+it("a field whose text has blanks around it comes trimmed, and another one without, until somebody made a change of their own (plan 95)", () => {
+  const line = lineOf({ source: { from: "input", path: [] }, changes: [] });
+  const padded = withChosen(line, "answer", true);
+  expect([fieldOf(padded), textOf(padded, {})]).toEqual(["answer", "{{ json.answer | text | trim }}"]);
+  expect(withChosen(padded, "answer", true).changes[0].key).toBe(padded.changes[0].key); // told again as the field is left: the focus went with its card
+  expect(textOf(withChosen(padded, "n", false), {})).toBe("{{ json.n }}");
+  const own = { ...padded, changes: [...padded.changes, { id: "case", settings: { how: "upper" }, key: 99 }] };
+  expect(textOf(withChosen(own, "n", false), {})).toBe("{{ json.n | text | trim | upper }}");
+  expect(textOf(withChosen({ ...line, changes: [{ id: "trim", settings: {}, key: 98 }] }, "n", false), {})).toBe("{{ json.n | text | trim }}"); // one's own
 });

@@ -83,9 +83,12 @@ def test_wait_is_cut_by_cancel_and_the_deadline():
     assert (late[0].status, late[0].error_message, late[0].error_values) == ("error", walk.TOO_LONG, {"minutes": 4})
 
 
-def test_wait_takes_1_to_300_seconds():
+def test_wait_takes_0_to_300_seconds():
+    """0 too: a number that was worked out may say that there is nothing to wait for (review of plan 96)."""
     outcome, _ = _run(_after_start(node("x", "wait", "Wait", {"seconds": 301})))
-    assert (outcome.status, outcome.error_message) == ("error", "Wait 1 to 300 seconds.")
+    assert (outcome.status, outcome.error_message) == ("error", "Wait 0 to 300 seconds.")
+    outcome, _ = _run(_after_start(node("x", "wait", "Wait", {"seconds": "{{ 0 }}"})))
+    assert outcome.status == "success"
 
 
 def test_the_new_steps_are_described_and_their_definitions_hold():

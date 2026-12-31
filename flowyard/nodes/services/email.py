@@ -10,6 +10,7 @@ from typing import Any
 
 from ...engine import StepFailed
 from ...i18n_keys import N_
+from ...masking import cut
 from ...net import smtp
 from ..base import NodeType, StepContext
 from ..values import names, text
@@ -25,7 +26,7 @@ def addresses(given: Any) -> list[smtp.Address]:
     try:
         return smtp.addresses(given)
     except smtp.BadAddress as bad:
-        raise StepFailed(BAD_ADDRESS, address=str(bad)[:200]) from None
+        raise StepFailed(BAD_ADDRESS, address=cut(str(bad), 200)) from None
 
 
 def letter(ctx: StepContext, values: Any, to: list[smtp.Address], subject: str, body: str, **more: Any) -> EmailMessage:
@@ -33,7 +34,7 @@ def letter(ctx: StepContext, values: Any, to: list[smtp.Address], subject: str, 
     try:
         return smtp.letter(smtp.sender(values.get("from")), to, subject, body, at=ctx.run.clock(), **more)
     except smtp.BadAddress as bad:
-        raise StepFailed(BAD_ADDRESS, address=str(bad)[:200]) from None
+        raise StepFailed(BAD_ADDRESS, address=cut(str(bad), 200)) from None
 
 
 def deliver(ctx: StepContext, values: Any, message: EmailMessage, recipients: list[smtp.Address]) -> list[str]:

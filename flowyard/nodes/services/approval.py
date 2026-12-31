@@ -30,10 +30,11 @@ VALID, REMIND = ("validity", "valid_for", "valid_unit"), ("reminder", "remind_af
 
 
 def _hours(params: dict[str, Any], switch: str, number: str, unit: str) -> int | None:
-    """The hours of a period of the step's params: 0 when it is no whole number, None when its switch is off."""
-    if not params.get(switch):
-        return None
+    """The hours of a period of the step's params: 0 when it is no whole number, None when its switch is off, or its number
+    an expression, which only a run knows (_worked_out)."""
     value = params.get(number)
+    if not params.get(switch) or isinstance(value, str):
+        return None
     return int(value) * HOURS_OF.get(str(params.get(unit)), 1) if is_number(value) and value == int(value) else 0
 
 
@@ -54,6 +55,11 @@ def problems(params: dict[str, Any]) -> list[tuple[str, str]]:
     return found
 
 
+def _worked_out(ctx: StepContext, params: dict[str, Any]) -> dict[str, Any]:
+    """The step's params with the numbers of its periods as the first item gives them (plan 96)."""
+    return {**params, **{number: ctx.param(number) for switch, number, _unit in (VALID, REMIND) if params.get(switch)}}
+
+
 class Approval(NodeType):
     type = "approval"
     label = N_("Approval")
@@ -69,12 +75,14 @@ class Approval(NodeType):
               {"name": "approvers", "label": N_("People and groups"), "kind": "people", "default": [],
                "shown_when": {"who": ["signed_in"]}},
               {"name": "validity", "label": N_("Expires"), "kind": "switch", "default": False},
-              {"name": "valid_for", "label": N_("Valid for"), "kind": "number", "default": 24,
+              {"name": "valid_for", "label": N_("Valid for"), "kind": "number", "range": (1, LONGEST, BAD_VALIDITY), "whole": True,
+               "unit": {"param": "valid_unit", "of": HOURS_OF}, "default": 24,
                "shown_when": {"validity": [True]}},
               {"name": "valid_unit", "label": N_("Unit"), "kind": "choice", "choices": list(UNITS), "choice_labels": UNITS,
                "default": "hours", "shown_when": {"validity": [True]}},
               {"name": "reminder", "label": N_("Remind once"), "kind": "switch", "default": False},
-              {"name": "remind_after", "label": N_("Remind after"), "kind": "number", "default": 4,
+              {"name": "remind_after", "label": N_("Remind after"), "kind": "number", "range": (1, LONGEST, BAD_REMINDER), "whole": True,
+               "unit": {"param": "remind_unit", "of": HOURS_OF}, "default": 4,
                "shown_when": {"reminder": [True]}},
               {"name": "remind_unit", "label": N_("Unit"), "kind": "choice", "choices": list(UNITS),
                "choice_labels": UNITS, "default": "hours", "shown_when": {"reminder": [True]}},
@@ -112,6 +120,7 @@ def send_and_wait(ctx: StepContext, params: dict[str, Any], extra: dict[str, Any
         raise WaitForAnswer()
     if ctx.run.called_waiting:
         raise StepFailed(CALLED_WAITING)
+    params = _worked_out(ctx, params)
     found = problems(params)
     if found:
         raise StepFailed(found[0][1])

@@ -54,6 +54,15 @@ def test_a_mail_gives_its_fields_bodies_and_attachments():
     assert "attachments_left_out" not in item["json"]
 
 
+def test_the_text_of_a_mail_is_its_words_alone():
+    """Every mail ends with the end of a line: no Only when, IF or Switch met one (plan 95)."""
+    message = EmailMessage()
+    message.set_content("\nAno\n\n")
+    message.add_alternative("<p>Ano</p>\n", subtype="html")
+    fields, _files = mailitem.read(message.as_bytes())
+    assert (fields["text"], fields["html"]) == ("Ano", "<p>Ano</p>")
+
+
 def test_attachments_past_the_caps_are_named_and_left_out():
     fields, attachments = mailitem.read(_mail())
     calls = []

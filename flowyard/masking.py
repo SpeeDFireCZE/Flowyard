@@ -12,6 +12,9 @@ from __future__ import annotations
 import functools
 import re
 from collections.abc import Callable, Iterable, Iterator
+from typing import Any
+
+from .strict_json import whole
 
 MASK = "••••"
 LAYERS = 10  # of escapes at most: an address in an address in JSON in JSON in a page are five
@@ -120,21 +123,26 @@ def _places(text: str, secrets: list[_Secret]) -> list[tuple[int, int]]:
     return places
 
 
-def hider(secrets: Iterable[str], mark: str = MASK) -> Callable[[str], str]:
-    """What puts `mark` in place of every secret in a text; the longest first: "abc" never leaves "def" of "abcdef"."""
+def hider(secrets: Iterable[str], mark: str = MASK) -> Callable[..., str]:
+    """What puts `mark` in place of every secret in a text; the longest first: "abc" never leaves "def" of "abcdef". With `most` it gives so many
+    letters of the text alone, and of a secret that the cut goes through the mark: what stands behind the cut comes no nearer for all that
+    is hidden before it, as there may be a part of one, where the text was cut before."""
     sought = [_Secret(one) for one in sorted(secrets, key=len, reverse=True) if one]
 
-    def hide(text: str) -> str:
+    def hide(text: str, most: int | None = None) -> str:
         here = [one for one in sought if one.part in text]
         if not here:
-            return text
-        if not any(sign in text for sign in "\\%&") and not any(one.spaced for one in here):
+            return text[:most]
+        if most is None and not any(sign in text for sign in "\\%&") and not any(one.spaced for one in here):
             for one in here:
                 text = text.replace(one.text, mark)
             return text
         places = _places(text, here)
         if len(places) > MOST:
             return mark
+        if most is not None:
+            places = [place for place in places if place[0] < most]
+            text = text[:max([most, *(end for _start, end in places)])]
         between = zip([0, *(end for _start, end in places)], [*(start for start, _end in places), len(text)], strict=True)
         return mark.join(text[start:end] for start, end in between)
 
@@ -143,3 +151,58 @@ def hider(secrets: Iterable[str], mark: str = MASK) -> Callable[[str], str]:
 
 def hide(text: str, secrets: Iterable[str]) -> str:
     return hider(secrets)(text)
+
+
+# --- a text that is cut -----------------------------------------------------------------------------------------------
+
+_LAST_WORD = re.compile(r"\s*(?:\s|\A)\S*\Z")
+
+
+class Beginning(str):
+    """The first words of a text that is longer: `whole`, in which a secret is looked for (hidden). They may hold a part of it alone: of a passphrase
+    some words stood here, and nobody found them."""
+    __slots__ = ("most", "whole")
+
+    def __new__(cls, text: str, most: int) -> Beginning:
+        text = whole(text)
+        made = super().__new__(cls, cls.shown(text, most))
+        made.whole, made.most = text, most
+        return made
+
+    @staticmethod
+    def shown(text: str, most: int) -> str:
+        """As many whole words as `most` letters hold, and …"""
+        return _LAST_WORD.sub("", text[:most + 1]) + "…"
+
+    def hidden(self, hide: Callable[..., str]) -> str:
+        """The same without the secrets that `hide` (hider) finds in the whole of it."""
+        text, most = hide(self.whole), len(hide(self.whole, self.most))
+        if text == self.whole:
+            return self
+        return text if len(text) <= most else type(self)(text, most)
+
+
+class Cut(Beginning):
+    """The first `most` letters of a text that is longer: of what a service said, a JSON without a blank as often as not."""
+    __slots__ = ()
+
+    @staticmethod
+    def shown(text: str, most: int) -> str:
+        return text[:most]
+
+
+def cut(text: str, most: int) -> str:
+    """No more than `most` letters of a text that goes into an error or a console; one that is short enough, cut or not, stays as it is. What is cut
+    off is known until the secrets are hidden: one that a step before got, and the cut went through, was looked for in vain."""
+    if len(text) <= most:
+        return text
+    return Cut(text.whole if isinstance(text, Beginning) else text, most)
+
+
+def begun(value: Any, most: int) -> str:
+    """The beginning of what a value writes, for what is said of it: as many whole words as `most` letters hold, and … A part of a secret
+    nobody would find any more, to hide it (runs/records.kept_error)."""
+    if isinstance(value, Beginning):
+        value = value.whole
+    text = value if isinstance(value, str) else str(value)
+    return text if len(text) <= most else Beginning(text, most)

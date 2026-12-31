@@ -56,6 +56,11 @@ def _context(db: Session, credential: Any, trace: list[Any], secrets: list[str])
         shared={"trace": trace, "trace_secrets": secrets})  # each value masked whole before it is cut
 
 
+def _said(message: str, values: dict[str, Any], secrets: list[str]) -> str:
+    """An error as a sentence. Its values are masked before they go into it: one that was cut still knows the whole of itself, the sentence does not."""
+    return i18n.translate_with(message, None, **credentials_runtime.mask(values, secrets))
+
+
 def _items(found: Any) -> list[Any]:
     if isinstance(found, list):
         return [one.get("json") if isinstance(one, dict) and "json" in one else one for one in found]
@@ -87,14 +92,14 @@ def try_operation(db: Session, database: Any, box: SecretBox, actor: User, data:
     try:
         found = runtime.run_item(step, ctx, 0)
     except StepFailed as failed:
-        error = i18n.translate_with(failed.message, None, **failed.values)
+        error = _said(failed.message, failed.values, secrets)
     except Exception as broken:  # noqa: BLE001 - as in a run (walk.attempt): the page said "server error" of it
-        error = i18n.translate_with(UNEXPECTED, None, detail=unexpected(broken))
+        error = _said(UNEXPECTED, {"detail": unexpected(broken)}, secrets)
     finally:
         ctx.close()
     for entry in trace:
         if entry["error"]:
-            entry["error"] = i18n.translate_with(entry["error"]["message"], None, **entry["error"]["values"])
+            entry["error"] = _said(entry["error"]["message"], entry["error"]["values"], secrets)
     audit.record(db, "custom_step.tried", actor=actor, target_type="custom_step", target_id=None,
                  details={"id": checked["id"], "version": checked["version"], "operation": operation})
     return credentials_runtime.mask(to_data({"blocks": trace, "items": [] if error else _items(found), "error": error}),

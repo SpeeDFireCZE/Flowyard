@@ -27,8 +27,8 @@ from pathlib import Path
 from typing import Any
 
 from ..engine import StepFailed
-from ..engine.numbers import number
 from ..i18n_keys import N_
+from ..masking import cut
 from ..whole_numbers import is_number
 from .apart import Apart
 from .base import MAX_LOG_LINES, NodeType, ProjectVars, StepContext
@@ -127,6 +127,7 @@ class Sandbox:
         _kind, detail, line, _column = answer
         if self.closed is not None and VARS_CLOSED in detail:
             return self.closed  # the code asked for a variable that is not the run's to read: that sentence
+        detail = cut(detail, 300)
         if 1 <= line <= self.lines:  # a line of the code, not of what is around it
             return StepFailed(FAILED, line=line, detail=detail)
         return StepFailed(FAILED_SOMEWHERE, detail=detail)
@@ -147,9 +148,13 @@ def _files(item: dict[str, Any]) -> dict[str, Any]:
 
 
 def _seconds(ctx: StepContext, index: int) -> float:
-    """The time limit within LIMITS, never past the run's deadline (and at least 0.1 s)."""
-    seconds = number(ctx.param("time_limit", index))
-    seconds = min(max(5.0 if seconds is None else seconds, LIMITS[0]), LIMITS[1])
+    """The time limit, never past the run's deadline (and at least 0.1 s). One past LIMITS that is written there, which UAT and
+    the editor run too, counts as the nearest."""
+    seconds = ctx.raw("time_limit")
+    if isinstance(seconds, str):
+        seconds = ctx.param("time_limit", index)
+    lowest, highest = LIMITS
+    seconds = min(max(5.0 if seconds is None else seconds, lowest), highest)
     return max(0.1, min(seconds, ctx.run.deadline - time.monotonic()))
 
 
@@ -190,7 +195,7 @@ class Code(NodeType):
          "hint": N_("The body of a function: items (or item and index), files, steps, env and vars; return the new "
                     "items. No files of the server, network or modules. A whole number of more than 15 digits comes in as "
                     "a text.")},
-        {"name": "time_limit", "label": N_("Time limit (seconds)"), "kind": "number", "default": 5,
+        {"name": "time_limit", "label": N_("Time limit (seconds)"), "kind": "number", "range": (*LIMITS, BAD_TIME_LIMIT), "default": 5,
          "hint": N_("1 to 60 seconds.")},
     ]
 
@@ -294,8 +299,8 @@ def problems(params: dict[str, Any], *, compiled: bool = True, until: float = ma
         error = syntax(written, str(params.get("mode") or "all"), until)
         if error is not None:
             found.append(("code", *syntax_said(error)))
-    seconds = params.get("time_limit")
-    if seconds is not None and not (is_number(seconds) and LIMITS[0] <= seconds <= LIMITS[1]):
+    seconds = params.get("time_limit")  # none means the usual time; an expression gives one within LIMITS when it runs (_seconds)
+    if not (seconds is None or isinstance(seconds, str) or (is_number(seconds) and LIMITS[0] <= seconds <= LIMITS[1])):
         found.append(("time_limit", BAD_TIME_LIMIT, {}))
     return found
 

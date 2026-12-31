@@ -2,6 +2,7 @@
 // What a value may be made from, as the window of plan 91 offers it: the fields of the data the step's window shows, by their names for
 // people (customer.email, rows[0].id, unit price), with the value each has there.
 import { filesIn, schemaOf } from "../run/schema.js";
+import { seen } from "../run/seen.js";
 import { readValue, sourceText } from "./chain.js";
 
 // A name that needs no quotes. A CSV's " name" does: the blank is a part of it, and nobody would see it.
@@ -44,11 +45,11 @@ export function pathOf(text) {
   return path;
 }
 
-// [{value, label, hint}] for the field that offers them (settings/OfferedField.vue); of a list the first element's fields.
+// [{value, label, hint, isPadded}] for the field that offers them (settings/OfferedField.vue); of a list the first element's fields.
 export function fieldsOf(items, beside = false) {
-  return schemaOf(items).map(({ parts, sample }) => {
+  return schemaOf(items).map(({ parts, sample, isPadded }) => {
     const text = pathText(parts.flatMap(({ name, inList }) => (inList ? [0, name] : [name])), beside);
-    return { value: text, label: text, hint: sample };
+    return { value: text, label: text, hint: seen(sample), isPadded };
   });
 }
 

@@ -56,6 +56,7 @@
   .table-stack tbody tr:last-child { border-bottom: 0; }
   .table-stack tbody tr:hover { background: transparent; }
   .table-stack td { padding: 3px 0; border: 0; }
+  .table-stack td:empty { display: none; }
   .table-stack .num { text-align: left; }
   .table-stack td[data-label] { position: relative; padding-left: calc(min(36%, 150px) + 12px); }
   .table-stack td[data-label]::before {

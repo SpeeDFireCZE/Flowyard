@@ -1,0 +1,13 @@
+{
+  "about": "Plan 95: a list of names separated by commas, as the steps read it (flowyard/nodes/values.py: names, written_names) and the window writes it (settings/inputFields.js); one with a comma in it stands in quotes, as in a CSV.",
+  "read": [
+    ["id, name", ["id", "name"]], ["id,,name , id", ["id", "name"]], ["", []], [" , ", []],
+    ["id, \"Cena, Kč\"", ["id", "Cena, Kč"]], ["\"Cena, Kč\"", ["Cena, Kč"]], ["\"Cena, Kč\" ,id", ["Cena, Kč", "id"]],
+    ["\"a \"\"b\"\", c\", d", ["a \"b\", c", "d"]], ["\"id\", name", ["id", "name"]], ["\"\", a", ["a"]],
+    ["5\" pipe, x", ["5\" pipe", "x"]], ["\"open, x", ["\"open", "x"]], ["\"a\" b, c", ["\"a\" b", "c"]], ["a, \"b", ["a", "\"b"]]
+  ],
+  "write": [
+    [["id", "name"], "id, name"], [["id", "Cena, Kč"], "id, \"Cena, Kč\""], [["a \"b\", c"], "\"a \"\"b\"\", c\""],
+    [["\"id\""], "\"\"\"id\"\"\""], [["5\" pipe"], "5\" pipe"], [["Jméno ", "id"], "Jméno, id"], [[], ""]
+  ]
+}

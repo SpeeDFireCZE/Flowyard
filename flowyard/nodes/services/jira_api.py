@@ -22,9 +22,11 @@ from urllib.parse import parse_qs, quote, urlsplit
 from ...credentials.kinds import JIRA_ADDRESS
 from ...credentials.runtime import Values, mask, request_failed, secrets_of
 from ...engine import StepFailed
+from ...engine.numbers import number
 from ...i18n_keys import N_
+from ...masking import cut
 from ...net import client as http
-from ..values import as_dict, as_list, number, text
+from ..values import as_dict, as_list, text
 from . import MAX_SAID
 from .jira_adf import adf_from_text, text_from_adf
 
@@ -76,7 +78,7 @@ class JiraApi:
         except http.RequestFailed as failed:
             raise request_failed(failed, masks) from None
         if answer.status >= 400:
-            raise StepFailed(REFUSED, status=answer.status, detail=mask(_said(answer.body), masks)[:MAX_SAID])
+            raise StepFailed(REFUSED, status=answer.status, detail=cut(mask(_said(answer.body), masks), MAX_SAID))
         return answer
 
     def _json(self, method: str, path: str, *, listed: bool = False, **given: Any) -> Any:

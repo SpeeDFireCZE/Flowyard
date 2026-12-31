@@ -43,7 +43,10 @@ export function rowOf(run, types = {}, where = {}) {
   };
 }
 
-// Whether the run's line offers Cancel (review of plan 16, I2): a runner and up, while the run waits or
+// Whether the run holds a place, or waits for one; one that waits for an answer does neither.
+export const goesOn = (run) => ["queued", "running"].includes(run?.status);
+
+// Whether the run's line offers Stop the run (review of plan 16, I2): a runner and up, while the run waits or
 // runs and nobody has asked to stop it yet.
 export function mayCancel(run, mayRun) {
   return Boolean(mayRun && ["queued", "running", "waiting"].includes(run.status) && !run.cancel_requested);

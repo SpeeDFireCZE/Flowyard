@@ -3,9 +3,10 @@
 // the run that is shown, asked of the server, which works every text out by itself as a run does; and the workflow in the editor as the
 // step reads it. A value by itself (a text, JSON), rows of a name and a value (plan 91), conditions with the groups they stand in and how
 // many of the items meet them (plans 92 to 94), and how many items Switch sends where (plan 93).
+import { seen } from "../run/seen.js";
 import { language, t } from "../texts.js";
 import { hasExpression } from "./expressions.js";
-import { shown } from "./fields.js";
+import { shown, unitOf } from "./fields.js";
 import { groupOf, tidied } from "./groups.js";
 
 export const MOST = { values: 60, letters: 40_000 }; // as one call takes (runs/preview.py)
@@ -42,7 +43,7 @@ function goingTo(counted, count) {
   return isWhole(counted) ? t("{met} of {count} items", said) : t("{met} of the first {count} items", said);
 }
 
-const saidBy = ({ error, result }) => (error ? { error } : { text: result === "" ? t("empty#a value") : result });
+const saidBy = ({ error, result }) => (error ? { error } : { text: result === "" ? t("empty#a value") : seen(result) });
 
 // As many of the texts' owners as one call takes: those that still fit
 function fitting(owners, textsOf) {
@@ -55,6 +56,12 @@ function ofOne({ name }, values) {
   const value = values?.[name];
   if (!JSON.stringify(value ?? "").includes("{{")) return null;
   return { body: { value }, read: (answer) => ({ [name]: saidBy(answer) }) };
+}
+
+// A number: what is none is said as a run would say it (plan 96)
+function ofNumber(param, values, { type, params }) {
+  const asked = ofOne(param, values);
+  return asked && { ...asked, body: { ...asked.body, number: { type, name: param.name, unit: unitOf(param, params, values) } } };
 }
 
 function ofPairs({ name, plain_values: isPlain }, values) {
@@ -92,15 +99,27 @@ function ofCases({ name }, values, type) {
   if (!asked?.cases.length || ![asked, ...asked.cases].some(({ value }) => hasExpression(value))) return null;
   return { quiet: true, body: { values: [], switch: asked }, read({ routes, counted }) {
     if (!counted) return {};
-    const rows = asked.cases.map(({ id }) => ({ text: goingTo(counted, routes[id] ?? 0) }));
-    const sent = Object.values(routes).reduce((sum, one) => sum + one, 0);
-    const rest = asked.other ? routes.other ?? 0 : counted.of - counted.failed - sent; // of no case
-    const items = goingTo(counted, rest);
-    const count = { items: asked.other ? items : t("Go nowhere: {items}", { items }), failed: failing(counted.failed) };
-    return { [name]: { rows, of: asked }, other: { count, of: asked } };
+    const { rows, count } = (counted.all === 1 ? theOne : theMany)(asked, routes, counted);
+    return { [name]: { rows, of: asked }, ...(count && { other: { count, of: asked } }) };
   } };
 }
-const QUESTIONS = { text: ofOne, json: ofOne, pairs: ofPairs, conditions: ofConditions, rows: ofCases };
+
+function theMany({ cases, other }, routes, counted) {
+  const sent = Object.values(routes).reduce((sum, one) => sum + one, 0);
+  const items = goingTo(counted, other ? routes.other ?? 0 : counted.of - counted.failed - sent); // of no case
+  return { rows: cases.map(({ id }) => ({ text: goingTo(counted, routes[id] ?? 0) })),
+    count: { items: other ? items : t("Go nowhere: {items}", { items }), failed: failing(counted.failed) } };
+}
+
+// A single item, in words: where it goes, for nothing else in the window says it
+function theOne({ cases, other }, routes, { failed }) {
+  const here = t("The item goes here.");
+  const rows = cases.map(({ id }) => (routes[id] ? { text: here } : null));
+  if (failed) return { rows, count: { items: "", failed: t("The item cannot be worked out: a run fails at it.") } };
+  if (rows.some(Boolean)) return { rows, count: null };
+  return { rows, count: { items: other ? here : t("The item goes nowhere: it fits no case."), failed: "" } };
+}
+const QUESTIONS = { text: ofOne, json: ofOne, number: ofNumber, pairs: ofPairs, conditions: ofConditions, rows: ofCases };
 
 // What the window asks about the step's parameters that are shown: [{name, body: what goes to the server, read(its answer): {a parameter:
 // what stands under it}, quiet: without data nothing is said}, …].

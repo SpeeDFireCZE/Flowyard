@@ -9,6 +9,7 @@ import re
 import string
 import time
 from tests._speed import slower
+from types import SimpleNamespace
 from typing import Any, ClassVar
 from urllib.parse import quote, quote_plus
 from xml.sax.saxutils import escape, quoteattr
@@ -20,8 +21,12 @@ from sqlalchemy import select
 from flowyard import i18n, masking, nodes
 from flowyard.credentials import runtime
 from flowyard.credentials import service as credentials
+from flowyard.custom_steps import format as step_format
+from flowyard.custom_steps import registry, trying
 from flowyard.models import Execution, ExecutionStep
+from flowyard.net import client as http
 from flowyard.nodes.base import NodeType
+from flowyard.nodes.services import notify
 from tests._engine import definition, edge, fields, node
 from tests._world import build
 from tests.test_run_to_a_step import run_now, start
@@ -131,28 +136,176 @@ class _Echo(NodeType):
                                    "{{ json.long | number }}", "{{ [1].index(json.long ~ json.long) }}", "{{ json.url | amount }}", "{{ '2026-01-01' | date('YYYY', json.token) }}", "{{ regex_test('a', json.token ~ '(') }}",
                                    "{{ regex_test('a', '(' ~ json.long) }}", "{{ json[json.token].x() }}", "{{ json[json.long].x() }}", "{{ json.token | date }}", "{{ [json.token] | sum }}", "{{ steps[json.token][0].a.b() }}",
                                    "{{ origin[json.long].a }}"])
-def test_no_part_of_a_secret_stands_in_what_is_said_of_a_value(client, monkeypatch, asked):
+@pytest.mark.parametrize("token", [TOKEN, TOKEN.replace("-", " ")], ids=["one word", "words"])  # of a passphrase the first words stayed (review of 30. 12.)
+def test_no_part_of_a_secret_stands_in_what_is_said_of_a_value(client, monkeypatch, asked, token):
     """A service told the token back, and an expression that could not read it said the first letters: they were cut before the token was
     looked for, and a part of it nobody finds. The run kept 66 letters of 82, and what tells of its failure too."""
+    said = _said_by(client, monkeypatch, token, "set", fields(("x", asked)))
+    assert not _left(token, said), said[0]
+
+
+def _said_by(client, monkeypatch, token, kind, params):
+    """What a run says and keeps whose step `kind` fails with data in which a service told a token back."""
     monkeypatch.setitem(nodes.REGISTRY, "testEcho", _Echo)
     people, ids = build(client.app.state.database)
     database = client.app.state.database
     with database.session() as db:
-        key = credentials.create(db, people["mia"], client.app.state.secret_box, project_id=ids["finance"], name="Key", type="bearer", production={"token": TOKEN}, production_hosts="api.example.com",
+        key = credentials.create(db, people["mia"], client.app.state.secret_box, project_id=ids["finance"], name="Key", type="bearer", production={"token": token}, production_hosts="api.example.com",
                                  uat_uses_production=True).id
-    both = [node(name, "set", name, fields(("x", asked)), 400, settings=settings) for name, settings in (("g", {"on_error": "error_output"}), ("f", {}))]
+    both = [{**node(name, kind, name, params, 400, settings=settings), "type_version": nodes.REGISTRY[kind].type_version} for name, settings in (("g", {"on_error": "error_output"}), ("f", {}))]
     flow = definition([node("m", "manualTrigger", "Start"), {**node("u", "testEcho", "Service", None, 200), "credentials": {"auth": key}}, *both], [edge("m", "u"), edge("u", "g"), edge("g", "f", "error")])
     run_id = start(client, people["mia"], ids["Invoices"], flow)
     assert run_now(client, run_id)[0] == "error"
     with database.session() as db:
         run = db.get(Execution, run_id)
         said = [i18n.translate_with(run.error_message, language, **run.error_values) for language in ("en", "cs")]
-        said += [json.dumps([step.error, step.outputs, step.input], ensure_ascii=False) for step in db.scalars(select(ExecutionStep).where(ExecutionStep.execution_id == run_id))]
-    assert not [one for one in said if any(TOKEN[at:at + 9] in one for at in range(len(TOKEN) - 9))], said[0]
+        return said + [json.dumps([step.error, step.outputs, step.input, step.log], ensure_ascii=False) for step in db.scalars(select(ExecutionStep).where(ExecutionStep.execution_id == run_id))]
+
+
+def _left(token, said):
+    """The texts with nine letters of the token that stand together."""
+    return [one for one in said if any(token[at:at + 9] in one for at in range(len(token) - 9))]
+
+
+STARS = "z" * 120
+CUSTOM = {"format": 1, "id": "test.cut", "version": "1.0.0", "name": "Cut", "icon": "httpRequest", "allowed": {"http": ["other.example.com"]}}
+CALLS = {"HTTP": ("httpRequest", {"method": "POST", "url": "https://other.example.com/", "body": "{{ json }}"}), "GraphQL": ("graphql", {"url": "https://other.example.com/", "query": "{ a }", "variables": "{{ json }}"}),
+         "custom": ("custom:test.cut", {"words": "{{ json.long }}"})}
+ANSWERS = {"refused": lambda sent: http.Answer(400, {}, f"No such field here: {STARS} {sent}"), "no JSON": lambda sent: http.Answer(200, {}, f"{STARS * 4} {sent}"),
+           "errors": lambda sent: http.Answer(200, {}, {"errors": [{"message": f"{STARS * 3}{STARS[60:]} {sent}"}]})}
+
+
+@pytest.mark.parametrize(("call", "answer"), [("HTTP", "refused"), ("HTTP", "not reached"), ("GraphQL", "refused"), ("GraphQL", "no JSON"), ("GraphQL", "errors"), ("custom", "refused"), ("custom", "not reached")])
+def test_no_part_of_another_step_s_secret_stands_where_an_answer_is_cut(client, monkeypatch, call, answer):
+    """A token that one step got went on as data to another service, which told it back: what it said was cut after 200 letters, and the first half of the token stayed, for
+    only the secrets of that call were looked for before (second look at the security fixes, 31. 12. 2026)."""
+    step = registry.node_type(step_format.check({**CUSTOM, "fields": [{"name": "words", "label": "Words", "kind": "text"}], "operations": [{"name": "send", "label": "Send", "fields": ["words"], "blocks": [
+        {"use": "http", "method": "POST", "url": "https://other.example.com/", "body": "{{ params.words }}"}]}]}))
+    monkeypatch.setitem(nodes.REGISTRY, "custom:test.cut", step)
+
+    def send(_method, _url, **more):
+        sent = json.dumps(more.get("json_body"))
+        sent = sent[sent.index(TOKEN):]  # so that the cut goes through it
+        if answer == "not reached":
+            raise http.RequestFailed("failed", detail="q" * 440 + " " + sent)
+        return ANSWERS[answer](sent)
+
+    monkeypatch.setattr("flowyard.nodes.base.http.send", send)
+    kind, params = CALLS[call]
+    said = _said_by(client, monkeypatch, TOKEN, kind, params)
+    assert not _left(TOKEN, said), said[0]
+
+
+@pytest.mark.parametrize("token", [TOKEN, TOKEN.replace("-", " ")], ids=["one word", "words"])
+def test_no_part_of_a_secret_stands_in_what_code_throws(client, monkeypatch, token):
+    said = _said_by(client, monkeypatch, token, "code", {"code": "throw new Error('The service said ' + 'x'.repeat(230) + ' ' + items[0].token)"})
+    assert not _left(token, said), said[0]
+
+
+@pytest.mark.parametrize("asked", ["{{ [1].index(params.words) }}", "{{ params.words | number }}"])
+def test_no_part_of_a_secret_stands_in_what_a_block_of_a_custom_step_says(client, monkeypatch, asked):
+    words = TOKEN.replace("-", " ")
+    step = registry.node_type(step_format.check({**CUSTOM, "fields": [{"name": "words", "label": "Words", "kind": "text"}],
+                                                 "operations": [{"name": "make", "label": "Make", "fields": ["words"], "blocks": [{"use": "items", "from": asked}]}]}))
+    monkeypatch.setitem(nodes.REGISTRY, step.type, step)
+    said = _said_by(client, monkeypatch, words, step.type, {"words": "{{ json.long ~ json.long }}"})
+    assert not _left(words, said), said[0]
+
+
+def test_no_part_of_a_secret_stands_in_what_a_try_of_a_custom_step_says(client):
+    words = TOKEN.replace("-", " ")
+    people, ids = build(client.app.state.database)
+    database, box = client.app.state.database, client.app.state.secret_box
+    blocks = [{"use": "items", "from": "{{ json.long | number }}"}, {"use": "http", "method": "GET", "url": "https://other.example.com/", "sign_in": True}]
+    data = {**CUSTOM, "credential": {"kind": "bearer"}, "fields": [], "operations": [{"name": "make", "label": "Make", "fields": [], "blocks": blocks}]}
+    with database.session() as db:
+        key = credentials.create(db, people["mia"], box, project_id=ids["finance"], name="Key", type="bearer", production={"token": words}, production_hosts="other.example.com", uat_uses_production=True).id
+    with database.session() as db:
+        found = trying.try_operation(db, database, box, people["mia"], data, "make", {}, {"long": "it is " + words}, key)
+    assert found["error"] and not _left(words, [json.dumps(found, ensure_ascii=False)]), found["error"]
+
+
+def test_a_try_that_breaks_shows_no_part_of_a_secret_told_many_times_over(client, monkeypatch):
+    people, ids = build(client.app.state.database)
+    database, box = client.app.state.database, client.app.state.secret_box
+    data = {**CUSTOM, "credential": {"kind": "bearer"}, "fields": [], "operations": [{"name": "make", "label": "Make", "fields": [], "blocks": [
+        {"use": "http", "method": "GET", "url": "https://other.example.com/", "sign_in": True}]}]}
+    with database.session() as db:
+        key = credentials.create(db, people["mia"], box, project_id=ids["finance"], name="Key", type="bearer", production={"token": LONG_TOKEN}, production_hosts="other.example.com", uat_uses_production=True).id
+
+    def broken(_step, _ctx, _index):
+        raise RuntimeError(",".join([LONG_TOKEN] * 8))
+
+    monkeypatch.setattr(trying.runtime, "run_item", broken)
+    with database.session() as db:
+        found = trying.try_operation(db, database, box, people["mia"], data, "make", {}, {}, key)
+    assert "RuntimeError: ••••" in found["error"] and not _left(LONG_TOKEN, [found["error"]]), found["error"][-200:]
+
+
+def test_no_part_of_another_step_s_secret_stands_in_what_notify_says_of_its_channels(monkeypatch):
+    """The message goes out with a token of another step in it, and both channels tell it back."""
+    from flowyard.engine import StepFailed
+    from flowyard.masking import cut
+
+    def refuse(_ctx, _title, text):
+        raise StepFailed(notify.FAILED, detail=cut(f"no: {text}", 40))
+
+    monkeypatch.setattr(notify, "SENDERS", {"discord": refuse, "ntfy": refuse})
+    ctx = SimpleNamespace(kept={}, run=SimpleNamespace(hide=lambda value: runtime.mask(value, [TOKEN])))
+    said, failed = notify.send(ctx, ["discord", "ntfy"], "", TOKEN)
+    assert not _left(TOKEN, [*said.values(), notify.not_sent(failed).words()]) and "no: ••••" in said["discord"], said
+
+
+LONG_TOKEN = "".join(random.Random(7).choices(string.ascii_letters + string.digits, k=803))  # as a JWT has
+
+
+@pytest.mark.parametrize(("kind", "params"), [
+    ("code", {"code": "throw new Error(Array(8).fill(items[0].token).join())"}),  # the child gives 5000 letters of it
+    ("code", {"code": "console.log(Array(8).fill({name: 'x', token: items[0].token})); throw new Error('no')"}),
+    ("testBroken", {}), ("httpRequest", {"url": "https://{{ json.token | lower }}/"})], ids=["thrown", "printed", "an error of the step's own", "a host"])
+def test_a_secret_told_many_times_over_shows_no_part_of_itself(client, monkeypatch, kind, params):
+    """The text is cut twice: far behind what is shown, through one of them, and once more. With those before it hidden, •••• for 803 letters, the part that was cut came
+    near enough to be shown (31. 12. 2026)."""
+    class Broken(_Echo):
+        type, credential_slots = "testBroken", ()
+
+        @staticmethod
+        def run_item(ctx, index, item):
+            raise RuntimeError(",".join([item["json"]["token"]] * 8))
+
+    monkeypatch.setitem(nodes.REGISTRY, "testBroken", Broken)
+    token = LONG_TOKEN.lower()
+    said = _said_by(client, monkeypatch, token, kind, params)
+    assert not _left(token, said), [one[-300:] for one in _left(token, said)][:1]
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_of_a_cut_text_no_part_of_a_secret_is_shown_wherever_the_cut_goes(seed):
+    """Made up: secrets in all their forms between other words, and the cut anywhere."""
+    made = random.Random(seed)
+    secrets = ["".join(made.choices(string.ascii_letters + string.digits + "+/=&%\\\" <é", k=made.choice([12, 40, 300]))) for _ in range(3)]
+    forms = list(AS_WRITTEN.values())
+    pieces = [made.choice(forms)(one) for one in made.choices(secrets, k=12)]
+    text = "".join(piece + made.choice([" ", ", ", " and then said ", "x", ""]) for piece in pieces)
+    hide = masking.hider(secrets)
+    whole = hide(text)
+    for most in [made.randrange(len(text)) for _ in range(30)]:
+        shown = hide(text, most)
+        assert whole.startswith(shown.removesuffix(masking.MASK)) and len(shown) <= most + len(masking.MASK), (seed, most)
+        assert not re.search("[A-Za-z0-9]{9}", re.sub("and then said", "", shown)), (seed, most, shown)
+    assert hide(text, len(text)) == whole and hide("nothing to hide", 7) == "nothing"
+
+
+def test_a_cut_text_knows_the_rest_of_it():
+    from flowyard.masking import cut
+
+    assert cut("abc", 3) == "abc" and type(cut("abc", 3)) is str and cut("abcd", 3) == "abc"
+    assert runtime.mask(cut("say token-0123456789 to all", 12), ["token-0123456789"]) == "say ••••" and runtime.mask(cut("say token-0123456789 to all", 22), ["token-0123456789"]) == "say •••• t"
+    assert runtime.mask({"a": [cut("abcdefgh", 3)]}, ["another"]) == {"a": ["abc"]} and cut(cut("say token-0123456789 to all", 12), 40) == "say token-01"
 
 
 def test_the_beginning_of_a_value_ends_where_a_word_does():
-    from flowyard.engine.explained import begun
+    from flowyard.masking import begun
 
     assert begun("12 500 Kč", 50) == "12 500 Kč" and begun(12.5, 50) == "12.5" and begun("a" * 50, 50) == "a" * 50
     assert begun("one two three", 9) == "one two…" and begun("one two three", 7) == "one two…" and begun("one two\nthree", 8) == "one two…"

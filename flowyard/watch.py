@@ -12,6 +12,7 @@ through its notifications as the others are (notifications.events: once on a cha
 - `store`: every ten minutes, a vault Flowyard signs in to with a token of its own: the token renewed before it ends, and
   one the vault takes no more told at once. A usual token lives for 32 days, and nobody heard of its end until every run
   that reads a credential there had failed (audit of 24. 12. 2026).
+- `stuck`: every step whose run was ended without it and that is there still (runs/stuck.py; plan 98).
 
 The limits are instance settings (Settings → Notifications, on the two events' cards). Nothing is looked at while the
 database moves (maintenance)."""
@@ -34,6 +35,7 @@ from .i18n_keys import N_
 from .models import NotificationState
 from .notifications import events
 from .projects import FieldProblem, Invalid
+from .runs.stuck import Step
 from .secret_box import SecretBox
 from .secrets import connections
 from .secrets.base import StoreFailed
@@ -47,6 +49,7 @@ THRESHOLD_KEYS = {name: f"watch.{name}" for name in DEFAULTS}
 MARGIN = {"disk_percent": 2.0, "disk_gb": 0.5}  # above the limits by this, a failing disk works again
 INTERVAL_SECONDS = 60.0
 VAULTS_SECONDS = 600.0
+MOST_STUCK = 5  # workflows with a stuck step that are told of at once: one person may have many, and other notices would wait behind
 KEY_PREFIX = "disk:"
 MAX_KEY = 200  # notification_states.key
 
@@ -134,8 +137,9 @@ class Watch:
     """The look every minute, in a thread of its own (started and stopped with the server)."""
 
     def __init__(self, database: Any, settings: Any, *, usage: Callable[[Any], Any] = shutil.disk_usage,
-                 probe: Callable[[], float] | None = None) -> None:
+                 probe: Callable[[], float] | None = None, stuck: Callable[[], list[Step]] = list) -> None:
         self.database, self.settings, self.usage = database, settings, usage
+        self.stuck = stuck  # what this server's workers left behind
         self.probe = probe or self._probe
         self.slow = self.quick = 0
         self.vaults_at = 0.0  # when the vaults' tokens are looked at again
@@ -168,6 +172,7 @@ class Watch:
                     select(NotificationState).where(NotificationState.key.startswith(KEY_PREFIX)))}
                 for gone in set(failing) - {_key(folder) for folder in folders}:
                     events.forget(db, gone)  # a folder no longer watched starts from nothing if it comes back
+                self._tell_stuck(db)  # before the look at what is over: these are not, though nobody looked for a while
                 events.look_again(db)
         except Exception as error:  # noqa: BLE001 - told by the probe; the disks wait for the next minute
             log.warning("the watch could not read its limits and folders: %s", error)
@@ -184,6 +189,12 @@ class Watch:
         if time.monotonic() >= self.vaults_at:
             self.vaults_at = time.monotonic() + VAULTS_SECONDS
             self._vaults()
+
+    def _tell_stuck(self, db: Session) -> None:
+        """One notice for a workflow, of its newest stuck step; the workflows that have one for the longest first."""
+        newest = {step.workflow_id: step for step in self.stuck()}
+        for step in list(newest.values())[:MOST_STUCK]:
+            events.step_stuck(db, step.workflow_id, step.execution_id, step.name)
 
     def _vaults(self) -> None:
         with self.database.session() as db:
