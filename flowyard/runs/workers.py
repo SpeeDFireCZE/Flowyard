@@ -106,22 +106,22 @@ class Workers:
 
     def _start_worker(self, number: int) -> None:
         """A thread for `number` unless one holds it (one that leaves gives it up first: _keeps_going). With no room for one
-        more in the system, the next follow tries again."""
+        more in the system, the next follow tries again. It is started under the lock: stop() waits for those it finds, and one that is
+        not started yet cannot be waited for. The thread itself asks for the lock before anything else."""
         with self.lock:
             if (held := self.by_number.get(number)) is not None and held.is_alive():
                 return
             thread = threading.Thread(target=self._loop, args=(f"{self.prefix}-{number}", number),
                                       name=f"flowyard-worker-{number}", daemon=True)
-            self.threads = [*(one for one in self.threads if one.is_alive()), thread]  # the ended let go (M9)
-            self.by_number[number] = thread
-        try:
-            thread.start()
-        except RuntimeError:
-            log.warning("a worker of runs could not be started", exc_info=True)
-            with self.lock:
-                self.threads = [one for one in self.threads if one is not thread]
-                if self.by_number.get(number) is thread:
-                    del self.by_number[number]
+            try:
+                thread.start()
+            except RuntimeError as error:
+                refused = error
+            else:
+                self.threads = [*(one for one in self.threads if one.is_alive()), thread]  # the ended let go (M9)
+                self.by_number[number] = thread
+                return
+        log.warning("a worker of runs could not be started", exc_info=refused)
 
     def fill(self) -> None:
         """A thread for each place that has none: one was left behind (runs/stuck.py), or could not be started."""

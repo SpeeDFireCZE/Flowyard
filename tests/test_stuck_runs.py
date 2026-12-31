@@ -386,6 +386,48 @@ def test_a_place_whose_thread_could_not_be_started_is_filled_later(database, mad
     running.stop(grace=5)  # it joined the one that had never begun, and failed
 
 
+def _starts_slowly(monkeypatch, name):
+    """The thread of that name takes a while to start, as on a busy machine; the event says that it begins, the list has each start."""
+    start, begins, starts = threading.Thread.start, threading.Event(), []
+
+    def slowly(thread):
+        if thread.name == name:
+            starts.append(thread)
+            begins.set()
+            time.sleep(0.4)
+        start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", slowly)
+    return begins, starts
+
+
+def test_a_server_that_stops_while_a_worker_starts_waits_for_it(database, made, pool, hangs, monkeypatch):  # noqa: F811
+    """The stop found a thread that was not started yet, for which nobody can wait: it failed there, and the runs that went on were not ended as
+    interrupted (GitHub's tests of 1.3.3, 31. 12. 2026)."""
+    first = queued(database, made, STUCK_FLOW)
+    running = pool(1)
+    assert Stuck.entered.wait(10)
+    begins, starts = _starts_slowly(monkeypatch, "flowyard-worker-1")
+    more = threading.Thread(target=running.resize, args=(2,), name="more")
+    more.start()
+    assert begins.wait(5)
+    running.stop(grace=0.1)
+    more.join(5)
+    assert status_of(database, first).status == "error" and _until(lambda: not starts[0].is_alive())
+
+
+def test_two_that_fill_a_place_at_once_start_one_thread(database, made, pool, monkeypatch):  # noqa: F811
+    running = pool(1)
+    begins, starts = _starts_slowly(monkeypatch, "flowyard-worker-1")
+    running.count = 2
+    both = [threading.Thread(target=running.fill, name=f"fills {number}") for number in range(2)]
+    for one in both:
+        one.start()
+    for one in both:
+        one.join(5)
+    assert begins.is_set() and len(starts) == 1 and starts[0] in running.threads
+
+
 def test_so_many_threads_are_left_behind_and_no_more(database, made, pool, hangs, monkeypatch):  # noqa: F811
     monkeypatch.setattr(stuck, "MOST_BEHIND", 1)
     runs = [queued(database, made, STUCK_FLOW) for _ in range(2)]

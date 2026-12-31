@@ -88,11 +88,13 @@ def test_only_the_scouts_look_each_poll(database, settings, tmp_path, monkeypatc
     pool = workers.Workers(database, settings, DiskFileStore(tmp_path / "files"), count=idle.SCOUTS + 4, poll=0.02)
     pool.start()
     try:
+        assert until(lambda: pool.idle.scouting + pool.idle.reserved == idle.SCOUTS + 4)  # each has looked at its start, and waits
+        looked.clear()
         time.sleep(0.6)
+        looking = dict(looked)  # whichever idle threads scout (review of plans 74-75, M5); the stop wakes the others
     finally:
         pool.stop(grace=5)
-    looking = sorted(looked.values(), reverse=True)  # whichever idle threads scout (review of plans 74-75, M5)
-    assert len([one for one in looking if one >= 5]) <= idle.SCOUTS and looking[idle.SCOUTS] <= 2, looked
+    assert 1 <= len(looking) <= idle.SCOUTS, looking
 
 
 def test_a_run_queued_while_only_others_wait_is_taken_at_once(database, settings, tmp_path, made, slow):
