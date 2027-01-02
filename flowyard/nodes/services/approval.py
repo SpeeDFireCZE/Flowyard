@@ -89,7 +89,7 @@ class Approval(NodeType):
               {"name": "comment", "label": N_("A comment with the answer"), "kind": "switch", "default": False},
               {"name": "debug_answer", "label": N_("Answer when debugging"), "kind": "choice", "choices": list(ANSWERS),
                "choice_labels": ANSWERS, "default": "approved",
-               "hint": N_("Only when debugging step by step: nothing is sent.")}]
+               "hint": N_("Only when you run to a step or with pinned data in the editor: nothing is sent. A test call of the whole workflow asks for real.")}]
 
     @staticmethod
     def run_batch(ctx: StepContext) -> Any:

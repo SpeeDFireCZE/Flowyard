@@ -6,7 +6,6 @@ trash."""
 from __future__ import annotations
 
 import dataclasses
-import json
 import math
 from typing import Any
 
@@ -15,7 +14,6 @@ from sqlalchemy.orm import Session, defer
 
 from .. import audit, definitions, i18n, nodes, roles, step_versions, workflows
 from ..engine import StepFailed, packages, walk
-from ..engine import items as item_tools
 from ..i18n_keys import N_
 from ..models import Execution, ExecutionStep, RunFile, User, Workflow, utcnow
 from ..principals import Viewer
@@ -23,6 +21,7 @@ from ..projects import FieldProblem, Invalid, NotFound, by_id
 from ..text_keys import has_control_characters
 from ..nodes.services import mailitem
 from . import chats, mailboxes, queue
+from .beside_pins import PINS_EDITOR_ONLY, checked_pins, with_pins
 from .start import QueueFull, WorkflowGone, queue_run
 from .taken import taken
 
@@ -42,6 +41,7 @@ NOT_A_TRIGGER = N_("This step does not start the workflow.")
 CHOOSE_THE_STEP = N_("Choose the step to run up to.")  # up to a step without it (plan 26)
 NOTHING_BEFORE = N_("Nothing runs before the start.")
 WAITS_FOR_A_CALL = N_("A Webhook start waits for a call of its test address.")
+WAITS_FOR_ITS_FORM = N_("A Form start waits for its test form to be sent.")
 RUN_ENDED = N_("The run had already ended.")
 NOT_YOURS_TO_SEE = N_("a workflow you do not see")  # in place of its name: The workflow “…” failed
 QUEUE_FULL = N_("Too many runs of this workflow wait already. Try again in a while.")
@@ -132,50 +132,23 @@ def check_stop_at(definition: dict[str, Any], start_id: str, stop_at: str | None
         raise Invalid([FieldProblem("stop_at", walk.NOT_REACHED)])
 
 
-PINS_EDITOR_ONLY = N_("Pinned data go with the editor's content only.")
-BAD_PINS = N_("The pinned data do not fit the steps: {detail}")
-MAX_PINNED = 8 * 2**20  # characters of the pins of one run, as JSON
-
-
-def _pins(definition: dict[str, Any], pinned: Any) -> dict[str, dict[str, Any]]:
-    """The reuse of the pinned steps ({step: {output: items}}): steps of the content, items as items; Invalid when not.
-    Only the outputs a step has now are taken, its error too while it sends failed items there: a pin of a case
-    removed or of Other turned off would block every run of the editor until Unpin (review of plans 74-75, I2)."""
-    def refused(detail: str) -> Invalid:
-        return Invalid([FieldProblem("pinned", BAD_PINS, {"detail": detail})])
-
-    if not isinstance(pinned, dict) or len(json.dumps(pinned, default=str)) > MAX_PINNED:
-        raise refused("not an object of at most 8 MB")
-    by_id = {node.get("id"): node for node in definition.get("nodes", [])}
-    found: dict[str, dict[str, Any]] = {}
-    for node_id, outputs in pinned.items():
-        step = nodes.REGISTRY.get((by_id.get(node_id) or {}).get("type"))
-        if step is None:
-            raise refused(f"no step {str(node_id)[:64]}")
-        if not isinstance(outputs, dict) or not all(isinstance(items, list) for items in outputs.values()):
-            raise refused(f"the outputs of {by_id[node_id].get('name')}")
-        has = step.outputs_with(by_id[node_id])
+def _start_items(db: Session, box: Any, actor: User, workflow_id: int, start: dict[str, Any], *,
+                 by_editor: bool) -> tuple[list[dict[str, Any]], Any]:
+    """(the items that the start gives a run by hand, the mail they were read from or None). `by_editor`: asked for by the page of the
+    editor. A start that waits for a call is Invalid in the field "webhook_call", for the editor to listen."""
+    if start["type"] == "webhookTrigger":
+        raise Invalid([FieldProblem("webhook_call", WAITS_FOR_A_CALL)])
+    if start["type"] == "formTrigger" and by_editor:  # by the API it runs with an empty one
+        raise Invalid([FieldProblem("webhook_call", WAITS_FOR_ITS_FORM)])
+    if start["type"] in chats.KINDS:  # the newest message its place got (plan 36), else it says there is none
         try:
-            checked = {name: [item_tools.checked(item) for item in items] for name, items in outputs.items()
-                       if name in has}
-        except StepFailed:
-            raise refused(f"the items of {by_id[node_id].get('name')}") from None
-        found[node_id] = {"outputs": checked, "input": [], "times": 0}  # not of the last run (runs/taken.py)
-    return found
-
-
-def leading_only_to(definition: dict[str, Any], pinned: set[str], runs: set[str]) -> set[str]:
-    """The steps, not pinned, whose every connection out goes to a pinned step or to another of these (plan 30):
-    they need not run; a step with no way out, one way to a step that runs, or one of `runs` (the step a run to a
-    step stops at: review I2) runs."""
-    outs: dict[str, set[str]] = {}
-    for edge in definition.get("edges", []):
-        if not edge.get("disabled"):
-            outs.setdefault(edge["from"], set()).add(edge["to"])
-    skipped: set[str] = set()
-    while more := {one for one, after in outs.items() if one not in pinned | skipped | runs and after <= pinned | skipped}:
-        skipped |= more
-    return skipped
+            return [{"json": chats.newest(db, box, actor, workflow_id, start)}], None
+        except StepFailed as failed:
+            raise Invalid([FieldProblem(None, failed.message)]) from None
+    if start["type"] == mailboxes.STEP and (raw := mailboxes.newest(db, box, actor, workflow_id, start)):
+        mail = mailitem.read(raw)  # the newest mail of its folder, when there is one
+        return [{"json": {**mail[0], "attachments": []}}], mail
+    return nodes.REGISTRY[start["type"]].sample_items(start), None
 
 
 def start_by_hand(db: Session, actor: User, workflow_id: int, *, definition: dict[str, Any] | None = None,
@@ -185,9 +158,11 @@ def start_by_hand(db: Session, actor: User, workflow_id: int, *, definition: dic
     """Queue a run in UAT (M22): of the editor's content (`definition`, even unsaved), else of the
     UAT version. With several triggers, `start_node_id` says which one starts it. `stop_at`: a run to
     that step only, taking from the run `reuse_run` the data of the steps before it that did not change
-    (plan 19). A Webhook start with nothing to take waits for a call, never runs a made-up one.
+    (plan 19). A Webhook start with nothing to take waits for a call, never runs a made-up one; so does a Form for the
+    editor. `pinned`: the editor's pins (plan 30).
     `environment` "production": the production version as a run in production, while production is on
     (plan 28), never content, a step to stop at or data taken from a run."""
+    by_editor = definition is not None  # which sends its content, also for one whose content is not taken
     definition = step_versions.upgrade(definition)  # an editor of before sends steps of version 1 (plan 66)
     workflow = workflows.get_visible(db, actor, workflow_id)
     role = roles.require_workflow(db, actor, workflow, "runner")
@@ -209,34 +184,16 @@ def start_by_hand(db: Session, actor: User, workflow_id: int, *, definition: dic
     start = _start_node(definition, start_node_id)
     check_stop_before(start["id"], stop_at, stop_before)
     check_stop_at(definition, start["id"], stop_at)
+    pins = checked_pins(definition, pinned)
     reused: dict[str, Any] = {}
     if stop_at is not None and reuse_run is not None:
         reused = taken(db, workflow, definition, start["id"], stop_at, reuse_run, stop_before, number=number,
-                       actor_id=actor.id)
-    if pinned:  # the editor's pins (plan 30): their data, and no run of what leads only to them
-        # a run to a package's step: its calls run, pinned or not (code review of 1.2.1: a pinned call never called it)
-        cut = packages.through(definition, start["id"], stop_at, stop_before)[2]
-        calls = cut.calls if cut is not None else frozenset()
-        pins = {node_id: pin for node_id, pin in _pins(definition, pinned).items() if node_id not in calls}
-        reused = {**reused, **pins, **{node_id: {"outputs": {}, "input": [], "status": "skipped", "times": 0}
-                                       for node_id in leading_only_to(definition, set(pins),
-                                                                      ({stop_at} | calls) - {None})
-                                       if node_id not in reused}}
-    mail = None
+                       actor_id=actor.id, pins=pins)
+    reused = with_pins(reused, definition, pins, start["id"], stop_at, stop_before)
     if start["id"] in reused:
-        items = reused[start["id"]]["outputs"].get("main", [])
-    elif start["type"] == "webhookTrigger":
-        raise Invalid([FieldProblem("webhook_call", WAITS_FOR_A_CALL)])  # the editor listens on this field
-    elif start["type"] in chats.KINDS:  # the newest message its place got (plan 36), else it says there is none
-        try:
-            items = [{"json": chats.newest(db, box, actor, workflow.id, start)}]
-        except StepFailed as failed:
-            raise Invalid([FieldProblem(None, failed.message)]) from None
+        items, mail = reused[start["id"]]["outputs"].get("main", []), None
     else:
-        items = nodes.REGISTRY[start["type"]].sample_items(start)
-        if start["type"] == mailboxes.STEP and (raw := mailboxes.newest(db, box, actor, workflow.id, start)):
-            mail = mailitem.read(raw)  # the newest mail of its folder, when there is one
-            items = [{"json": {**mail[0], "attachments": []}}]
+        items, mail = _start_items(db, box, actor, workflow.id, start, by_editor=by_editor)
     try:
         execution = queue_run(db, workflow, environment="uat", start_node=start, definition=definition,
                               version_number=number, items=items, triggered_by=actor.id, stop_at=stop_at,

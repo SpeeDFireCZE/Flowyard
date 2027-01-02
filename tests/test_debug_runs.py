@@ -3,6 +3,7 @@
 workflow and person, listed nowhere among the runs, counted nowhere; a run up to a step without it."""
 from __future__ import annotations
 
+import pytest
 from sqlalchemy import func, select
 
 from flowyard import instance_settings
@@ -104,6 +105,22 @@ def test_one_still_waiting_keeps_the_old_one_and_the_upkeep_takes_the_rest_later
     assert not exists(client, first)
     assert upkeep.delete_debug(client.app.state.database) == 1  # the older of the two that ended
     assert not exists(client, waiting) and exists(client, third)
+
+
+@pytest.mark.parametrize("by_upkeep", [False, True])
+def test_one_that_waits_for_an_answer_holds_no_others(world, by_upkeep):
+    """It waits for days and has copies of what it took (second review of plan 99): every later debug run stayed beside it, with its files."""
+    client, people, ids = world
+    asks, old, new = (start(client, people["mia"], ids["Invoices"], FLOW, stop_at="a") for _ in range(3))
+    with client.app.state.database.session() as db:
+        db.get(Execution, asks).status = "waiting"
+        for one in (old, new):
+            db.get(Execution, one).status = "success"
+        if not by_upkeep:
+            assert upkeep.replace_debug(db, new) == [old]
+    if by_upkeep:
+        assert upkeep.delete_debug(client.app.state.database) == 1
+    assert exists(client, asks) and exists(client, new) and not exists(client, old)
 
 
 def test_the_upkeep_removes_orphaned_and_old_debug_runs(world):

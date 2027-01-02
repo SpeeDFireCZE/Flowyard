@@ -805,15 +805,18 @@ workflow is not told its name. Done gives what came back in the
 order of the batches (within a batch, of the ways back); after Done an expression that reads a step
 of the loop's batch sees its last batch.
 
-**Testing a flow.** *Run* with a Webhook start listens on the step's test address (never a made-up
-call); Run on the workflow's page opens the editor listening. A mouse over a step (a tap on a touch screen) shows a
-bar of icons over it: *Run to this step*, *Turn off* (or on), *Remove the step* and *Edit*. *Run to this step* runs only the way from the start to it and takes, from the editor's last run, the
+**Testing a flow.** *Run* with a Webhook or a Form start listens on the step's test address (never a made-up
+call), unless data are pinned to it; Run on the workflow's page opens the editor listening. A mouse over a step
+(a tap on a touch screen) shows a bar of icons over it: *Run to this step*, *Turn off* (or on), *Remove the step* and *Edit*. *Run to this step* runs only the way from the start to it and takes, from the editor's last run, the
 data of the steps before it that did not change (nor the connections into them), the call of a Webhook
-start too, so the same data go on to the next step without a new call; the canvas marks such steps (↺)
+start too, so the same data go on to the next step without a new call; with nothing to take from such a start it
+listens, unless the way from it leads only through pinned steps and nobody reads its data. The canvas marks such steps (↺)
 and the steps changed since the run (with what comes after them). With several starts leading to the
 step, it asks which. *Edit* (or a double click) opens the step; Tab reaches a step and Enter shows its bar; a
-runner who may not edit gets the bar too, with *Open the step*. A test call whose run stops before
-*Respond to webhook* gets what the last step gave.
+runner who may not edit gets the bar too, with *Open the step*. The open step has *Run to this step* in its head, with
+*Run the whole workflow* behind the arrow: its window stays open and shows what came out of it, or which other step
+failed and why, with a button that opens that one. A test call gets what the last step
+gave when its run stops before *Respond to webhook*, or when data are pinned to that step.
 
 **A step turned off** (its bar, or its window's *Settings*) is hatched and marked *Off*: a run does not run it and
 passes its items on to every output of its own (IF's true and false, each branch of Switch); a turned-off *Loop in
@@ -822,10 +825,17 @@ needs none of its values for production; Undo takes the switch back, and *Change
 
 **Pinned data** are the editor's only: *Pin this output* in a step's window (after a run of the editor),
 *Pin the last run's output* (a step not in it: the workflow's newest run that gave the step's whole output, any
-environment, never another editor's run to a step) or data typed by hand mark the step on the canvas, and the editor's
-runs then take them instead of running the step, and do not run the steps that lead only to pinned ones; an output the
-step no longer has is left out. A pin is the step's output in its window, shown as one, and the next steps' input
-before they run, overriding what the step gave in the last run. Such a run is a debug run. Pins are for trying the
+environment, never another editor's run to a step), *Pin an earlier run's output* (a step in it: the newest other run
+that gave it) or data typed by hand mark the step on the canvas, and the editor's
+runs then take them instead of running the step. In a run by hand they are there whatever comes before them, and a step
+that leads only to pinned ones does not run, unless a later one reads it; an output the step no longer has is left out.
+*Run* waits for no call when data are pinned to its Webhook or Form start. A test call goes through the whole flow as in
+production: the start gives what came, and a pinned step gives the data that the editor which listens shows when the flow
+comes to it; the caller gets such data too when the answer is made of them. In a loop a pinned step gives its data once,
+with the first batch that comes to it. A pin is the step's output in its
+window, shown as one, and the next steps' input before they run, overriding what the step gave in the last run. Such a run
+is a debug run: as in a run to a step, *Approval* and *Form* ask nobody in it and go on with their answers for debugging;
+only a test call through the whole flow asks for real. Pins are for trying the
 flow out: kept with the workflow for its editors until *Unpin* or the next save, which drops them all so every
 step works as saved; a pin taken from a run is a copy that outlives the run's keep days (the audit says which run it
 came from).
@@ -964,7 +974,7 @@ JSON: one problem without a field).
 | `POST /api/v1/workflows/{id}/move` | to another project you see: `project_id` |
 | `GET /api/v1/tags` | the tags of the workflows you see, or of one project (`?project=`) |
 | `GET`, `PUT`, `POST /api/v1/workflows/{id}/webhook-tokens/{node_id}` | the tokens of a Webhook step that requires one (an editor, in a session): read them, make those missing (the same pair for everybody asking at once), or a new one for `environment` `production` or `uat` (the old one stops at once) |
-| `GET`, `POST /api/v1/workflows/{id}/runs` | its runs, the newest first (`status`, `environment`, `trigger`, `page`); start a run by hand (a runner and up): `environment` (`uat` by default; `production`: the saved production version while production is on, without the fields below), `definition` (the editor's content, for an editor and up; none, or one who may not edit: the UAT version), `start_node_id` (the trigger, when there are several), `stop_at` and `reuse_run` (Run to this step: a debug run, listed nowhere), `stop_before` (up to `stop_at` without it); 202 with its `id` |
+| `GET`, `POST /api/v1/workflows/{id}/runs` | its runs, the newest first (`status`, `environment`, `trigger`, `page`); start a run by hand (a runner and up): `environment` (`uat` by default; `production`: the saved production version while production is on, without the fields below), `definition` (the editor's content, for an editor and up; none, or one who may not edit: the UAT version), `start_node_id` (the trigger, when there are several), `stop_at` and `reuse_run` (Run to this step: a debug run, listed nowhere), `stop_before` (up to `stop_at` without it), `pinned` (data in place of steps, with `definition` only: `{"step": {"main": [{"json": {}}]}}`); 202 with its `id`. A Webhook start needs a call, and with `definition` a Form start too: 422 with the field `webhook_call` unless `pinned` or `reuse_run` give its data |
 | `GET /api/v1/workflows/{id}/editor-run` | the person's newest run of the editor's content, debug or not, as `GET /api/v1/runs/{id}`; 204 when there is none |
 | `GET /api/v1/insights` | the numbers of insights (`period` = `24h`, `7d`, `30d`, `90d`, `1y` or `custom` with `from` and `to`, `project`, `workflow`, `sort`, `order`); a key needs `insights:read` |
 | `GET /api/v1/runs/{id}` | one run: its state, error, the definition it ran (not for a key without `workflows:read`) and its steps (without their data) |

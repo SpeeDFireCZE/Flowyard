@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import Depends
+from fastapi import Depends, Query
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from ...models import User
+from ...projects import MAX_ID
 from ...runs import pins
 from ..base import DB, require_user
 from . import Body, routes, timestamp
@@ -37,10 +38,11 @@ def pin_step(workflow_id: int, node_id: str, body: Pin, user: User = Depends(req
 
 
 @router.get("/workflows/{workflow_id}/pins/{node_id}/last-run")
-def last_run(workflow_id: int, node_id: str, user: User = Depends(require_user), db: Session = DB) -> Any:
-    """The newest run that gave the step's whole output (plan 75: Pin the last run's output); run null when none did
-    (an answer, not a missing address: the editor's console stays clean)."""
-    found = pins.last_run(db, user, workflow_id, node_id)
+def last_run(workflow_id: int, node_id: str, other_than: int | None = Query(None, ge=1, le=MAX_ID),
+             user: User = Depends(require_user), db: Session = DB) -> Any:
+    """The newest run (`other_than` that one) that gave the step's whole output (plan 75: Pin the last run's output); run null
+    when none did (an answer, not a missing address: the editor's console stays clean)."""
+    found = pins.last_run(db, user, workflow_id, node_id, other_than)
     return {"run": found["run"], "at": timestamp(found["at"])} if found else {"run": None, "at": None}
 
 

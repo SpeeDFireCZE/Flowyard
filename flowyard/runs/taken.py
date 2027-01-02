@@ -5,11 +5,13 @@ design.md; plan 19, Task 3; the owner: the same data sent on to the next step, n
 Of the steps on the way from the start to the chosen step (the chosen one always runs), a step gives
 the last run's data instead of running when it ran there (or was skipped) with all its data kept, the
 files of its items are that run's, it has not changed since (all of it but its place on the canvas,
-and the connections into it), it was neither pinned there nor left out for a pin (audit of 24. 12.: Unpin
-did not unpin), and every step the run walks before it was taken too: an expression may
-read any step that ran before (review of plan 19, I2), so after the first step that runs again,
-everything runs. The start is taken when it is the start the last run had and it did not change: a
-Webhook start then needs no new call. Only a run in UAT is taken (the editor's runs)."""
+and the connections into it), the start still leads to every step that gave it items, it was neither
+pinned there nor left out for a pin (audit of 24. 12.: Unpin did not unpin), nothing else is pinned to
+it now than what it gave (review of plan 99: what came after it was taken too, made of the other data),
+and every step the run walks before it was taken too: an expression may read any step that ran before
+(review of plan 19, I2), so after the first step that runs again, everything runs. The start is taken
+when it is the start the last run had and it did not change: a Webhook start then needs no new call.
+Only a run in UAT is taken (the editor's runs)."""
 from __future__ import annotations
 
 from typing import Any
@@ -44,6 +46,15 @@ def _whole(step: ExecutionStep) -> bool:
         (step.outputs_shown or {}).get(name) == count for name, count in (step.output_counts or {}).items())
 
 
+def _gave(step: ExecutionStep, outputs: dict[str, Any]) -> bool:
+    """Whether `outputs` are what the step gave there; a file is the same by its id, whatever else the page knows of it."""
+    def bare(given: dict[str, Any]) -> dict[str, Any]:
+        ids = {one: {"id": one} for one in run_files.ids_of(given)}
+        return {name: run_files.with_files(items, ids) for name, items in given.items()}
+
+    return strict_json.same_after_a_browser(bare(step.outputs or {}), bare(outputs))
+
+
 def _same_hands(run: Execution, number: int | None, actor_id: int | None) -> bool:
     """Whether a run now (of the version `number`, or of `actor_id`'s own content) may take the data of `run`: a run
     acts for who saved its version, or for who started their own content (calls.acts_for), and its steps work with
@@ -57,12 +68,13 @@ def _same_hands(run: Execution, number: int | None, actor_id: int | None) -> boo
 
 def taken(db: Session, workflow: Workflow, definition: dict[str, Any], start: str, stop_at: str,
           run_id: Any, stop_before: bool = False, *, number: int | None = None,
-          actor_id: int | None = None) -> dict[str, dict[str, Any]]:
-    """{step id: {input, outputs}} of the steps the run takes from the run `run_id` (a run of the workflow that acted
-    for the same person as this one will: _same_hands; anything else takes nothing)."""
+          actor_id: int | None = None, pins: dict[str, dict[str, Any]] | None = None) -> dict[str, dict[str, Any]]:
+    """{step id: {input, outputs}} of the steps the run takes from the run `run_id` (a run of the workflow from the same
+    start that acted for the same person as this one will: _same_hands; anything else takes nothing). `pins`: the editor's now
+    (beside_pins.checked_pins)."""
     run = by_id(db, Execution, run_id)
     if run is None or run.workflow_id != workflow.id or run.environment != "uat" or not run.definition \
-            or not _same_hands(run, number, actor_id):
+            or run.start_node_id != start or not _same_hands(run, number, actor_id):
         return {}
     before, definition = map(step_versions.upgrade, (run.definition, definition))  # steps of before as now (plan 66)
     old_nodes = {node["id"]: node for node in before.get("nodes", [])}
@@ -77,16 +89,21 @@ def taken(db: Session, workflow: Workflow, definition: dict[str, Any], start: st
     order = walk._order(definition, members, start) or []
     nodes_by_id = {node["id"]: node for node in definition.get("nodes", [])}
     found: dict[str, dict[str, Any]] = {}
-    for node_id in order:
-        if node_id == stop_at or nodes_by_id[node_id].get("type") in (loops.LOOP, "runPackage"):
+    for node_id in order:  # until one runs again: everything the run walks after it runs again too
+        node, record, into = nodes_by_id[node_id], records.get(node_id), new_into.get(node_id, [])
+        if node_id == stop_at or node.get("type") in (loops.LOOP, packages.RUN):
             break  # a loop or a package's call always runs again: its steps' records join its batches (plans 20, 38)
-        record = records.get(node_id)
-        sources = {source for source, *_rest in new_into.get(node_id, []) if source in members}
-        if record is None or record.times == 0 or not _whole(record) or not _same(old_nodes.get(node_id), nodes_by_id[node_id]) \
-                or old_into.get(node_id, []) != new_into.get(node_id, []) or not sources <= set(found) \
-                or (node_id == start and run.start_node_id != start) \
-                or not run_files.ids_of(record.input or [], record.outputs or {}) <= kept:
-            break  # this one runs again, and so does everything the run walks after it
+        if record is None or record.times == 0 or not _whole(record):
+            break  # it did not run there, gave what was pinned, or not all of its data were kept
+        if not _same(old_nodes.get(node_id), node) or old_into.get(node_id, []) != into:
+            break  # it changed since, or the connections into it
+        sources = {source for source, _output, _input, is_off in into if not is_off}
+        if (sources & records.keys()) - members:
+            break  # it got items of a step there that the start no longer leads to
+        if pins and node_id in pins and not _gave(record, pins[node_id]["outputs"]):
+            break  # other data are pinned to it now
+        if not run_files.ids_of(record.input or [], record.outputs or {}) <= kept:
+            break  # a file of its items is not of that run
         found[node_id] = {"input": record.input or [], "outputs": record.outputs or {}, "status": record.status,
                           "error": record.error, "made_of": record.made_of}
     return found

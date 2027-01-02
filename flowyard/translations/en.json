@@ -2093,7 +2093,6 @@
     "Choose the people or groups who may answer.": "Choose the people or groups who may answer.",
     "Expired": "Expired",
     "Expires": "Expires",
-    "Only when debugging step by step: nothing is sent.": "Only when debugging step by step: nothing is sent.",
     "People and groups": "People and groups",
     "Rejected": "Rejected",
     "Remind after": "Remind after",
@@ -2398,7 +2397,6 @@
     "Database#a name": "Database",
     "Description of the form": "Description of the form",
     "Nobody filled the form in time.": "Nobody filled the form in time.",
-    "Only when debugging step by step: nothing is sent, these are the answers.": "Only when debugging step by step: nothing is sent, these are the answers.",
     "Sends a link to a form, waits until somebody fills it, and goes on with the answers.": "Sends a link to a form, waits until somebody fills it, and goes on with the answers.",
     "Title of the form": "Title of the form",
     "Values when debugging": "Values when debugging",
@@ -4337,5 +4335,13 @@
     "Flowyard: a step of {workflow} got stuck": "Flowyard: a step of {workflow} got stuck",
     "The step {step} of {workflow} ({project}) did not stop, so its run was ended without it. It holds memory until it ends by itself or the server is started again.\n{link}": "The step {step} of {workflow} ({project}) did not stop, so its run was ended without it. It holds memory until it ends by itself or the server is started again.\n{link}",
     "Flowyard: the stuck step of {workflow} is gone": "Flowyard: the stuck step of {workflow} is gone",
-    "The step {step} of {workflow} ({project}) holds nothing on the server any more ({time}).": "The step {step} of {workflow} ({project}) holds nothing on the server any more ({time})."
+    "The step {step} of {workflow} ({project}) holds nothing on the server any more ({time}).": "The step {step} of {workflow} ({project}) holds nothing on the server any more ({time}).",
+    "A Form start waits for its test form to be sent.": "A Form start waits for its test form to be sent.",
+    "Pin an earlier run's output": "Pin an earlier run's output",
+    "No other run has given this step's whole output.": "No other run has given this step's whole output.",
+    "Run the whole workflow": "Run the whole workflow",
+    "More ways to run": "More ways to run",
+    "The run failed at the step {step}: {error}": "The run failed at the step {step}: {error}",
+    "Only when you run to a step or with pinned data in the editor: nothing is sent. A test call of the whole workflow asks for real.": "Only when you run to a step or with pinned data in the editor: nothing is sent. A test call of the whole workflow asks for real.",
+    "Only when you run to a step or with pinned data in the editor: nothing is sent, these are the answers. A test call of the whole workflow asks for real.": "Only when you run to a step or with pinned data in the editor: nothing is sent, these are the answers. A test call of the whole workflow asks for real."
 }

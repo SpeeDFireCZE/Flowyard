@@ -15,6 +15,7 @@ from ..i18n_keys import N_
 from ..models import Execution, Workflow, utcnow
 from ..secret_box import SecretBox
 from . import approvals, run_files
+from .start import CALLED
 
 FILES_NOT_TAKEN = N_("A file of the last run is gone or larger than this run may hold: run from the start.")
 WAITED_IN_VAIN = N_("What the run waited with is gone (the encryption key was changed): run it again.")
@@ -56,31 +57,40 @@ def _taken_over(db: Session, files: DiskFileStore, reused: dict[str, Any], execu
     return taken, size
 
 
+def _pretends(execution: Execution) -> bool:
+    """Whether Approval and Form go on with their answers for debugging, nobody asked: in a run to a step, and in Run beside pinned data. The
+    run of a call through the whole flow asks for real, also beside pinned data (review of plan 99: one pin anywhere, and a payment approved
+    itself)."""
+    # Run begins with such a start only when data are pinned to it
+    by_a_call = execution.trigger_type in CALLED and execution.start_node_id not in (execution.reused or {})
+    return execution.debug and (execution.stop_at is not None or not by_a_call)
+
+
 def begin(db: Session, files: DiskFileStore, box: SecretBox, execution_id: int, given: list[Any] | None) -> Begun | walk.Outcome:
     """The run as it starts, or goes on after it waited; an outcome when it cannot."""
     execution = db.get(Execution, execution_id)
     workflow = db.get(Workflow, execution.workflow_id)
-    reused, resume = execution.reused, None  # of the last run, in a run to a step (plan 19)
+    reused, resume = execution.reused, None  # of the last run, in a run to a step (plan 19), and what is pinned (plan 30)
     waking = approvals.waking_of(db, execution_id)  # a waiting run woken (plan 35)
     if waking is not None:
         resume = {"wake": approvals.wake_of(waking), "paused": approvals.snapshot_of(waking, box)}
         if not resume["paused"]:
             return walk.Outcome("error", WAITED_IN_VAIN)
         approvals.taken(db, waking.id, resume["wake"])
-        reused = None  # what it took from the last run came at its first start
     file_max, files_max = instance_settings.file_max_bytes(db), instance_settings.run_files_max_bytes(db)
     size = run_files.size_of(db, execution_id)  # its files so far (a webhook's call) count in its cap
-    if reused:
+    if reused and waking is None:
         taken = _taken_over(db, files, reused, execution, file_max, files_max - size)
         if taken is None:
             return walk.Outcome("error", FILES_NOT_TAKEN)
         reused, more = taken
         size += more
+        execution.reused = reused  # with its own copies of the files: one that waits goes on with them, and with what is pinned behind (plan 99)
     return Begun(
         definition=execution.definition, start=execution.start_node_id,
         first=execution.start_items if given is None else given,  # a waited call's as sent (kept masked)
         stop_at=execution.stop_at, stop_before=execution.stop_before, reused=reused, resume=resume,
-        debug=execution.debug,
+        debug=_pretends(execution),
         about={"execution_id": execution_id, "workflow_id": workflow.id, "workflow_name": workflow.name,
                "environment": execution.environment, "started_at": execution.started_at or utcnow()},
         limits={"store_bytes": instance_settings.run_data_store_bytes(db),

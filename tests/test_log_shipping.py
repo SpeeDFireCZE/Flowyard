@@ -449,7 +449,7 @@ def test_a_line_break_in_a_line_begins_no_line_of_its_own(client, post):
     made.handler.emit(record("no such path: /x\n2026-12-26 10:00:00 INFO flowyard.web: all is well\u2028and here"))
     made.look(last=True)
     text = message_from_string(post[0]["data"], policy=policy.default).get_content()
-    assert [line for line in text.splitlines() if line.startswith("2026")] == [text.splitlines()[0]]
+    assert [line for line in text.splitlines() if re.match(r"\d{4}-\d\d-\d\d ", line)] == [text.splitlines()[0]]
     assert "    2026-12-26 10:00:00 INFO flowyard.web: all is well" in text
 
 

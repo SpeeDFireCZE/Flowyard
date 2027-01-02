@@ -526,8 +526,8 @@ def _names_of_nobody(definition: dict[str, Any]) -> list[Problem]:
     names = {node["name"] for node in definition["nodes"]}
     problems = []
     for node in definition["nodes"]:
-        for field, value in (node.get("params") or {}).items():
-            read = step_names.read_by(value, code=node["type"] == "code" and field == "code")
+        for field in node.get("params") or {}:
+            read = step_names.read_by_param(node, field)
             problems += [Problem(node["id"], field, NO_SUCH_NAME, {"name": name}) for name in sorted(read - names)]
     return problems
 

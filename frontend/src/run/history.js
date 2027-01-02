@@ -46,6 +46,27 @@ export function rowOf(run, types = {}, where = {}) {
 // Whether the run holds a place, or waits for one; one that waits for an answer does neither.
 export const goesOn = (run) => ["queued", "running"].includes(run?.status);
 
+// How a run of the editor goes or ended, as a sentence (no number: the owner, 28. 11.; Open the run shows it).
+export function runStatus(run) {
+  if (run.status === "queued") return t("The run waits for a free place…");
+  if (run.status === "running") return t("The run is running…");
+  if (run.status === "success") return t("The run is done.");
+  if (run.status === "canceled") return t("The run was stopped.");
+  if (run.status === "waiting") return t("The run waits for an answer at {step}.", { step: run.approval?.step || "" });
+  return t("The run failed: {error}", { error: run.error || "" });
+}
+
+// The step of `steps` that a run failed at, null when it did not or the step is gone: a package fails with the sentence of
+// one of its steps, and that one is meant (review of plan 99).
+export function stepThatFailed(run, steps) {
+  if (run?.status !== "error") return null;
+  const step = steps.find((one) => one.id === run.error_step) || null;
+  if (step?.type !== "runPackage") return step;
+  const inside = steps.filter((one) => one.package === step.params?.package);
+  const failed = run.steps.filter((record) => record.status === "error" && record.error?.message === run.error);
+  return inside.find((one) => failed.some((record) => record.node_id === one.id)) || step;
+}
+
 // Whether the run's line offers Stop the run (review of plan 16, I2): a runner and up, while the run waits or
 // runs and nobody has asked to stop it yet.
 export function mayCancel(run, mayRun) {

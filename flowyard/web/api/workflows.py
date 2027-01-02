@@ -272,6 +272,7 @@ class TestWebhookBody(Body):
     definition: dict[str, Any]
     stop_at: str | None = None  # the call runs to this step only (plan 19)
     stop_before: bool = False  # up to it, without it (plan 26)
+    pinned: dict[str, Any] | None = None  # the editor's pins, as a run takes them (plan 30)
 
 
 @router.post("/workflows/{workflow_id}/test-webhook")
@@ -280,7 +281,7 @@ def listen_for_a_test_call(request: Request, workflow_id: int, body: TestWebhook
     """The next call of /webhook-test/{path} runs the editor's content (a runner and up; spec
     2026-11-29-flowyard-webhook-addresses-design.md): until when it listens."""
     row = webhook_tests.listen(db, user, workflow_id, node_id=body.node_id, definition=body.definition,
-                               stop_at=body.stop_at, stop_before=body.stop_before)
+                               stop_at=body.stop_at, stop_before=body.stop_before, pinned=body.pinned)
     expires_at = row.expires_at.isoformat()
     db.commit()
     return {"expires_at": expires_at}

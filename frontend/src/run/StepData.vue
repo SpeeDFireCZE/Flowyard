@@ -3,7 +3,7 @@
      which attempt), its console and what went out of each of its outputs (ItemsView), read from the run when it is
      shown. -->
 <script setup>
-import { computed, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref } from "vue";
 import { runs } from "../api.js";
 import { t, tn } from "../texts.js";
 import EarlierData from "./EarlierData.vue";
@@ -21,8 +21,8 @@ const props = defineProps({
   names: { type: Object, default: () => ({}) }, // the steps' names now, by id (a step renamed since the run)
   readerOf: { type: Function, default: () => "origin" }, // for the input: how an earlier step is read (EarlierData)
 });
-// `items`: the input it shows, for the window to offer the names of its fields (plan 65)
-const emit = defineEmits(["insert", "insert-file", "items"]);
+// `items`: the input it shows, for the window to offer the names of its fields (plan 65); `shown`: the data are on the page
+const emit = defineEmits(["insert", "insert-file", "items", "shown"]);
 const data = ref(null);
 const failed = ref(false);
 // The input, or (plan 18, Task 10) the output of an earlier step of the run (EarlierData), whose fields are read by its
@@ -45,6 +45,8 @@ onMounted(async () => {
   } catch {
     failed.value = true;
   }
+  await nextTick();
+  emit("shown");
 });
 </script>
 

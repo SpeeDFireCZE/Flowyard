@@ -6,6 +6,34 @@ Versions: a new feature raises the minor version, an improvement of an existing 
 
 ## Unreleased
 
+## 1.3.4
+
+Run to a step right from its open window and see there what came out. Pinned data now work with test calls, forms, loops and packages.
+
+**Changed:** When you run beside pinned data, a step before them now runs if a later step reads it. Pin it too if it should not run.
+A run through the API with the editor's content and a *Form* start needs its data (`pinned` or `reuse_run`), else it answers 422. It
+used to run with an empty form.
+
+### 🐛 Fixes
+
+- Run with the data pinned to a *Webhook* or *Form* start, without waiting for a call
+- Take the pinned data of steps when a test call starts the run
+- Keep pinned data unchanged after each run
+- Run the steps after newly pinned data again in *Run to this step*
+- Run a loop that has a pinned step in its batch
+- Show with *Run the steps before* what comes into a pinned step
+- Wait for the form when *Run to this step* begins with *Form*
+- Take no data of the last run that came by a removed connection
+- Start one run when *Run to this step* is pressed twice while listening
+
+### 🔧 Changes
+
+- Run to a step or the whole workflow from the step's open window
+- Say in a step's window which other step failed, and open it from there
+- Pin an earlier run's output also of a step that ran in the last one
+
+**Full Changelog**: https://github.com/SpeeDFireCZE/Flowyard/compare/1.3.3...1.3.4
+
 ## 1.3.3
 
 Admins see what runs now and can stop it, and a step that hangs no longer holds up the other runs. *Insert* writes a value into

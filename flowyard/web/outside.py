@@ -5,6 +5,7 @@ the content somebody listens with (runs/webhook_tests.py)."""
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any
 
 from fastapi import Request
@@ -15,7 +16,7 @@ from .. import authors, instance_settings, maintenance
 from ..credentials import runtime
 from ..engine import StepFailed
 from ..files import free_name
-from ..models import WebhookPath, Workflow, utcnow
+from ..models import WebhookPath, WebhookTest, Workflow, utcnow
 from ..models.workflows import PATH_KINDS
 from ..runs import webhook_tests
 from ..runs.start import WorkflowGone, queue_run
@@ -39,6 +40,11 @@ class Moving(Exception):
     """The database began to move while the call came in (plan 48): a run queued now would stay in the one left."""
 
 
+def _which(row: WebhookTest) -> tuple[int, datetime]:
+    """Which listener it is: by its time too, for SQLite gives a new row the id of the one it replaces."""
+    return row.id, row.created_at
+
+
 def _listener(db: Session, kind: str, path: str, method: str) -> dict[str, Any] | str:
     """The listener of the test address: its editor's content and step."""
     row = webhook_tests.listening(db, path, kind)
@@ -47,7 +53,7 @@ def _listener(db: Session, kind: str, path: str, method: str) -> dict[str, Any] 
     if row.method != method:
         return METHOD
     return {"workflow_id": row.workflow_id, "definition": row.definition, "number": row.version_number,
-            "node_id": row.node_id, "test": row.id, "stop_at": row.stop_at, "stop_before": row.stop_before,
+            "node_id": row.node_id, "test": _which(row), "stop_at": row.stop_at, "stop_before": row.stop_before,
             "saved_by": row.user_id}  # whose rights read the caller's credential (plan 40)
 
 
@@ -102,6 +108,16 @@ def credential_values(request: Request, found: dict[str, Any], chosen: Any) -> A
         raise CredentialUnread(failed.words()) from None
 
 
+def _take_listener(db: Session, found: dict[str, Any]) -> tuple[WebhookTest, dict[str, Any]]:
+    """The listener of the test address that was called, read again and locked (one call runs it once), and what queue_run() takes from it
+    for the run of the call; WorkflowGone when it listens no more."""
+    row = webhook_tests.take(db, found["path"], found["kind"])
+    if row is None or _which(row) != found["test"]:
+        raise WorkflowGone()
+    is_debug = row.stop_at is not None or bool(row.reused)  # run to a step (plan 26), or beside pinned data (plan 30)
+    return row, {"triggered_by": row.user_id, "stop_at": row.stop_at, "stop_before": row.stop_before, "reused": row.reused, "debug": is_debug}
+
+
 def queue(request: Request, found: dict[str, Any], item: dict[str, Any], files: list[File],
           also: Callable[[Session, int], None] | None = None) -> int:
     """The run of the call with its files and what `also` keeps beside it, in one transaction: a refusal leaves no run
@@ -111,19 +127,16 @@ def queue(request: Request, found: dict[str, Any], item: dict[str, Any], files: 
         if maintenance.on():
             raise Moving()
         workflow, row = db.get(Workflow, found["workflow_id"]), None
-        if "test" in found:  # the listener, again and locked: one call runs it once
-            row = webhook_tests.take(db, found["path"], found["kind"])
-            if row is None or row.id != found["test"]:
-                raise WorkflowGone()
-            more = {"triggered_by": row.user_id, "stop_at": row.stop_at, "stop_before": row.stop_before,
-                    "debug": row.stop_at is not None}  # a call run to a step (plan 26)
+        if "test" in found:
+            row, more = _take_listener(db, found)
         else:
             more = {"while_on": True, "triggered_by": found.get("triggered_by")}  # a form's user (plan 29)
         execution = queue_run(db, workflow, environment="production" if found["environment"] == "production" else "uat",
                               start_node=found["hook"], definition=found["definition"],
                               version_number=found["number"], items=[item], **more)
-        if row is not None:  # spent for good, whatever becomes of its run
-            row.execution_id, row.expires_at = execution.id, utcnow()
+        if row is not None:
+            row.execution_id, row.expires_at = execution.id, utcnow()  # spent for good, whatever becomes of its run
+            row.reused = None  # the run has the pinned data now
         left, binary, sent = found["files_max"], {}, {one[0] for one in files}
         try:
             for name, file_name, kind, readable in files:

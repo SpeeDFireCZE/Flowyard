@@ -448,15 +448,17 @@ class Workers:
         respond_by = (hook.get("params") or {}).get("respond") if hook.get("type") == "webhookTrigger" else None
         form_run = hook.get("type") == "formTrigger"  # its sender waits for Form ending (plan 29)
         used = [run.files_size]
-        answered = [False]
+        is_answered = False  # whether the call has its answer
+        is_answer_pinned = False  # whether the run came to a Respond to webhook that is pinned: it gives its data and answers nobody
         asked = functools.partial(self._asked, execution_id)
 
         @asked
         def respond(answer: dict[str, Any]) -> None:
             """The first Respond to webhook of the run answers the call; the others pass their items on."""
-            if answered[0]:
+            nonlocal is_answered
+            if is_answered:
                 return
-            answered[0] = True
+            is_answered = True
             kept = {name: credentials_runtime.mask(one, secrets, numbers=name == "body")  # never a value kept
                     for name, one in answer.items()}
             self.database.insist(lambda db: db.execute(
@@ -484,8 +486,11 @@ class Workers:
             secrets.extend(one for one in run.resume["paused"].pop("secrets", []) if one not in secrets)
 
         def on_step(record: walk.StepRecord) -> None:
+            nonlocal is_answer_pinned
             if execution_id not in self.running:  # it was ended without this thread (runs/stuck.py)
                 return
+            if record.node_type == "respondToWebhook" and record.reused and record.status == "success":
+                is_answer_pinned = True
             fields = records.kept_step(record, secrets)
             self.database.insist(lambda db: records.add_step(db, execution_id, fields),
                                  kept=is_there(ExecutionStep, execution_id=execution_id))
@@ -570,8 +575,9 @@ class Workers:
         outcome = walk.run(run.definition, start_node_id=run.start, first_items=run.first, context=context,
                            on_step=on_step, stop_at=run.stop_at, reuse=run.reused, stop_before=run.stop_before,
                            resume=run.resume)
-        # after the last step, or a run to a step that stopped before Respond to webhook (review of plan 19)
-        if outcome.status == "success" and execution_id in self.running and (
-                respond_by == "after_last" or (respond_by == "respond_step" and run.stop_at is not None)):
-            respond(after_last(outcome.last_items))
+        # Respond to webhook may answer nobody, and the last step does then: a run to a step can stop before it (review of plan 19), a pinned one does not run
+        may_answer_nobody = run.stop_at is not None or is_answer_pinned
+        last_answers = respond_by == "after_last" or (respond_by == "respond_step" and may_answer_nobody)
+        if outcome.status == "success" and execution_id in self.running and last_answers:
+            respond(after_last(outcome.last_items))  # unless the call has its answer already
         return outcome

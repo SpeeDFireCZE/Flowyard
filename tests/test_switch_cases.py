@@ -71,16 +71,16 @@ def test_a_pin_keeps_only_the_outputs_the_step_has_now():
     """Review of plans 74-75, I2 (M10 of plan 53 refused it, so every run of the editor until Unpin): a pinned output
     the step has no more (a case removed, Other turned off, the error of a step that no longer keeps one) is left out;
     error stays while the step sends failed items to its error output."""
-    from flowyard.runs import service
+    from flowyard.runs import beside_pins
 
     item = [{"json": {}}]
     flow = definition([node("m", "manualTrigger", "Start"), _switch(_cases("1", "2"))], [edge("m", "x")])
-    assert service._pins(flow, {"x": {"2": item, "3": item, "other": item}})["x"]["outputs"] == {"2": item,
+    assert beside_pins.checked_pins(flow, {"x": {"2": item, "3": item, "other": item}})["x"]["outputs"] == {"2": item,
                                                                                                 "other": item}
     flow["nodes"][1]["params"]["other"] = False
-    assert service._pins(flow, {"x": {"2": item, "other": item, "error": item}})["x"]["outputs"] == {"2": item}
+    assert beside_pins.checked_pins(flow, {"x": {"2": item, "other": item, "error": item}})["x"]["outputs"] == {"2": item}
     flow["nodes"][1]["settings"] = {"on_error": "error_output"}
-    assert service._pins(flow, {"x": {"2": item, "error": item}})["x"]["outputs"] == {"2": item, "error": item}
+    assert beside_pins.checked_pins(flow, {"x": {"2": item, "error": item}})["x"]["outputs"] == {"2": item, "error": item}
 
 
 def test_a_failed_item_of_a_switch_with_continue_goes_to_its_first_case_as_before():  # review of plans 64-67, I1

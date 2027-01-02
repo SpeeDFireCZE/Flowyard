@@ -29,6 +29,7 @@ import { FIELD_TYPE, fileExpression } from "../run/schema.js";
 import { addName, fieldNames } from "./inputFields.js";
 import { loadKey, missingFor, neededValues, slotOf } from "./loaded.js";
 import { stepKey } from "./stepNav.js";
+import RunHere from "./RunHere.vue";
 import StepData from "../run/StepData.vue";
 import ItemsView from "../run/ItemsView.vue";
 import NewCredential from "./NewCredential.vue";
@@ -38,7 +39,7 @@ import MailLooks from "./MailLooks.vue";
 import CodeField from "./CodeField.vue";
 import CronField from "./CronField.vue";
 import InputBefore from "../run/InputBefore.vue";
-import { MARKS } from "../run/history.js";
+import { MARKS, goesOn, runStatus, stepThatFailed } from "../run/history.js";
 import { touchFirst } from "../touch.js";
 import { openingTab, outputLine } from "./tabs.js";
 import { actionOf, choiceOf, savedProblem, stepChoices, workflowOptions } from "./failure.js";
@@ -88,13 +89,15 @@ const props = defineProps({
   mayPreview: { type: Boolean, default: false }, // an editor of the workflow sees the result of an expression
   edges: { type: Array, default: () => [] }, // the flow's connections
   pins: { type: Object, default: () => ({}) }, // the editor's pinned outputs, by step (plans 30, 53)
+  runButton: { type: Object, default: null }, // Run in its head (RunHere): null where nothing runs from here
+  starts: { type: Array, default: null }, // the starts to choose from, when the run asked for here may begin with several
 });
 // Data typed by hand to pin (plan 53): the field's text and what is wrong with it.
 const typing = ref(false);
 const typedText = ref("");
 const typedProblem = ref("");
 const emit = defineEmits(["change", "setting", "credential", "rename", "close", "remove", "listen", "stop-listening",
-  "run-before", "pin", "pin-last", "unpin", "pin-typed", "go"]);
+  "run-before", "run-to", "run-all", "stop-run", "start-with", "pin", "pin-last", "unpin", "pin-typed", "go"]);
 const stepOfRun = computed(() => props.run?.steps.find((step) => step.node_id === props.node.id) || null);
 const ran = computed(() => Boolean(stepOfRun.value));
 const locked = computed(() => props.readOnly || props.mode === "run");
@@ -124,9 +127,30 @@ const ended = computed(() => (pinned.value
 const outputNames = computed(() => outputWords(props.node, props.type));
 const notRun = computed(() => {
   if (props.mode === "run") return t("This step did not run in this run.");
+  if (goesOn(props.run) || props.run?.status === "waiting") return runStatus(props.run);
   if (props.run) return t("This step did not run in the last run.");
   return t("Run the workflow to see the data here.");
 });
+// Another step that the editor's last run failed at: without it nobody knew why this one has nothing (plan 99).
+const failedAt = computed(() => {
+  const step = props.mode === "edit" ? stepThatFailed(props.run, props.steps) : null;
+  return step?.id === props.node.id ? null : step;
+});
+// Where the parts stand one under another (a phone) the output is below everything: it comes into view once the run ended and its data are there,
+// unless the person went on to something else or scrolled away from Run by then (plan 99).
+let broughtTo = null; // how far this itself scrolled the window: it is asked again when the data come, a moment after the title
+function bringOutputIntoView() {
+  const button = box.value?.querySelector("[data-run-here]");
+  if (goesOn(props.run) || !button || document.activeElement !== button) return;
+  const isOutOfSight = button.getBoundingClientRect().bottom <= box.value.getBoundingClientRect().top;
+  const isScrolledAway = isOutOfSight && box.value.scrollTop !== broughtTo;
+  const title = box.value.querySelector("#settings-output-title");
+  const isBelow = title && title.getBoundingClientRect().top > window.innerHeight * 0.6;
+  if (!isBelow || isScrolledAway) return;
+  title.scrollIntoView({ block: "start" });
+  broughtTo = box.value.scrollTop;
+}
+watch([() => props.run?.id, () => goesOn(props.run)], () => nextTick(bringOutputIntoView));
 const settings = computed(() => props.node.settings || {});
 // The engine's default wait is 1 s (walk._attempts); the window says the same (review of plan 12, M9).
 const retry = computed(() => ({ max: 0, wait_seconds: 1, ...(settings.value.retry || {}) }));
@@ -297,6 +321,8 @@ const wanted = computed(() => (props.mayPreview ? questions(props.type, props.no
 // `asked`: {value}, or {values, conditions, item…} (web/api/workflows.py PreviewBody)
 const preview = (asked) => api.preview(props.workflow, { ...asked, run: props.run?.id ?? null, node: props.node.id, now: now.value });
 const previewing = oneAtATime(async ({ isStale }) => {
+  // a run begins, and the one shown may be deleted for it: asked again once the new one is here
+  if (props.runButton?.isHeld && !props.runButton.goesOn) return true;
   const next = {};
   let areHere = true;
   for (const { name, body: asked, read, quiet } of wanted.value) {
@@ -317,8 +343,10 @@ const previewing = oneAtATime(async ({ isStale }) => {
 });
 // How the fields of an earlier step go into a parameter (EarlierData): tried on the run that is shown.
 const readerOf = (name) => readerFor(name, async (value) => (props.mayPreview ? preview({ value }) : null));
-watch([() => JSON.stringify(wanted.value), () => props.run?.id, () => props.run?.steps.length,
-  () => JSON.stringify(now.value), () => JSON.stringify(props.pins)], () => previewing.ask(300), { immediate: true });
+// When one of these changes the previews are asked for again: also when the run ends, for while the step has no data they say that it goes on (notRun).
+const previewedFrom = [() => JSON.stringify(wanted.value), () => JSON.stringify(now.value), () => JSON.stringify(props.pins),
+  () => props.run?.id, () => props.run?.steps.length, () => goesOn(props.run), () => props.runButton?.isHeld];
+watch(previewedFrom, () => previewing.ask(300), { immediate: true });
 
 // The value of a row put together by clicking (plan 91), in a window over this one; what it gives goes into the row, or a new one.
 const { building, stepsBefore, itemsOf, variables } = useBuilding(props, { names: stepNames, readerOf,
@@ -643,6 +671,8 @@ onBeforeUnmount(() => {
           </template>
           <span class="settings-kind">{{ type.label }}</span>
         </div>
+        <RunHere v-if="runButton" :run-button="runButton" :starts="starts" :step-is-off="settings.disabled === true" @run-to="emit('run-to')"
+                 @run-all="emit('run-all')" @stop-run="emit('stop-run')" @start-with="(id) => emit('start-with', id)" />
         <!-- a package's ends come and go with their package -->
         <button v-if="!locked && !PACKAGE_ENDS.includes(type.type)" type="button" class="btn small danger" data-remove-step
                 @click="emit('remove')">{{ t("Delete the step") }}</button>
@@ -660,7 +690,7 @@ onBeforeUnmount(() => {
           <h3 id="settings-input-title">{{ t("Input") }}</h3>
           <StepData v-if="ran" :key="`in-${run.id}-${run.status}-${run.steps.length}`" :run="run.id" :node="node.id"
                     :steps="run.steps" :files="files" part="input" :insertable="!locked" :names="stepNames" :reader-of="readerOf"
-                    @insert="insertExpression" @insert-file="insertFile" @items="(items) => (inputItems = items)" />
+                    @insert="insertExpression" @insert-file="insertFile" @items="(items) => (inputItems = items)" @shown="bringOutputIntoView" />
           <!-- not run yet: what the steps before it gave in the last run (plan 26) -->
           <InputBefore v-else-if="mode === 'edit' && type.group !== 'trigger' && workflow" :run="run" :node="node.id"
                        :edges="edges" :inputs="type.inputs?.length ? type.inputs : ['main']" :input-labels="type.input_labels || {}"
@@ -969,13 +999,17 @@ onBeforeUnmount(() => {
         <section class="settings-pane settings-data" aria-labelledby="settings-output-title">
           <h3 id="settings-output-title">{{ t("Output") }}<span v-if="ran || mode === 'run' || pinned" class="settings-state"
               :class="`state-${ended.kind}`" data-step-state><span aria-hidden="true">{{ MARKS[ended.kind] }}</span> {{ ended.text }}</span></h3>
+          <div v-if="failedAt" class="settings-failed-at" role="alert" data-failed-at>
+            <p class="settings-problem">{{ t("The run failed at the step {step}: {error}", { step: failedAt.name, error: run.error || "" }) }}</p>
+            <button type="button" class="btn small" @click="emit('go', failedAt.id, '')">{{ t("Open the step") }}</button>
+          </div>
           <p v-if="pinned" class="settings-note" data-pinned>{{ t("Pinned: runs from the editor take this output and do not run the step, until you unpin it or save.") }}
             <button type="button" class="btn small" data-unpin @click="emit('unpin')">{{ t("Unpin") }}</button></p>
           <p v-else-if="!locked" class="settings-note settings-buttons">
             <button v-if="ran" type="button" class="btn small" data-pin @click="emit('pin')">{{ t("Pin this output") }}</button>
-            <!-- not run in the editor: the workflow's newest run that gave its whole output (plan 75) -->
-            <button v-else type="button" class="btn small" data-pin-last @click="emit('pin-last')">{{
-              t("Pin the last run's output") }}</button>
+            <!-- the workflow's newest run that gave its whole output (plan 75), another one than the editor shows -->
+            <button type="button" class="btn small" data-pin-last @click="emit('pin-last')">{{
+              ran ? t("Pin an earlier run's output") : t("Pin the last run's output") }}</button>
             <button type="button" class="btn small" data-pin-type :aria-expanded="typing ? 'true' : 'false'"
                     @click="typing = !typing">{{ t("Type data to pin") }}</button></p>
           <div v-if="typing && !pinned && !locked" data-pin-typed>
@@ -992,7 +1026,7 @@ onBeforeUnmount(() => {
                        :items="items" :count="items.length" :shown="items.length" :files="files" />
           </div>
           <StepData v-else-if="ran" :key="`out-${run.id}-${run.status}-${run.steps.length}`" :run="run.id" :node="node.id"
-                    :steps="run.steps" :files="files" part="output" :words="outputNames" />
+                    :steps="run.steps" :files="files" part="output" :words="outputNames" @shown="bringOutputIntoView" />
           <p v-else class="settings-note">{{ notRun }}</p>
         </section>
       </div>

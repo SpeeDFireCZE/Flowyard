@@ -7,6 +7,7 @@ The check of a definition and the engine read packages through this module."""
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Iterable
 from typing import Any, NamedTuple
 
 from ..i18n_keys import N_
@@ -59,7 +60,7 @@ def through(definition: dict[str, Any], start: str, stop_at: str | None,
     one no call leads to, as given and None."""
     package_id = next((node.get("package") for node in definition.get("nodes", []) if node.get("id") == stop_at), None)
     entry = ends(definition, package_id)[0] if package_id else None
-    edges = [edge for edge in definition.get("edges", []) if not edge.get("disabled")]
+    edges = loops.live(definition)
     if entry is None or stop_at not in loops.reached([entry], edges):
         return stop_at, stop_before, None
     reached = loops.reached([start], edges)
@@ -111,6 +112,27 @@ def check(definition: dict[str, Any]) -> list[tuple[str | None, str | None, str]
 
 # --- the run (plan 38, Task 2) ------------------------------------------------------------------------------------
 
+def _way_to(cut: Cut, definition: dict[str, Any], start: str) -> set[str]:
+    """The steps on the way to the step of a run that goes to it, by connections turned on."""
+    way = loops.reached([cut.step], loops.live(definition), back=True)
+    if cut.without and cut.step != start:  # the package's input stays: it shows what it is given
+        way.remove(cut.step)
+    return way
+
+
+def given_items(definition: dict[str, Any], package_id: str, cut: Cut | None, pinned: Iterable[str] = ()) -> set[str]:
+    """The steps of a package that a call of it gives items to: those that its Package input reaches by connections turned on, or one of those
+    `pinned`, which give their data wherever they stand; in a run to one of them (`cut`) only the way to it. Nothing for a package there is not."""
+    start, _end = ends(definition, package_id)
+    if start is None:
+        return set()
+    steps = members(definition, package_id)
+    inside = steps & loops.reached([start, *pinned], loops.live(definition))
+    if cut is not None and cut.step in steps:
+        inside &= _way_to(cut, definition, start)
+    return inside
+
+
 def call(parent: Any, package_id: str, items: list[Any], caller: str | None = None) -> list[Any]:
     """Run package: the package's steps walked from its Package input with `items`, in a walk of their own (a package
     sees its input, its own steps and the steps that ran before its call), within the run's deadline and Cancel; what
@@ -135,11 +157,8 @@ def call(parent: Any, package_id: str, items: list[Any], caller: str | None = No
     # only what its Package input reaches: a step not wired yet stops nothing (review of plan 38, C1)
     inside = inside & loops.reached([start], definition.get("edges", []))
     cut = parent.cut
-    if cut is not None and caller in cut.calls:  # a run to a step of the package: each call only on the way to it,
-        live = [edge for edge in definition.get("edges", []) if not edge.get("disabled")]  # by connections turned on
-        inside &= loops.reached([cut.step], live, back=True)
-        if cut.without and cut.step != start:  # before the step; the package's input shows what it is given
-            inside.discard(cut.step)
+    if cut is not None and caller in cut.calls:  # a run to a step of the package: each call only on the way to it
+        inside &= _way_to(cut, definition, start)
     nested.members = inside
     ended = nested.walk(walk._order(definition, inside, start) or [], start, items)
     if ended is not None and ended.status == "canceled":

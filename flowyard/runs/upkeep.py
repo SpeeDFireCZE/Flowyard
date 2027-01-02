@@ -108,37 +108,41 @@ def _with_pinned_files(db: Session, *which: Any) -> set[int]:
             for run_id in db.scalars(select(RunFile.execution_id).where(RunFile.id.in_(asked)))}
 
 
+# A run that may still take data and files of an older one; one that waits for an answer has its copies since it began
+MAY_TAKE = ("queued", "running")
+
+
 def replace_debug(db: Session, execution_id: int) -> list[int]:
     """The person's older finished debug runs of the workflow, deleted once their newer debug run `execution_id`
-    ended (plan 26): never while a debug run of theirs still waits or runs (it may take data and files from
-    them). The ids deleted: their files go off the disk with them."""
+    ended (plan 26): never while a debug run of theirs is queued or runs (MAY_TAKE). The ids deleted: their files go
+    off the disk with them."""
     run = db.get(Execution, execution_id)
     if run is None or not run.debug or run.triggered_by is None:
         return []
     pending = aliased(Execution)
-    waiting = exists().where(pending.workflow_id == run.workflow_id, pending.triggered_by == run.triggered_by,
-                             pending.debug.is_(True), pending.status.not_in(FINISHED))
+    is_one_pending = exists().where(pending.workflow_id == run.workflow_id, pending.triggered_by == run.triggered_by,
+                                    pending.debug.is_(True), pending.status.in_(MAY_TAKE))
     # one statement: a run queued meanwhile stops it (review of plan 26, M6)
     return list(db.scalars(delete(Execution).where(
         Execution.workflow_id == run.workflow_id, Execution.triggered_by == run.triggered_by, Execution.debug.is_(True),
-        Execution.id < run.id, Execution.status.in_(FINISHED), ~waiting,
+        Execution.id < run.id, Execution.status.in_(FINISHED), ~is_one_pending,
         Execution.id.not_in(_with_pinned_files(db, PinnedStep.workflow_id == run.workflow_id)))
         .returning(Execution.id).execution_options(synchronize_session=False)))
 
 
 def delete_debug(database: Any) -> int:
     """The debug runs that are no one's any more: of a person who is gone, or older than a newer finished debug
-    run of the same workflow and person while none of theirs waits (a crash between an end and its replace;
+    run of the same workflow and person while none of theirs is queued or runs (a crash between an end and its replace;
     plan 26), but those whose files are pinned. Those past the runs' keep days go with delete_old."""
     newer, pending = aliased(Execution), aliased(Execution)
     same = (lambda other: and_(other.workflow_id == Execution.workflow_id, other.triggered_by == Execution.triggered_by,
                                other.debug.is_(True)))
     replaced = exists().where(same(newer), newer.id > Execution.id, newer.status.in_(FINISHED))
-    waiting = exists().where(same(pending), pending.status.not_in(FINISHED))
+    is_one_pending = exists().where(same(pending), pending.status.in_(MAY_TAKE))
     with database.session() as db:
         pinned = _with_pinned_files(db)
     return _in_batches(database, and_(Execution.debug.is_(True), Execution.id.not_in(pinned),
-                                      or_(Execution.triggered_by.is_(None), and_(replaced, ~waiting))))
+                                      or_(Execution.triggered_by.is_(None), and_(replaced, ~is_one_pending))))
 
 
 def _vacuum(engine: Any) -> None:

@@ -114,6 +114,25 @@ def test_two_listens_at_once_end_in_one_listener_and_a_sentence(world, monkeypat
     assert listen(client, ids["Notes"]).status_code == 200  # its own again
 
 
+def test_a_call_that_came_before_a_new_listen_runs_nothing(world):
+    """SQLite gives the new row the id of the one it replaces: the content of before ran with what is pinned now (second review of plan 99)."""
+    from types import SimpleNamespace
+
+    import pytest
+
+    from flowyard.runs.start import WorkflowGone
+    from flowyard.web import outside
+
+    client, people, ids = world
+    sign_in(client, people["mia"])
+    listen(client, ids["Invoices"])
+    found = outside.find(client.app.state.database, "test", "webhook", "hook/test")
+    listen(client, ids["Invoices"])
+    with pytest.raises(WorkflowGone):
+        outside.queue(SimpleNamespace(app=client.app), found, {"json": {}}, [])
+    assert runs_of(client, ids["Invoices"]) == [] and client.post("/webhook-test/hook/test", json={"n": 5}).status_code == 202
+
+
 def test_a_call_that_finds_nobody_takes_no_lock(world, monkeypatch):
     """M5: an unauthenticated call of /webhook-test/<anything> reads first; it locks only a listener."""
     client, _people, _ids = world

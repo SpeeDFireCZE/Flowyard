@@ -21,6 +21,7 @@ The walk never raises for what a step or a definition does: it answers an Outcom
 from __future__ import annotations
 
 import dataclasses
+import functools
 import time
 import traceback
 from collections.abc import Callable
@@ -32,7 +33,7 @@ from ..i18n_keys import N_
 from ..nodes.base import ERROR, StepContext, end_kept, take_log
 from . import StepFailed, WaitForAnswer, is_off, settings_of
 from . import items as item_tools
-from . import links, loops, packages, pause
+from . import links, loops, packages, pause, reuse
 from .kept import Kept, join
 
 MAX_ITEMS = 100_000
@@ -73,7 +74,7 @@ class RunContext:
     credential: Callable[[Any], Any] | None = None
     request_approval: Callable[[dict[str, Any]], str] | None = None  # Approval (plan 35): a new request's link
     called_waiting: bool = False  # a call with Wait for it (plan 35)
-    debug: bool = False  # a run of step-by-step debugging (plans 26, 35)
+    debug: bool = False  # Approval and Form pretend, nobody is asked (plans 26, 35)
     package_out: list[Any] | None = None  # a package's call (plan 38): what reaches its Package output
     variables: Callable[[str, Any], Any] | None = None  # ("read", [names]) / ("write", {name, value, type}) (plan 36)
     hide: Callable[[Any], Any] = lambda value: value  # without the secrets of the credentials the run used
@@ -131,28 +132,29 @@ class _Stop(Exception):
 
 
 def members_of(definition: dict[str, Any], start: str, stop_at: str | frozenset[str] | None,
-               stop_before: bool = False) -> set[str] | None:
+               stop_before: bool = False, body: Callable[[str], set[str]] | None = None) -> set[str] | None:
     """The steps a run from `start` walks: all, or for a run to `stop_at` (plan 19; or to a package's calls: through)
     those on a way to it and it, None when not reached; after a loop its whole body (its Done), in a body only the way
     to it (plan 20). `stop_before`: up to `stop_at` without it (plan 26: what goes into it, before it runs)."""
     if stop_at is None:
         return loops.reached([start], definition.get("edges", []))
     # a connection turned off leads nowhere (audit of 24. 12.: a step sent its mail on the way to a step that got nothing)
-    members = loops.reached([start], [edge for edge in definition.get("edges", []) if not edge.get("disabled")])
+    members = loops.reached([start], loops.live(definition))
+    every = loops.forward(definition)
+    body = body or functools.cache(lambda loop_id: loops.body(loop_id, every))  # each loop looked at once, for all of a package's calls
     if isinstance(stop_at, frozenset):  # the calls of a package, for a run to its step (packages.through)
-        return set().union(*(members_of(definition, start, one) or set() for one in stop_at))
+        return set().union(*(members_of(definition, start, one, body=body) or set() for one in stop_at))
     if stop_at not in members:
         return None
     if stop_before:  # a loop's body goes with it: it only runs through the loop (review of plan 26, I2)
         found = members_of(definition, start, stop_at) or set()  # never None: the start reaches it
-        return found - {stop_at} - loops.body(stop_at, loops.forward(definition))
-    every = loops.forward(definition)
+        return found - {stop_at} - body(stop_at)
     members &= loops.reached([stop_at], [edge for edge in every if edge["from"] in members and edge["to"] in members
                                          and not edge.get("disabled")], back=True)
     while True:
         more: set[str] = set()
         for loop_id in loops.loop_ids(definition) & members:
-            inside = loops.body(loop_id, every)
+            inside = body(loop_id)
             if stop_at not in inside:
                 more |= inside - members
         if not more:
@@ -202,7 +204,7 @@ class _Walk:
         self.forward = loops.forward(self.definition)
         self.members: set[str] = set()  # the steps it walks
         self.produced: dict[str, dict[str, list[Any]]] = {}  # {step: {output: its items}}
-        self.reuse = reuse or {}  # node id -> {input, outputs}: data taken from the last run (plan 19)
+        self.reuse = reuse or {}  # {step: its data}, there before the run: of the last one, or pinned (reuse.py)
         self.position = 0
         self.by_name: dict[str, list[dict[str, Any]]] = {}
         # The records of the steps of the loops being walked, innermost last: {node id: entry} (plan 20)
@@ -489,20 +491,12 @@ class _Walk:
         outputs_of = step.outputs_with(node) if step else ("main",)
         by_input = self.given(node)
         given = [one for items in by_input.values() for one in items]
-        taken = self.reuse.get(node["id"])
-        if taken is not None:  # its data from the last run: it does not run again (plan 19)
-            kept = {name: (taken.get("outputs") or {}).get(name, []) for name in outputs_of}
-            outputs, skipped = links.again(kept, given, taken.get("made_of")), taken.get("status") == "skipped"
-            self.gave(node, outputs, skipped)
-            self.record(node, "skipped" if skipped else "success", started, clock, list(taken.get("input") or []),
-                        outputs, taken.get("error"), True, taken.get("times", 1), taken.get("made_of"))
-            if self.collectors:  # in a loop's batches its data are given once (and once in each call of a package)
-                self.reuse[node["id"]] = {**taken, "outputs": {}, "status": "skipped"}
+        if node.get("type") == packages.INPUT:  # it shows what its Run package gave it (the owner, 11. 12.)
+            given = list(first_items)
+        if reuse.gives(self, node, given, outputs_of, started, clock):  # its data are there: it does not run (plans 19, 30)
             return None
         if step is None:
             return self.failed(node, started, clock, [], outputs_of, StepFailed(UNKNOWN_STEP))
-        if node.get("type") == packages.INPUT:  # it shows what its Run package gave it (the owner, 11. 12.)
-            given = list(first_items)
         skipped = not is_start and (not given or is_off(node))
         first_error = None
         try:

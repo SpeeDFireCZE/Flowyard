@@ -210,6 +210,8 @@ class WebhookTest(Base):
     stop_before: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())  # without it (plan 26)
     # the version it runs: one who may not edit listens with the UAT version (plan 21); None: the editor's
     version_number: Mapped[int | None] = mapped_column(Integer, default=None)
+    # what the call's run takes from the listener's pins, as executions.reused (plan 99); None: nothing is pinned there
+    reused: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True), default=None)
 
 
 class FormSend(Base):

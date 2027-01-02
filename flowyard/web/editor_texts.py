@@ -140,8 +140,11 @@ EDITOR_TEXTS = (
     # the fields of an AI's data (settings/DataFields.vue; plan 32)
     N_("Name in the data"), N_("Type"), N_("Yes or no"), N_("List of texts"),
     N_("What it means"), N_("What it means (the model reads it)"),
+    # Run in a step's window (settings/RunHere.vue, SettingsWindow.vue; plan 99)
+    N_("Run the whole workflow"), N_("More ways to run"), N_("The run failed at the step {step}: {error}"),
     # pinned data (run/pinning.js, SettingsWindow.vue, App.vue; plan 30)
-    N_("Pin this output"), N_("Pin the last run's output"), N_("No run has given this step's whole output yet."),
+    N_("Pin this output"), N_("Pin the last run's output"), N_("Pin an earlier run's output"),
+    N_("No run has given this step's whole output yet."), N_("No other run has given this step's whole output."),
     N_("Pinned the output of run {number} of {when} until you unpin it or save."),  # plan 75
     N_("Unpin"), N_("Pinned"), N_("Pinned: runs from the editor take this output and do not run the step, until you unpin it or save."),
     N_("Only a whole output of a step that succeeded pins."), N_("Pinned until you unpin it or save."),

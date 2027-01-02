@@ -327,11 +327,19 @@ class Browser:
             self.command("Input.dispatchKeyEvent", type=kind, key=key, code=code, windowsVirtualKeyCode=key_code,
                          nativeVirtualKeyCode=key_code, modifiers=modifiers)
 
-    def enter(self) -> None:
-        """Press Enter as a person does: with its character, so a field in a form sends the form."""
-        for kind, more in (("keyDown", {"text": "\r"}), ("keyUp", {})):
+    def enter(self, held: float = 0) -> None:
+        """Press Enter as a person does: with its character, so a field in a form sends the form. `held`: for so many seconds, while it
+        repeats as a keyboard does."""
+        def sends(kind: str, **more: Any) -> None:
             self.command("Input.dispatchKeyEvent", type=kind, key="Enter", code="Enter", windowsVirtualKeyCode=13,
                          nativeVirtualKeyCode=13, **more)
+
+        sends("keyDown", text="\r")
+        until = time.monotonic() + held
+        while time.monotonic() < until:
+            time.sleep(0.05)
+            sends("keyDown", text="\r", autoRepeat=True)
+        sends("keyUp")
 
     def tab(self) -> None:
         """Press Tab: the keyboard focus moves to the next element."""

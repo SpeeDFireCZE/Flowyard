@@ -44,7 +44,7 @@ class Kept:
 def join(entry: dict[str, Any], more: dict[str, Any]) -> None:
     """The record of another batch of a loop's step, into the one of the batches before."""
     if more["status"] != "skipped":  # the later one that ran: a package tried again after an error succeeded
-        entry["status"] = more["status"]
+        entry["status"], entry["reused"] = more["status"], more["reused"]
     entry["finished"], entry["duration"] = more["finished"], entry["duration"] + more["duration"]
     entry["error"] = entry["error"] or more["error"]
     entry["times"] += more["times"]

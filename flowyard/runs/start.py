@@ -23,6 +23,8 @@ from ..models import Execution, Workflow, WorkflowVersion
 from . import records
 
 MAX_QUEUED = 1000
+# The starts that wait for a call of their address, and the kind of it: the editor listens for a call of its test address
+CALLED = {"webhookTrigger": "webhook", "formTrigger": "form"}
 
 
 class QueueFull(Exception):

@@ -32,6 +32,11 @@ def forward(definition: dict[str, Any]) -> list[dict[str, Any]]:
     return [edge for edge in definition.get("edges", []) if not is_back(edge, loops)]
 
 
+def live(definition: dict[str, Any]) -> list[dict[str, Any]]:
+    """The connections turned on: one turned off brings nothing."""
+    return [edge for edge in definition.get("edges", []) if not edge.get("disabled")]
+
+
 def reached(starts: Iterable[str], edges: Iterable[dict[str, Any]], *, back: bool = False) -> set[str]:
     """The steps the connections lead to from `starts`, and those; `back`: the ones they lead from. In time with the
     size of the workflow: asked for every step over every connection, five hundred loops one in another kept the whole

@@ -3304,7 +3304,7 @@ def runs_of_a_workflow(b):
         reader.js("document.querySelector('.run-pane .vue-flow__node[data-id=d]').focus()")
         reader.key("Enter", "Enter", 13)
         until(reader, "!!document.querySelector('.settings-window [data-step-data=d]')", timeout=10)
-        alone = reader.js("[!!document.querySelector('[data-run-cancel], .settings-window [data-remove-step], .settings-window [data-insert]'),"
+        alone = reader.js("[!!document.querySelector('[data-run-cancel], .settings-window [data-remove-step], .settings-window [data-insert], .settings-window [data-run-here]'),"
                           " !!document.querySelector('.settings-window input:not([readonly]):not([disabled]),"
                           " .settings-window select:not([disabled]):not([data-step-source]),"  # which step's data: a view
                           " .settings-window textarea:not([readonly])')]")
@@ -3410,6 +3410,38 @@ def runs_of_a_workflow(b):
         check(listened and "/webhook-test/walk/hook" in bar and clean and called == 202 and ran and again and stopped,
               "Run with a Webhook start listens on the test address, from the editor and from the workflow's page, "
               "and a call runs the flow (plan 19)", json.dumps([listened, bar, clean, called, ran, again, stopped], ensure_ascii=False))
+        # With data pinned to that start Run waits for nobody (the owner, 31. 12. 2026); unpinned it listens again.
+        open_step(b, ".editor-canvas [data-step=w]")
+        loaded(b, "!!document.querySelector('.settings-window [data-pin]')")
+        press(b, ".settings-window [data-pin]")
+        kept = until(b, "!!document.querySelector('.settings-window [data-pinned]')", timeout=10)
+        b.key("Escape", "Escape", 27)
+        loaded(b, "!document.querySelector('.settings-window')")
+        press(b, "[data-run-button]")
+        at_once = until(b, "!!document.querySelector('.editor-canvas [data-step=w] .step-run-reused')"  # and its end: until then Run is Stop
+                           f" && !!document.querySelector('.editor-canvas [data-step=s] .step-run-done') && {STATUS}.includes('hotový')", timeout=15)
+        waits = b.js("!!document.querySelector('[data-listening-bar]')")
+        press(b, ".editor-canvas [data-unmark=w]")
+        until(b, "!document.querySelector('.editor-canvas .step-mark-pinned')", timeout=5)
+        press(b, "[data-run-button]")
+        listens = until(b, "!!document.querySelector('[data-listening-bar]')", timeout=5)
+        check(kept and at_once and not waits and listens, "Run takes the data pinned to a Webhook start and does not wait for a call, "
+              "until they are unpinned", json.dumps([kept, at_once, waits, listens, b.js(STATUS)], ensure_ascii=False))
+        # pinned while it listens: the next Run takes the data, and nothing listens any more
+        open_step(b, ".editor-canvas [data-step=w]")
+        loaded(b, "!!document.querySelector('.settings-window [data-pin-last]')")
+        press(b, ".settings-window [data-pin-last]")
+        until(b, "!!document.querySelector('.settings-window [data-pinned]')", timeout=10)
+        press(b, ".settings-window [data-run-here-more]")
+        loaded(b, "!!document.querySelector('.settings-window [data-run-here-all]')")
+        press(b, ".settings-window [data-run-here-all]")
+        taken = until(b, f"{STATUS}.includes('hotový') && !document.querySelector('[data-listening-bar]')", timeout=15)
+        b.js(f"fetch('/api/v1/workflows/{flows['hooked']}/test-webhook').then((one) => one.json()).then((said) => {{ window.stillListens = said.listening; }})")
+        until(b, "window.stillListens !== undefined", timeout=5)
+        check(taken and b.js("window.stillListens") is False, "a run that takes pinned data ends the listening", json.dumps([taken, b.js("window.stillListens"), b.js(STATUS)], ensure_ascii=False))
+        press(b, ".settings-window [data-unpin]")
+        b.key("Escape", "Escape", 27)
+        loaded(b, "!document.querySelector('.settings-window')")
         # Action on failure (plan 17, Task 8): the start step's window offers the flow's step On error;
         # chosen and saved to production, a failing production call runs it.
         guarded = flows["guarded"]
@@ -3507,8 +3539,8 @@ def runs_of_a_workflow(b):
         press(b, "[data-tab=runs]")  # again: the newest run stays (review I3)
         until(b, "!!document.querySelector('.run-pane [data-run-line]') && !document.querySelector('.runs-empty')", timeout=5)
         b.click(".run-pane .editor-canvas [data-step=s]")
-        until(b, "!!document.querySelector('.settings-window [data-items-view=schema]')", timeout=10)
         output = ".settings-window .settings-pane:last-child"
+        until(b, f"!!document.querySelector('{output} [data-items-view=schema]')", timeout=10)
         b.click(f"{output} [data-items-view=schema]")
         until(b, f"!!document.querySelector('{output} .items-schema')", timeout=5)
         schema = b.js(f"document.querySelector('{output} .items-schema').textContent")
@@ -3668,6 +3700,15 @@ def a_runner_runs_to_a_step(b):
           and marks == [["m", "success"], ["s", "success"], ["t", "unreached"]],
           "a runner gets the bar over a clicked step on a read-only canvas and runs to it (review of plan 19)",
           json.dumps([shown, seen, ran, marks], ensure_ascii=False))
+    # and in its window, which one who may not edit opens too (plan 99)
+    press(other, "[data-step-edit]")
+    loaded(other, "!!document.querySelector('.settings-window [data-step-data=s]')")
+    press(other, ".settings-window [data-run-here]")
+    again = until(other, "document.querySelector('.settings-window [aria-labelledby=settings-output-title]')?.innerText.includes('✓')", timeout=15)
+    check(again and other.js("!document.querySelector('.settings-window [data-remove-step]')"), "a runner runs to a step from its window, and may not change it there",
+          json.dumps(again))
+    other.key("Escape", "Escape", 27)
+    until(other, "!document.querySelector('.settings-window')", timeout=5)
     other.key("Escape", "Escape", 27)
     until(other, "!document.querySelector('[data-step-run-to]')", timeout=3)
     other.js("document.querySelector('.editor-canvas .vue-flow__node[data-id=t]').focus()")
@@ -6061,6 +6102,23 @@ def debugging_step_by_step(b):
     check(pinned_last and "Připnut výstup běhu" in said and shown_pin == [True, False],
           "a step not in the editor's last run pins its output of the newest run that gave it, shown as an output "
           "(plan 75; the owner, 11. 12.)", json.dumps([pinned_last, said, shown_pin], ensure_ascii=False))
+    # A step that did run in it offers both: its output there, and the one of the newest other run (the owner, 31. 12. 2026)
+    if b.js("!!document.querySelector('.settings-window')"):
+        b.key("Escape", "Escape", 27)
+        loaded(b, "!document.querySelector('.settings-window')")
+    open_step(b, ".editor-canvas [data-step=a]")
+    until(b, "!!document.querySelector('.settings-window [data-pin]') && !!document.querySelector('.settings-window [data-pin-last]')", timeout=10)
+    offered = b.js("['', '-last'].map((one) => document.querySelector(`.settings-window [data-pin${one}]`)?.textContent.trim())")
+    press(b, ".settings-window [data-pin-last]")
+    earlier = until(b, "!!document.querySelector('.settings-window [data-pinned]')", timeout=10)
+    told = b.js(STATUS)
+    if earlier:
+        press(b, ".settings-window [data-unpin]")
+        loaded(b, "!document.querySelector('.settings-window [data-pinned]')")
+    b.key("Escape", "Escape", 27)
+    loaded(b, "!document.querySelector('.settings-window')")
+    check(offered == ["Připnout tento výstup", "Připnout výstup z předchozího běhu"] and earlier and "Připnut výstup běhu" in told,
+          "a step that ran in the editor's last run can take an earlier run's output too", json.dumps([offered, earlier, told], ensure_ascii=False))
     # A pin overrides what the step gave in the last run, the only output until unpinned; a save drops every pin
     # (the owner, 11. 12.: pins are for trying out)
     open_step(b, ".editor-canvas [data-step=a]")
@@ -6079,6 +6137,355 @@ def debugging_step_by_step(b):
     check("pinned" in output and '"x"' not in output and "x\n1" not in output and after_save == [False, 0],
           "a pin overrides what the step gave, the only output until unpinned, and a save drops every pin "
           "(the owner, 11. 12.)", json.dumps([output[:200], after_save], ensure_ascii=False))
+    errors.fresh(b)
+
+
+def _flow_maker(db):
+    """(step(), gives(), made()) for the small flows of a part: the owner's, saved to UAT."""
+    from sqlalchemy import select
+
+    from flowyard import workflow_versions, workflows
+    from flowyard.models import User
+
+    owner = db.scalar(select(User).where(User.email == EMAIL))
+
+    def step(node_id, kind, name, params, x, y=0):
+        return {"id": node_id, "name": name, "type": kind, "type_version": 1, "position": [x, y], "params": params, "credentials": {}, "settings": {}}
+
+    def gives(name, value):
+        return {"fields": [{"name": name, "value": value}]}
+
+    def made(name, nodes, *pairs):
+        workflow = workflows.create(db, owner, name=name)
+        edges = [{"from": one, "output": "main", "to": other, "input": "main"} for one, other in pairs]
+        workflow_versions.save(db, owner, workflow.id, target="uat", base_version=1, definition={"engine_version": 1, "settings": {}, "nodes": nodes, "edges": edges})
+        return workflow.id
+
+    return step, gives, made
+
+
+def _flows_to_run_from_a_window(db):
+    """A flow of four steps, whose third fails until it is mended; two with two starts, one that waits for long, and one whose last step reads what never came (plan 99)."""
+    step, gives, made = _flow_maker(db)
+    start = step("m", "manualTrigger", "Start", {}, 0)
+    two_starts = [start, step("k", "scheduleTrigger", "Every day", {"cron": "0 5 * * *"}, 0, 180), step("a", "set", "Both", gives("x", "one"), 260)]
+    return {"chain": made("Run from a window", [start, step("a", "set", "First", gives("x", "one"), 260), step("d", "set", "Divide", gives("y", "{{ 1 / 0 }}"), 520),
+                                                step("z", "set", "Last", gives("done", "yes"), 780)], ("m", "a"), ("a", "d"), ("d", "z")),
+            "starts": made("Two starts", two_starts, ("m", "a"), ("k", "a")), "fresh": made("Two other starts", two_starts, ("m", "a"), ("k", "a")),
+            "long": made("Waits for long", [start, step("w", "wait", "Long", {"seconds": 120}, 260), step("z", "set", "Last", gives("done", "yes"), 520)], ("m", "w"), ("w", "z")),
+            "rows": made("Of many rows", [start, *(step(f"r{count}", "set", f"{count} rows", {"fields": [{"name": f"f{one}", "value": "1"} for one in range(count)]}, 260, 120 * at)
+                                                   for at, count in enumerate((1, 4, 10)))], ("m", "r1"), ("m", "r4"), ("m", "r10")),
+            "never": made("Never gets there", [start, step("d", "set", "Divide", gives("y", "{{ 1 / 0 }}"), 260), step("z", "set", "Never", gives("x", "{{ json.y }}"), 520)], ("m", "d"), ("d", "z"))}
+
+
+def _a_flow_that_waits_for_an_order(db):
+    """An order comes, its price is pinned, and the letter reads the order itself."""
+    step, gives, made = _flow_maker(db)
+    return made("Waits for an order", [step("w", "webhookTrigger", "Order", {"path": "walk/order", "method": "POST"}, 0), step("p", "set", "Price", gives("eur", "9"), 260),
+                                       step("l", "set", "Letter", gives("to", "{{ steps['Order'][0].body.who }}: {{ json.eur }}"), 520)], ("w", "p"), ("p", "l"))
+
+
+THEME = "document.documentElement.dataset.theme"  # of the person, as the parts before have left it
+POSTED = """(() => { window.posted = []; const real = window.fetch; window.fetch = (url, options) => {
+    if (options?.method === 'POST') window.posted.push(String(url).split('/').pop()); return real(url, options); }; })()"""
+
+
+def a_call_beside_pinned_data(b):
+    """Review of plan 99: Run with an order that only a pinned step comes after ran at once, and the letter was to nobody; the call took the pins of
+    the server, not those that the page shows; and two presses while it listened began two runs."""
+    flow = _in_the_database(_a_flow_that_waits_for_an_order)
+    window = ".settings-window"
+
+    def opens(step):
+        open_step(b, f".editor-canvas [data-step={step}]")
+        loaded(b, f"document.querySelector('{window}')?.dataset.settingsStep === '{step}'")
+
+    def pins(text):
+        press(b, f"{window} [data-pin-type]")
+        loaded(b, f"!!document.querySelector('{window} [data-pin-typed] textarea')")
+        b.js(f"document.querySelector('{window} [data-pin-typed] textarea').focus()")
+        b.type_text(text)
+        press(b, "[data-pin-typed-save]")
+        return until(b, f"!!document.querySelector('{window} [data-pinned]')", timeout=10)
+
+    b.viewport(WIDE, HEIGHT)
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 3")
+    opens("p")
+    kept = pins('{"eur": 1}')
+    _escape_window(b)
+    press(b, "[data-run-button]")
+    waits = until(b, "!!document.querySelector('[data-listening-bar]')", timeout=10)
+    opens("p")  # another price while it listens: the call takes what the page shows as it comes
+    press(b, f"{window} [data-unpin]")
+    until(b, f"!document.querySelector('{window} [data-pinned]')", timeout=10)
+    other = pins('{"eur": 2}')
+    time.sleep(1.5)  # it listens again a moment after the change
+    _escape_window(b)
+    opens("l")
+    called = httpx.post(base + "/webhook-test/walk/order", json={"who": "Ada"}, timeout=10).status_code
+    wrote = until(b, f"document.querySelector('{window} [aria-labelledby=settings-output-title]')?.innerText.includes('Ada: 2')", timeout=20)
+    look(b, "a call's run beside pinned data", "editor-call-beside-pins", b.js(THEME), WIDE)
+    check(kept and waits and other and called == 202 and wrote, "Run waits for the call though only a pinned step comes after the start, and the call takes the pins of the page",
+          json.dumps([kept, waits, other, called, wrote, b.js(STATUS), b.js(f"document.querySelector('{window} [aria-labelledby=settings-output-title]')?.innerText")], ensure_ascii=False))
+    # Pinned anew, and the server takes it no more: nothing may answer with what was there before (security review of 1.3.4)
+    _escape_window(b)
+    press(b, "[data-run-button]")
+    until(b, "!!document.querySelector('[data-listening-bar]')", timeout=10)
+    opens("p")
+    b.js("""(() => { const real = window.fetch; window.fetch = (url, options) => options?.method === 'POST' && String(url).endsWith('/test-webhook')
+        ? Promise.resolve(new Response('{}', { status: 413 })) : real(url, options); })()""")
+    press(b, f"{window} [data-unpin]")
+    said = until(b, "!document.querySelector('[data-listening-bar]')", timeout=5)
+    time.sleep(0.5)
+    called = httpx.post(base + "/webhook-test/walk/order", json={"who": "Ada"}, timeout=10).status_code
+    check(said and called == 404, "once the page cannot listen with what it shows, nothing listens", json.dumps([said, called]))
+    b.goto(base + f"/workflows/{flow}/editor")
+    loaded(b, f"{STEPS} === 3")
+    # Two presses while it listens: one run. The order is pinned, so that a run needs no call
+    opens("w")
+    pins('{"body": {"who": "Bob"}}')
+    press(b, f"{window} [data-listen]")
+    listens = until(b, "!!document.querySelector('[data-listening-bar]')", timeout=5)
+    _escape_window(b)
+    opens("l")
+    b.js(POSTED)
+    b.js(f"(() => {{ const run = document.querySelector('{window} [data-run-here]'); run.click(); run.click(); }})()")
+    ran = until(b, f"{STATUS}.includes('hotový') && !document.querySelector('[data-listening-bar]')", timeout=20)
+    posted = b.js("window.posted.filter((one) => one === 'runs')")
+    check(listens and ran and posted == ["runs"], "two presses of Run while it listens begin one run", json.dumps([listens, ran, posted, b.js(STATUS)], ensure_ascii=False))
+    _escape_window(b)
+    errors.fresh(b)
+
+
+def a_step_runs_from_its_window(b):
+    """Plan 99 (the owner, 1. 1. 2027: "run the step also from the opened step, so that I need not open the node again when there is an error")."""
+    flows = _in_the_database(_flows_to_run_from_a_window)
+    window, output = ".settings-window", ".settings-window [aria-labelledby=settings-output-title]"
+    run_here, more = f"{window} [data-run-here]", f"{window} [data-run-here-more]"
+
+    def opens(flow, step, count):
+        b.goto(base + f"/workflows/{flows[flow]}/editor")
+        loaded(b, f"{STEPS} === {count}")
+        open_step(b, f".editor-canvas [data-step={step}]")
+        loaded(b, f"!!document.querySelector('{window}')")
+
+    def says(text, timeout=20):
+        return until(b, f"document.querySelector('{output}')?.innerText.includes({json.dumps(text)})", timeout=timeout)
+
+    def runs_here():
+        """Press Run once the run of before has ended for the page too: until then the button stops it, or is held for a moment."""
+        loaded(b, f"(() => {{ const one = document.querySelector('{run_here}'); return one && !one.hasAttribute('aria-disabled') && one.textContent.includes('Spustit po'); }})()")
+        press(b, run_here)
+
+    def types(value):  # into the last field of the step's rows, and the field is not left
+        b.js(f"(() => {{ const field = [...document.querySelectorAll('{window} [data-param=fields] .expr-field input')].at(-1); field.focus(); field.select(); }})()")
+        b.type_text(value)
+
+    def shown_step():
+        return b.js(f"document.querySelector('{window}')?.dataset.settingsStep")
+
+    def on_button():
+        """Whether the keyboard is on the button still: what was pressed in the menu or among the starts is gone."""
+        return b.js(f"document.activeElement === document.querySelector('{run_here}')")
+
+    b.viewport(WIDE, HEIGHT)
+    # To the step, with the window open: what it gave is there, and the step behind it did not run
+    opens("chain", "a", 4)
+    words = b.js(f"document.querySelector('{run_here}')?.textContent.trim()")
+    press(b, run_here)
+    gave = says("one")
+    look(b, "a step run from its window", "editor-run-here", b.js(THEME), WIDE)
+    runs = b.js("Object.fromEntries([...document.querySelectorAll('.editor-canvas [data-step]')].map((e) => [e.dataset.step, e.dataset.runStatus]))")
+    check(words == "Spustit po tento krok" and gave and shown_step() == "a" and runs["a"] == "success" and runs["d"] != "success",
+          "Run to this step in a step's window runs it and shows what it gave there", json.dumps([words, gave, shown_step(), runs], ensure_ascii=False))
+    # One that fails, mended and run again without closing it: a value still being typed counts, and the step before it gives its data again
+    opens("chain", "d", 4)
+    press(b, run_here)
+    failed = says("nešlo vyhodnotit")
+    types("mended")
+    runs_here()
+    mended = says("mended") and not b.js(f"document.querySelector('{output}').innerText.includes('nešlo vyhodnotit')")
+    taken = b.js("!!document.querySelector('.editor-canvas [data-step=a] .step-run-reused')")
+    check(failed and mended and taken and shown_step() == "d", "a step that failed is mended and run again in its open window, and the steps before it do not run again",
+          json.dumps([failed, mended, taken, shown_step()]))
+    # Another step that failed: named with its error, and opened with one click. The window of Divide has the mended value, so it fails anew first
+    types("{{ 1 / 0 }}")
+    _escape_window(b)
+    open_step(b, ".editor-canvas [data-step=z]")
+    loaded(b, f"document.querySelector('{window}')?.dataset.settingsStep === 'z'")
+    runs_here()
+    named = until(b, f"!!document.querySelector('{window} [data-failed-at]')", timeout=20)
+    told = b.js(f"(document.querySelector('{window} [data-failed-at]') || {{}}).innerText || ''")
+    apart = b.js(f"(() => {{ const [one, other] = ['[data-failed-at] button', '[data-pin-type]'].map((name) => document.querySelector(`{window} ${{name}}`)?.getBoundingClientRect());"
+                 " return one && Math.round(other.top - one.bottom); })()")
+    look(b, "another step failed", "editor-run-here-failed", b.js(THEME), WIDE)
+    if named:
+        press(b, f"{window} [data-failed-at] button")
+    there = until(b, f"document.querySelector('{window}')?.dataset.settingsStep === 'd'", timeout=5)
+    check(named and "Divide" in told and "nešlo vyhodnotit" in told and apart >= 8 and there, "a step's window names another step that failed, and opens it",
+          json.dumps([named, told, apart, there], ensure_ascii=False))
+    # The whole workflow from the arrow; Escape closes the menu and leaves the window
+    types("mended")
+    loaded(b, f"!document.querySelector('{more}').disabled")
+    press(b, more)
+    offered = until(b, f"!!document.querySelector('{window} [role=menuitem]')", timeout=5)
+    b.key("Escape", "Escape", 27)
+    only_menu = until(b, f"!document.querySelector('{window} [role=menuitem]')", timeout=5) and shown_step() == "d"
+    press(b, more)
+    until(b, f"!!document.querySelector('{window} [role=menuitem]')", timeout=5)
+    press(b, f"{window} [data-run-here-all]")
+    whole = until(b, f"document.querySelector('.editor-canvas [data-step=z]').dataset.runStatus === 'success' && {STATUS}.includes('hotový')", timeout=20)
+    listed = b.js(f"(async () => (await (await fetch('/api/v1/workflows/{flows['chain']}/runs')).json()).total)()")
+    check(offered and only_menu and whole and listed == 1 and shown_step() == "d" and on_button(), "the arrow beside it runs the whole workflow, and Escape closes its menu alone",
+          json.dumps([offered, only_menu, whole, listed, shown_step(), on_button()]))
+    # Two starts: it asks in the window which one
+    opens("starts", "a", 3)
+    press(b, run_here)
+    asked = until(b, f"!!document.querySelector('{window} [data-start-choice]')", timeout=5)
+    names = b.js(f"[...document.querySelectorAll('{window} [data-start-choice] button')].map((one) => one.textContent.trim())")
+    beside = b.js("!!document.querySelector('.editor-bar [data-start-choice]')")
+    # the keyboard is on the first of them at once: a screen reader said nothing of them. The arrow puts them away for its menu
+    on_first = b.js(f"document.activeElement === document.querySelector('{window} [data-start-choice] button')")
+    press(b, more)
+    until(b, f"!!document.querySelector('{window} [role=menuitem]')", timeout=5)
+    one_menu = b.js(f"[!document.querySelector('{window} [data-start-choice]'), document.activeElement?.getAttribute('role')]")
+    b.key("Escape", "Escape", 27)
+    until(b, f"!document.querySelector('{window} [role=menuitem]')", timeout=3)
+    if b.js(f"!document.querySelector('{window} [data-start-choice]')"):
+        press(b, run_here)
+        until(b, f"!!document.querySelector('{window} [data-start-choice]')", timeout=5)
+    b.key("Escape", "Escape", 27)
+    put_away = until(b, f"!document.querySelector('{window} [data-start-choice]')", timeout=3) and shown_step() == "a"
+    if put_away:
+        press(b, run_here)
+        until(b, f"!!document.querySelector('{window} [data-start-choice]')", timeout=5)
+    if asked:
+        press(b, f"{window} [data-start-choice] button:last-of-type")
+    chosen = says("one")
+    began = b.js("document.querySelector('.editor-canvas [data-step=k]').dataset.runStatus")
+    check(asked and names == ["Start", "Every day"] and not beside and put_away and chosen and began == "success" and on_button(), "with two starts the window asks which one begins",
+          json.dumps([asked, names, beside, put_away, chosen, began, on_button()], ensure_ascii=False))
+    # In the bar as well
+    _escape_window(b)
+    loaded(b, "(() => { const run = document.querySelector('[data-run-button]'); return !run.disabled && run.textContent.includes('Spustit'); })()")
+    press(b, "[data-run-button]")
+    until(b, "!!document.querySelector('.editor-bar [data-start-choice]')", timeout=5)
+    in_bar = b.js("document.activeElement === document.querySelector('.editor-bar [data-start-choice] button')")
+    b.key("Escape", "Escape", 27)
+    until(b, "!document.querySelector('[data-start-choice]')", timeout=3)
+    back = b.js("document.activeElement === document.querySelector('[data-run-button]')")
+    check(on_first and one_menu == [True, "menuitem"] and in_bar and back, "the starts to choose from have the keyboard, give it back, and make room for the menu",
+          json.dumps([on_first, one_menu, in_bar, back]))
+    # Enter held down is one press, not a run stopped and begun again. Safari moves the focus from the menu to the window: the press still lands
+    opens("chain", "a", 4)
+    b.js(POSTED)
+    b.js(f"document.querySelector('{run_here}').focus()")
+    b.enter(held=2)
+    says("one")
+    until(b, f"{STATUS}.includes('hotový')", timeout=20)
+    posted = b.js("window.posted.filter((one) => one === 'runs' || one === 'cancel')")
+    loaded(b, f"!document.querySelector('{more}').disabled")
+    press(b, more)
+    until(b, f"!!document.querySelector('{window} [role=menuitem]')", timeout=5)
+    b.js(f"document.querySelector('{window}').focus()")
+    stays = b.js(f"new Promise((done) => setTimeout(() => done(!!document.querySelector('{window} [role=menuitem]')), 300))")
+    b.click_at(*b.js("(() => { const title = document.querySelector('#settings-output-title').getBoundingClientRect(); return [title.left + 5, title.top + 5]; })()"))
+    gone = until(b, f"!document.querySelector('{window} [role=menuitem]')", timeout=3)
+    check(posted == ["runs"] and stays and gone, "a held Enter runs once, and the menu of the arrow stays until a press beside it, also in Safari", json.dumps([posted, stays, gone]))
+    # While it goes on: Stop, and the output does not say that the step did not run
+    opens("long", "z", 3)
+    press(b, run_here)
+    stops = until(b, f"document.querySelector('{run_here}')?.textContent.includes('Zastavit')", timeout=10)
+    goes_on = says("běží", timeout=5) and not b.js(f"document.querySelector('{output}').innerText.includes('neběžel')")
+    held = b.js(f"document.activeElement === document.querySelector('{run_here}')")
+    time.sleep(1)
+    press(b, run_here)
+    ended = until(b, f"{STATUS}.includes('zastaven') && document.querySelector('{run_here}').textContent.includes('Spustit po tento krok')", timeout=15)
+    check(stops and goes_on and held and ended, "while the run goes on the button stops it and keeps the focus", json.dumps([stops, goes_on, held, ended, b.js(STATUS)], ensure_ascii=False))
+    # Once it ended no expression says that it is running: the last look at the run may bring nothing new but its end
+    opens("never", "z", 3)
+    b.js("""(() => { const real = window.fetch; let until = 0; window.fetch = async (url, options) => { const answer = await real(url, options);
+        if (!/\\/runs\\/\\d+$/.test(url) || options?.method === 'POST') return answer;
+        const run = await answer.json(); until = until || Date.now() + 2500;
+        return new Response(JSON.stringify(Date.now() < until ? { ...run, status: 'running', error: null, error_step: null } : run), { status: answer.status, headers: { 'Content-Type': 'application/json' } }); }; })()""")
+    press(b, run_here)
+    note = f"(document.querySelector('{window} [data-param=fields] .settings-preview, {window} [data-param=fields] [data-preview]') || {{}}).textContent || ''"
+    said_running = until(b, f"({note}).includes('běží')", timeout=10)
+    until(b, f"{STATUS}.includes('selhal')", timeout=15)
+    said_ended = until(b, f"({note}).includes('neběžel')", timeout=4)
+    check(said_running and said_ended, "an expression says that its step did not run once the run ended, not that it is running still", json.dumps([said_running, said_ended, b.js(note)], ensure_ascii=False))
+    # One that waits for an answer says so, and leads to where it can be stopped: as a debug run it is in no list. And while it is being stopped, an
+    # expression that was changed shows its new result
+    opens("never", "z", 3)
+    b.js("""(() => { const real = window.fetch; window.runIs = { status: 'waiting', approval: { step: 'The boss' }, debug: true, error: null, error_step: null };
+        window.fetch = async (url, options) => { const answer = await real(url, options); if (!/\\/runs\\/\\d+$/.test(url) || options?.method === 'POST') return answer;
+        return new Response(JSON.stringify({ ...(await answer.json()), ...window.runIs }), { status: answer.status, headers: { 'Content-Type': 'application/json' } }); }; })()""")
+    press(b, run_here)
+    waits = until(b, f"document.querySelector('{output}').innerText.includes('The boss')", timeout=10)
+    leads = b.js("!!document.querySelector('.editor-run-link')")
+    opens("chain", "a", 4)
+    b.js("""(() => { const real = window.fetch; window.fetch = async (url, options) => { const answer = await real(url, options); if (!/\\/runs\\/\\d+$/.test(url) || options?.method === 'POST') return answer;
+        return new Response(JSON.stringify({ ...(await answer.json()), status: 'running', cancel_requested: true }), { status: answer.status, headers: { 'Content-Type': 'application/json' } }); }; })()""")
+    press(b, run_here)
+    until(b, f"document.querySelector('{run_here}').textContent.includes('Zastavuje')", timeout=10)
+    types("{{ 20 + 3 }}")
+    b.tab()
+    shows = until(b, f"(document.querySelector('{window} [data-param=fields]') || {{}}).innerText.includes('23')", timeout=5)
+    check(waits and leads and shows, "a run that waits is said and leads to its page, and one that is being stopped holds up no result of an expression", json.dumps([waits, leads, shows, b.js(STATUS)], ensure_ascii=False))
+    # A phone: the button is in reach without scrolling, nothing sticks out
+    b.viewport(PHONE, HEIGHT)
+    opens("chain", "z", 4)
+    at = b.js(f"(() => {{ const box = document.querySelector('{run_here}')?.getBoundingClientRect(); return box && [box.left >= 0, box.right <= innerWidth, box.top >= 0, box.bottom <= innerHeight]; }})()")
+    look(b, "a step's window with Run on a phone", "editor-run-here", b.js(THEME), PHONE)
+    loaded(b, f"!document.querySelector('{run_here}').hasAttribute('aria-disabled')")
+    b.js(f"(() => {{ document.activeElement.blur(); document.querySelector('{run_here}').click(); }})()")  # as Safari, which gives a button it presses no focus
+    until(b, f"{STATUS}.includes('hotový')", timeout=20)
+    seen = says("yes") and until(b, f"(() => {{ const box = document.querySelector('{output} .items-view')?.getBoundingClientRect(); return box && box.top >= 0 && box.bottom <= innerHeight; }})()", timeout=5)
+    look(b, "what the run gave, on a phone", "editor-run-here-gave", b.js(THEME), PHONE)
+    check(at == [True, True, True, True] and seen, "on a phone the button stands at the top of the window, and what the run gave comes into view", json.dumps([at, seen]))
+    # However long its settings are, and on a narrower phone: the data come a moment after the title, which had scrolled Run out of the window
+    brought = []
+    for width in (390, PHONE):
+        b.viewport(width, HEIGHT)
+        for count in (1, 4, 10):
+            opens("rows", f"r{count}", 4)
+            press(b, run_here)
+            until(b, f"{STATUS}.includes('hotový') && !!document.querySelector('{output} .items-view')", timeout=20)
+            time.sleep(0.6)
+            brought.append(b.js(f"(() => {{ const box = document.querySelector('{output} .items-view').getBoundingClientRect(); return box.top >= 0 && box.bottom <= innerHeight; }})()"))
+    b.viewport(PHONE, HEIGHT)
+    check(brought == [True] * 6, "on a phone the output comes into view for a step of any length", json.dumps(brought))
+    # One who scrolled on meanwhile, away from Run, is left where they read
+    opens("chain", "z", 4)
+    b.viewport(PHONE, 480)
+    loaded(b, f"!document.querySelector('{run_here}').hasAttribute('aria-disabled')")
+    b.js(f"(() => {{ document.querySelector('{run_here}').click(); const box = document.querySelector('{window}'); box.scrollTop = 170; window.readAt = box.scrollTop; }})()")
+    until(b, f"{STATUS}.includes('hotový')", timeout=20)
+    time.sleep(0.6)
+    left_alone = b.js(f"[window.readAt, document.querySelector('{window}').scrollTop <= window.readAt + 5]")
+    # Run the steps before with two starts: the choice is where it can be seen, not in the head that was scrolled away
+    b.viewport(PHONE, HEIGHT)
+    opens("fresh", "a", 3)
+    b.viewport(PHONE, 480)
+    press(b, f"{window} [data-run-before]")
+    until(b, "!!document.querySelector('[data-start-choice]')", timeout=5)
+    in_sight = b.js("(() => { const box = document.querySelector('[data-start-choice]')?.getBoundingClientRect(); return !!box && box.top >= 0 && box.bottom <= innerHeight; })()")
+    b.key("Escape", "Escape", 27)
+    stays_open = until(b, "!document.querySelector('[data-start-choice]')", timeout=3) and b.js(f"!!document.querySelector('{window}')")
+    check(left_alone == [170, True] and in_sight and stays_open, "on a phone one who scrolled on is left there, and the starts of Run the steps before are in sight; Escape puts them away alone",
+          json.dumps([left_alone, in_sight, stays_open]))
+    # The narrow ones: the cross stays in its corner, and Delete the step does not take its place
+    for width in (390, 360):
+        b.viewport(width, HEIGHT)
+        opens("chain", "a", 4)
+        places = b.js(f"Object.fromEntries(Object.entries({{ name: '.settings-name-field', remove: '[data-remove-step]', close: '.settings-head > button:last-child', run: '[data-run-here]' }}).map(([key, one]) => {{"
+                      f" const box = document.querySelector('{window} ' + one).getBoundingClientRect(); return [key, [box.left, box.right, box.top, box.bottom].map(Math.round)]; }}))")
+        look(b, f"a step's window on a phone of {width} px", f"editor-run-here-{width}", b.js(THEME), width)
+        in_corner = places["close"][0] >= places["remove"][1] and places["close"][3] <= places["run"][2] and width - places["close"][1] <= 40
+        check(in_corner, f"at {width} px the cross of a step's window stays in its corner, beside Delete the step", json.dumps(places))
+    b.viewport(WIDE, HEIGHT)
+    _escape_window(b)
     errors.fresh(b)
 
 
@@ -9421,6 +9828,8 @@ try:
     pages_open_at_once(b)
     switch_with_its_cases(b)
     debugging_step_by_step(b)
+    a_step_runs_from_its_window(b)
+    a_call_beside_pinned_data(b)
     run_environments_and_webhook_tokens(b)
     ldap_and_sso_from_the_settings(b)
 except Exception as error:  # a step that cannot go on: what was checked so far is still printed

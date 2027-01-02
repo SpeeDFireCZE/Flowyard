@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, it } from "vitest";
-import { durationText, goesOn, mayCancel, rowOf } from "./history.js";
+import { durationText, goesOn, mayCancel, rowOf, stepThatFailed } from "./history.js";
 
 const TYPES = { webhookTrigger: { label: "Webhook" }, emailTrigger: { label: "Email received" }, "acme.zone": { label: "Zone changed" } };
 
@@ -36,6 +36,25 @@ describe("cancelling a run", () => {
     expect(mayCancel({ status: "running" }, false)).toBe(false);
     expect([{ status: "queued" }, { status: "running" }, { status: "waiting" }, { status: "success" }, null].map(goesOn)).toEqual([true, true, false, false, false]);
     expect(mayCancel({ status: "running", cancel_requested: true }, true)).toBe(false); // asked already
+  });
+});
+
+describe("the step that a run failed at", () => {
+  const steps = [{ id: "m", type: "manualTrigger" }, { id: "c", type: "runPackage", params: { package: "P" } }, { id: "in", type: "httpRequest", package: "P" },
+    { id: "other", type: "set", package: "P" }];
+
+  it("is the one inside of a package, whose sentence the package fails with (review of plan 99)", () => {
+    const run = { status: "error", error: "404", error_step: "c", steps: [{ node_id: "other", status: "error", error: { message: "gone on" } },
+      { node_id: "in", status: "error", error: { message: "404" } }, { node_id: "c", status: "error", error: { message: "404" } }] };
+    expect(stepThatFailed(run, steps).id).toBe("in");
+    expect(stepThatFailed({ ...run, steps: run.steps.slice(2) }, steps).id).toBe("c"); // the package itself: none is chosen in it
+  });
+
+  it("is nobody's in a run that did not fail, or at a step that is gone", () => {
+    expect(stepThatFailed({ status: "success", error_step: null, steps: [] }, steps)).toBe(null);
+    expect(stepThatFailed({ status: "error", error_step: "gone", steps: [] }, steps)).toBe(null);
+    expect(stepThatFailed(null, steps)).toBe(null);
+    expect(stepThatFailed({ status: "error", error: "no", error_step: "m", steps: [] }, steps).id).toBe("m");
   });
 });
 

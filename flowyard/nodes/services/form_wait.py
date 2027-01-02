@@ -34,7 +34,7 @@ class FormWait(NodeType):
               {"name": "send_label", "label": N_("Label of Send"), "kind": "text", "default": "",
                "hint": N_("Empty: Send, in the visitor's language.")},
               {"name": "debug_values", "label": N_("Values when debugging"), "kind": "json", "default": "",
-               "hint": N_("Only when debugging step by step: nothing is sent, these are the answers.")}]
+               "hint": N_("Only when you run to a step or with pinned data in the editor: nothing is sent, these are the answers. A test call of the whole workflow asks for real.")}]
 
     @staticmethod
     def run_batch(ctx: StepContext) -> Any:

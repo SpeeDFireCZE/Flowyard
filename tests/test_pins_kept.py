@@ -9,7 +9,7 @@ import json
 import pytest
 from sqlalchemy import select
 
-from flowyard.models import PinnedStep, RunFile, Workflow
+from flowyard.models import Execution, PinnedStep, RunFile, Workflow
 from tests._world import API, build, set_role, sign_in
 
 OUTPUTS = {"main": [{"json": {"order": 7}}, {"json": {"order": 8}}]}
@@ -122,7 +122,7 @@ def test_the_pins_fit_in_a_run_s_request_with_room_for_its_content():
 
 
 def test_the_size_counts_the_pins_as_a_run_sends_them(client, world, monkeypatch):
-    """Together, with the steps' ids (as runs.service._pins measures them), not each alone."""
+    """Together, with the steps' ids (as runs.beside_pins.checked_pins measures them), not each alone."""
     from flowyard.runs import pins
 
     people, ids = world
@@ -228,6 +228,31 @@ def test_the_last_run_s_whole_output_of_a_step_is_found_for_an_editor(client, wo
     assert client.get(last, headers=API).json()["run"] == production  # a cut output does not pin whole
     newest = _run_with(database, ids["Invoices"], "uat", "set1")
     assert client.get(last, headers=API).json()["run"] == newest and newest > cut
+
+
+def test_another_run_than_the_one_shown_gives_the_output_too(client, world):
+    """The owner, 31. 12. 2026: with a form "the button to pin an earlier run is missing": a step that ran in the editor's last run had only that run's
+    output to pin, for a Form start one with nothing filled in."""
+    from flowyard.models import ExecutionStep, utcnow
+
+    people, ids = world
+    database = client.app.state.database
+    sign_in(client, people["mia"])
+    last = f"{address(ids)}/last-run"
+    sent = _run_with(database, ids["Invoices"], "production", "set1")
+    shown = _run_with(database, ids["Invoices"], "uat", "set1")
+    with database.session() as db:  # a step of a loop's body: a record a batch, more than are looked at
+        db.add_all([ExecutionStep(execution_id=shown, position=place, node_id="set1", node_name="Set", node_type="set", status="success", started_at=utcnow(), finished_at=utcnow(), duration_ms=1,
+                                  input=[], input_count=0, input_shown=0, outputs={"main": []}, output_counts={"main": 0}, outputs_shown={"main": 0}) for place in range(2, 62)])
+        db.commit()
+    assert client.get(last, headers=API).json()["run"] == shown
+    assert client.get(f"{last}?other_than={shown}", headers=API).json()["run"] == sent
+    assert client.get(f"{last}?other_than={sent}", headers=API).json()["run"] == shown  # one that came since then counts as well
+    assert client.get(f"{last}?other_than={2**80}", headers=API).status_code == 422 and client.get(f"{last}?other_than=x", headers=API).status_code == 422
+    with database.session() as db:
+        db.delete(db.get(Execution, sent))
+        db.commit()
+    assert client.get(f"{last}?other_than={shown}", headers=API).json() == {"run": None, "at": None}
 
 
 def test_the_last_run_is_an_editor_s_to_ask(client, world):

@@ -50,9 +50,26 @@ export function changedPins(before, after) {
   return Object.keys(after).filter((id) => JSON.stringify(before[id]) !== JSON.stringify(after[id]));
 }
 
-// The pins after a run that took them: each from that run's record of its step, which holds the run's own copies
-// of the files (the run they came from may go: a newer debug run replaces it; review of plan 30, I4). A pin whose
-// record is missing or cut stays as it was.
+// What outputs hold, whichever run has their files: each has copies of its own, under other ids.
+function contentOf(outputs) {
+  const fileOf = ([name, file]) => [name, file?.name, file?.mime, file?.size];
+  const contentOfItem = (item) => [item.json, Object.entries(item.binary || {}).map(fileOf)];
+  return JSON.stringify(Object.values(outputs).map((items) => items.map(contentOfItem)));
+}
+
+// Pinned outputs with the files as the record of a run has them; null when it has other data.
+function withFilesOf(record, outputs) {
+  const taken = Object.fromEntries(Object.entries(outputs).map(([name, items]) =>
+    [name, (record?.outputs?.[name] || []).slice(0, items.length)]));
+  return contentOf(taken) === contentOf(outputs) ? copyOf(taken) : null;
+}
+
+// The pins after a run that took them: those with files take the run's own copies of them, for the run they came from may
+// go (a newer debug run replaces it; review of plan 30, I4). Nothing else of a pin changes: a package that is called twice
+// has the data of its steps twice, and other data may have been pinned while the run waited (second review of plan 99).
 export function renewed(pins, records) {
-  return Object.fromEntries(Object.entries(pins).map(([id, outputs]) => [id, pinOf(records[id]) || outputs]));
+  return Object.fromEntries(Object.entries(pins).map(([id, outputs]) => {
+    const hasFiles = filesOf({ [id]: outputs }).size > 0;
+    return [id, (hasFiles && withFilesOf(records[id], outputs)) || outputs];
+  }));
 }

@@ -31,6 +31,19 @@ describe("pinned data (plan 30)", () => {
       output_counts: { main: 1 } }, b: null };
     expect(renewed(pins, records)).toEqual({ a: records.a.outputs, b: { main: [] } });
   });
+
+  test("a run changes nothing else of a pin (second review of plan 99)", () => {
+    const item = (x, id) => ({ json: { x }, ...(id && { binary: { data: { id, name: "a.csv", mime: "text/csv", size: 3 } } }) });
+    const of = (...items) => ({ status: "success", outputs: { main: items }, output_counts: { main: items.length } });
+    // a step in a package that is called twice has its data twice in the record: each Run doubled the pin
+    expect(renewed({ a: { main: [item(1)] } }, { a: of(item(1), item(1)) })).toEqual({ a: { main: [item(1)] } });
+    expect(renewed({ a: { main: [item(1, "old")] } }, { a: of(item(1, "new"), item(1, "other")) })).toEqual({ a: { main: [item(1, "new")] } });
+    // other data pinned while the run waited for an answer: those of before came back
+    expect(renewed({ a: { main: [item(222)] } }, { a: of(item(1)) })).toEqual({ a: { main: [item(222)] } });
+    expect(renewed({ a: { main: [item(222, "mine")] } }, { a: of(item(1, "new")) })).toEqual({ a: { main: [item(222, "mine")] } });
+    // not all of its data kept in the record
+    expect(renewed({ a: { main: [item(1, "old"), item(2, "older")] } }, { a: of(item(1, "new")) })).toEqual({ a: { main: [item(1, "old"), item(2, "older")] } });
+  });
 });
 
 describe("data typed by hand to pin (plan 53)", () => {

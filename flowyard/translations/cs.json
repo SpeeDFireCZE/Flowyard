@@ -2115,7 +2115,6 @@
     "Choose the people or groups who may answer.": "Vyber lidi nebo skupiny, kteří smějí odpovědět.",
     "Expired": "Vypršelo",
     "Expires": "Platnost",
-    "Only when debugging step by step: nothing is sent.": "Jen při ladění krok po kroku: nic se neposílá.",
     "People and groups": "Lidé a skupiny",
     "Rejected": "Zamítnuto",
     "Remind after": "Připomenout za",
@@ -2424,7 +2423,6 @@
     "Database#a name": "Databáze",
     "Description of the form": "Popis formuláře",
     "Nobody filled the form in time.": "Formulář nikdo včas nevyplnil.",
-    "Only when debugging step by step: nothing is sent, these are the answers.": "Jen při ladění krok za krokem: nic se neposílá, tohle jsou odpovědi.",
     "Sends a link to a form, waits until somebody fills it, and goes on with the answers.": "Pošle odkaz na formulář, počká, až ho někdo vyplní, a pokračuje s odpověďmi.",
     "Title of the form": "Nadpis formuláře",
     "Values when debugging": "Hodnoty při ladění",
@@ -4395,5 +4393,13 @@
     "Flowyard: a step of {workflow} got stuck": "Flowyard: krok workflow {workflow} se zasekl",
     "The step {step} of {workflow} ({project}) did not stop, so its run was ended without it. It holds memory until it ends by itself or the server is started again.\n{link}": "Krok {step} workflow {workflow} ({project}) se nezastavil, a tak jeho běh skončil bez něj. Drží paměť, dokud sám neskončí nebo se nerestartuje server.\n{link}",
     "Flowyard: the stuck step of {workflow} is gone": "Flowyard: zaseklý krok workflow {workflow} je pryč",
-    "The step {step} of {workflow} ({project}) holds nothing on the server any more ({time}).": "Krok {step} workflow {workflow} ({project}) už na serveru nic nedrží ({time})."
+    "The step {step} of {workflow} ({project}) holds nothing on the server any more ({time}).": "Krok {step} workflow {workflow} ({project}) už na serveru nic nedrží ({time}).",
+    "A Form start waits for its test form to be sent.": "Start Formulář čeká na odeslání svého testovacího formuláře.",
+    "Pin an earlier run's output": "Připnout výstup z předchozího běhu",
+    "No other run has given this step's whole output.": "Celý výstup tohoto kroku nedal žádný jiný běh.",
+    "Run the whole workflow": "Spustit celé workflow",
+    "More ways to run": "Další možnosti spuštění",
+    "The run failed at the step {step}: {error}": "Běh selhal v kroku {step}: {error}",
+    "Only when you run to a step or with pinned data in the editor: nothing is sent. A test call of the whole workflow asks for real.": "Jen když v editoru spustíš po krok nebo s připnutými daty: nic se neodešle. Zkušební volání celého workflow se zeptá doopravdy.",
+    "Only when you run to a step or with pinned data in the editor: nothing is sent, these are the answers. A test call of the whole workflow asks for real.": "Jen když v editoru spustíš po krok nebo s připnutými daty: nic se neodešle, tohle jsou odpovědi. Zkušební volání celého workflow se zeptá doopravdy."
 }

@@ -13,6 +13,7 @@
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { api, runs, webhookTests } from "./api.js";
 import BarMenu from "./BarMenu.vue";
+import StartChoice from "./StartChoice.vue";
 import { Canvas } from "./canvas/index.js";
 import { copyOf } from "./exact.js";
 import * as graphs from "./graph.js";
@@ -37,7 +38,7 @@ import { NOTHING_SAID, byStep, interpret, onlyTheSaves, problemsOf, saidOf, whyR
 import SettingsWindow from "./settings/SettingsWindow.vue";
 import StepStore from "./store/StepStore.vue";
 import { LOOK_AGAIN } from "./run/feed.js";
-import { goesOn } from "./run/history.js";
+import { goesOn, runStatus } from "./run/history.js";
 import { startsFor } from "./run/reach.js";
 import { useNeighbour } from "./settings/stepNav.js";
 import { unkeptOf } from "./settings/unkept.js";
@@ -132,7 +133,7 @@ function updateLater(offer) {
   notNow.value += 1;
 }
 const lastRun = ref(null); // the run Run started last, as the API reads it (design of runs, B7)
-// Several starts, one to choose: {starts} of Run, {starts, step, before} of Run to this step
+// Several starts, one to choose: {starts} of Run, {starts, step, stopBefore} of Run to this step; `inWindow`: asked for in a step's window (plan 99)
 const startChoice = ref(null);
 // The tab, Editor or Runs, and the run chosen in it, kept in the address (plan 16, Task 4).
 const where = ref(tabFromLocation(window.location));
@@ -376,7 +377,13 @@ const runLayer = computed(() => {
   }
   return labelled(layer);
 });
-const runHref = computed(() => (lastRun.value ? locationOfTab(props.workflow, { tab: "runs", run: lastRun.value.id }) : ""));
+// The address of Open the run, which stands beside what the run said last; "" where there is none: a debug run is in no list, but one that waits for an
+// answer can be stopped on its page.
+const runHref = computed(() => {
+  const run = lastRun.value;
+  if (!run || status.value !== runSaid.value || (run.debug && run.status !== "waiting")) return "";
+  return locationOfTab(props.workflow, { tab: "runs", run: run.id });
+});
 
 // A field typed into but not left yet makes its change now (review of plan 09, I2). `stays`: it keeps the keyboard, the page
 // is only hidden: after a look at another tab letters and pastes went nowhere (audit of 24. 12. 2026).
@@ -441,16 +448,6 @@ function onRunsLoaded({ newest, filtered }) {
   if (where.value.tab === "runs" && where.value.run === null && newest !== null) goTab("runs", newest, true);
 }
 
-// The run Run started, in the status (no number: the owner, 28. 11.; Open the run shows it).
-function runStatus(run) {
-  if (run.status === "queued") return t("The run waits for a free place…");
-  if (run.status === "running") return t("The run is running…");
-  if (run.status === "success") return t("The run is done.");
-  if (run.status === "canceled") return t("The run was stopped.");
-  if (run.status === "waiting") return t("The run waits for an answer at {step}.", { step: run.approval?.step || "" });
-  return t("The run failed: {error}", { error: run.error || "" });
-}
-
 // `quiet`: the run the editor found when it opened (plan 26): its data shown, the status line left alone. A look that
 // failed is taken again; one at a run no longer followed changes nothing. `runSaid`: what it said last (Open the run
 // stands beside that, not beside "Saved to UAT").
@@ -504,17 +501,19 @@ async function findLastRun() {
 // waits there; a call runs it once, and the editor follows that run as it follows Run.
 const listening = ref(null); // {node, until, problem: said in the step's window, stopAt, stopBefore}
 let listenTimer = null;
-// `again`: it listens already, and what was said meanwhile stays.
-async function listen(nodeId, stopAt = null, stopBefore = false, again = false) {
+// `stopAt`: the call runs to that step only, `stopBefore` without it. `isAgain`: it listens already, and what was said meanwhile stays.
+async function listen(nodeId, { stopAt = null, stopBefore = false, isAgain = false } = {}) {
   window.clearTimeout(listenTimer);
-  const answer = await webhookTests.listen(props.workflow, { node_id: nodeId, definition: graph.definition,
-    stop_at: stopAt, stop_before: stopBefore });
+  const request = { node_id: nodeId, definition: graph.definition, stop_at: stopAt, stop_before: stopBefore };
+  const answer = await webhookTests.listen(props.workflow, withPins(request, pins.value));
   if (answer.status !== 200) {
+    // the one of before would run what was here before the change (security review of 1.3.4)
+    if (listening.value?.until) await webhookTests.stop(props.workflow);
     status.value = whyRefused(answer.status, answer.body);
     listening.value = { node: nodeId, until: null, problem: status.value };
     return;
   }
-  if (!again) status.value = "";
+  if (!isAgain) status.value = "";
   listening.value = { node: nodeId, until: answer.body.expires_at, problem: "", stopAt, stopBefore };
   listenTimer = window.setTimeout(pollListening, 1000);
 }
@@ -528,7 +527,7 @@ async function pollListening() {
   listening.value = null;
   if (found.execution_id) await follow(found.execution_id);
 }
-// What the call runs is what the editor holds: an edit while listening sends it again (review of
+// What the call runs is what the editor holds, its pinned data too: an edit while listening sends it again (review of
 // plan 18, M10; the two minutes start again), up to the same step, and without it when it was so (review of plan 26, I1).
 let relistenTimer = null;
 function listenAgainSoon() {
@@ -537,7 +536,7 @@ function listenAgainSoon() {
   const { node } = listening.value;
   relistenTimer = window.setTimeout(() => {
     const now = listening.value;
-    if (now?.until && now.node === node) listen(now.node, now.stopAt, now.stopBefore, true);
+    if (now?.until && now.node === node) listen(node, { stopAt: now.stopAt, stopBefore: now.stopBefore, isAgain: true });
   }, 600);
 }
 // The test address it listens on, and Copy (plan 19, Task 1).
@@ -568,34 +567,46 @@ async function stopListening() {
 }
 
 // Run to a step (plan 19, Task 3): from the start that leads there (the last run's when it can), taking
-// the last run's data for the steps before it that did not change; a Webhook start with nothing to
+// the last run's data for the steps before it that did not change; a Webhook or a Form start with nothing to
 // take listens, and the call runs to the step.
-// `before`: up to the step without it, Run the steps before of a step's window (plan 26).
-async function runTo(step, startId = null, before = false) {
+// `startId`: the start chosen of several. `stopBefore`: up to the step without it, Run the steps before of a step's window (plan 26).
+// `inWindow`: asked for in a step's window, which then asks for the start too (plan 99).
+async function runTo(step, { startId = null, stopBefore = false, inWindow = false } = {}) {
   if (busy.value || stopsAtMistyped()) return;
   const starts = startId ? triggers.value.filter((node) => node.id === startId)
     : startsFor(graph.definition, triggers.value, step, lastRun.value?.start_step);
-  startChoice.value = starts.length > 1 ? { starts, step, before } : null;  // it asks, as Run does (review of plan 19)
+  startChoice.value = starts.length > 1 ? { starts, step, stopBefore, inWindow } : null;  // it asks, as Run does (review of plan 19)
   if (startChoice.value) return;
   const [start] = starts;
   if (!start) {
     status.value = t("The start does not reach this step.");
     return;
   }
-  if (listening.value) await stopListening();  // told to the server too: a call ran, and nobody was shown it
-  await begin({ definition: graph.definition, start_node_id: start.id, stop_at: step, reuse_run: lastRun.value?.id ?? null,
-    stop_before: before }, () => listen(start.id, step, before));
+  const request = { definition: graph.definition, start_node_id: start.id, stop_at: step, reuse_run: lastRun.value?.id ?? null, stop_before: stopBefore };
+  await begin(request, () => listen(start.id, { stopAt: step, stopBefore }));
 }
 
-async function startRun(startNode = null) {
+// Run: the whole workflow; `startId` and `inWindow` as in runTo().
+async function startRun({ startId = null, inWindow = false } = {}) {
   if (busy.value || !graph || stopsAtMistyped()) return;
-  startChoice.value = !startNode && triggers.value.length > 1 ? { starts: triggers.value } : null;
+  startChoice.value = !startId && triggers.value.length > 1 ? { starts: triggers.value, inWindow } : null;
   if (startChoice.value) return;
-  // A Webhook or a Form waits for a call of its test address, never a made-up one (plan 19, Task 1).
-  const start = startNode ? triggers.value.find((node) => node.id === startNode) : triggers.value[0];
-  if (isCalled(start?.type)) await listen(start.id);
-  else await begin({ definition: graph.definition, start_node_id: startNode });
+  const start = startId ? triggers.value.find((node) => node.id === startId) : triggers.value[0];
+  // A Webhook or a Form waits for a call of its test address, never a made-up one (plan 19, Task 1), unless data are pinned to it.
+  if (isCalled(start?.type) && !pins.value[start.id]) await listen(start.id);
+  else await begin({ definition: graph.definition, start_node_id: startId });
 }
+
+// The start chosen of several: the run that was asked for begins with it. Null: none of them, and nothing runs.
+function startWith(startId) {
+  const choice = startChoice.value;
+  startChoice.value = null;
+  if (!choice || !startId) return;
+  if (choice.step) runTo(choice.step, { startId, stopBefore: choice.stopBefore });
+  else startRun({ startId });
+}
+// What a step's window asked goes with that window.
+watch(openStep, () => { if (startChoice.value?.inWindow) startChoice.value = null; });
 
 // As long as the run started here goes on, Run stops it (the owner, 30. 12.; plan 97): at first not yet, or the second press of two would.
 const goesOnHere = computed(() => goesOn(lastRun.value));
@@ -605,9 +616,12 @@ watch(() => goesOnHere.value && lastRun.value.id, (id) => {
   isFresh.value = true;
   window.setTimeout(() => { isFresh.value = false; }, 800);
 });
-const runWords = computed(() => {
-  if (!goesOnHere.value) return t("Run");
-  return lastRun.value.cancel_requested ? t("Stopping…") : t("Stop");
+// The button Run of the bar, and the one of a step's window, which has words of its own for the run that it begins (plan 99). `goesOn`: a press
+// stops the run; `isHeld`: no press counts now.
+const runButton = computed(() => {
+  if (!goesOnHere.value) return { goesOn: false, isHeld: busy.value, words: t("Run") };
+  const isStopping = Boolean(lastRun.value.cancel_requested);
+  return { goesOn: true, isHeld: busy.value || isFresh.value || isStopping, words: isStopping ? t("Stopping…") : t("Stop") };
 });
 async function stopRun() {
   busy.value = true;
@@ -617,14 +631,15 @@ async function stopRun() {
   else status.value = whyRefused(code, body);
 }
 
-// A run started as `request` says, and followed. `onCall`: its start has no call to take, so it waits for one.
-async function begin(request, onCall = null) {
-  busy.value = true;
+// A run started as `request` says, and followed. `waitForCall`: what is done when its start has no call to take.
+async function begin(request, waitForCall = null) {
+  busy.value = true;  // before anything is waited for, or a second press began a second run (review of plan 99)
+  if (listening.value) await stopListening();  // told to the server too: a call ran, and nobody was shown it
   const { status: code, body } = await runs.start(props.workflow, withPins(request, pins.value));
   if (code === 202) await follow(body.id);
   busy.value = false;
   if (code === 202) return;
-  if (onCall && (body.problems || []).some((problem) => problem.field === "webhook_call")) await onCall();
+  if (waitForCall && (body.problems || []).some((problem) => problem.field === "webhook_call")) await waitForCall();
   else status.value = whyRefused(code, body);
 }
 
@@ -632,7 +647,7 @@ async function begin(request, onCall = null) {
 function onPointerDown(event) {
   press.end();  // of another finger
   press.over = new Promise((done) => (press.end = done));
-  if (startChoice.value && !event.target.closest?.("[data-start-choice], [data-run-button]")) startChoice.value = null;
+  if (startChoice.value && !event.target.closest?.("[data-start-choice], [data-run-button], [data-window-run]")) startChoice.value = null;
 }
 const saveMenu = ref(null);
 // Export (plans 58 and 78): what the canvas shows as a file, all of it (an older version, unsaved changes too) or the
@@ -765,6 +780,7 @@ async function tidyUp() {
 // Pinned data (plan 30): {step id: outputs}, kept with the workflow on the server (plan 53): a reload keeps them.
 const pins = ref({});
 const pinnedIn = ref({}); // {the id of a pinned file: the run that holds it}, as the server knows it
+watch(pins, listenAgainSoon);  // the call that is waited for takes them
 async function loadPins() {
   if (locked) return; // only the editor's runs take pins
   const found = await api.pins(props.workflow).catch(() => ({ pins: {}, files: {} }));
@@ -803,11 +819,13 @@ async function pinStep(nodeId) {
   }
 }
 // The step's output of the workflow's newest run that gave it whole, any environment (plan 75; the owner, 9. 12.:
-// nobody types it by hand); the status says which run.
+// nobody types it by hand); the status says which run. Of a step that ran in the run shown, the newest other one: that one's output has a button
+// of its own.
 async function pinLastRun(nodeId) {
-  const found = await api.lastRunOf(props.workflow, nodeId);
+  const otherThan = lastRun.value?.steps.some((step) => step.node_id === nodeId) ? lastRun.value.id : null;
+  const found = await api.lastRunOf(props.workflow, nodeId, otherThan);
   if (found.status === 200 && !found.body.run) {
-    status.value = t("No run has given this step's whole output yet.");
+    status.value = otherThan ? t("No other run has given this step's whole output.") : t("No run has given this step's whole output yet.");
     return;
   }
   const outputs = found.status === 200 ? await runs.step(found.body.run, nodeId).then(pinOf).catch(() => null) : null;
@@ -1092,8 +1110,10 @@ function onKey(event) {
   if (document.querySelector("dialog[open]") || event.target?.closest?.("[data-editor-menu]")) return;
   if (props.preview || where.value.tab !== "edit") return;
   if (event.key === "Escape") {
-    if (startChoice.value) startChoice.value = null;
-    else if (store.value) store.value = null;
+    if (startChoice.value) {
+      event.preventDefault();  // for it alone, not for the step's window behind it
+      startChoice.value = null;
+    } else if (store.value) store.value = null;
     else if (!openStep.value && !changesView.value && selection.value.nodes.length) {
       selection.value = { nodes: [], edges: [] }; // the bar over the step goes with it (plan 19)
       canvas.value?.select(selection.value);
@@ -1221,9 +1241,8 @@ onMounted(async () => {
     if (!locked && !props.preview) await keepUnsaved();
     state.value = "ready";
     drawAgain();
-    listenFromAddress();
     findLastRun();
-    loadPins();
+    loadPins().then(listenFromAddress);  // the call takes what is pinned
   } catch {
     state.value = "failed";
   }
@@ -1271,13 +1290,10 @@ onMounted(async () => {
       <div v-if="where.tab === 'edit' && state !== 'failed'" class="editor-tools" :inert="state !== 'ready'">
         <span class="editor-run">
           <!-- one main action in the bar (the review of the GUI, 4. 12.): Save; Run is the main one where nothing saves -->
-          <button v-if="mayRun" type="button" class="btn small" :class="{ primary: locked }" data-run-button :data-run-stop="goesOnHere ? '' : null"
-                  :disabled="busy || (goesOnHere && (isFresh || lastRun.cancel_requested))" @click="goesOnHere ? stopRun() : startRun()">
-            <Icon :path="goesOnHere ? STOP : PLAY" filled :size="14" /> {{ runWords }}</button>
-          <span v-if="startChoice" class="editor-run-choice" role="group" :aria-label="t('Start with')" data-start-choice>
-            <button v-for="node in startChoice.starts" :key="node.id" type="button" class="btn small"
-                    @click="startChoice.step ? runTo(startChoice.step, node.id, startChoice.before) : startRun(node.id)">{{ node.name }}</button>
-          </span>
+          <button v-if="mayRun" type="button" class="btn small" :class="{ primary: locked }" data-run-button :data-run-stop="runButton.goesOn ? '' : null"
+                  :disabled="runButton.isHeld" @click="runButton.goesOn ? stopRun() : startRun()">
+            <Icon :path="runButton.goesOn ? STOP : PLAY" filled :size="14" /> {{ runButton.words }}</button>
+          <StartChoice v-if="startChoice && !startChoice.inWindow" :starts="startChoice.starts" @choose="startWith" />
         </span>
         <template v-if="viewing">
           <span class="badge" data-viewing>{{ t("Version {number}, read only", { number: viewing }) }}</span>
@@ -1357,8 +1373,8 @@ onMounted(async () => {
         <button type="button" class="btn small" data-listening-stop @click="stopListening">{{ t("Stop") }}</button>
       </span>
       <!-- nothing but it when there is nothing to say: an empty line is not drawn -->
-      <template v-if="status">{{ status }}<a v-if="lastRun && status === runSaid && !lastRun.debug" class="editor-run-link"
-        :href="runHref" @click.prevent="goTab('runs', lastRun.id)">{{ t("Open the run") }}</a></template></p>
+      <template v-if="status">{{ status }}<a v-if="runHref" class="editor-run-link" :href="runHref"
+        @click.prevent="goTab('runs', lastRun.id)">{{ t("Open the run") }}</a></template></p>
     <ApprovalAnswer v-if="where.tab === 'edit' && lastRun?.approval?.may_answer" :run="lastRun.id"
                     :comment-on="lastRun.approval.comment_on" @answered="follow(lastRun.id)" />
     <div class="editor-body">
@@ -1426,7 +1442,9 @@ onMounted(async () => {
                         :switches="{ uat: loaded.uatOn, production: loaded.productionOn }"
                         :may-listen="mayRun" :listening="listening && listening.node === openNode.id ? listening : null"
                         :may-preview="!locked" :edges="definition.edges"
-                        @run-before="runTo(openNode.id, null, true)"
+                        :run-button="mayRun ? runButton : null" :starts="startChoice?.inWindow ? startChoice.starts : null"
+                        @run-to="runTo(openNode.id, { inWindow: true })" @run-before="runTo(openNode.id, { stopBefore: true })"
+                        @run-all="startRun({ inWindow: true })" @stop-run="stopRun" @start-with="startWith"
                         @listen="listen(openNode.id)" @stop-listening="stopListening"
                         @change="(values) => changed(graphs.setParams(graph, openStep, values, typeMap))"
                         @setting="({ name, value }) => changed(graphs.setSetting(graph, openStep, name, value, typeMap))"

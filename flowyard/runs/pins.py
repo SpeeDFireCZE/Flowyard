@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Pinned data kept with the workflow (plan 53; TODO of the editor): a step's pinned output, taken by the editor's runs
-instead of running the step (runs.service._pins checks it against the content of each run), kept on the server for
+instead of running the step (runs.beside_pins.checked_pins checks it against the content of each run), kept on the server for
 the workflow's editors across reloads. Who sees the workflow reads them; an editor of it pins and unpins."""
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from ..models import Execution, ExecutionStep, PinnedStep, User, utcnow
 from ..projects import FieldProblem, Invalid, by_id
 from . import run_files
 
-# Characters of a workflow's pins together, as JSON with their steps' ids (as runs.service._pins measures them): the
+# Characters of a workflow's pins together, as JSON with their steps' ids (as runs.beside_pins.checked_pins measures them): the
 # editor sends them all in a run's body, 2 MiB at most with the content (web/body_limit.py; review of plans 51-54, I2).
 MAX_PINNED = 1_500_000
 MAX_NAME = 64
@@ -46,9 +46,9 @@ def _checked(outputs: Any) -> dict[str, list[dict[str, Any]]]:
 
 
 def of_workflow(db: Session, viewer: Any, workflow_id: int) -> dict[str, dict[str, Any]]:
-    workflow = workflows.get_visible(db, viewer, workflow_id)
+    found = workflows.get_visible(db, viewer, workflow_id)
     return {row.node_id: row.outputs for row in db.scalars(
-        select(PinnedStep).where(PinnedStep.workflow_id == workflow.id).order_by(PinnedStep.id))}
+        select(PinnedStep).where(PinnedStep.workflow_id == found.id).order_by(PinnedStep.id))}
 
 
 def files_of(db: Session, workflow_id: int, *outputs: dict[str, Any]) -> dict[str, int]:
@@ -105,17 +105,19 @@ def drop_all(db: Session, actor: Any, workflow_id: int, *, ip: str | None = None
 LOOKED_AT = 50  # the newest records of a step looked at for a whole output (plan 75)
 
 
-def last_run(db: Session, actor: User, workflow_id: int, node_id: str) -> dict[str, Any] | None:
+def last_run(db: Session, actor: User, workflow_id: int, node_id: str, other_than: int | None = None) -> dict[str, Any] | None:
     """The newest run of the workflow in which the step succeeded with its whole output stored, any environment (plan
     75; the owner, 9. 12. 2026: Pin the last run's output): {"run": its id, "at": when it started}; None when no run
     of the last LOOKED_AT records of the step gave one. A run's last record of the step counts, the one its data are
     read from (a step of a loop's body has one a batch; review of plans 74-75, M7). An editor of the workflow asks
-    (pins are theirs); who sees the workflow reads its runs' data already."""
+    (pins are theirs); who sees the workflow reads its runs' data already. `other_than`: the run the editor shows, whose output
+    can be pinned as it is."""
     workflows.get_as(db, actor, workflow_id, "editor")
     found = db.execute(select(ExecutionStep.execution_id, ExecutionStep.status, ExecutionStep.output_counts,
                               ExecutionStep.outputs_shown, Execution.started_at, Execution.queued_at)
                        .join(Execution, Execution.id == ExecutionStep.execution_id)
                        .where(Execution.workflow_id == workflow_id, ExecutionStep.node_id == node_id,
+                              Execution.id != (other_than or 0),  # no run has the id 0
                               # a run to a step is its person's: never another editor's (security review, M1)
                               or_(Execution.debug.is_(False), Execution.triggered_by == actor.id))
                        .order_by(ExecutionStep.execution_id.desc(), ExecutionStep.position.desc())

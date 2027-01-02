@@ -121,8 +121,11 @@ export const api = {
   pin: (workflow, node, outputs, fromRun = null) => send("PUT",
     `/api/v1/workflows/${workflow}/pins/${encodeURIComponent(node)}`, { outputs, from_run: fromRun }),
   unpin: (workflow, node) => send("DELETE", `/api/v1/workflows/${workflow}/pins/${encodeURIComponent(node)}`),
-  // the newest run that gave a step's whole output (plan 75): {status, body: {run, at}}, run null when none did
-  lastRunOf: (workflow, node) => send("GET", `/api/v1/workflows/${workflow}/pins/${encodeURIComponent(node)}/last-run`),
+  // the newest run, `otherThan` that one, that gave a step's whole output (plan 75): {status, body: {run, at}}, run null when none did
+  lastRunOf(workflow, node, otherThan = null) {
+    const query = otherThan ? `?other_than=${otherThan}` : "";
+    return send("GET", `/api/v1/workflows/${workflow}/pins/${encodeURIComponent(node)}/last-run${query}`);
+  },
 };
 
 // Listening for a call of a Webhook step's test address (plan 18): listen, read, stop.
